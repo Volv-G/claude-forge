@@ -189,6 +189,9 @@ pub(crate) struct ProjectPatch {
     /// Archive (read-only) or restore the project.
     #[serde(default)]
     archived: Option<bool>,
+    /// Allow Prime to edit the workspace (true) or make it read-only (false).
+    #[serde(default)]
+    prime_can_edit: Option<bool>,
 }
 
 pub(crate) async fn update_project(
@@ -208,6 +211,7 @@ pub(crate) async fn update_project(
             return Err(err(StatusCode::CONFLICT, "Prime is working; stop it first"));
         }
     }
+    let edit_change = b.prime_can_edit.filter(|e| *e != current.prime.can_edit);
     if b.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
         return Err(err(StatusCode::BAD_REQUEST, "name can't be empty"));
     }
@@ -224,6 +228,9 @@ pub(crate) async fn update_project(
             if let Some(m) = b.prime_model {
                 proj.prime.model = Some(m).filter(|m| !m.trim().is_empty());
             }
+            if let Some(e) = edit_change {
+                proj.prime.can_edit = e;
+            }
             if let Some(a) = archive_change {
                 proj.archived_at = a.then(chrono::Utc::now);
             }
@@ -233,6 +240,10 @@ pub(crate) async fn update_project(
         let text = if a { format!("Project archived by {}", p.username) } else { format!("Project restored by {}", p.username) };
         s.chat.notice(&id, text, "info", None);
         tracing::info!("{} {} project {id}", p.username, if a { "archived" } else { "restored" });
+    }
+    if let Some(e) = edit_change {
+        let text = if e { format!("{} allowed Prime to edit the workspace", p.username) } else { format!("{} made Prime read-only", p.username) };
+        s.chat.notice(&id, text, "info", None);
     }
     Ok(Json(serde_json::to_value(project).unwrap_or_default()))
 }

@@ -351,6 +351,8 @@ export interface Project {
     fork_from?: string;
     /** Session the current conversation was forked from. */
     resumed_from?: string;
+    /** Prime may edit the workspace and run commands (default true); false = read-only. */
+    can_edit?: boolean;
   };
   workers: Record<string, Worker>;
   /** Archived projects are read-only (no chat, no new runs). */

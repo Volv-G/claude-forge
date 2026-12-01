@@ -39,6 +39,7 @@ interface Project {
     model?: string;
     fork_from?: string;         // imported Claude Code session the next conversation forks from
     resumed_from?: string;      // session the current conversation was forked from
+    can_edit: boolean;          // Prime may edit files / run commands in the workspace (default true, also for old projects)
   };
   workers: Record<string, Worker>;
   archived_at?: string;         // archived = read-only: chat and new runs are refused (409)
@@ -94,7 +95,9 @@ POST   /api/projects {name, description?, workspace?, resume?}  -> Project   (pr
           .jsonl. 400 if not found (nothing is created).
 GET    /api/projects/{id}                    -> { project: Project, pipelines: PipelineListItem[],
                                                   runs: RunSummary[], chat: ChatStatus }   (viewer)
-PATCH  /api/projects/{id} {name?, description?, prime_model?, archived?} -> Project  (prime_role)
+PATCH  /api/projects/{id} {name?, description?, prime_model?, archived?, prime_can_edit?} -> Project  (prime_role)
+          prime_can_edit: true lets Prime edit the workspace and run commands (Edit/Write/NotebookEdit/Bash,
+          run with bypassPermissions), false makes it read-only; a change posts a chat notice
           archived: true archives (409 while runs are active or Prime is busy), false restores
 DELETE /api/projects/{id}                    -> {ok}  (admin; 409 while runs are active or Prime is busy)
           the project folder is kept on the server, renamed to projects/.deleted-<id>-<time>

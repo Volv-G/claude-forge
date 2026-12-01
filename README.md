@@ -164,8 +164,15 @@ runs; graphs open on their own pages as before.
   conversation` starts over). It reaches Forge through an MCP server
   (`/mcp/{project}`: loopback only, per-project bearer token) with tools to
   list/validate/save pipelines, define/reset workers, start/inspect/cancel
-  runs, read node logs and message live agents. It can read the workspace
-  (Read/Glob/Grep) but doesn't edit it itself — pipeline nodes do the work.
+  runs, read node logs and message live agents. By default Prime can also
+  edit files and run commands in the workspace for focused changes (it uses
+  pipelines and workers for multi-step loops and long work, and doesn't
+  commit, push or deploy unless asked). This is a per-project toggle in the
+  project panel (`can edit` / `read-only`, or `prime_can_edit` on the API).
+  Headless Prime has nobody to answer permission prompts, and Claude Code
+  treats a workspace inside another Windows user's profile as sensitive under
+  `acceptEdits`, so editing Prime runs with `bypassPermissions`, limited to
+  its fixed tool list. Switch a project to read-only if that is too much trust.
 * **Workers**: an agent node with `worker: <name>` runs as a *permanent*
   project worker. Its session is resumed every time (across loop iterations
   and runs), so a `coder` remembers what it built and a `reviewer` what it

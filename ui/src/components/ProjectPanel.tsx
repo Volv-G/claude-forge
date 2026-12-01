@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { ChatStatus, PipelineDetail, ProjectDetail, ProjectSummary, Worker } from "../api/types";
+import type { ChatStatus, PipelineDetail, Project, ProjectDetail, ProjectSummary, Worker } from "../api/types";
 import { useAuth } from "../state/auth";
 import { hasRole } from "../api/types";
 import { fmtCost, fmtRelative, fmtTime, navigate, useNow } from "../util/format";
@@ -313,6 +313,46 @@ function ProjectActions({
   );
 }
 
+/** Prime's mode ("can edit" is the default) with a toggle for users who manage projects. */
+function PrimeEditMode({ p, busy, canManage, onChanged }: { p: Project; busy: boolean; canManage: boolean; onChanged: () => void }) {
+  const [working, setWorking] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const canEdit = p.prime.can_edit !== false;
+  const toggle = async () => {
+    setErr(null);
+    setWorking(true);
+    try {
+      await api.updateProject(p.id, { prime_can_edit: !canEdit });
+      onChanged();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setWorking(false);
+    }
+  };
+  return (
+    <>
+      <span className="muted" title={canEdit ? "Prime may edit files and run commands in the workspace" : "Prime can only read the workspace"}>
+        {canEdit ? "can edit" : "read-only"}
+      </span>
+      {canManage && !p.archived_at && (
+        <>
+          {" "}
+          <button
+            className="link small"
+            disabled={working || busy}
+            title={busy ? "Prime is working; stop it first" : canEdit ? "Make Prime read-only" : "Let Prime edit files and run commands in the workspace"}
+            onClick={() => void toggle()}
+          >
+            {canEdit ? "make read-only" : "allow edits"}
+          </button>
+        </>
+      )}
+      {err && <span className="err-line small"> {err}</span>}
+    </>
+  );
+}
+
 function ProjectDetails({
   detail,
   chat,
@@ -352,6 +392,8 @@ function ProjectDetails({
             {status.queued > 0 && <span className="muted"> · {status.queued} queued</span>}
             <span className="muted"> · {fmtCost(status.total_cost_usd)}</span>
             {p.prime.model && <span className="muted"> · {p.prime.model}</span>}
+            <span className="muted"> · </span>
+            <PrimeEditMode p={p} busy={status.busy} canManage={canManage} onChanged={onChanged} />
           </span>
           {(p.prime.fork_from || p.prime.resumed_from) && (
             <>

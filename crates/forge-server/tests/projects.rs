@@ -96,6 +96,17 @@ async fn project_lifecycle() {
     let (st, _) = call(&app, "POST", &format!("/api/projects/{id}/prime/session"), Some(Body::from("not a transcript")), false).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
+    // Prime can edit by default; toggle it off and on.
+    assert_eq!(p["prime"]["can_edit"], json!(true));
+    let (st, p) = json_call(&app, "PATCH", &format!("/api/projects/{id}"), Some(json!({"prime_can_edit": false}))).await;
+    assert_eq!(st, StatusCode::OK, "{p}");
+    assert_eq!(p["prime"]["can_edit"], json!(false));
+    let (_, d) = json_call(&app, "GET", &format!("/api/projects/{id}"), None).await;
+    assert_eq!(d["project"]["prime"]["can_edit"], json!(false));
+    let (st, p) = json_call(&app, "PATCH", &format!("/api/projects/{id}"), Some(json!({"prime_can_edit": true}))).await;
+    assert_eq!(st, StatusCode::OK, "{p}");
+    assert_eq!(p["prime"]["can_edit"], json!(true));
+
     // Archive: read-only.
     let (st, p) = json_call(&app, "PATCH", &format!("/api/projects/{id}"), Some(json!({"archived": true}))).await;
     assert_eq!(st, StatusCode::OK, "{p}");

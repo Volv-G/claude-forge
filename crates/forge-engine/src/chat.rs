@@ -33,6 +33,25 @@ pub const PRIME_PROMPT: &str = include_str!("prime_prompt.md");
 /// Tools Prime may use without a prompt: Forge's MCP server and read-only
 /// workspace access. Everything else is denied (headless).
 const PRIME_TOOLS: &[&str] = &["mcp__forge", "Read", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite"];
+/// Added when the project lets Prime edit its workspace.
+const PRIME_EDIT_TOOLS: &[&str] = &["Edit", "Write", "NotebookEdit", "Bash"];
+
+/// Allowed tools and permission mode for a Prime turn.
+///
+/// Editing uses `bypassPermissions`, not `acceptEdits`: on the server the
+/// workspace is typically inside another Windows user's profile, which Claude
+/// Code treats as sensitive under `acceptEdits`, so every edit would be denied
+/// (nobody can answer a prompt headless). The tool list still bounds what
+/// Prime can use.
+fn prime_access(can_edit: bool) -> (Vec<String>, Option<String>) {
+    let mut tools: Vec<String> = PRIME_TOOLS.iter().map(|s| s.to_string()).collect();
+    if can_edit {
+        tools.extend(PRIME_EDIT_TOOLS.iter().map(|s| s.to_string()));
+        (tools, Some("bypassPermissions".into()))
+    } else {
+        (tools, None)
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ChatStatus {
@@ -378,6 +397,11 @@ impl ChatManager {
                 s.push_str(&format!("  - `{}` ({memory}): {role}\n", w.name));
             }
         }
+        if project.prime.can_edit {
+            s.push_str("- mode: **can edit**: you may edit files and run commands in the workspace directly (see \"Editing the workspace\"); never commit, push, deploy or restart services unless the user asks\n");
+        } else {
+            s.push_str("- mode: **read-only**: you can read the workspace but not edit files or run commands; pipeline nodes and workers make the changes\n");
+        }
         if let Some(sid) = &project.prime.resumed_from {
             s.push_str(&format!(
                 "- this conversation continues an imported Claude Code session (`{sid}`): the earlier messages are from that session, before you became this project's Prime. Its tools may differ from yours now.
@@ -437,11 +461,13 @@ impl ChatManager {
         for attempt in 0..2 {
             let mut env = IndexMap::new();
             env.insert("FORGE_PROJECT".to_string(), id.clone());
+            let (allowed_tools, permission_mode) = prime_access(project.prime.can_edit);
             let req = AgentRequest {
                 prompt: prompt.clone(),
                 system_prompt: Some(self.system_prompt(&project)),
                 model: project.prime.model.clone(),
-                allowed_tools: PRIME_TOOLS.iter().map(|s| s.to_string()).collect(),
+                allowed_tools,
+                permission_mode,
                 cwd: PathBuf::from(&project.workspace),
                 resume: resume.clone(),
                 fork,
@@ -682,6 +708,19 @@ fn progress_line(e: &Execution) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prime_access_modes() {
+        let (tools, mode) = prime_access(true);
+        assert_eq!(mode.as_deref(), Some("bypassPermissions"));
+        for t in PRIME_TOOLS.iter().chain(PRIME_EDIT_TOOLS) {
+            assert!(tools.iter().any(|x| x == t), "{t}");
+        }
+        let (tools, mode) = prime_access(false);
+        assert_eq!(mode, None);
+        assert_eq!(tools.len(), PRIME_TOOLS.len());
+        assert!(!tools.iter().any(|t| PRIME_EDIT_TOOLS.contains(&t.as_str())));
+    }
 
     #[test]
     fn durations_and_lines() {

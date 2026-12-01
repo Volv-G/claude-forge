@@ -119,7 +119,7 @@ export const api = {
   projects: () => request<ProjectSummary[]>("GET", "api/projects"),
   project: (id: string) => request<ProjectDetail>("GET", `api/projects/${enc(id)}`),
   createProject: (req: CreateProjectRequest) => request<Project>("POST", "api/projects", req),
-  updateProject: (id: string, patch: { name?: string; description?: string; prime_model?: string; archived?: boolean }) =>
+  updateProject: (id: string, patch: { name?: string; description?: string; prime_model?: string; archived?: boolean; prime_can_edit?: boolean }) =>
     request<Project>("PATCH", `api/projects/${enc(id)}`, patch),
   /** Upload a Claude Code transcript (.jsonl) for Prime to continue. */
   importPrimeSession: (id: string, file: Blob) =>

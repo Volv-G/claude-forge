@@ -42,7 +42,7 @@ pub struct Worker {
     pub busy: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PrimeInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -55,6 +55,20 @@ pub struct PrimeInfo {
     /// The session this conversation was forked from (informational).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_from: Option<String>,
+    /// May Prime edit files and run commands in the workspace itself (default
+    /// true); false = read-only.
+    #[serde(default = "default_can_edit")]
+    pub can_edit: bool,
+}
+
+fn default_can_edit() -> bool {
+    true
+}
+
+impl Default for PrimeInfo {
+    fn default() -> Self {
+        PrimeInfo { session_id: None, model: None, fork_from: None, resumed_from: None, can_edit: true }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
