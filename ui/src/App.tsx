@@ -1,0 +1,104 @@
+import { useEffect, useState } from "react";
+import { api, MOCK } from "./api/client";
+import type { Health } from "./api/types";
+import { RunsList } from "./pages/RunsList";
+import { NewRun } from "./pages/NewRun";
+import { RunView } from "./pages/RunView";
+import { Login } from "./pages/Login";
+import { Users } from "./pages/Users";
+import { ProjectsPage } from "./pages/ProjectsPage";
+import { UserMenu } from "./components/UserMenu";
+import { AuthProvider, useAuth } from "./state/auth";
+import { navigate, useHashRoute } from "./util/format";
+
+function HealthBadge() {
+  const [health, setHealth] = useState<Health | null>(null);
+  const [down, setDown] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      api
+        .health()
+        .then((h) => {
+          if (alive) {
+            setHealth(h);
+            setDown(false);
+          }
+        })
+        .catch(() => alive && setDown(true));
+    void load();
+    const t = setInterval(load, 10000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, []);
+  if (down) return <span className="health bad">server unreachable</span>;
+  if (!health) return null;
+  return (
+    <span className={`health ${health.claude_bin ? "good" : "warn"}`} title={health.claude_bin ?? "Claude Code binary not found"}>
+      v{health.version} · {health.claude_bin ? "claude ✓" : "claude not found"}
+    </span>
+  );
+}
+
+export function App() {
+  return (
+    <AuthProvider>
+      <Shell />
+    </AuthProvider>
+  );
+}
+
+function Shell() {
+  const { me, error } = useAuth();
+  const route = useHashRoute();
+  const [path, query = ""] = route.replace(/^#/, "").split("?");
+  const params = new URLSearchParams(query);
+  let page;
+  const m = path.match(/^\/runs\/(.+)$/);
+  const pm = path.match(/^\/projects\/(.+)$/);
+  const section = path.startsWith("/runs") ? "runs" : path === "/users" ? "users" : "projects";
+  if (me === null) {
+    page = error ? (
+      <div className="page">
+        <div className="callout error">Can't reach the Forge server: {error}</div>
+      </div>
+    ) : (
+      <div className="muted pad">Loading…</div>
+    );
+  } else if (me.auth_enabled && !me.authenticated) page = <Login />;
+  else if (path === "/users") page = <Users />;
+  else if (path === "/runs/new") page = <NewRun initialPipeline={params.get("pipeline")} projectId={params.get("project")} />;
+  else if (m) {
+    const runId = decodeURIComponent(m[1]);
+    page = <RunView key={runId} runId={runId} initialFocus={params.get("focus")} initialExec={params.get("exec")} />;
+  }
+  else if (path === "/runs") page = <RunsList />;
+  else page = <ProjectsPage projectId={pm ? decodeURIComponent(pm[1]) : null} />;
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <a className="brand" onClick={() => navigate("#/")}>
+          <span className="brand-mark">◆</span> Claude Forge
+        </a>
+        {me && (!me.auth_enabled || me.authenticated) && (
+          <nav className="topnav">
+            <a className={`topnav-item ${section === "projects" ? "active" : ""}`} href="#/">
+              Projects
+            </a>
+            <a className={`topnav-item ${section === "runs" ? "active" : ""}`} href="#/runs">
+              Runs
+            </a>
+          </nav>
+        )}
+        {MOCK && <span className="mock-badge">mock data</span>}
+        <div className="spacer" />
+        <HealthBadge />
+        <UserMenu />
+      </header>
+      <main className="main">{page}</main>
+    </div>
+  );
+}

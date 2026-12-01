@@ -1,0 +1,515 @@
+import { useEffect, useRef, useState } from "react";
+import { api, ApiError } from "../api/client";
+import type { ChatStatus, PipelineDetail, ProjectDetail, ProjectSummary, Worker } from "../api/types";
+import { useAuth } from "../state/auth";
+import { hasRole } from "../api/types";
+import { fmtCost, fmtRelative, fmtTime, navigate, useNow } from "../util/format";
+import { Copyable, Diagnostics, StatusPill } from "./common";
+import { Modal } from "./Modal";
+
+export function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: string) => void }) {
+  const { me } = useAuth();
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [workspace, setWorkspace] = useState("");
+  const [resume, setResume] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const roots = me?.policy?.workspace_roots ?? [];
+
+  const create = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const p = await api.createProject({
+        name: name.trim(),
+        description: description.trim() || undefined,
+        workspace: workspace.trim() || undefined,
+        resume: (!file && resume.trim()) || undefined,
+      });
+      if (file) {
+        try {
+          await api.importPrimeSession(p.id, file);
+        } catch (e) {
+          alert(`The project was created, but attaching the session failed: ${(e as Error).message}\n\nYou can attach it again from the project panel.`);
+        }
+      }
+      onCreated(p.id);
+    } catch (e) {
+      setErr((e as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title="New project" onClose={onClose}>
+      <div className="form">
+        <label className="field">
+          <span className="field-label">name</span>
+          <input autoFocus type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Forge UI" />
+        </label>
+        <label className="field">
+          <span className="field-label">description</span>
+          <span className="field-desc">What this project is about — Prime sees it.</span>
+          <textarea rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
+        </label>
+        <label className="field">
+          <span className="field-label">workspace</span>
+          <span className="field-desc">
+            Directory Prime and its workers work in. Defaults to the server's workspace.
+            {roots.length > 0 && (
+              <>
+                {" "}Must be inside:{" "}
+                {roots.map((r) => (
+                  <code key={r} className="mono">
+                    {r}{" "}
+                  </code>
+                ))}
+              </>
+            )}
+          </span>
+          <input
+            type="text"
+            className="mono"
+            value={workspace}
+            onChange={(e) => setWorkspace(e.target.value)}
+            placeholder={me?.policy?.default_workspace || "C:\\path\\to\\repo"}
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">continue a Claude Code session (optional)</span>
+          <span className="field-desc">
+            Prime starts from that conversation (<code className="mono">--resume … --fork-session</code>: the original session is
+            untouched). For your own sessions, upload the <code className="mono">.jsonl</code> from{" "}
+            <code className="mono">%USERPROFILE%\.claude\projects\&lt;folder&gt;\</code> with Choose File. The text field is for ids
+            or paths the server itself can read (it runs as its own account).
+          </span>
+          <input
+            type="text"
+            className="mono"
+            value={resume}
+            disabled={!!file}
+            onChange={(e) => setResume(e.target.value)}
+            placeholder="session id, e.g. 1bbabc3f-ff2b-41b0-98df-fd41a3a8163d"
+          />
+          {!file && /[\\/]/.test(resume) && (
+            <span className="warn small">
+              That's a path: the server opens it as its own account, which can't read your user profile. For a file on your machine,
+              clear this and use Choose File below.
+            </span>
+          )}
+          <input type="file" accept=".jsonl,application/x-ndjson" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          {file && <span className="muted tiny">Uploads {file.name} ({(file.size / 1048576).toFixed(1)} MB) after creating the project.</span>}
+        </label>
+        {err && <div className="callout error">{err}</div>}
+        <div className="modal-actions">
+          <button className="btn ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn primary" disabled={!name.trim() || busy} onClick={() => void create()}>
+            {busy ? "Creating…" : "Create project"}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function PipelineModal({ projectId, name, onClose }: { projectId: string; name: string; onClose: () => void }) {
+  const { can } = useAuth();
+  const [detail, setDetail] = useState<PipelineDetail | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    api
+      .projectPipeline(projectId, name)
+      .then(setDetail)
+      .catch((e) => setErr((e as Error).message));
+  }, [projectId, name]);
+  return (
+    <Modal title={`Graph · ${name}`} onClose={onClose}>
+      {err && <div className="callout error">{err}</div>}
+      {!detail && !err && <div className="muted">Loading…</div>}
+      {detail && (
+        <>
+          {detail.spec?.description && <p className="muted">{detail.spec.description}</p>}
+          <Diagnostics items={detail.diagnostics} />
+          <pre className="mono yaml-view">{detail.yaml}</pre>
+          <div className="modal-actions">
+            <span className="mono tiny muted">{detail.file}</span>
+            <div className="spacer" />
+            {can("operator") && (
+              <button
+                className="btn primary"
+                onClick={() => navigate(`#/runs/new?pipeline=${encodeURIComponent(name)}&project=${encodeURIComponent(projectId)}`)}
+              >
+                ▶ Run…
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+function WorkerRow({ projectId, w, canManage, onChanged }: { projectId: string; w: Worker; canManage: boolean; onChanged: () => void }) {
+  const [err, setErr] = useState<string | null>(null);
+  const act = async (fn: () => Promise<unknown>, confirmText: string) => {
+    if (!confirm(confirmText)) return;
+    setErr(null);
+    try {
+      await fn();
+      onChanged();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  return (
+    <div className="worker-row">
+      <div className="worker-top">
+        <span className={`worker-dot ${w.busy ? "busy" : w.session_id ? "mem" : "fresh"}`} />
+        <span className="strong mono">{w.name}</span>
+        {w.model && <span className="muted small">{w.model}</span>}
+        <span className={`tag ${w.session_id ? "tag-mem" : ""}`} title={w.session_id ? `session ${w.session_id}` : "no session yet"}>
+          {w.busy ? "working" : w.session_id ? "has memory" : "fresh"}
+        </span>
+        <div className="spacer" />
+        {canManage && (
+          <>
+            {w.session_id && (
+              <button
+                className="link small"
+                disabled={w.busy}
+                onClick={() => act(() => api.resetWorker(projectId, w.name), `Reset ${w.name}'s memory? Its next task starts a fresh session.`)}
+              >
+                reset memory
+              </button>
+            )}
+            <button
+              className="link small danger-link"
+              disabled={w.busy}
+              onClick={() => act(() => api.deleteWorker(projectId, w.name), `Delete worker ${w.name}?`)}
+            >
+              delete
+            </button>
+          </>
+        )}
+      </div>
+      {w.role && (
+        <div className="worker-role muted small" title={w.role}>
+          {w.role}
+        </div>
+      )}
+      <div className="muted tiny">
+        {w.permission_mode && <span>{w.permission_mode} · </span>}
+        {w.allowed_tools.length > 0 && <span>{w.allowed_tools.join(", ")} · </span>}
+        <span title={w.last_used_at ? fmtTime(w.last_used_at) : undefined}>last used {w.last_used_at ? fmtRelative(w.last_used_at) : "never"}</span>
+      </div>
+      {err && <div className="err-line small">{err}</div>}
+    </div>
+  );
+}
+
+function ProjectActions({
+  p,
+  busy,
+  anyRunning,
+  canManage,
+  onChanged,
+  onDeleted,
+}: {
+  p: ProjectDetail["project"];
+  busy: boolean;
+  anyRunning: boolean;
+  canManage: boolean;
+  onChanged: () => void;
+  onDeleted: () => void;
+}) {
+  const { me } = useAuth();
+  const isAdmin = !me?.auth_enabled || hasRole(me?.user?.role, "admin");
+  const [err, setErr] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const blocked = busy ? "Prime is working; stop it first" : anyRunning ? "The project has active runs" : null;
+
+  const act = async (fn: () => Promise<unknown>, after: () => void, confirmText?: string) => {
+    if (confirmText && !confirm(confirmText)) return;
+    setErr(null);
+    setWorking(true);
+    try {
+      await fn();
+      after();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setWorking(false);
+    }
+  };
+  if (!canManage) return null;
+  return (
+    <div className="pactions">
+      {!p.archived_at && (
+        <>
+          <button
+            className="link small"
+            disabled={working || busy}
+            title={busy ? "Stop Prime first" : "Prime continues an existing Claude Code session (upload its .jsonl)"}
+            onClick={() => fileRef.current?.click()}
+          >
+            attach session…
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".jsonl,application/x-ndjson"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f)
+                void act(
+                  () => api.importPrimeSession(p.id, f),
+                  onChanged,
+                  `Attach ${f.name}? Prime's next message continues that session${p.prime.session_id ? " and forgets its current conversation" : ""}.`,
+                );
+            }}
+          />
+        </>
+      )}
+      {p.archived_at ? (
+        <button className="link small" disabled={working} onClick={() => act(() => api.updateProject(p.id, { archived: false }), onChanged)}>
+          restore
+        </button>
+      ) : (
+        <button
+          className="link small"
+          disabled={working || !!blocked}
+          title={blocked ?? "Hide the project and make it read-only (no chat, no new runs); it can be restored"}
+          onClick={() => act(() => api.updateProject(p.id, { archived: true }), onChanged, `Archive “${p.name}”? It becomes read-only until restored.`)}
+        >
+          archive
+        </button>
+      )}
+      {isAdmin && (
+        <button
+          className="link small danger-link"
+          disabled={working || !!blocked}
+          title={blocked ?? "Delete the project"}
+          onClick={() =>
+            act(
+              () => api.deleteProject(p.id),
+              onDeleted,
+              `Delete “${p.name}”? It disappears from Forge with its chat, graphs and workers. (Its folder is kept on the server, renamed to .deleted-…; runs stay in the run history; the workspace is not touched.)`,
+            )
+          }
+        >
+          delete
+        </button>
+      )}
+      {err && <div className="err-line small">{err}</div>}
+    </div>
+  );
+}
+
+function ProjectDetails({
+  detail,
+  chat,
+  onChanged,
+  onDeleted,
+}: {
+  detail: ProjectDetail;
+  chat: ChatStatus | null;
+  onChanged: () => void;
+  onDeleted: () => void;
+}) {
+  const { me } = useAuth();
+  const canManage = !me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin");
+  const [pipeline, setPipeline] = useState<string | null>(null);
+  const p = detail.project;
+  const status = chat ?? detail.chat;
+  const workers = Object.values(p.workers);
+  const anyRunning = detail.runs.some((r) => r.status === "running");
+  const now = useNow(true, anyRunning ? 1000 : 15000);
+
+  return (
+    <div className="pdetail">
+      <div className="pdetail-section">
+        {p.archived_at && (
+          <div className="callout small">
+            Archived {fmtRelative(p.archived_at)} — read-only: no chat, no new runs.
+          </div>
+        )}
+        <ProjectActions p={p} busy={status.busy} anyRunning={anyRunning} canManage={canManage} onChanged={onChanged} onDeleted={onDeleted} />
+        {p.description && <p className="pdetail-desc">{p.description}</p>}
+        <div className="kv-mini">
+          <span className="muted">workspace</span>
+          <Copyable text={p.workspace} />
+          <span className="muted">Prime</span>
+          <span>
+            {status.busy ? <span className="st-running">◐ working</span> : <span className="muted">idle</span>}
+            {status.queued > 0 && <span className="muted"> · {status.queued} queued</span>}
+            <span className="muted"> · {fmtCost(status.total_cost_usd)}</span>
+            {p.prime.model && <span className="muted"> · {p.prime.model}</span>}
+          </span>
+          {(p.prime.fork_from || p.prime.resumed_from) && (
+            <>
+              <span className="muted">session</span>
+              <span className="small">
+                {p.prime.fork_from ? (
+                  <span title="Prime forks this Claude Code session on its next message">
+                    continues <Copyable text={p.prime.fork_from} /> on the next message
+                  </span>
+                ) : (
+                  <span title="Prime's conversation was forked from this Claude Code session">
+                    forked from <Copyable text={p.prime.resumed_from!} />
+                  </span>
+                )}
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="pdetail-section">
+        <div className="pdetail-h">
+          Workers <span className="muted">{workers.length}</span>
+        </div>
+        {workers.length === 0 && <div className="muted small">None yet. Prime defines permanent workers (e.g. coder, reviewer) when a workflow needs them.</div>}
+        {workers.map((w) => (
+          <WorkerRow key={w.name} projectId={p.id} w={w} canManage={canManage} onChanged={onChanged} />
+        ))}
+      </div>
+
+      <div className="pdetail-section">
+        <div className="pdetail-h">
+          Graphs <span className="muted">{detail.pipelines.length}</span>
+        </div>
+        {detail.pipelines.length === 0 && <div className="muted small">No graphs yet — ask Prime to build one.</div>}
+        {detail.pipelines.map((pl) => (
+          <div key={pl.name} className="pgraph" onClick={() => setPipeline(pl.name)}>
+            <div className="pgraph-top">
+              <span className="mono strong">{pl.name}</span>
+              {pl.diagnostics.length > 0 && <span className="warn small">⚠ {pl.diagnostics.length}</span>}
+            </div>
+            {pl.description && <div className="muted small">{pl.description}</div>}
+          </div>
+        ))}
+      </div>
+
+      <div className="pdetail-section">
+        <div className="pdetail-h">
+          Runs <span className="muted">{detail.runs.length}</span>
+          <div className="spacer" />
+          {detail.runs.length > 0 && (
+            <button className="link small" onClick={() => navigate("#/runs")}>
+              all runs
+            </button>
+          )}
+        </div>
+        {detail.runs.length === 0 && <div className="muted small">No runs yet.</div>}
+        {detail.runs.slice(0, 15).map((r) => (
+          <div key={r.id} className="prun" onClick={() => navigate(`#/runs/${encodeURIComponent(r.id)}`)}>
+            <StatusPill status={r.status} paused={r.paused} />
+            <span className="prun-name" title={r.label || r.pipeline_name}>
+              {r.label || r.pipeline_name}
+            </span>
+            {r.origin === "prime" && (
+              <span className="tag" title="Started by Prime">
+                ✦
+              </span>
+            )}
+            <span className="muted tiny prun-time" title={fmtTime(r.created_at)}>
+              {fmtRelative(r.created_at, now)}
+            </span>
+          </div>
+        ))}
+      </div>
+      {pipeline && <PipelineModal projectId={p.id} name={pipeline} onClose={() => setPipeline(null)} />}
+    </div>
+  );
+}
+
+export function ProjectPanel({
+  projects,
+  selectedId,
+  detail,
+  detailError,
+  chat,
+  onSelect,
+  onNew,
+  onChanged,
+  onDeleted,
+  loadError,
+}: {
+  projects: ProjectSummary[] | null;
+  selectedId: string | null;
+  detail: ProjectDetail | null;
+  detailError: string | null;
+  chat: ChatStatus | null;
+  onSelect: (id: string) => void;
+  onNew: (() => void) | null;
+  onChanged: () => void;
+  onDeleted: () => void;
+  loadError: string | null;
+}) {
+  const active = projects?.filter((p) => !p.archived_at) ?? null;
+  const archived = projects?.filter((p) => p.archived_at) ?? [];
+  const [showArchived, setShowArchived] = useState(false);
+  const selectedArchived = archived.some((p) => p.id === selectedId);
+  const item = (p: ProjectSummary) => (
+    <div key={p.id} className={`pp-item ${p.id === selectedId ? "active" : ""} ${p.archived_at ? "archived" : ""}`} onClick={() => onSelect(p.id)}>
+      <div className="pp-item-top">
+        <span className="strong">{p.name}</span>
+        {p.prime_busy && (
+          <span className="st-running small" title="Prime is working">
+            ◐
+          </span>
+        )}
+        <div className="spacer" />
+        {p.active_runs > 0 && <span className="tag st-running">{p.active_runs} running</span>}
+      </div>
+      <div className="muted tiny">
+        {p.worker_count} workers · {p.pipeline_count} graphs · {p.run_count} runs
+        {p.last_activity && <> · {fmtRelative(p.last_activity)}</>}
+      </div>
+    </div>
+  );
+  return (
+    <div className="projects-panel">
+      <div className="pp-head">
+        <span className="pp-title">Projects</span>
+        <div className="spacer" />
+        {onNew && (
+          <button className="btn small primary" onClick={onNew}>
+            + New
+          </button>
+        )}
+      </div>
+      {loadError && <div className="callout error">{loadError}</div>}
+      <div className="pp-list">
+        {projects === null && !loadError && <div className="muted small pad">Loading…</div>}
+        {active?.length === 0 && archived.length > 0 && <div className="muted small pad">No active projects.</div>}
+        {active?.map(item)}
+        {archived.length > 0 && (
+          <>
+            <button className="pp-archived-toggle link small" onClick={() => setShowArchived((v) => !v)}>
+              {showArchived || selectedArchived ? "▾" : "▸"} Archived ({archived.length})
+            </button>
+            {(showArchived || selectedArchived) && archived.map(item)}
+          </>
+        )}
+      </div>
+      {selectedId && (
+        <div className="pp-detail">
+          {detailError && <div className="callout error">{detailError}</div>}
+          {!detail && !detailError && <div className="muted small pad">Loading project…</div>}
+          {detail && detail.project.id === selectedId && (
+            <ProjectDetails detail={detail} chat={chat} onChanged={onChanged} onDeleted={onDeleted} />
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

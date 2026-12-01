@@ -1,0 +1,21 @@
+name: run-command
+description: Run a shell command in the workspace and report whether it passed.
+inputs:
+  - name: command
+    type: string
+  - name: cwd
+    type: string
+    optional: true
+    description: Directory relative to the workspace (default the workspace itself)
+outputs:
+  - name: passed
+    type: boolean
+task:
+  shell: bash
+  allow_failure: true
+  cwd: "{{ inputs.cwd }}"
+  script: |
+    {{ inputs.command }}
+    code=$?
+    if [ $code -eq 0 ]; then echo true > "$FORGE_OUTPUT_PASSED"; else echo false > "$FORGE_OUTPUT_PASSED"; fi
+    exit $code

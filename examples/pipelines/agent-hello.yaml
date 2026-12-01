@@ -1,0 +1,37 @@
+name: agent-hello
+description: >
+  Smallest agentic pipeline: one Claude Code session that returns typed
+  outputs, followed by a deterministic step that consumes them. Uses Haiku to
+  keep it cheap.
+inputs:
+  - name: topic
+    type: string
+    default: the Rust borrow checker
+
+nodes:
+  explain:
+    agent:
+      model: haiku
+      max_turns: 3
+      prompt: |
+        In two sentences, explain {{ inputs.topic }} to a new programmer.
+        Then rate your confidence in the explanation from 1 to 5.
+    outputs:
+      - name: explanation
+        type: string
+      - name: confidence
+        type: integer
+        description: 1 (unsure) to 5 (certain)
+
+  count_words:
+    task:
+      shell: bash
+      stdin: "{{ nodes.explain.outputs.explanation }}"
+      script: |
+        echo "confidence: {{ nodes.explain.outputs.confidence }}/5"
+        echo "words: $(wc -w)"
+
+output_values:
+  explanation: "{{ nodes.explain.outputs.explanation }}"
+  confidence: "{{ nodes.explain.outputs.confidence }}"
+  session_id: "{{ nodes.explain.outputs.session_id }}"

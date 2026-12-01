@@ -1,0 +1,153 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "../api/client";
+import type { ProjectDetail, ProjectSummary } from "../api/types";
+import { hasRole } from "../api/types";
+import { ChatPanel } from "../components/ChatPanel";
+import { NewProjectModal, ProjectPanel } from "../components/ProjectPanel";
+import { useAuth } from "../state/auth";
+import { useChatStream } from "../state/chatState";
+import { navigate } from "../util/format";
+
+const LAST_PROJECT_KEY = "forge.lastProject";
+
+function goProject(id: string, replace = false) {
+  const target = `#/projects/${encodeURIComponent(id)}`;
+  if (replace) {
+    window.history.replaceState(null, "", target);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  } else navigate(target);
+}
+
+/** Main entry point: chat with the selected project's Prime (left), projects (right). */
+export function ProjectsPage({ projectId }: { projectId: string | null }) {
+  const { me } = useAuth();
+  const canCreate = !me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin");
+  const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [detail, setDetail] = useState<ProjectDetail | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  const loadProjects = useCallback(async () => {
+    try {
+      const list = await api.projects();
+      setProjects(list);
+      setLoadError(null);
+      return list;
+    } catch (e) {
+      setLoadError((e as Error).message);
+      return null;
+    }
+  }, []);
+
+  const loadDetail = useCallback(async (id: string) => {
+    try {
+      const d = await api.project(id);
+      setDetail(d);
+      setDetailError(null);
+    } catch (e) {
+      setDetailError((e as Error).message);
+    }
+  }, []);
+
+  // Project list: initial + slow poll (other users' projects, run counts).
+  useEffect(() => {
+    void loadProjects();
+    const t = setInterval(() => void loadProjects(), 15000);
+    return () => clearInterval(t);
+  }, [loadProjects]);
+
+  // No project in the URL: open the last used one, else the first.
+  useEffect(() => {
+    if (projectId || !projects?.length) return;
+    const last = localStorage.getItem(LAST_PROJECT_KEY);
+    const pick = projects.find((p) => p.id === last) ?? projects.find((p) => !p.archived_at) ?? projects[0];
+    goProject(pick.id, true);
+  }, [projectId, projects]);
+
+  useEffect(() => {
+    setDetail(null);
+    setDetailError(null);
+    if (!projectId) return;
+    localStorage.setItem(LAST_PROJECT_KEY, projectId);
+    void loadDetail(projectId);
+  }, [projectId, loadDetail]);
+
+  // Coalesce refreshes triggered by chat activity (status changes, run updates).
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleRefresh = useCallback(() => {
+    if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    refreshTimer.current = setTimeout(() => {
+      if (projectId) void loadDetail(projectId);
+      void loadProjects();
+    }, 600);
+  }, [projectId, loadDetail, loadProjects]);
+  useEffect(() => () => void (refreshTimer.current && clearTimeout(refreshTimer.current)), []);
+
+  const chat = useChatStream(projectId, scheduleRefresh);
+  const project = detail?.project.id === projectId ? detail.project : null;
+  const known = !projectId || !projects || projects.some((p) => p.id === projectId);
+
+  return (
+    <div className="projects-page">
+      <div className="chat-pane">
+        {projects?.length === 0 ? (
+          <div className="chat-empty center">
+            <div className="chat-empty-title">Create a project to start</div>
+            <p className="muted">
+              A project is a workspace run by a Prime agent. Chat with Prime to build and run agentic workflows — coders, reviewers,
+              testers looping until everything is green.
+            </p>
+            {canCreate ? (
+              <button className="btn primary" onClick={() => setCreating(true)}>
+                + New project
+              </button>
+            ) : (
+              <p className="muted small">Ask an administrator to create one.</p>
+            )}
+          </div>
+        ) : !known ? (
+          <div className="chat-empty center">
+            <div className="callout error">Project “{projectId}” not found.</div>
+          </div>
+        ) : project ? (
+          <ChatPanel project={project} chat={chat} />
+        ) : detailError ? (
+          <div className="pad">
+            <div className="callout error">{detailError}</div>
+          </div>
+        ) : (
+          <div className="muted pad">Loading…</div>
+        )}
+      </div>
+      <ProjectPanel
+        projects={projects}
+        selectedId={projectId}
+        detail={detail}
+        detailError={detailError}
+        chat={chat.status}
+        onSelect={(id) => goProject(id)}
+        onNew={canCreate ? () => setCreating(true) : null}
+        onChanged={() => {
+          if (projectId) void loadDetail(projectId);
+          void loadProjects();
+        }}
+        onDeleted={() => {
+          localStorage.removeItem(LAST_PROJECT_KEY);
+          void loadProjects().then(() => navigate("#/"));
+        }}
+        loadError={loadError}
+      />
+      {creating && (
+        <NewProjectModal
+          onClose={() => setCreating(false)}
+          onCreated={(id) => {
+            setCreating(false);
+            void loadProjects();
+            goProject(id);
+          }}
+        />
+      )}
+    </div>
+  );
+}

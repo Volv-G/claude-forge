@@ -1,0 +1,129 @@
+import { useEffect, useRef, useState } from "react";
+import { api } from "../api/client";
+import { useAuth } from "../state/auth";
+import { navigate } from "../util/format";
+import { Modal } from "./Modal";
+
+function ChangePassword({ onClose }: { onClose: () => void }) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (next !== confirmPw) return setErr("New passwords don't match.");
+    if (next.length < 8) return setErr("Passwords must be at least 8 characters.");
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.changePassword(current, next);
+      setDone(true);
+    } catch (e2) {
+      setErr((e2 as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title="Change password" onClose={onClose}>
+      {done ? (
+        <>
+          <div className="callout ok">Password changed.</div>
+          <button className="btn primary" onClick={onClose}>
+            Close
+          </button>
+        </>
+      ) : (
+        <form className="form" onSubmit={(e) => void submit(e)}>
+          <label className="field">
+            <span className="field-label">current password</span>
+            <input type="password" autoComplete="current-password" autoFocus value={current} onChange={(e) => setCurrent(e.target.value)} />
+          </label>
+          <label className="field">
+            <span className="field-label">new password</span>
+            <input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
+          </label>
+          <label className="field">
+            <span className="field-label">confirm new password</span>
+            <input type="password" autoComplete="new-password" value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} />
+          </label>
+          {err && <div className="callout error">{err}</div>}
+          <button className="btn primary" type="submit" disabled={busy || !current || !next}>
+            {busy ? "Saving…" : "Change password"}
+          </button>
+        </form>
+      )}
+    </Modal>
+  );
+}
+
+/** Current user, role, and the account menu (password, users, sign out). */
+export function UserMenu() {
+  const { me, logout, can } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [pwOpen, setPwOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [open]);
+
+  if (!me?.auth_enabled || !me.user) {
+    return me && !me.auth_enabled ? (
+      <span className="user-chip muted" title="No users are configured on the server; local access is unauthenticated.">
+        auth off
+      </span>
+    ) : null;
+  }
+  const { username, role } = me.user;
+  return (
+    <div className="user-menu" ref={ref}>
+      <button className="user-chip" onClick={() => setOpen((o) => !o)}>
+        {username} <span className={`role-badge role-${role}`}>{role}</span> ▾
+      </button>
+      {open && (
+        <div className="menu">
+          {can("admin") && (
+            <button
+              className="menu-item"
+              onClick={() => {
+                setOpen(false);
+                navigate("#/users");
+              }}
+            >
+              Users
+            </button>
+          )}
+          <button
+            className="menu-item"
+            onClick={() => {
+              setOpen(false);
+              setPwOpen(true);
+            }}
+          >
+            Change password
+          </button>
+          <button
+            className="menu-item"
+            onClick={() => {
+              setOpen(false);
+              void logout();
+            }}
+          >
+            Sign out
+          </button>
+        </div>
+      )}
+      {pwOpen && <ChangePassword onClose={() => setPwOpen(false)} />}
+    </div>
+  );
+}

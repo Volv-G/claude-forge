@@ -1,0 +1,22 @@
+[package]
+name = "forge-cli"
+description = "The `forge` command: serve the Claude Forge UI/API or run pipelines headless"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "forge"
+path = "src/main.rs"
+
+[dependencies]
+forge-core.workspace = true
+forge-engine.workspace = true
+forge-server.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+chrono.workspace = true

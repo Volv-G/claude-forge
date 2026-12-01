@@ -1,0 +1,694 @@
+//! Project chats: the user talks to the project's **Prime** agent.
+//!
+//! Each user message (or Forge notification) becomes a Prime *turn*: a
+//! `claude -p` invocation that resumes Prime's session, with Forge's MCP
+//! server attached so Prime can design, save and run pipelines. Messages that
+//! arrive while a turn is running are queued and delivered together in the next
+//! turn. The transcript is appended to `<project>/chat.jsonl` as [`LogEntry`]s.
+//!
+//! Runs that Prime starts are followed: node/iteration completions become
+//! `notice` entries (intermediate results, no tokens spent), and when the run
+//! finishes Prime receives a `[forge]` message so it can report the outcome.
+
+use crate::engine::{Engine, GlobalEvent};
+use crate::model::{AgentInfo, ExecKind, ExecStatus, Execution, LogBody, LogEntry, RunStatus, RunSummary};
+use crate::projects::{Project, ProjectStore};
+use crate::runtime::{AgentError, AgentIo, AgentRequest, AgentSink};
+use anyhow::{Context, Result};
+use chrono::Utc;
+use indexmap::IndexMap;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
+
+/// Prime's standing instructions (appended to Claude Code's system prompt).
+pub const PRIME_PROMPT: &str = include_str!("prime_prompt.md");
+
+/// Tools Prime may use without a prompt: Forge's MCP server and read-only
+/// workspace access. Everything else is denied (headless).
+const PRIME_TOOLS: &[&str] = &["mcp__forge", "Read", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite"];
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ChatStatus {
+    pub busy: bool,
+    pub queued: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub total_cost_usd: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChatEvent {
+    Entry { entry: LogEntry },
+    Status { status: ChatStatus },
+    Run { run: RunSummary },
+}
+
+enum Pending {
+    User { text: String, author: String },
+    Forge { text: String },
+}
+
+#[derive(Default)]
+struct ChatState {
+    busy: bool,
+    queue: VecDeque<Pending>,
+    cancel: Option<CancellationToken>,
+    total_cost: f64,
+    last_error: Option<String>,
+}
+
+/// One project's chat: transcript, live events and Prime's turn state.
+pub struct ProjectChat {
+    project_id: String,
+    entries: Mutex<Vec<LogEntry>>,
+    seq: AtomicU64,
+    events: broadcast::Sender<ChatEvent>,
+    state: Mutex<ChatState>,
+    /// The transcript (opened per append, so the folder can be moved/renamed).
+    path: PathBuf,
+}
+
+impl ProjectChat {
+    fn load(project_id: &str, path: &Path) -> Self {
+        let mut entries = Vec::new();
+        let mut total_cost = 0.0;
+        if let Ok(text) = std::fs::read_to_string(path) {
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                match serde_json::from_str::<LogEntry>(line) {
+                    Ok(e) => {
+                        if let LogBody::AgentResult { cost_usd, .. } = &e.body {
+                            total_cost += cost_usd;
+                        }
+                        entries.push(e);
+                    }
+                    Err(e) => tracing::warn!("chat {project_id}: skipping bad line: {e}"),
+                }
+            }
+        }
+        let seq = entries.iter().map(|e| e.seq).max().unwrap_or(0);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let (events, _) = broadcast::channel(1024);
+        ProjectChat {
+            project_id: project_id.to_string(),
+            entries: Mutex::new(entries),
+            seq: AtomicU64::new(seq),
+            events,
+            state: Mutex::new(ChatState { total_cost, ..Default::default() }),
+            path: path.to_path_buf(),
+        }
+    }
+
+    /// Append an entry to the transcript and broadcast it.
+    pub fn append(&self, body: LogBody) -> LogEntry {
+        let mut entries = self.entries.lock().unwrap();
+        let entry = LogEntry { seq: self.seq.fetch_add(1, Ordering::SeqCst) + 1, ts: Utc::now(), body };
+        entries.push(entry.clone());
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
+            if let Ok(line) = serde_json::to_string(&entry) {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+        let _ = self.events.send(ChatEvent::Entry { entry: entry.clone() });
+        drop(entries);
+        entry
+    }
+
+    fn notice(&self, text: impl Into<String>, level: &str, run_id: Option<String>) {
+        self.append(LogBody::Notice { text: text.into(), level: level.into(), run_id });
+    }
+}
+
+pub struct ChatManager {
+    engine: Engine,
+    chats: Mutex<HashMap<String, Arc<ProjectChat>>>,
+    mcp_base: RwLock<Option<String>>,
+    tokens: Mutex<HashMap<String, String>>,
+    /// Runs / executions already reported (so repeated updates don't repeat notices).
+    notified: Mutex<HashSet<String>>,
+}
+
+impl ChatManager {
+    /// Create the manager and start following engine events. Needs a Tokio runtime.
+    pub fn new(engine: Engine) -> Arc<Self> {
+        let mgr = Arc::new(ChatManager {
+            engine,
+            chats: Mutex::new(HashMap::new()),
+            mcp_base: RwLock::new(None),
+            tokens: Mutex::new(HashMap::new()),
+            notified: Mutex::new(HashSet::new()),
+        });
+        tokio::spawn(mgr.clone().watch_runs());
+        mgr
+    }
+
+    fn projects(&self) -> &Arc<ProjectStore> {
+        self.engine.projects()
+    }
+
+    /// Base URL Prime uses to reach Forge's MCP endpoint, e.g. `http://127.0.0.1:7300`.
+    pub fn set_mcp_base(&self, base: String) {
+        *self.mcp_base.write().unwrap() = Some(base.trim_end_matches('/').to_string());
+    }
+
+    /// Bearer token for a project's MCP endpoint (in memory; new on every start).
+    pub fn token(&self, project: &str) -> String {
+        self.tokens
+            .lock()
+            .unwrap()
+            .entry(project.to_string())
+            .or_insert_with(|| (0..32).map(|_| format!("{:02x}", rand::random::<u8>())).collect())
+            .clone()
+    }
+
+    pub fn verify_token(&self, project: &str, presented: &str) -> bool {
+        let Some(expected) = self.tokens.lock().unwrap().get(project).cloned() else { return false };
+        let (a, b) = (expected.as_bytes(), presented.as_bytes());
+        a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    }
+
+    /// The chat of an existing project (loaded on first use).
+    pub fn chat(&self, project: &str) -> Result<Arc<ProjectChat>> {
+        anyhow::ensure!(self.projects().get(project).is_some(), "project `{project}` not found");
+        let mut chats = self.chats.lock().unwrap();
+        if let Some(c) = chats.get(project) {
+            return Ok(c.clone());
+        }
+        let chat = Arc::new(ProjectChat::load(project, &self.projects().chat_log_path(project)));
+        chats.insert(project.to_string(), chat.clone());
+        Ok(chat)
+    }
+
+    pub fn status(&self, project: &str) -> ChatStatus {
+        let session_id = self.projects().get(project).and_then(|p| p.prime.session_id);
+        // Bind first: a guard in the `match` scrutinee would live through the
+        // arms, and `chat()` (which loads the transcript) locks `chats` again.
+        let loaded = self.chats.lock().unwrap().get(project).cloned();
+        // Not loaded yet: load it so the cost comes from the transcript.
+        let chat = match loaded.map(Ok).unwrap_or_else(|| self.chat(project)) {
+            Ok(chat) => chat,
+            Err(_) => return ChatStatus { session_id, ..Default::default() },
+        };
+        let st = chat.state.lock().unwrap();
+        ChatStatus { busy: st.busy, queued: st.queue.len(), session_id, total_cost_usd: st.total_cost, last_error: st.last_error.clone() }
+    }
+
+    fn emit_status(&self, chat: &ProjectChat) {
+        let status = self.status(&chat.project_id);
+        let _ = chat.events.send(ChatEvent::Status { status });
+    }
+
+    /// Transcript + status + live events (subscribe before reading so nothing is missed).
+    pub fn subscribe(&self, project: &str) -> Result<(u64, Vec<LogEntry>, ChatStatus, broadcast::Receiver<ChatEvent>)> {
+        let chat = self.chat(project)?;
+        let rx = chat.events.subscribe();
+        let entries = chat.entries.lock().unwrap().clone();
+        let seq = entries.last().map(|e| e.seq).unwrap_or(0);
+        Ok((seq, entries, self.status(project), rx))
+    }
+
+    pub fn entries(&self, project: &str) -> Result<(u64, Vec<LogEntry>)> {
+        let chat = self.chat(project)?;
+        let entries = chat.entries.lock().unwrap().clone();
+        Ok((entries.last().map(|e| e.seq).unwrap_or(0), entries))
+    }
+
+    /// A user message for Prime. Returns `true` if it was queued behind a running turn.
+    pub fn send_user(self: &Arc<Self>, project: &str, text: &str, author: &str) -> Result<bool> {
+        let text = text.trim();
+        anyhow::ensure!(!text.is_empty(), "message is empty");
+        anyhow::ensure!(
+            self.projects().get(project).is_none_or(|p| p.archived_at.is_none()),
+            "the project is archived; restore it to chat with Prime"
+        );
+        let chat = self.chat(project)?;
+        chat.append(LogBody::UserMessage { text: text.to_string(), author: Some(author.to_string()) });
+        let queued = {
+            let mut st = chat.state.lock().unwrap();
+            st.queue.push_back(Pending::User { text: text.to_string(), author: author.to_string() });
+            st.busy
+        };
+        self.kick(&chat);
+        Ok(queued)
+    }
+
+    /// A message from Forge to Prime (not shown as a user message).
+    pub fn notify_prime(self: &Arc<Self>, project: &str, text: String) {
+        let Ok(chat) = self.chat(project) else { return };
+        chat.state.lock().unwrap().queue.push_back(Pending::Forge { text });
+        self.kick(&chat);
+    }
+
+    pub fn notice(&self, project: &str, text: impl Into<String>, level: &str, run_id: Option<String>) {
+        if let Ok(chat) = self.chat(project) {
+            chat.notice(text, level, run_id);
+        }
+    }
+
+    pub fn log_run_started(&self, project: &str, run_id: &str, pipeline: &str, label: Option<String>) {
+        if let Ok(chat) = self.chat(project) {
+            chat.append(LogBody::RunStarted { run_id: run_id.into(), pipeline: pipeline.into(), label });
+        }
+    }
+
+    /// Stop the running turn and drop queued messages.
+    pub fn stop(&self, project: &str, actor: &str) -> Result<bool> {
+        let chat = self.chat(project)?;
+        let (was_busy, dropped) = {
+            let mut st = chat.state.lock().unwrap();
+            let dropped = st.queue.len();
+            st.queue.clear();
+            if let Some(c) = &st.cancel {
+                c.cancel();
+            }
+            (st.busy, dropped)
+        };
+        if was_busy || dropped > 0 {
+            chat.notice(format!("Stopped by {actor}"), "warning", None);
+        }
+        self.emit_status(&chat);
+        Ok(was_busy)
+    }
+
+    /// Start a new Prime conversation (the transcript stays, Prime forgets it).
+    pub fn reset(&self, project: &str, actor: &str) -> Result<()> {
+        self.stop(project, actor)?;
+        self.projects().update(project, |p| {
+            p.prime.session_id = None;
+            p.prime.fork_from = None;
+            p.prime.resumed_from = None;
+        })?;
+        let chat = self.chat(project)?;
+        chat.notice(format!("New conversation started by {actor}: Prime no longer remembers the messages above."), "info", None);
+        chat.state.lock().unwrap().last_error = None;
+        self.emit_status(&chat);
+        Ok(())
+    }
+
+    /// Forget a project's chat (the project is being deleted).
+    pub fn close(&self, project: &str) {
+        self.chats.lock().unwrap().remove(project);
+        self.tokens.lock().unwrap().remove(project);
+    }
+
+    /// Make Prime's next conversation continue a fork of an imported Claude
+    /// Code session (already installed where Claude Code finds it).
+    pub fn resume_from(&self, project: &str, session_id: &str, actor: &str) -> Result<()> {
+        anyhow::ensure!(!self.status(project).busy, "Prime is working; stop it first");
+        let sid = session_id.to_string();
+        self.projects().update(project, |p| {
+            p.prime.session_id = None;
+            p.prime.fork_from = Some(sid.clone());
+            p.prime.resumed_from = Some(sid.clone());
+        })?;
+        let chat = self.chat(project)?;
+        chat.notice(
+            format!("{actor} attached Claude Code session `{session_id}`: Prime continues that conversation from the next message (as a fork; the original session is untouched)."),
+            "info",
+            None,
+        );
+        self.emit_status(&chat);
+        Ok(())
+    }
+
+    fn kick(self: &Arc<Self>, chat: &Arc<ProjectChat>) {
+        {
+            let mut st = chat.state.lock().unwrap();
+            if st.busy || st.queue.is_empty() {
+                drop(st);
+                self.emit_status(chat);
+                return;
+            }
+            st.busy = true;
+        }
+        self.emit_status(chat);
+        tokio::spawn(self.clone().turn_loop(chat.clone()));
+    }
+
+    async fn turn_loop(self: Arc<Self>, chat: Arc<ProjectChat>) {
+        loop {
+            let batch: Vec<Pending> = {
+                let mut st = chat.state.lock().unwrap();
+                if st.queue.is_empty() {
+                    st.busy = false;
+                    st.cancel = None;
+                    break;
+                }
+                st.queue.drain(..).collect()
+            };
+            self.emit_status(&chat);
+            let prompt = batch
+                .into_iter()
+                .map(|p| match p {
+                    Pending::User { text, author } => format!("[{author}] {text}"),
+                    Pending::Forge { text } => text,
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            self.run_turn(&chat, prompt).await;
+        }
+        self.emit_status(&chat);
+    }
+
+    fn system_prompt(&self, project: &Project) -> String {
+        let mut s = String::from(PRIME_PROMPT);
+        s.push_str("\n\n## This project\n\n");
+        s.push_str(&format!("- name: {} (id `{}`)\n- workspace: `{}`\n", project.name, project.id, project.workspace));
+        if let Some(d) = &project.description {
+            s.push_str(&format!("- description: {d}\n"));
+        }
+        if project.workers.is_empty() {
+            s.push_str("- workers: none defined yet\n");
+        } else {
+            s.push_str("- workers:\n");
+            for w in project.workers.values() {
+                let role = w.role.lines().next().unwrap_or("").chars().take(160).collect::<String>();
+                let memory = if w.session_id.is_some() { "has memory" } else { "fresh" };
+                s.push_str(&format!("  - `{}` ({memory}): {role}\n", w.name));
+            }
+        }
+        if let Some(sid) = &project.prime.resumed_from {
+            s.push_str(&format!(
+                "- this conversation continues an imported Claude Code session (`{sid}`): the earlier messages are from that session, before you became this project's Prime. Its tools may differ from yours now.
+"
+            ));
+        }
+        let pipelines: Vec<String> = self.engine.project_pipelines(&project.id).list_pipelines().into_iter().map(|p| format!("`{}`", p.name)).collect();
+        s.push_str(&format!(
+            "- project pipelines: {}\n",
+            if pipelines.is_empty() { "none yet".to_string() } else { pipelines.join(", ") }
+        ));
+        s
+    }
+
+    fn write_mcp_config(&self, project: &str) -> Result<PathBuf> {
+        let base = self.mcp_base.read().unwrap().clone().context("Prime needs the Forge server: its MCP endpoint is not available")?;
+        let cfg = json!({
+            "mcpServers": {
+                "forge": {
+                    "type": "http",
+                    "url": format!("{base}/mcp/{project}"),
+                    "headers": { "Authorization": format!("Bearer {}", self.token(project)) }
+                }
+            }
+        });
+        let path = self.projects().dir(project).join("mcp.json");
+        std::fs::write(&path, serde_json::to_vec_pretty(&cfg)?)?;
+        Ok(path)
+    }
+
+    async fn run_turn(&self, chat: &Arc<ProjectChat>, prompt: String) {
+        let id = chat.project_id.clone();
+        let Some(project) = self.projects().get(&id) else { return };
+        let Some(runtime) = self.engine.agent_runtime("claude-code") else {
+            chat.notice("The Claude Code CLI was not found on the server, so Prime can't run.", "error", None);
+            chat.state.lock().unwrap().last_error = Some("Claude Code CLI not found".into());
+            return;
+        };
+        let mcp_config = match self.write_mcp_config(&id) {
+            Ok(p) => p,
+            Err(e) => {
+                chat.notice(format!("{e:#}"), "error", None);
+                return;
+            }
+        };
+        let cancel = CancellationToken::new();
+        chat.state.lock().unwrap().cancel = Some(cancel.clone());
+        let mut resume = project.prime.session_id.clone();
+        // No conversation yet but an imported session: fork it.
+        let mut fork = false;
+        if resume.is_none() {
+            if let Some(src) = project.prime.fork_from.clone() {
+                resume = Some(src);
+                fork = true;
+            }
+        }
+        for attempt in 0..2 {
+            let mut env = IndexMap::new();
+            env.insert("FORGE_PROJECT".to_string(), id.clone());
+            let req = AgentRequest {
+                prompt: prompt.clone(),
+                system_prompt: Some(self.system_prompt(&project)),
+                model: project.prime.model.clone(),
+                allowed_tools: PRIME_TOOLS.iter().map(|s| s.to_string()).collect(),
+                cwd: PathBuf::from(&project.workspace),
+                resume: resume.clone(),
+                fork,
+                env,
+                extra_args: vec!["--mcp-config".into(), mcp_config.display().to_string(), "--strict-mcp-config".into()],
+                session_name: Some(format!("forge prime {id}")),
+                ..Default::default()
+            };
+            let sink = Arc::new(ChatSink { chat: chat.clone(), projects: self.projects().clone(), project: id.clone(), info: Mutex::new(AgentInfo::default()) });
+            let (_tx, rx) = mpsc::unbounded_channel();
+            let result = runtime.run(req, AgentIo { sink, input: rx, cancel: cancel.clone() }).await;
+            match result {
+                Ok(r) => {
+                    if let Some(sid) = r.session_id.clone() {
+                        let _ = self.projects().update(&id, |p| {
+                            p.prime.session_id = Some(sid);
+                            p.prime.fork_from = None;
+                        });
+                    }
+                    let mut st = chat.state.lock().unwrap();
+                    st.total_cost += r.cost_usd;
+                    st.last_error = r.is_error.then(|| format!("{}: {}", r.subtype, r.result.clone().unwrap_or_default()));
+                    break;
+                }
+                Err(AgentError::Failed(msg)) if attempt == 0 && resume.is_some() && is_missing_session(&msg) => {
+                    let text = if fork {
+                        "Claude Code couldn't find the imported session; starting a new conversation."
+                    } else {
+                        "Prime's previous session no longer exists; starting a new conversation."
+                    };
+                    chat.notice(text, "warning", None);
+                    let _ = self.projects().update(&id, |p| {
+                        p.prime.session_id = None;
+                        p.prime.fork_from = None;
+                    });
+                    resume = None;
+                    fork = false;
+                }
+                Err(AgentError::Failed(msg)) => {
+                    chat.notice(format!("Prime failed: {msg}"), "error", None);
+                    chat.state.lock().unwrap().last_error = Some(msg);
+                    break;
+                }
+                Err(AgentError::Cancelled) => break,
+            }
+        }
+        chat.state.lock().unwrap().cancel = None;
+    }
+
+    // -- following Prime's runs ------------------------------------------------
+
+    async fn watch_runs(self: Arc<Self>) {
+        let mut rx = self.engine.subscribe_global();
+        loop {
+            match rx.recv().await {
+                Ok(ev) => self.on_global(ev),
+                Err(broadcast::error::RecvError::Lagged(n)) => tracing::warn!("chat watcher lagged by {n} events"),
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }
+
+    fn first_report(&self, key: String) -> bool {
+        self.notified.lock().unwrap().insert(key)
+    }
+
+    fn on_global(self: &Arc<Self>, ev: GlobalEvent) {
+        match ev {
+            GlobalEvent::Run(summary) => {
+                let Some(pid) = summary.project_id.clone() else { return };
+                let Ok(chat) = self.chat(&pid) else { return };
+                let _ = chat.events.send(ChatEvent::Run { run: summary.clone() });
+                if summary.status != RunStatus::Running && summary.origin.as_deref() == Some("prime") && self.first_report(summary.id.clone()) {
+                    self.report_run_finished(&pid, &summary);
+                }
+            }
+            GlobalEvent::Execution { run_id, project_id: Some(pid), origin, execution } => {
+                if origin.as_deref() != Some("prime") {
+                    return;
+                }
+                let e = &execution;
+                let reportable = matches!(e.kind, ExecKind::Task | ExecKind::Agent | ExecKind::Iteration)
+                    && matches!(e.status, ExecStatus::Succeeded | ExecStatus::Failed);
+                if !reportable || !self.first_report(format!("{run_id}/{}#{}", e.id, e.attempt)) {
+                    return;
+                }
+                let level = if e.status == ExecStatus::Succeeded { "info" } else { "warning" };
+                self.notice(&pid, progress_line(e), level, Some(run_id));
+            }
+            GlobalEvent::Execution { .. } => {}
+        }
+    }
+
+    fn report_run_finished(self: &Arc<Self>, project: &str, summary: &RunSummary) {
+        let name = summary.label.clone().unwrap_or_else(|| summary.pipeline_name.clone());
+        let status = serde_json::to_value(summary.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+        let took = summary.ended_at.map(|end| fmt_duration((end - summary.created_at).num_seconds())).unwrap_or_default();
+        let level = match summary.status {
+            RunStatus::Succeeded => "success",
+            RunStatus::Cancelled => "warning",
+            _ => "error",
+        };
+        let mut line = format!("Run {name} {status}{}", if took.is_empty() { String::new() } else { format!(" in {took}") });
+        if let Some(err) = &summary.error {
+            line.push_str(&format!(": {}", first_line(err, 200)));
+        }
+        self.notice(project, line, level, Some(summary.id.clone()));
+
+        let mut msg = format!("[forge] Run `{}` ({name}) finished with status **{status}**", summary.id);
+        if !took.is_empty() {
+            msg.push_str(&format!(" after {took}"));
+        }
+        msg.push_str(".\n");
+        if let Ok(run) = self.engine.get_run(&summary.id) {
+            if !run.outputs.is_null() {
+                msg.push_str(&format!("Outputs: {}\n", truncate(&run.outputs.to_string(), 3000)));
+            }
+            let failed: Vec<String> = run
+                .executions
+                .values()
+                .filter(|e| e.status == ExecStatus::Failed && matches!(e.kind, ExecKind::Task | ExecKind::Agent))
+                .map(|e| format!("- `{}`: {}", e.id, first_line(e.error.as_deref().unwrap_or("failed"), 300)))
+                .collect();
+            if !failed.is_empty() {
+                msg.push_str(&format!("Failed nodes:\n{}\n", failed.join("\n")));
+            }
+        }
+        if let Some(err) = &summary.error {
+            msg.push_str(&format!("Error: {}\n", first_line(err, 500)));
+        }
+        msg.push_str("Report the outcome to the user (use get_run / get_logs for details if needed).");
+        self.notify_prime(project, msg);
+    }
+}
+
+/// Reports Prime's transcript into its chat.
+struct ChatSink {
+    chat: Arc<ProjectChat>,
+    projects: Arc<ProjectStore>,
+    project: String,
+    info: Mutex<AgentInfo>,
+}
+
+impl AgentSink for ChatSink {
+    fn log(&self, body: LogBody) {
+        match &body {
+            // User messages are logged by the chat itself (with their author);
+            // the command line carries config paths; init is noise in a chat.
+            LogBody::UserMessage { .. } | LogBody::AgentInit { .. } => return,
+            LogBody::System { text } if text.starts_with("$ ") => return,
+            _ => {}
+        }
+        self.chat.append(body);
+    }
+
+    fn update_agent_with(&self, f: &mut dyn FnMut(&mut AgentInfo)) {
+        let mut info = self.info.lock().unwrap();
+        let before = info.session_id.clone();
+        f(&mut info);
+        if info.session_id != before {
+            if let Some(id) = info.session_id.clone() {
+                // Save as soon as it is known, so a crash mid-turn keeps the conversation.
+                let _ = self.projects.update(&self.project, |p| p.prime.session_id = Some(id));
+            }
+        }
+    }
+}
+
+fn is_missing_session(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.contains("no conversation found") || m.contains("session not found")
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
+fn first_line(s: &str, max: usize) -> String {
+    truncate(s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim(), max)
+}
+
+fn fmt_duration(secs: i64) -> String {
+    let secs = secs.max(0);
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m{:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+/// `develop › iteration 2 › review succeeded — approved: false, comments: "…"`
+fn progress_line(e: &Execution) -> String {
+    let path = e
+        .id
+        .split('/')
+        .map(|seg| if seg.chars().all(|c| c.is_ascii_digit()) { format!("iteration {seg}") } else { seg.to_string() })
+        .collect::<Vec<_>>()
+        .join(" › ");
+    let status = if e.status == ExecStatus::Succeeded { "succeeded" } else { "failed" };
+    let mut line = format!("{path} {status}");
+    if e.kind == ExecKind::Iteration {
+        line = format!("{path} finished");
+    }
+    let detail = match (&e.status, &e.kind) {
+        (ExecStatus::Failed, _) => e.error.as_deref().map(|err| first_line(err, 200)),
+        (_, ExecKind::Agent) => {
+            let fields: Vec<String> = e
+                .outputs
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(k, _)| !matches!(k.as_str(), "result" | "session_id" | "cost_usd"))
+                .map(|(k, v)| match v {
+                    Value::String(s) => format!("{k}: \"{}\"", first_line(s, 100)),
+                    other => format!("{k}: {}", truncate(&other.to_string(), 100)),
+                })
+                .collect();
+            (!fields.is_empty()).then(|| truncate(&fields.join(", "), 240))
+        }
+        (_, ExecKind::Task) => e.task.as_ref().and_then(|t| t.exit_code).map(|c| format!("exit {c}")),
+        _ => None,
+    };
+    if let Some(d) = detail {
+        line.push_str(&format!(" — {d}"));
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_and_lines() {
+        assert_eq!(fmt_duration(5), "5s");
+        assert_eq!(fmt_duration(125), "2m05s");
+        assert_eq!(fmt_duration(7300), "2h01m");
+        assert_eq!(first_line("\n  hello\nworld", 100), "hello");
+        assert!(is_missing_session("Error: No conversation found with session ID: x"));
+    }
+}

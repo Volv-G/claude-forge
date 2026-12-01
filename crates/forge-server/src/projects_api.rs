@@ -1,0 +1,403 @@
+//! `/api/projects/...`: projects, their workers and pipelines, and the Prime chat.
+
+use crate::auth::{Principal, Role};
+use crate::{err, ApiError, ApiResult, AppState};
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::{Extension, Json};
+use forge_engine::chat::{ChatEvent, ChatStatus};
+use forge_engine::sessions;
+use forge_engine::{EngineError, RunStatus, RunSummary};
+use futures::Stream;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::convert::Infallible;
+use tokio::sync::broadcast::error::RecvError;
+
+fn require_prime_role(s: &AppState, p: &Principal) -> ApiResult<()> {
+    if p.role < s.opts.prime_role {
+        return Err(err(StatusCode::FORBIDDEN, format!("projects and Prime require the {} role", s.opts.prime_role)));
+    }
+    Ok(())
+}
+
+fn not_found(id: &str) -> ApiError {
+    EngineError::NotFound(format!("project `{id}` not found")).into()
+}
+
+fn internal(e: anyhow::Error) -> ApiError {
+    err(StatusCode::BAD_REQUEST, format!("{e:#}"))
+}
+
+fn project_runs(s: &AppState, id: &str) -> Vec<RunSummary> {
+    s.engine.list_runs().into_iter().filter(|r| r.project_id.as_deref() == Some(id)).collect()
+}
+
+pub(crate) async fn list_projects(State(s): State<AppState>) -> Json<Value> {
+    let runs = s.engine.list_runs();
+    let out: Vec<Value> = s
+        .engine
+        .projects()
+        .list()
+        .into_iter()
+        .map(|p| {
+            let mine: Vec<&RunSummary> = runs.iter().filter(|r| r.project_id.as_deref() == Some(&p.id)).collect();
+            let status = s.chat.status(&p.id);
+            let last_chat = s.chat.entries(&p.id).ok().and_then(|(_, e)| e.last().map(|e| e.ts));
+            let last_run = mine.iter().map(|r| r.created_at).max();
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "description": p.description,
+                "workspace": p.workspace,
+                "created_at": p.created_at,
+                "worker_count": p.workers.len(),
+                "pipeline_count": s.engine.project_pipelines(&p.id).list_pipelines().len(),
+                "run_count": mine.len(),
+                "active_runs": mine.iter().filter(|r| r.status == RunStatus::Running).count(),
+                "prime_busy": status.busy,
+                "archived_at": p.archived_at,
+                "last_activity": last_chat.into_iter().chain(last_run).max(),
+            })
+        })
+        .collect();
+    Json(Value::Array(out))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct NewProject {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    workspace: Option<String>,
+    /// A Claude Code session for Prime to continue: a session id (looked up in
+    /// the server account's sessions and `--sessions-dir`), or, for admins, the
+    /// path of a `.jsonl` transcript on the server.
+    #[serde(default)]
+    resume: Option<String>,
+}
+
+/// Uploaded transcripts can be large (long sessions run to tens of MB).
+pub(crate) const MAX_SESSION_BYTES: usize = 64 * 1024 * 1024;
+
+fn server_account() -> String {
+    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "the server account".into())
+}
+
+/// Locate the transcript for `resume` (see [`NewProject::resume`]): returns the
+/// file and the session id it should contain (if known).
+fn resolve_session(s: &AppState, p: &Principal, resume: &str) -> ApiResult<(std::path::PathBuf, Option<String>)> {
+    if sessions::is_session_id(resume) {
+        return match sessions::find_session(resume, &s.opts.session_dirs) {
+            Some(path) => Ok((path, Some(resume.to_string()))),
+            None => {
+                let dirs: Vec<String> = sessions::search_dirs(&s.opts.session_dirs).iter().map(|d| d.display().to_string()).collect();
+                Err(err(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "session {resume} was not found in {} (the server runs as {}). Upload its .jsonl file instead (on your machine it is %USERPROFILE%\\.claude\\projects\\<folder>\\{resume}.jsonl).",
+                        dirs.join(", "),
+                        server_account()
+                    ),
+                ))
+            }
+        };
+    }
+    if resume.to_ascii_lowercase().ends_with(".jsonl") {
+        if p.role < Role::Admin {
+            return Err(err(StatusCode::FORBIDDEN, "only admins can resume from a file path; give a session id or upload the file"));
+        }
+        let path = std::path::PathBuf::from(resume);
+        if !path.is_file() {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "`{resume}` is not a file the server can read (paths are opened on the server, as {}, which can't read other users' profiles). To use a file from your machine, upload it with Choose File instead.",
+                    server_account()
+                ),
+            ));
+        }
+        let expected = path.file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| sessions::is_session_id(s));
+        return Ok((path, expected));
+    }
+    Err(err(StatusCode::BAD_REQUEST, "resume must be a Claude Code session id (a UUID) or the path of a .jsonl transcript"))
+}
+
+pub(crate) async fn create_project(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Json(b): Json<NewProject>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    require_prime_role(&s, &p)?;
+    let ws = b.workspace.as_deref().map(str::trim).filter(|w| !w.is_empty());
+    crate::check_workspace(&s.opts, &p, ws)?;
+    let workspace = match ws {
+        Some(w) => std::path::PathBuf::from(w),
+        None => s.engine.config().default_workspace.clone(),
+    };
+    if !workspace.is_dir() {
+        return Err(err(StatusCode::BAD_REQUEST, format!("workspace `{}` is not a directory", workspace.display())));
+    }
+    let workspace = std::fs::canonicalize(&workspace).map(|c| {
+        let t = c.to_string_lossy().to_string();
+        std::path::PathBuf::from(t.strip_prefix(r"\\?\").unwrap_or(&t))
+    });
+    let workspace = workspace.map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
+    // Install the session before creating the project, so a bad one creates nothing.
+    let resumed = match b.resume.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => {
+            let (file, expected) = resolve_session(&s, &p, r)?;
+            Some(sessions::install_session_file(&workspace, &file, expected.as_deref()).map_err(internal)?)
+        }
+        None => None,
+    };
+    let project = s.engine.projects().create(&b.name, b.description, &workspace, Some(p.username.clone())).map_err(internal)?;
+    tracing::info!("{} created project {}", p.username, project.id);
+    let project = match resumed {
+        Some(sid) => {
+            s.chat.resume_from(&project.id, &sid, &p.username).map_err(internal)?;
+            s.engine.projects().get(&project.id).unwrap_or(project)
+        }
+        None => project,
+    };
+    Ok((StatusCode::CREATED, Json(serde_json::to_value(project).unwrap_or_default())))
+}
+
+pub(crate) async fn get_project(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let project = s.engine.projects().get(&id).ok_or_else(|| not_found(&id))?;
+    let pipelines = s.engine.project_pipelines(&id).list_pipelines();
+    let chat: ChatStatus = s.chat.status(&id);
+    Ok(Json(json!({
+        "project": project,
+        "pipelines": pipelines,
+        "runs": project_runs(&s, &id),
+        "chat": chat,
+    })))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ProjectPatch {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    /// Model for Prime; empty string = default.
+    #[serde(default)]
+    prime_model: Option<String>,
+    /// Archive (read-only) or restore the project.
+    #[serde(default)]
+    archived: Option<bool>,
+}
+
+pub(crate) async fn update_project(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+    Json(b): Json<ProjectPatch>,
+) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    let current = s.engine.projects().get(&id).ok_or_else(|| not_found(&id))?;
+    let archive_change = b.archived.filter(|a| *a != current.archived_at.is_some());
+    if archive_change == Some(true) {
+        if project_runs(&s, &id).iter().any(|r| r.status == RunStatus::Running) {
+            return Err(err(StatusCode::CONFLICT, "the project has active runs; wait for them or cancel them first"));
+        }
+        if s.chat.status(&id).busy {
+            return Err(err(StatusCode::CONFLICT, "Prime is working; stop it first"));
+        }
+    }
+    if b.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+        return Err(err(StatusCode::BAD_REQUEST, "name can't be empty"));
+    }
+    let project = s
+        .engine
+        .projects()
+        .update(&id, |proj| {
+            if let Some(n) = b.name {
+                proj.name = n.trim().to_string();
+            }
+            if let Some(d) = b.description {
+                proj.description = Some(d).filter(|d| !d.trim().is_empty());
+            }
+            if let Some(m) = b.prime_model {
+                proj.prime.model = Some(m).filter(|m| !m.trim().is_empty());
+            }
+            if let Some(a) = archive_change {
+                proj.archived_at = a.then(chrono::Utc::now);
+            }
+        })
+        .map_err(internal)?;
+    if let Some(a) = archive_change {
+        let text = if a { format!("Project archived by {}", p.username) } else { format!("Project restored by {}", p.username) };
+        s.chat.notice(&id, text, "info", None);
+        tracing::info!("{} {} project {id}", p.username, if a { "archived" } else { "restored" });
+    }
+    Ok(Json(serde_json::to_value(project).unwrap_or_default()))
+}
+
+pub(crate) async fn delete_project(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    if p.role < Role::Admin {
+        return Err(err(StatusCode::FORBIDDEN, "deleting a project requires the admin role"));
+    }
+    if s.engine.projects().get(&id).is_none() {
+        return Err(not_found(&id));
+    }
+    if project_runs(&s, &id).iter().any(|r| r.status == RunStatus::Running) {
+        return Err(err(StatusCode::CONFLICT, "the project has active runs"));
+    }
+    if s.chat.status(&id).busy {
+        return Err(err(StatusCode::CONFLICT, "Prime is working; stop it first"));
+    }
+    s.chat.close(&id);
+    s.engine.projects().delete(&id).map_err(internal)?;
+    tracing::info!("{} deleted project {id}", p.username);
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Upload a Claude Code transcript (`.jsonl`) for Prime to continue.
+pub(crate) async fn import_prime_session(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+    body: String,
+) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    let project = s.engine.projects().get(&id).ok_or_else(|| not_found(&id))?;
+    if project.archived_at.is_some() {
+        return Err(err(StatusCode::CONFLICT, "the project is archived"));
+    }
+    if s.chat.status(&id).busy {
+        return Err(err(StatusCode::CONFLICT, "Prime is working; stop it first"));
+    }
+    let sid = sessions::install_session(std::path::Path::new(&project.workspace), &body, None).map_err(internal)?;
+    s.chat.resume_from(&id, &sid, &p.username).map_err(internal)?;
+    tracing::info!("{} attached session {sid} to project {id}", p.username);
+    Ok(Json(json!({"ok": true, "session_id": sid})))
+}
+
+pub(crate) async fn get_project_pipeline(State(s): State<AppState>, Path((id, name)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    if s.engine.projects().get(&id).is_none() {
+        return Err(not_found(&id));
+    }
+    let detail = s
+        .engine
+        .project_pipelines(&id)
+        .pipeline(&name)
+        .ok_or_else(|| EngineError::NotFound(format!("pipeline `{name}` not found in project `{id}`")))?;
+    Ok(Json(serde_json::to_value(detail).unwrap_or_default()))
+}
+
+pub(crate) async fn reset_worker(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path((id, name)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    if s.engine.projects().is_worker_busy(&id, &name) {
+        return Err(err(StatusCode::CONFLICT, format!("worker `{name}` is busy")));
+    }
+    let w = s
+        .engine
+        .projects()
+        .update_worker(&id, &name, |w| {
+            w.session_id = None;
+            w.cwd = None;
+        })
+        .map_err(|e| err(StatusCode::NOT_FOUND, format!("{e:#}")))?;
+    s.chat.notice(&id, format!("{} reset worker `{name}`: it starts with a fresh memory", p.username), "info", None);
+    Ok(Json(serde_json::to_value(w).unwrap_or_default()))
+}
+
+pub(crate) async fn delete_worker(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path((id, name)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    s.engine.projects().remove_worker(&id, &name).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+// -- chat -------------------------------------------------------------------
+
+pub(crate) async fn get_chat(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let (seq, entries) = s.chat.entries(&id).map_err(|_| not_found(&id))?;
+    Ok(Json(json!({"seq": seq, "entries": entries, "status": s.chat.status(&id)})))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ChatBody {
+    text: String,
+}
+
+pub(crate) async fn post_chat(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+    Json(b): Json<ChatBody>,
+) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    if s.engine.projects().get(&id).is_none() {
+        return Err(not_found(&id));
+    }
+    let queued = s.chat.send_user(&id, &b.text, &p.username).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
+    Ok(Json(json!({"ok": true, "queued": queued})))
+}
+
+pub(crate) async fn stop_chat(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    s.chat.stop(&id, &p.username).map_err(|_| not_found(&id))?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub(crate) async fn reset_chat(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    s.chat.reset(&id, &p.username).map_err(internal)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+struct ChatSse {
+    s: AppState,
+    id: String,
+    rx: tokio::sync::broadcast::Receiver<ChatEvent>,
+    pending: Option<Event>,
+}
+
+fn chat_snapshot(s: &AppState, id: &str) -> Option<(Event, tokio::sync::broadcast::Receiver<ChatEvent>)> {
+    let (seq, entries, status, rx) = s.chat.subscribe(id).ok()?;
+    let runs = project_runs(s, id);
+    let data = json!({"seq": seq, "entries": entries, "status": status, "runs": runs});
+    Some((Event::default().event("snapshot").data(data.to_string()), rx))
+}
+
+pub(crate) async fn chat_events(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    let (snapshot, rx) = chat_snapshot(&s, &id).ok_or_else(|| not_found(&id))?;
+    let st = ChatSse { s, id, rx, pending: Some(snapshot) };
+    let stream = futures::stream::unfold(st, |mut st| async move {
+        if let Some(ev) = st.pending.take() {
+            return Some((Ok(ev), st));
+        }
+        match st.rx.recv().await {
+            Ok(ev) => {
+                let data = serde_json::to_string(&ev).unwrap_or_default();
+                Some((Ok(Event::default().event("event").data(data)), st))
+            }
+            Err(RecvError::Lagged(_)) => {
+                let (snapshot, rx) = chat_snapshot(&st.s, &st.id)?;
+                st.rx = rx;
+                Some((Ok(snapshot), st))
+            }
+            Err(RecvError::Closed) => None,
+        }
+    });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}

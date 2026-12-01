@@ -1,0 +1,13 @@
+[package]
+name = "forge-core"
+description = "Pipeline specification, templates and expressions for Claude Forge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+indexmap.workspace = true
+thiserror.workspace = true

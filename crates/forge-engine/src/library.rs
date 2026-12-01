@@ -1,0 +1,123 @@
+//! Pipelines and reusable components loaded from directories of YAML/JSON files.
+
+use forge_core::validate::{validate_component, ComponentLibrary, Diagnostic};
+use forge_core::{parse_component, ComponentSpec, InputSpec};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct FileLibrary {
+    pub pipeline_dirs: Vec<PathBuf>,
+    pub component_dirs: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PipelineEntry {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub file: String,
+    pub inputs: Vec<InputSpec>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PipelineDetail {
+    pub name: String,
+    pub file: String,
+    pub spec: Option<ComponentSpec>,
+    pub yaml: String,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+fn spec_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("yaml" | "yml" | "json"))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn file_stem(p: &Path) -> String {
+    p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+impl FileLibrary {
+    fn load(path: &Path) -> (String, Result<ComponentSpec, String>) {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let spec = parse_component(&text);
+                (text, spec)
+            }
+            Err(e) => (String::new(), Err(format!("cannot read {}: {e}", path.display()))),
+        }
+    }
+
+    fn entries(dirs: &[PathBuf]) -> Vec<(String, PathBuf, String, Result<ComponentSpec, String>)> {
+        let mut out: Vec<(String, PathBuf, String, Result<ComponentSpec, String>)> = Vec::new();
+        for dir in dirs {
+            for path in spec_files(dir) {
+                let (text, spec) = Self::load(&path);
+                let name = spec.as_ref().ok().and_then(|s| s.name.clone()).unwrap_or_else(|| file_stem(&path));
+                if out.iter().any(|(n, ..)| n == &name) {
+                    continue; // earlier directories win
+                }
+                out.push((name, path, text, spec));
+            }
+        }
+        out
+    }
+
+    pub fn list_pipelines(&self) -> Vec<PipelineEntry> {
+        Self::entries(&self.pipeline_dirs)
+            .into_iter()
+            .map(|(name, path, _, spec)| match spec {
+                Ok(spec) => PipelineEntry {
+                    name,
+                    description: spec.description.clone(),
+                    file: path.display().to_string(),
+                    inputs: spec.body.inputs.clone(),
+                    diagnostics: validate_component(&spec, self),
+                },
+                Err(e) => PipelineEntry {
+                    name,
+                    description: None,
+                    file: path.display().to_string(),
+                    inputs: vec![],
+                    diagnostics: vec![Diagnostic { path: "/".into(), message: e }],
+                },
+            })
+            .collect()
+    }
+
+    pub fn pipeline(&self, name: &str) -> Option<PipelineDetail> {
+        Self::entries(&self.pipeline_dirs).into_iter().find(|(n, ..)| n == name).map(|(name, path, yaml, spec)| {
+            let diagnostics = match &spec {
+                Ok(s) => validate_component(s, self),
+                Err(e) => vec![Diagnostic { path: "/".into(), message: e.clone() }],
+            };
+            PipelineDetail { name, file: path.display().to_string(), spec: spec.ok(), yaml, diagnostics }
+        })
+    }
+
+    pub fn list_components(&self) -> Vec<(String, String)> {
+        Self::entries(&self.component_dirs).into_iter().map(|(n, p, ..)| (n, p.display().to_string())).collect()
+    }
+}
+
+impl ComponentLibrary for FileLibrary {
+    fn get(&self, name: &str) -> Option<ComponentSpec> {
+        Self::entries(&self.component_dirs)
+            .into_iter()
+            .chain(Self::entries(&self.pipeline_dirs))
+            .find(|(n, ..)| n == name)
+            .and_then(|(_, _, _, spec)| spec.ok())
+    }
+}

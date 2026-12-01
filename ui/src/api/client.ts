@@ -1,0 +1,219 @@
+import type {
+  ChatEvent,
+  ChatSnapshot,
+  ChatStatus,
+  CreateProjectRequest,
+  Diagnostic,
+  EventEnvelope,
+  Health,
+  LogEntry,
+  PipelineDetail,
+  PipelineListItem,
+  Project,
+  ProjectDetail,
+  ProjectSummary,
+  Run,
+  RunSummary,
+  Snapshot,
+  Me,
+  Role,
+  StartRunRequest,
+  UserInfo,
+  ValidateResponse,
+  Worker,
+} from "./types";
+
+export class ApiError extends Error {
+  status: number;
+  diagnostics: Diagnostic[];
+  constructor(status: number, message: string, diagnostics: Diagnostic[] = []) {
+    super(message);
+    this.status = status;
+    this.diagnostics = diagnostics;
+  }
+}
+
+/** Dev-only fixture mode: open the UI with `?mock=1` to render a canned run. */
+export const MOCK = import.meta.env.DEV && new URLSearchParams(window.location.search).has("mock");
+
+async function mock() {
+  return import("../mock/fixture");
+}
+
+/**
+ * Called when an authenticated endpoint answers 401 (session expired, user
+ * disabled, ...). The app uses it to drop back to the login page.
+ */
+let onUnauthorized: (() => void) | null = null;
+export function setUnauthorizedHandler(fn: (() => void) | null) {
+  onUnauthorized = fn;
+}
+
+/**
+ * API paths are relative (`api/...`) so the UI works under any URL prefix,
+ * e.g. when IIS hosts it at https://host/forge/.
+ */
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (MOCK) return (await mock()).mockRequest<T>(method, path, body);
+  const headers: Record<string, string> = { "X-Forge-Request": "1" };
+  // Files (e.g. a session transcript) are sent as they are; anything else as JSON.
+  const raw = body instanceof Blob;
+  if (body !== undefined) headers["content-type"] = raw ? "application/x-ndjson" : "application/json";
+  const res = await fetch(path, {
+    method,
+    headers,
+    credentials: "same-origin",
+    body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let data: unknown = undefined;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+  if (!res.ok) {
+    const obj = (data && typeof data === "object" ? data : {}) as { error?: string; diagnostics?: Diagnostic[] };
+    const msg = obj.error ?? (typeof data === "string" && data ? data : `${res.status} ${res.statusText}`);
+    // Login failures are 401s too, but those are handled by the login form.
+    if (res.status === 401 && !path.startsWith("api/auth/")) onUnauthorized?.();
+    throw new ApiError(res.status, msg, obj.diagnostics ?? []);
+  }
+  return data as T;
+}
+
+const enc = encodeURIComponent;
+
+export const api = {
+  me: () => request<Me>("GET", "api/auth/me"),
+  login: (username: string, password: string) =>
+    request<{ user: { username: string; role: Role } }>("POST", "api/auth/login", { username, password }),
+  logout: () => request<{ ok: boolean }>("POST", "api/auth/logout"),
+  changePassword: (current: string, next: string) =>
+    request<{ ok: boolean }>("POST", "api/auth/password", { current, new: next }),
+  users: () => request<UserInfo[]>("GET", "api/users"),
+  addUser: (username: string, password: string, role: Role) =>
+    request<UserInfo>("POST", "api/users", { username, password, role }),
+  updateUser: (username: string, patch: { role?: Role; password?: string; disabled?: boolean }) =>
+    request<UserInfo>("PATCH", `api/users/${enc(username)}`, patch),
+  deleteUser: (username: string) => request<{ ok: boolean }>("DELETE", `api/users/${enc(username)}`),
+  health: () => request<Health>("GET", "api/health"),
+  pipelines: () => request<PipelineListItem[]>("GET", "api/pipelines"),
+  pipeline: (name: string) => request<PipelineDetail>("GET", `api/pipelines/${enc(name)}`),
+  validate: (yaml: string) => request<ValidateResponse>("POST", "api/validate", { yaml }),
+  runs: () => request<RunSummary[]>("GET", "api/runs"),
+  run: (id: string) => request<Run>("GET", `api/runs/${enc(id)}`),
+  startRun: (req: StartRunRequest) => request<Run>("POST", "api/runs", req),
+  cancelRun: (id: string) => request<RunSummary>("POST", `api/runs/${enc(id)}/cancel`),
+  pauseRun: (id: string) => request<RunSummary>("POST", `api/runs/${enc(id)}/pause`),
+  resumeRun: (id: string) => request<RunSummary>("POST", `api/runs/${enc(id)}/resume`),
+  cancelExecution: (id: string, executionId: string) =>
+    request<{ ok: boolean }>("POST", `api/runs/${enc(id)}/executions/cancel`, { execution_id: executionId }),
+  sendMessage: (id: string, executionId: string, text: string) =>
+    request<{ ok: boolean }>("POST", `api/runs/${enc(id)}/executions/message`, { execution_id: executionId, text }),
+  logs: (id: string, executionId: string) =>
+    request<{ entries: LogEntry[] }>("GET", `api/runs/${enc(id)}/logs?execution_id=${enc(executionId)}`),
+
+  projects: () => request<ProjectSummary[]>("GET", "api/projects"),
+  project: (id: string) => request<ProjectDetail>("GET", `api/projects/${enc(id)}`),
+  createProject: (req: CreateProjectRequest) => request<Project>("POST", "api/projects", req),
+  updateProject: (id: string, patch: { name?: string; description?: string; prime_model?: string; archived?: boolean }) =>
+    request<Project>("PATCH", `api/projects/${enc(id)}`, patch),
+  /** Upload a Claude Code transcript (.jsonl) for Prime to continue. */
+  importPrimeSession: (id: string, file: Blob) =>
+    request<{ ok: boolean; session_id: string }>("POST", `api/projects/${enc(id)}/prime/session`, file),
+  deleteProject: (id: string) => request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}`),
+  projectPipeline: (id: string, name: string) =>
+    request<PipelineDetail>("GET", `api/projects/${enc(id)}/pipelines/${enc(name)}`),
+  resetWorker: (id: string, name: string) =>
+    request<Worker>("POST", `api/projects/${enc(id)}/workers/${enc(name)}/reset`),
+  deleteWorker: (id: string, name: string) =>
+    request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}/workers/${enc(name)}`),
+  chat: (id: string) => request<{ seq: number; entries: LogEntry[]; status: ChatStatus }>("GET", `api/projects/${enc(id)}/chat`),
+  sendChat: (id: string, text: string) =>
+    request<{ ok: boolean; queued: boolean }>("POST", `api/projects/${enc(id)}/chat`, { text }),
+  stopChat: (id: string) => request<{ ok: boolean }>("POST", `api/projects/${enc(id)}/chat/stop`),
+  resetChat: (id: string) => request<{ ok: boolean }>("POST", `api/projects/${enc(id)}/chat/reset`),
+};
+
+export interface ChatStreamHandlers {
+  onSnapshot: (s: ChatSnapshot) => void;
+  onEvent: (e: ChatEvent) => void;
+  onConnection: (connected: boolean) => void;
+}
+
+/** Subscribe to a project's chat SSE stream. Returns an unsubscribe function. */
+export function subscribeChat(projectId: string, h: ChatStreamHandlers): () => void {
+  if (MOCK) {
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    void mock().then((m) => {
+      if (!cancelled) stop = m.mockSubscribeChat(projectId, h);
+    });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }
+  const es = new EventSource(`api/projects/${enc(projectId)}/chat/events`);
+  es.onopen = () => h.onConnection(true);
+  es.onerror = () => h.onConnection(false);
+  es.addEventListener("snapshot", (ev) => {
+    try {
+      h.onSnapshot(JSON.parse((ev as MessageEvent<string>).data) as ChatSnapshot);
+      h.onConnection(true);
+    } catch (err) {
+      console.error("bad chat snapshot", err);
+    }
+  });
+  es.addEventListener("event", (ev) => {
+    try {
+      h.onEvent(JSON.parse((ev as MessageEvent<string>).data) as ChatEvent);
+    } catch (err) {
+      console.error("bad chat event", err);
+    }
+  });
+  return () => es.close();
+}
+
+export interface StreamHandlers {
+  onSnapshot: (s: Snapshot) => void;
+  onEvent: (e: EventEnvelope) => void;
+  onConnection: (connected: boolean) => void;
+}
+
+/** Subscribe to a run's SSE stream. Returns an unsubscribe function. */
+export function subscribeRun(runId: string, h: StreamHandlers): () => void {
+  if (MOCK) {
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    void mock().then((m) => {
+      if (!cancelled) stop = m.mockSubscribe(runId, h);
+    });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }
+  const es = new EventSource(`api/runs/${enc(runId)}/events`);
+  es.onopen = () => h.onConnection(true);
+  es.onerror = () => h.onConnection(false);
+  es.addEventListener("snapshot", (ev) => {
+    try {
+      h.onSnapshot(JSON.parse((ev as MessageEvent<string>).data) as Snapshot);
+      h.onConnection(true);
+    } catch (err) {
+      console.error("bad snapshot", err);
+    }
+  });
+  es.addEventListener("event", (ev) => {
+    try {
+      h.onEvent(JSON.parse((ev as MessageEvent<string>).data) as EventEnvelope);
+    } catch (err) {
+      console.error("bad event", err);
+    }
+  });
+  return () => es.close();
+}

@@ -1,0 +1,156 @@
+import { useEffect, useState } from "react";
+import { api } from "../api/client";
+import type { Execution, LogEntry, Run } from "../api/types";
+import { Copyable, JsonView, KV, Section, StatusPill } from "./common";
+import { LogView } from "./LogView";
+import { KIND_ICON, KIND_LABEL, elapsed, fmtCost, fmtTime } from "../util/format";
+
+interface Props {
+  run: Run;
+  exec: Execution;
+  entries: LogEntry[];
+  loaded: boolean;
+  loadLogs: (executionId: string) => void;
+  now: number;
+  /** Operator or above: may cancel nodes and message agents. */
+  canControl: boolean;
+}
+
+function isEmpty(v: unknown): boolean {
+  return v === null || v === undefined || (typeof v === "object" && Object.keys(v as object).length === 0);
+}
+
+export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, now, canControl }: Props) {
+  useEffect(() => {
+    if (!loaded) loadLogs(exec.id);
+  }, [exec.id, loaded, loadLogs]);
+
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => setErr(null), [exec.id]);
+
+  const cancelNode = async () => {
+    if (!confirm(`Cancel ${exec.name}?`)) return;
+    setBusy(true);
+    try {
+      await api.cancelExecution(run.id, exec.id);
+    } catch (e) {
+      setErr(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isRoot = exec.kind === "pipeline";
+  const outputs = isRoot && isEmpty(exec.outputs) ? run.outputs : exec.outputs;
+  const inputs = isRoot && isEmpty(exec.inputs) ? run.arguments : exec.inputs;
+
+  return (
+    <div className="panel">
+      <div className="panel-head">
+        <div className="panel-title">
+          <span className={`kind-badge kind-${exec.kind}`}>
+            {KIND_ICON[exec.kind]} {KIND_LABEL[exec.kind]}
+          </span>
+          <span className="panel-name" title={exec.id}>
+            {exec.name}
+          </span>
+          <StatusPill status={exec.status} />
+        </div>
+        <div className="panel-actions">
+          {canControl && exec.status === "running" && !isRoot && (
+            <button className="btn danger small" disabled={busy} onClick={cancelNode}>
+              Cancel node
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="panel-scroll">
+        {exec.error && <div className="callout error">{exec.error}</div>}
+        {exec.skip_reason && <div className="callout muted">skipped: {exec.skip_reason}</div>}
+        {err && <div className="callout error">{err}</div>}
+
+        <KV
+          rows={[
+            ["id", <span className="mono">{exec.id}</span>],
+            ["component", exec.component],
+            ["description", exec.description],
+            ["started", exec.started_at ? fmtTime(exec.started_at) : undefined],
+            ["duration", exec.started_at ? elapsed(exec.started_at, exec.ended_at, now) : undefined],
+            ["attempt", exec.max_attempts > 1 ? `${exec.attempt} / ${exec.max_attempts}` : undefined],
+            ["when", exec.when ? <span className="mono">{exec.when}</span> : undefined],
+            ["command", exec.task ? <span className="mono wrap">{exec.task.command_line}</span> : undefined],
+            ["cwd", exec.task?.cwd ?? exec.agent?.cwd],
+            ["exit code", exec.task?.exit_code !== undefined && exec.task?.exit_code !== null ? String(exec.task.exit_code) : undefined],
+            ["worker", exec.agent?.worker ? <span className="tag tag-worker">worker: {exec.agent.worker}</span> : undefined],
+            ["runtime", exec.agent?.runtime],
+            ["session", exec.agent?.session_id ? <Copyable text={exec.agent.session_id} /> : undefined],
+            ["model", exec.agent?.model],
+            ["permissions", exec.agent?.permission_mode],
+            ["turns / cost", exec.agent ? `${exec.agent.num_turns} · ${fmtCost(exec.agent.cost_usd)}` : undefined],
+            [
+              "loop",
+              exec.loop
+                ? `iteration ${exec.loop.iteration}/${exec.loop.max_iterations}${exec.loop.converged ? " · converged" : ""}`
+                : undefined,
+            ],
+            ["until", exec.loop?.until ? <span className="mono">{exec.loop.until}</span> : undefined],
+          ]}
+        />
+
+        {!isEmpty(inputs) && (
+          <Section title="Inputs" defaultOpen={false}>
+            <JsonView value={inputs} />
+          </Section>
+        )}
+        {!isEmpty(outputs) && (
+          <Section title="Outputs" defaultOpen={exec.status !== "running"}>
+            <JsonView value={outputs} />
+          </Section>
+        )}
+
+        <LogView exec={exec} entries={entries} loaded={loaded} />
+      </div>
+
+      {canControl && exec.agent?.accepts_input && <MessageBox runId={run.id} executionId={exec.id} />}
+    </div>
+  );
+}
+
+function MessageBox({ runId, executionId }: { runId: string; executionId: string }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const send = async () => {
+    const t = text.trim();
+    if (!t) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.sendMessage(runId, executionId, t);
+      setText("");
+    } catch (e) {
+      setErr(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="msgbox">
+      {err && <div className="callout error">{err}</div>}
+      <textarea
+        value={text}
+        placeholder="Send a follow-up message to this agent session…  (Ctrl+Enter)"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void send();
+        }}
+        rows={2}
+      />
+      <button className="btn primary" disabled={busy || !text.trim()} onClick={() => void send()}>
+        Send
+      </button>
+    </div>
+  );
+}

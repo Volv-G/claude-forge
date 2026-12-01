@@ -1,0 +1,69 @@
+name: hello-tasks
+description: >
+  Deterministic nodes only (no agents, no cost) — file outputs, a library
+  component, conditions, and a loop whose check starts passing on iteration
+  `target`.
+inputs:
+  - name: name
+    type: string
+    default: world
+  - name: target
+    type: integer
+    default: 3
+    description: Iteration on which the loop's check starts passing
+
+nodes:
+  greet:
+    task:
+      shell: bash
+      script: |
+        echo "hello, {{ inputs.name }}"
+        # Outputs are files: write to $FORGE_OUTPUT_<NAME> (or the path {{ outputs.info }}).
+        printf '%s' '{"words": 2, "shout": "HELLO {{ upper(inputs.name) }}"}' > "$FORGE_OUTPUT_INFO"
+    outputs:
+      - name: info
+        type: object
+
+  lint:
+    component: run-command          # from examples/components
+    arguments:
+      command: echo "lint ok for {{ nodes.greet.outputs.info.shout }}"
+
+  converge:
+    depends_on: [lint]
+    loop:
+      max_iterations: 5
+      until: nodes.check.outputs.exit_code == 0
+      nodes:
+        work:
+          task:
+            shell: bash
+            script: |
+              echo "iteration {{ loop.iteration }} of {{ loop.max_iterations }}"
+              echo "previous check said: {{ default(loop.previous.nodes.check.outputs.stdout, '(nothing yet)') }}"
+        check:
+          depends_on: [work]
+          task:
+            shell: bash
+            allow_failure: true       # a failing check feeds the loop instead of failing the run
+            script: |
+              if [ {{ loop.iteration }} -ge {{ inputs.target }} ]; then echo pass; exit 0; fi
+              echo "not yet"; exit 1
+      output_values:
+        last_check: "{{ nodes.check.outputs.stdout }}"
+
+  celebrate:
+    when: nodes.converge.outputs.converged
+    task:
+      shell: bash
+      script: echo "converged after {{ nodes.converge.outputs.iterations }} iterations — {{ nodes.greet.outputs.info.shout }}"
+
+  never:
+    when: nodes.greet.outputs.info.words > 10
+    task:
+      shell: bash
+      script: echo "this node is skipped"
+
+output_values:
+  iterations: "{{ nodes.converge.outputs.iterations }}"
+  message: "{{ nodes.celebrate.outputs.stdout }}"

@@ -1,0 +1,27 @@
+[package]
+name = "forge-server"
+description = "HTTP API, access control, live event stream and UI hosting for Claude Forge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+forge-core.workspace = true
+forge-engine.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+rand.workspace = true
+tokio.workspace = true
+futures.workspace = true
+tracing.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+pbkdf2 = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+subtle = "2"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

@@ -1,0 +1,102 @@
+name: implement-until-green
+description: >
+  The classic agentic loop. A planning agent writes a plan; an implementing
+  agent then iterates against a deterministic test command — continuing the
+  same Claude Code session each round and seeing the last test output — until
+  the tests pass; an independent agent reviews the result.
+inputs:
+  - name: task
+    type: string
+    description: What to build or fix
+  - name: test_command
+    type: string
+    default: cargo test
+    description: Shell command that exits 0 when the work is done
+  - name: model
+    type: string
+    default: sonnet
+
+nodes:
+  plan:
+    agent:
+      model: "{{ inputs.model }}"
+      permission_mode: plan          # read-only
+      prompt: |
+        You are planning a change in this repository. Do not edit any files.
+
+        Task: {{ inputs.task }}
+        Tests are run with: `{{ inputs.test_command }}`
+
+        Explore the code as needed and produce a concise, concrete plan.
+    outputs:
+      - name: plan
+        type: string
+        description: Step-by-step implementation plan (markdown)
+      - name: files
+        type: array
+        description: Paths of the files you expect to change
+
+  build:
+    arguments:
+      plan: "{{ nodes.plan.outputs.plan }}"
+    loop:
+      max_iterations: 5
+      until: nodes.test.outputs.exit_code == 0
+      nodes:
+        implement:
+          agent:
+            model: "{{ inputs.model }}"
+            permission_mode: acceptEdits
+            allowed_tools: [Read, Edit, Write, Glob, Grep, Bash]
+            # Continue the previous iteration's session (empty on iteration 1 → new session).
+            resume: "{{ loop.previous.nodes.implement.outputs.session_id }}"
+            prompt: |
+              Iteration {{ loop.iteration }} of {{ loop.max_iterations }}.
+
+              Task: {{ inputs.task }}
+
+              Plan:
+              {{ inputs.plan }}
+
+              Output of the last `{{ inputs.test_command }}` run (empty on the first iteration):
+              {{ tail(loop.previous.nodes.test.outputs.stdout, 60) }}
+              {{ tail(loop.previous.nodes.test.outputs.stderr, 60) }}
+
+              Implement the plan (or fix what the tests report). Run the tests yourself
+              before finishing, then summarise what you changed.
+          outputs:
+            - name: summary
+              type: string
+
+        test:
+          depends_on: [implement]
+          timeout_secs: 900
+          task:
+            shell: bash
+            allow_failure: true
+            script: "{{ inputs.test_command }}"
+      output_values:
+        summary: "{{ nodes.implement.outputs.summary }}"
+        session_id: "{{ nodes.implement.outputs.session_id }}"
+
+  review:
+    agent:
+      model: "{{ inputs.model }}"
+      permission_mode: plan
+      prompt: |
+        Review the uncommitted changes in this repository (inspect them with git) against the task.
+
+        Task: {{ inputs.task }}
+        Implementer's summary: {{ nodes.build.outputs.summary }}
+
+        Approve only if the change is correct, complete and reasonably clean.
+    outputs:
+      - name: approved
+        type: boolean
+      - name: comments
+        type: string
+
+output_values:
+  approved: "{{ nodes.review.outputs.approved }}"
+  comments: "{{ nodes.review.outputs.comments }}"
+  iterations: "{{ nodes.build.outputs.iterations }}"

@@ -1,0 +1,488 @@
+use anyhow::{bail, Context, Result};
+use clap::{Args, Parser, Subcommand};
+use forge_engine::{Engine, EngineConfig, EngineError, ExecKind, ExecStatus, LogBody, RunEvent, RunStatus, StartRunRequest};
+use serde_json::{Map, Value};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+#[derive(Parser)]
+#[command(name = "forge", version, about = "Claude Forge — an agentic pipeline harness on top of Claude Code")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Start the API server and web UI.
+    Serve {
+        #[command(flatten)]
+        engine: EngineArgs,
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 7300, env = "FORGE_PORT")]
+        port: u16,
+        /// Directory with the built UI (defaults to ui/dist next to the repo).
+        #[arg(long)]
+        ui_dir: Option<PathBuf>,
+        /// Refuse to start unless users exist (use for any deployment that is
+        /// reachable from other machines, e.g. behind IIS).
+        #[arg(long, env = "FORGE_REQUIRE_AUTH")]
+        require_auth: bool,
+        /// Always mark the session cookie Secure (inferred from the proxy otherwise).
+        #[arg(long)]
+        secure_cookies: bool,
+        /// Directory under which non-admins may choose run workspaces (repeatable).
+        #[arg(long = "workspace-root")]
+        workspace_roots: Vec<PathBuf>,
+        /// Minimum role allowed to run pasted (inline) pipelines.
+        #[arg(long, default_value = "admin")]
+        inline_role: String,
+        /// Minimum role to create projects and chat with Prime agents.
+        #[arg(long, default_value = "admin")]
+        prime_role: String,
+        /// Extra folder searched for Claude Code sessions to resume as a
+        /// project's Prime (repeatable; e.g. another account's ~/.claude/projects).
+        #[arg(long = "sessions-dir")]
+        session_dirs: Vec<PathBuf>,
+        /// Allow cross-origin requests (UI dev server on another origin).
+        #[arg(long)]
+        dev_cors: bool,
+    },
+    /// Manage users (stored in <data-dir>/users.json; a running server picks up changes).
+    User {
+        #[command(subcommand)]
+        action: UserAction,
+        #[arg(long, env = "FORGE_DATA_DIR", global = true)]
+        data_dir: Option<PathBuf>,
+    },
+    /// Run a pipeline in the terminal (no server).
+    Run {
+        /// Pipeline file, or the name of a pipeline in the library.
+        pipeline: String,
+        /// Input values: -a name=value (JSON values are parsed, e.g. -a n=3).
+        #[arg(short = 'a', long = "arg", value_name = "NAME=VALUE")]
+        args: Vec<String>,
+        /// Print task output and agent transcripts.
+        #[arg(short, long)]
+        verbose: bool,
+        #[command(flatten)]
+        engine: EngineArgs,
+    },
+    /// Check a pipeline file for errors.
+    Validate { file: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum UserAction {
+    /// List users.
+    List,
+    /// Add a user (prompts for the password unless --password-stdin).
+    Add {
+        username: String,
+        #[arg(long, default_value = "operator")]
+        role: String,
+        /// Read the password from stdin (for scripts).
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// Set a user's password.
+    Passwd {
+        username: String,
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// Change a user's role (viewer, operator, admin).
+    Role { username: String, role: String },
+    /// Disable a user (keeps the account; ends their sessions).
+    Disable { username: String },
+    /// Re-enable a disabled user.
+    Enable { username: String },
+    /// Delete a user.
+    Remove { username: String },
+}
+
+#[derive(Args, Clone)]
+struct EngineArgs {
+    /// Where runs are stored.
+    #[arg(long, env = "FORGE_DATA_DIR")]
+    data_dir: Option<PathBuf>,
+    /// Pipeline directories (repeatable). Default: ./pipelines and ./examples/pipelines.
+    #[arg(long = "pipelines")]
+    pipelines: Vec<PathBuf>,
+    /// Component directories (repeatable). Default: ./components and ./examples/components.
+    #[arg(long = "components")]
+    components: Vec<PathBuf>,
+    /// Default workspace (working directory) for runs. Default: current directory.
+    #[arg(long, short = 'w')]
+    workspace: Option<PathBuf>,
+    /// Path to the Claude Code CLI (auto-detected otherwise).
+    #[arg(long, env = "FORGE_CLAUDE_BIN")]
+    claude_bin: Option<PathBuf>,
+    #[arg(long, default_value_t = 3)]
+    max_agents: usize,
+    #[arg(long, default_value_t = 8)]
+    max_tasks: usize,
+    /// Pass ANTHROPIC_API_KEY through to agents (by default it is removed so
+    /// Claude Code uses its own login, e.g. your subscription).
+    #[arg(long)]
+    keep_api_key: bool,
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn existing(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    dirs.into_iter().filter(|d| d.is_dir()).collect()
+}
+
+impl EngineArgs {
+    fn config(&self, extra_pipeline_dir: Option<PathBuf>) -> Result<EngineConfig> {
+        let cwd = std::env::current_dir()?;
+        let mut pipeline_dirs = if self.pipelines.is_empty() {
+            existing(vec![cwd.join("pipelines"), cwd.join("examples").join("pipelines")])
+        } else {
+            self.pipelines.clone()
+        };
+        if let Some(d) = extra_pipeline_dir {
+            pipeline_dirs.push(d);
+        }
+        let component_dirs = if self.components.is_empty() {
+            existing(vec![cwd.join("components"), cwd.join("examples").join("components")])
+        } else {
+            self.components.clone()
+        };
+        Ok(EngineConfig {
+            data_dir: self.data_dir.clone().unwrap_or_else(|| home().join(".claude-forge")),
+            pipeline_dirs,
+            component_dirs,
+            claude_bin: self.claude_bin.clone(),
+            max_parallel_agents: self.max_agents,
+            max_parallel_tasks: self.max_tasks,
+            strip_api_key: !self.keep_api_key,
+            default_workspace: self.workspace.clone().unwrap_or(cwd),
+        })
+    }
+}
+
+fn default_ui_dir() -> Option<PathBuf> {
+    let mut candidates = vec![std::env::current_dir().ok()?.join("ui").join("dist")];
+    if let Ok(exe) = std::env::current_exe() {
+        // target/{debug,release}/forge(.exe) -> repo root
+        if let Some(root) = exe.parent().and_then(Path::parent).and_then(Path::parent) {
+            candidates.push(root.join("ui").join("dist"));
+        }
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("ui"));
+        }
+    }
+    candidates.into_iter().find(|d| d.join("index.html").is_file())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_target(false)
+        .init();
+    let cli = Cli::parse();
+    match cli.command {
+        Command::User { action, data_dir } => user_command(action, data_dir.unwrap_or_else(|| home().join(".claude-forge"))),
+        Command::Serve { engine, host, port, ui_dir, require_auth, secure_cookies, workspace_roots, inline_role, prime_role, session_dirs, dev_cors } => {
+            let config = engine.config(None)?;
+            for d in &config.pipeline_dirs {
+                tracing::info!("pipelines: {}", d.display());
+            }
+            tracing::info!("data dir: {}", config.data_dir.display());
+            let engine = Engine::new(config)?;
+            let addr: SocketAddr = format!("{host}:{port}").parse().context("invalid host/port")?;
+            let ui = ui_dir.or_else(default_ui_dir);
+            if ui.is_none() {
+                tracing::warn!("UI not built (run `npm run build` in ui/); serving the API only");
+            }
+            let opts = forge_server::ServerOptions {
+                ui_dir: ui,
+                require_auth,
+                secure_cookies,
+                workspace_roots,
+                inline_pipelines_role: inline_role.parse().map_err(anyhow::Error::msg)?,
+                prime_role: prime_role.parse().map_err(anyhow::Error::msg)?,
+                session_dirs,
+                dev_cors,
+            };
+            forge_server::serve(engine, addr, opts).await
+        }
+        Command::Validate { file } => {
+            let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+            let engine = Engine::new(EngineArgs {
+                data_dir: Some(std::env::temp_dir().join("claude-forge-validate")),
+                pipelines: vec![],
+                components: vec![],
+                workspace: None,
+                claude_bin: None,
+                max_agents: 1,
+                max_tasks: 1,
+                keep_api_key: false,
+            }
+            .config(None)?)?;
+            let result = engine.validate_text(&text);
+            if let Some(e) = result.error {
+                bail!("{e}");
+            }
+            if result.diagnostics.is_empty() {
+                println!("ok");
+            } else {
+                for d in &result.diagnostics {
+                    println!("{}: {}", d.path, d.message);
+                }
+                if result.diagnostics.iter().any(forge_core::validate::is_blocking) {
+                    std::process::exit(1);
+                }
+            }
+            Ok(())
+        }
+        Command::Run { pipeline, args, verbose, engine } => run_headless(pipeline, args, verbose, engine).await,
+    }
+}
+
+fn parse_args(args: &[String]) -> Result<Map<String, Value>> {
+    let mut out = Map::new();
+    for a in args {
+        let (k, v) = a.split_once('=').with_context(|| format!("expected NAME=VALUE, got `{a}`"))?;
+        let value = serde_json::from_str(v).unwrap_or_else(|_| Value::String(v.to_string()));
+        out.insert(k.to_string(), value);
+    }
+    Ok(out)
+}
+
+async fn run_headless(pipeline: String, args: Vec<String>, verbose: bool, engine_args: EngineArgs) -> Result<()> {
+    let path = PathBuf::from(&pipeline);
+    let (req_pipeline, yaml) = if path.is_file() {
+        (None, Some(std::fs::read_to_string(&path)?))
+    } else {
+        (Some(pipeline.clone()), None)
+    };
+    let config = engine_args.config(None)?;
+    let engine = Engine::new(config)?;
+    let req = StartRunRequest {
+        pipeline: req_pipeline,
+        yaml,
+        arguments: parse_args(&args)?,
+        workspace: engine_args.workspace.as_ref().map(|w| w.display().to_string()),
+        label: None,
+        project: None,
+        origin: Some("user".into()),
+        created_by: std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok().map(|u| format!("{u} (terminal)")),
+    };
+    let run = match engine.start_run(req) {
+        Ok(r) => r,
+        Err(EngineError::Invalid { message, diagnostics }) => {
+            for d in diagnostics {
+                eprintln!("  {}: {}", d.path, d.message);
+            }
+            bail!("{message}");
+        }
+        Err(e) => bail!("{e}"),
+    };
+    println!("run {} ({}) in {}", run.id, run.pipeline_name, run.workspace);
+    let (_, _, mut rx) = engine.subscribe(&run.id)?;
+
+    // Ctrl-C cancels the run.
+    {
+        let engine = engine.clone();
+        let id = run.id.clone();
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                eprintln!("cancelling…");
+                let _ = engine.cancel_run(&id, "terminal");
+            }
+        });
+    }
+
+    let mut last: std::collections::HashMap<String, ExecStatus> = Default::default();
+    loop {
+        let env = match rx.recv().await {
+            Ok(e) => e,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(_) => break,
+        };
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        match env.event {
+            RunEvent::Execution { execution: e } => {
+                if matches!(e.kind, ExecKind::Pipeline) || last.get(&e.id) == Some(&e.status) {
+                    continue;
+                }
+                last.insert(e.id.clone(), e.status);
+                let kind = format!("{:?}", e.kind).to_lowercase();
+                let extra = match (&e.agent, e.status) {
+                    (Some(a), ExecStatus::Succeeded | ExecStatus::Failed) if a.cost_usd > 0.0 => {
+                        format!(" · {} turns · ${:.4}", a.num_turns, a.cost_usd)
+                    }
+                    _ => String::new(),
+                };
+                let dur = match (e.started_at, e.ended_at) {
+                    (Some(s), Some(t)) => format!(" · {:.1}s", (t - s).num_milliseconds() as f64 / 1000.0),
+                    _ => String::new(),
+                };
+                let icon = match e.status {
+                    ExecStatus::Pending => continue,
+                    ExecStatus::Running => "▶",
+                    ExecStatus::Succeeded => "✔",
+                    ExecStatus::Failed => "✖",
+                    ExecStatus::Skipped => "↷",
+                    ExecStatus::Cancelled => "■",
+                };
+                let reason = e.error.clone().or(e.skip_reason.clone()).map(|r| format!(" — {r}")).unwrap_or_default();
+                println!("[{ts}] {icon} {} ({kind}) {:?}{dur}{extra}{reason}", e.id, e.status);
+            }
+            RunEvent::Log { execution_id, entry } if verbose => {
+                let line = match entry.body {
+                    LogBody::Stdout { text } => text,
+                    LogBody::Stderr { text } => format!("! {text}"),
+                    LogBody::System { text } => format!("# {text}"),
+                    LogBody::AgentText { text } => text,
+                    LogBody::ToolUse { name, input, .. } => {
+                        let s = input.to_string();
+                        format!("→ {name} {}", if s.len() > 160 { format!("{}…", &s[..s.floor_char_boundary(160)]) } else { s })
+                    }
+                    LogBody::ToolResult { is_error: true, content, .. } => format!("← error: {}", content.lines().next().unwrap_or("")),
+                    _ => continue,
+                };
+                for l in line.lines() {
+                    println!("    {execution_id} │ {l}");
+                }
+            }
+            RunEvent::Run { run } if run.status.is_terminal() => {
+                let r = engine.get_run(&run.id)?;
+                println!("run {:?}{}", r.status, r.error.map(|e| format!(": {e}")).unwrap_or_default());
+                if !r.outputs.is_null() && r.outputs.as_object().is_some_and(|m| !m.is_empty()) {
+                    println!("{}", serde_json::to_string_pretty(&r.outputs)?);
+                }
+                std::process::exit(if r.status == RunStatus::Succeeded { 0 } else { 1 });
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn trim_newline(s: &str) -> String {
+    s.trim_end_matches(['\r', '\n']).to_string()
+}
+
+fn read_password(from_stdin: bool, confirm: bool) -> Result<String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let stdin = std::io::stdin();
+    if from_stdin || !stdin.is_terminal() {
+        let mut line = String::new();
+        stdin.lock().read_line(&mut line)?;
+        return Ok(trim_newline(&line));
+    }
+    let ask = |prompt: &str| -> Result<String> {
+        eprint!("{prompt}");
+        std::io::stderr().flush()?;
+        let pw = read_hidden_line()?;
+        eprintln!();
+        Ok(pw)
+    };
+    let pw = ask("Password: ")?;
+    if confirm && ask("Confirm password: ")? != pw {
+        bail!("passwords do not match");
+    }
+    Ok(pw)
+}
+
+/// Read a line with console echo turned off.
+#[cfg(windows)]
+fn read_hidden_line() -> Result<String> {
+    use std::io::BufRead;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(n: u32) -> *mut core::ffi::c_void;
+        fn GetConsoleMode(h: *mut core::ffi::c_void, mode: *mut u32) -> i32;
+        fn SetConsoleMode(h: *mut core::ffi::c_void, mode: u32) -> i32;
+    }
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    const ENABLE_ECHO_INPUT: u32 = 0x0004;
+    let mut line = String::new();
+    unsafe {
+        let h = GetStdHandle(STD_INPUT_HANDLE);
+        let mut mode = 0u32;
+        let ok = GetConsoleMode(h, &mut mode) != 0;
+        if ok {
+            SetConsoleMode(h, mode & !ENABLE_ECHO_INPUT);
+        }
+        let r = std::io::stdin().lock().read_line(&mut line);
+        if ok {
+            SetConsoleMode(h, mode);
+        }
+        r?;
+    }
+    Ok(trim_newline(&line))
+}
+
+#[cfg(not(windows))]
+fn read_hidden_line() -> Result<String> {
+    use std::io::BufRead;
+    let _ = std::process::Command::new("stty").arg("-echo").status();
+    let mut line = String::new();
+    let r = std::io::stdin().lock().read_line(&mut line);
+    let _ = std::process::Command::new("stty").arg("echo").status();
+    r?;
+    Ok(trim_newline(&line))
+}
+
+fn user_command(action: UserAction, data_dir: PathBuf) -> Result<()> {
+    use forge_server::auth::{Role, UserStore};
+    let store = UserStore::open(&data_dir);
+    let role = |r: &str| r.parse::<Role>().map_err(anyhow::Error::msg);
+    match action {
+        UserAction::List => {
+            let users = store.list();
+            if users.is_empty() {
+                println!("no users ({}): authentication is off", store.path().display());
+            }
+            for u in users {
+                println!(
+                    "{:<24} {:<9} {}{}",
+                    u.username,
+                    u.role.to_string(),
+                    if u.disabled { "disabled " } else { "" },
+                    u.last_login.map(|t| format!("last login {}", t.format("%Y-%m-%d %H:%M"))).unwrap_or_default()
+                );
+            }
+        }
+        UserAction::Add { username, role: r, password_stdin } => {
+            let r = role(&r)?;
+            if store.is_empty() && r != Role::Admin {
+                bail!("the first user must be an admin (--role admin)");
+            }
+            let pw = read_password(password_stdin, true)?;
+            let u = store.add(&username, &pw, r).map_err(anyhow::Error::msg)?;
+            println!("added {} ({}) to {}", u.username, u.role, store.path().display());
+        }
+        UserAction::Passwd { username, password_stdin } => {
+            let pw = read_password(password_stdin, true)?;
+            store.update(&username, None, Some(&pw), None).map_err(anyhow::Error::msg)?;
+            println!("password updated for {username}");
+        }
+        UserAction::Role { username, role: r } => {
+            let u = store.update(&username, Some(role(&r)?), None, None).map_err(anyhow::Error::msg)?;
+            println!("{} is now {}", u.username, u.role);
+        }
+        UserAction::Disable { username } => {
+            store.update(&username, None, None, Some(true)).map_err(anyhow::Error::msg)?;
+            println!("{username} disabled");
+        }
+        UserAction::Enable { username } => {
+            store.update(&username, None, None, Some(false)).map_err(anyhow::Error::msg)?;
+            println!("{username} enabled");
+        }
+        UserAction::Remove { username } => {
+            store.remove(&username).map_err(anyhow::Error::msg)?;
+            println!("{username} removed");
+        }
+    }
+    Ok(())
+}

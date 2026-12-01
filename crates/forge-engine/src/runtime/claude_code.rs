@@ -1,0 +1,482 @@
+//! Claude Code runtime: runs `claude -p` with stream-json input and output.
+//!
+//! * The prompt and any follow-up messages are written to stdin as stream-json
+//!   user messages; stdin is closed once every message has been answered, which
+//!   ends the process.
+//! * New sessions get a pre-assigned `--session-id` so the UI can show it
+//!   immediately; `resume` continues an existing session (optionally forked).
+//! * Declared outputs are requested through `--json-schema`; the validated
+//!   object arrives as `structured_output` on the `result` event.
+
+use super::{AgentError, AgentIo, AgentRequest, AgentResult, AgentRuntime};
+use crate::model::LogBody;
+use crate::process;
+use futures::future::BoxFuture;
+use futures::FutureExt;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+pub struct ClaudeCodeRuntime {
+    bin: PathBuf,
+    strip_api_key: bool,
+}
+
+/// Environment variables set by a parent Claude Code session that must not
+/// leak into child sessions (they would make the child think it is nested).
+fn is_parent_session_var(key: &str) -> bool {
+    const KEEP_PREFIXES: &[&str] = &["CLAUDE_CODE_USE_", "CLAUDE_CODE_SKIP_"];
+    const KEEP: &[&str] = &["CLAUDE_CODE_GIT_BASH_PATH", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"];
+    let k = key.to_ascii_uppercase();
+    if KEEP.contains(&k.as_str()) || KEEP_PREFIXES.iter().any(|p| k.starts_with(p)) {
+        return false;
+    }
+    k == "CLAUDECODE" || k == "CLAUDE_PID" || k == "CLAUDE_EFFORT" || k.starts_with("CLAUDE_AGENT_SDK") || k.starts_with("CLAUDE_CODE_")
+}
+
+impl ClaudeCodeRuntime {
+    pub fn new(bin: PathBuf, strip_api_key: bool) -> Self {
+        ClaudeCodeRuntime { bin, strip_api_key }
+    }
+
+    pub fn bin(&self) -> &Path {
+        &self.bin
+    }
+
+    /// Find the Claude Code binary: explicit path, `FORGE_CLAUDE_BIN`, `PATH`,
+    /// `~/.local/bin`, then the newest VS Code / Cursor extension bundle.
+    pub fn detect(explicit: Option<PathBuf>) -> Option<PathBuf> {
+        if let Some(p) = explicit {
+            return Some(p);
+        }
+        if let Ok(p) = std::env::var("FORGE_CLAUDE_BIN") {
+            return Some(PathBuf::from(p));
+        }
+        if let Some(p) = process::which("claude") {
+            return Some(p);
+        }
+        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)?;
+        let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
+        let local = home.join(".local").join("bin").join(exe);
+        if local.is_file() {
+            return Some(local);
+        }
+        let mut best: Option<(Vec<u64>, PathBuf)> = None;
+        for ext_root in [".vscode", ".vscode-insiders", ".cursor", ".windsurf"] {
+            let Ok(entries) = std::fs::read_dir(home.join(ext_root).join("extensions")) else { continue };
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                let Some(rest) = name.strip_prefix("anthropic.claude-code-") else { continue };
+                let candidate = e.path().join("resources").join("native-binary").join(exe);
+                if !candidate.is_file() {
+                    continue;
+                }
+                let version: Vec<u64> = rest.split(['-', '.']).map_while(|p| p.parse().ok()).collect();
+                if best.as_ref().is_none_or(|(v, _)| version > *v) {
+                    best = Some((version, candidate));
+                }
+            }
+        }
+        best.map(|(_, p)| p)
+    }
+
+    fn build_args(req: &AgentRequest, new_session_id: Option<&str>) -> Vec<String> {
+        let mut args: Vec<String> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        match (&req.resume, new_session_id) {
+            (Some(id), _) => {
+                args.extend(["--resume".into(), id.clone()]);
+                if req.fork {
+                    args.push("--fork-session".into());
+                }
+            }
+            (None, Some(id)) => args.extend(["--session-id".into(), id.to_string()]),
+            (None, None) => {}
+        }
+        let mut opt = |flag: &str, v: &Option<String>| {
+            if let Some(v) = v.as_ref().filter(|v| !v.trim().is_empty()) {
+                args.push(flag.into());
+                args.push(v.clone());
+            }
+        };
+        opt("--model", &req.model);
+        opt("--effort", &req.effort);
+        opt("--permission-mode", &req.permission_mode);
+        opt("--append-system-prompt", &req.system_prompt);
+        opt("--name", &req.session_name);
+        if !req.allowed_tools.is_empty() {
+            args.push("--allowedTools".into());
+            args.push(req.allowed_tools.join(","));
+        }
+        if !req.disallowed_tools.is_empty() {
+            args.push("--disallowedTools".into());
+            args.push(req.disallowed_tools.join(","));
+        }
+        if let Some(n) = req.max_turns {
+            args.extend(["--max-turns".into(), n.to_string()]);
+        }
+        if let Some(b) = req.max_budget_usd {
+            args.extend(["--max-budget-usd".into(), b.to_string()]);
+        }
+        if let Some(schema) = &req.output_schema {
+            args.extend(["--json-schema".into(), schema.to_string()]);
+        }
+        // Nobody can answer an interactive permission prompt in headless mode:
+        // deny anything that would prompt (the permission mode and allowed
+        // tools still decide everything else) instead of stalling the node.
+        if !req.extra_args.iter().any(|a| a.starts_with("--permission-prompts")) {
+            args.extend(["--permission-prompts".into(), "none".into()]);
+        }
+        args.extend(req.extra_args.iter().cloned());
+        args
+    }
+}
+
+fn user_message(text: &str) -> String {
+    json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n… [truncated {} bytes]", &s[..end], s.len() - end)
+}
+
+fn tool_result_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|i| match i.get("type").and_then(Value::as_str) {
+                Some("text") => i.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+                Some(other) => format!("[{other}]"),
+                None => i.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+impl AgentRuntime for ClaudeCodeRuntime {
+    fn name(&self) -> &'static str {
+        "claude-code"
+    }
+
+    fn describe(&self) -> String {
+        self.bin.display().to_string()
+    }
+
+    fn run<'a>(&'a self, req: AgentRequest, io: AgentIo) -> BoxFuture<'a, Result<AgentResult, AgentError>> {
+        async move {
+            let AgentIo { sink, mut input, cancel } = io;
+            let new_session_id = req.resume.is_none().then(|| uuid::Uuid::new_v4().to_string());
+            let args = Self::build_args(&req, new_session_id.as_deref());
+
+            let mut cmd = process::command(&self.bin);
+            cmd.args(&args)
+                .current_dir(&req.cwd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            for (k, _) in std::env::vars_os() {
+                let key = k.to_string_lossy();
+                if is_parent_session_var(&key) || (self.strip_api_key && key.eq_ignore_ascii_case("ANTHROPIC_API_KEY")) {
+                    cmd.env_remove(&k);
+                }
+            }
+            for (k, v) in &req.env {
+                cmd.env(k, v);
+            }
+
+            let mut shown_args = args.clone();
+            if let Some(i) = shown_args.iter().position(|a| a == "--json-schema") {
+                if let Some(s) = shown_args.get_mut(i + 1) {
+                    *s = "<schema>".into();
+                }
+            }
+            sink.log(LogBody::System {
+                text: format!("$ {} {}", self.bin.display(), process::display_command_line(&shown_args)),
+            });
+
+            let (mut child, group) = process::spawn(&mut cmd)
+                .map_err(|e| AgentError::Failed(format!("failed to start {}: {e}", self.bin.display())))?;
+            let pid = child.id();
+            sink.update_agent(|a| {
+                a.pid = pid;
+                a.accepts_input = true;
+                a.cwd = Some(req.cwd.display().to_string());
+                if let Some(id) = &new_session_id {
+                    a.session_id = Some(id.clone());
+                } else {
+                    a.session_id = req.resume.clone();
+                }
+                a.model = req.model.clone().or(a.model.take());
+                a.permission_mode = req.permission_mode.clone();
+            });
+
+            let mut stdin = child.stdin.take();
+            let stdout = child.stdout.take().expect("piped stdout");
+            let stderr = child.stderr.take().expect("piped stderr");
+
+            let stderr_tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+            let stderr_task = {
+                let tail = stderr_tail.clone();
+                let sink = sink.clone();
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stderr);
+                    let mut buf = Vec::new();
+                    loop {
+                        buf.clear();
+                        match reader.read_until(b'\n', &mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                let line = String::from_utf8_lossy(&buf).trim_end().to_string();
+                                if line.is_empty() {
+                                    continue;
+                                }
+                                sink.log(LogBody::Stderr { text: line.clone() });
+                                let mut t = tail.lock().unwrap();
+                                t.push_back(line);
+                                if t.len() > 20 {
+                                    t.pop_front();
+                                }
+                            }
+                        }
+                    }
+                })
+            };
+
+            if let Some(w) = stdin.as_mut() {
+                let line = user_message(&req.prompt) + "\n";
+                if let Err(e) = w.write_all(line.as_bytes()).await {
+                    group.kill().await;
+                    return Err(AgentError::Failed(format!("failed to send prompt: {e}")));
+                }
+                let _ = w.flush().await;
+                sink.log(LogBody::UserMessage { text: req.prompt.clone(), author: None });
+            }
+
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            let mut last_result: Option<AgentResult> = None;
+            let mut session_id = new_session_id.clone().or(req.resume.clone());
+            let mut input_open = true;
+
+            loop {
+                // NB: `buf` is only cleared after a complete line was consumed:
+                // `read_until` keeps partial data in `buf` when another select
+                // branch wins, so clearing at the top would drop bytes.
+                tokio::select! {
+                    _ = cancel.cancelled() => {
+                        sink.log(LogBody::System { text: "cancelling agent session".into() });
+                        group.kill().await;
+                        let _ = child.wait().await;
+                        sink.update_agent(|a| a.accepts_input = false);
+                        return Err(AgentError::Cancelled);
+                    }
+                    msg = input.recv(), if input_open && stdin.is_some() => {
+                        match msg {
+                            Some(text) => {
+                                if let Some(w) = stdin.as_mut() {
+                                    let line = user_message(&text) + "\n";
+                                    if w.write_all(line.as_bytes()).await.is_ok() {
+                                        let _ = w.flush().await;
+                                        sink.log(LogBody::UserMessage { text, author: None });
+                                    } else {
+                                        sink.log(LogBody::System { text: "could not deliver message: session input is closed".into() });
+                                    }
+                                }
+                            }
+                            None => input_open = false,
+                        }
+                    }
+                    read = reader.read_until(b'\n', &mut buf) => {
+                        match read {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
+                        }
+                        if buf.last() != Some(&b'\n') {
+                            // EOF without trailing newline is handled by the next read returning 0.
+                            continue;
+                        }
+                        let line = String::from_utf8_lossy(&buf).trim().to_string();
+                        buf.clear();
+                        if line.is_empty() { continue; }
+                        sink.raw(&line);
+                        let Ok(ev) = serde_json::from_str::<Value>(&line) else {
+                            sink.log(LogBody::Stdout { text: line });
+                            continue;
+                        };
+                        if let Some(id) = ev.get("session_id").and_then(Value::as_str) {
+                            if session_id.as_deref() != Some(id) {
+                                session_id = Some(id.to_string());
+                                let id = id.to_string();
+                                sink.update_agent(|a| a.session_id = Some(id));
+                            }
+                        }
+                        match ev.get("type").and_then(Value::as_str) {
+                            Some("system") => {
+                                if ev.get("subtype").and_then(Value::as_str) == Some("init") {
+                                    let model = ev.get("model").and_then(Value::as_str).map(String::from);
+                                    let cwd = ev.get("cwd").and_then(Value::as_str).map(String::from);
+                                    let pm = ev.get("permissionMode").and_then(Value::as_str).map(String::from);
+                                    sink.log(LogBody::AgentInit {
+                                        session_id: session_id.clone().unwrap_or_default(),
+                                        model: model.clone(),
+                                        cwd: cwd.clone(),
+                                    });
+                                    sink.update_agent(|a| {
+                                        a.model = model.or(a.model.take());
+                                        a.cwd = cwd.or(a.cwd.take());
+                                        a.permission_mode = pm.or(a.permission_mode.take());
+                                    });
+                                } else if let Some(sub) = ev.get("subtype").and_then(Value::as_str) {
+                                    if sub == "compact_boundary" {
+                                        sink.log(LogBody::System { text: "context compacted".into() });
+                                    }
+                                }
+                            }
+                            Some("assistant") => {
+                                let blocks = ev.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
+                                for b in blocks {
+                                    match b.get("type").and_then(Value::as_str) {
+                                        Some("text") => {
+                                            let t = b.get("text").and_then(Value::as_str).unwrap_or("");
+                                            if !t.trim().is_empty() {
+                                                sink.log(LogBody::AgentText { text: t.to_string() });
+                                            }
+                                        }
+                                        Some("thinking") => {
+                                            let t = b.get("thinking").and_then(Value::as_str).unwrap_or("");
+                                            if !t.trim().is_empty() {
+                                                sink.log(LogBody::AgentThinking { text: t.to_string() });
+                                            }
+                                        }
+                                        Some("tool_use") | Some("server_tool_use") => {
+                                            sink.log(LogBody::ToolUse {
+                                                id: b.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+                                                name: b.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                                                input: b.get("input").cloned().unwrap_or(Value::Null),
+                                            });
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            Some("user") => {
+                                if let Some(blocks) = ev.pointer("/message/content").and_then(Value::as_array) {
+                                    for b in blocks {
+                                        if b.get("type").and_then(Value::as_str) == Some("tool_result") {
+                                            sink.log(LogBody::ToolResult {
+                                                tool_use_id: b.get("tool_use_id").and_then(Value::as_str).unwrap_or("").to_string(),
+                                                content: truncate(&tool_result_text(b.get("content").unwrap_or(&Value::Null)), 16_000),
+                                                is_error: b.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            Some("result") => {
+                                let r = AgentResult {
+                                    session_id: session_id.clone(),
+                                    subtype: ev.get("subtype").and_then(Value::as_str).unwrap_or("unknown").to_string(),
+                                    is_error: ev.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                                    result: ev.get("result").and_then(Value::as_str).map(String::from),
+                                    structured_output: ev.get("structured_output").cloned().filter(|v| !v.is_null()),
+                                    cost_usd: ev.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0),
+                                    num_turns: ev.get("num_turns").and_then(Value::as_u64).unwrap_or(0) as u32,
+                                };
+                                sink.log(LogBody::AgentResult {
+                                    subtype: r.subtype.clone(),
+                                    is_error: r.is_error,
+                                    num_turns: r.num_turns,
+                                    cost_usd: r.cost_usd,
+                                    result: r.result.clone(),
+                                    structured_output: r.structured_output.clone(),
+                                });
+                                let (cost, turns) = (r.cost_usd, r.num_turns);
+                                sink.update_agent(|a| {
+                                    a.cost_usd = cost;
+                                    a.num_turns = turns;
+                                });
+                                last_result = Some(r);
+                                // The turn is over. Close stdin so the session ends.
+                                // Claude Code folds follow-ups sent mid-turn into the
+                                // running turn (so results != messages), and still
+                                // answers anything it already read before exiting.
+                                if stdin.take().is_some() {
+                                    sink.update_agent(|a| a.accepts_input = false);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+
+            let status = child.wait().await.ok();
+            group.reap().await;
+            let _ = stderr_task.await;
+            sink.update_agent(|a| {
+                a.accepts_input = false;
+                a.pid = None;
+            });
+            match last_result {
+                Some(r) => Ok(r),
+                None => {
+                    let tail: Vec<String> = stderr_tail.lock().unwrap().iter().cloned().collect();
+                    Err(AgentError::Failed(format!(
+                        "agent exited ({}) without a result{}",
+                        status.map(|s| s.to_string()).unwrap_or_else(|| "unknown status".into()),
+                        if tail.is_empty() { String::new() } else { format!(":\n{}", tail.join("\n")) }
+                    )))
+                }
+            }
+        }
+        .boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parent_session_vars() {
+        assert!(is_parent_session_var("CLAUDECODE"));
+        assert!(is_parent_session_var("CLAUDE_CODE_SESSION_ID"));
+        assert!(is_parent_session_var("CLAUDE_CODE_MESSAGING_SOCKET"));
+        assert!(!is_parent_session_var("CLAUDE_CODE_USE_VERTEX"));
+        assert!(!is_parent_session_var("CLAUDE_CODE_GIT_BASH_PATH"));
+        assert!(!is_parent_session_var("ANTHROPIC_VERTEX_PROJECT_ID"));
+    }
+
+    #[test]
+    fn args_for_new_and_resumed_sessions() {
+        let req = AgentRequest {
+            model: Some("sonnet".into()),
+            allowed_tools: vec!["Read".into(), "Bash(git *)".into()],
+            output_schema: Some(json!({"type": "object"})),
+            ..Default::default()
+        };
+        let a = ClaudeCodeRuntime::build_args(&req, Some("abc"));
+        assert!(a.windows(2).any(|w| w == ["--session-id", "abc"]));
+        assert!(a.windows(2).any(|w| w == ["--allowedTools", "Read,Bash(git *)"]));
+        assert!(a.contains(&"--json-schema".to_string()));
+        let req = AgentRequest { resume: Some("s1".into()), fork: true, ..Default::default() };
+        let a = ClaudeCodeRuntime::build_args(&req, None);
+        assert!(a.windows(3).any(|w| w == ["--resume", "s1", "--fork-session"]));
+    }
+}
