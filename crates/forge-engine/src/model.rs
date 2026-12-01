@@ -189,6 +189,9 @@ pub struct Run {
     /// Who started it: `user` (UI/API/CLI) or `prime` (a project's Prime agent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// Worktree (`<worker>/<name>`) the run works in; its path is the run's workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
     #[serde(deserialize_with = "forge_core::lenient_spec")]
     pub spec: ComponentSpec,
     /// The resolved graph (nodes with ports, wires) for rendering; absent for
@@ -223,6 +226,8 @@ pub struct RunSummary {
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
     pub status: RunStatus,
     pub paused: bool,
     pub created_at: DateTime<Utc>,
@@ -256,6 +261,7 @@ impl Run {
             created_by: self.created_by.clone(),
             project_id: self.project_id.clone(),
             origin: self.origin.clone(),
+            worktree: self.worktree.clone(),
             status: self.status,
             paused: self.paused,
             created_at: self.created_at,

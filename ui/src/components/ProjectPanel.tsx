@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { ChatStatus, PipelineDetail, Project, ProjectDetail, ProjectSummary, Worker } from "../api/types";
+import type { ChatStatus, PipelineDetail, Project, ProjectDetail, ProjectSummary, Worker, WorktreeInfo } from "../api/types";
+import { workerHasMemory, workerLastUsed } from "../api/types";
 import { useAuth } from "../state/auth";
 import { hasRole } from "../api/types";
 import { fmtCost, fmtRelative, fmtTime, navigate, useNow } from "../util/format";
@@ -234,8 +235,10 @@ function WorkerRow({
   onChanged,
   onFilter,
   activeLabel,
+  worktrees,
 }: {
   projectId: string;
+  worktrees: WorktreeInfo[];
   w: Worker;
   canManage: boolean;
   onChanged: () => void;
@@ -244,6 +247,21 @@ function WorkerRow({
 }) {
   const [err, setErr] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const hasMemory = workerHasMemory(w);
+  const lastUsed = workerLastUsed(w);
+  const newWorktree = async () => {
+    const name = prompt(
+      `New worktree for ${w.name}: name (lowercase letters, digits, - _).\nIt is created from the branch checked out in the project workspace, as branch ${w.name}/<name>.`,
+    )?.trim();
+    if (!name) return;
+    setErr(null);
+    try {
+      await api.createWorktree(projectId, { worker: w.name, name });
+      onChanged();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
   const act = async (fn: () => Promise<unknown>, confirmText: string) => {
     if (!confirm(confirmText)) return;
     setErr(null);
@@ -257,7 +275,7 @@ function WorkerRow({
   return (
     <div className="worker-row">
       <div className="worker-top">
-        <span className={`worker-dot ${w.busy ? "busy" : w.session_id ? "mem" : "fresh"}`} />
+        <span className={`worker-dot ${w.busy ? "busy" : hasMemory ? "mem" : "fresh"}`} />
         <span className="strong mono">{w.name}</span>
         {(w.labels ?? []).map((l) => (
           <LabelChip key={l} label={l} onClick={onFilter ? () => onFilter(l) : undefined} active={activeLabel?.toLowerCase() === l.toLowerCase()} />
@@ -274,8 +292,8 @@ function WorkerRow({
           />
         )}
         {w.model && <span className="muted small">{w.model}</span>}
-        <span className={`tag ${w.session_id ? "tag-mem" : ""}`} title={w.session_id ? `session ${w.session_id}` : "no session yet"}>
-          {w.busy ? "working" : w.session_id ? "has memory" : "fresh"}
+        <span className={`tag ${hasMemory ? "tag-mem" : ""}`} title={hasMemory ? "has a session in at least one place (see below)" : "no session yet"}>
+          {w.busy ? "working" : hasMemory ? "has memory" : "fresh"}
         </span>
         <div className="spacer" />
         {canManage && (
@@ -285,13 +303,16 @@ function WorkerRow({
                 edit labels
               </button>
             )}
-            {w.session_id && (
+            <button className="link small" onClick={() => void newWorktree()} title="A git worktree of the project workspace this worker owns">
+              new worktree
+            </button>
+            {hasMemory && (
               <button
                 className="link small"
                 disabled={w.busy}
-                onClick={() => act(() => api.resetWorker(projectId, w.name), `Reset ${w.name}'s memory? Its next task starts a fresh session.`)}
+                onClick={() => act(() => api.resetWorker(projectId, w.name), `Reset ${w.name}'s memory everywhere (main workspace and worktrees)? Its next task starts a fresh session.`)}
               >
-                reset memory
+                reset all memory
               </button>
             )}
             <button
@@ -312,9 +333,134 @@ function WorkerRow({
       <div className="muted tiny">
         {w.permission_mode && <span>{w.permission_mode} · </span>}
         {w.allowed_tools.length > 0 && <span>{w.allowed_tools.join(", ")} · </span>}
-        <span title={w.last_used_at ? fmtTime(w.last_used_at) : undefined}>last used {w.last_used_at ? fmtRelative(w.last_used_at) : "never"}</span>
+        <span title={lastUsed ? fmtTime(lastUsed) : undefined}>last used {lastUsed ? fmtRelative(lastUsed) : "never"}</span>
       </div>
+      <WorkerMemory projectId={projectId} w={w} canManage={canManage} onChanged={onChanged} />
+      {worktrees.map((t) => (
+        <WorktreeRow key={t.id} projectId={projectId} t={t} canManage={canManage} onChanged={onChanged} onError={setErr} />
+      ))}
       {err && <div className="err-line small">{err}</div>}
+    </div>
+  );
+}
+
+/** One memory per place the worker has worked: main workspace and each worktree. */
+function WorkerMemory({ projectId, w, canManage, onChanged }: { projectId: string; w: Worker; canManage: boolean; onChanged: () => void }) {
+  const [err, setErr] = useState<string | null>(null);
+  const entries = Object.entries(w.instances ?? {}).filter(([, i]) => i.session_id);
+  if (entries.length === 0) return null;
+  const reset = async (key: string) => {
+    const where = key === "" ? "the main workspace" : `worktree ${key}`;
+    if (!confirm(`Reset ${w.name}'s memory in ${where}? Its next task there starts a fresh session.`)) return;
+    setErr(null);
+    try {
+      await api.resetWorker(projectId, w.name, key === "" ? "main" : key);
+      onChanged();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  return (
+    <div className="muted tiny worker-memory">
+      memory:{" "}
+      {entries.map(([key, i]) => (
+        <span key={key} className="mem-chip" title={`session ${i.session_id}${i.cwd ? ` in ${i.cwd}` : ""}`}>
+          {i.busy ? "◐ " : ""}
+          {key === "" ? "main" : key.split("/").slice(1).join("/")}
+          {canManage && (
+            <button className="link tiny" disabled={i.busy} onClick={() => void reset(key)} title="Forget this memory">
+              reset
+            </button>
+          )}
+        </span>
+      ))}
+      {err && <span className="err-line small"> {err}</span>}
+    </div>
+  );
+}
+
+/** A worktree of a worker: status plus merge / abandon (both delete things, so they say what). */
+function WorktreeRow({
+  projectId,
+  t,
+  canManage,
+  onChanged,
+  onError,
+}: {
+  projectId: string;
+  t: WorktreeInfo;
+  canManage: boolean;
+  onChanged: () => void;
+  onError: (m: string | null) => void;
+}) {
+  const [working, setWorking] = useState(false);
+  const running = t.active_runs.length > 0;
+  const run = async (fn: () => Promise<unknown>) => {
+    onError(null);
+    setWorking(true);
+    try {
+      await fn();
+      onChanged();
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setWorking(false);
+    }
+  };
+  const merge = () => {
+    if (
+      !confirm(
+        `Merge worktree ${t.id}?\n\nIts branch ${t.branch} is rebased onto ${t.base} and ${t.base} is fast-forwarded (${t.ahead ?? "?"} commit(s)).\n\nAfterwards this DELETES:\n • the worktree folder ${t.path}\n • the branch ${t.branch} (it is merged)\n • the worker memories (sessions) in this worktree\n\nIf there are conflicts nothing is changed.`,
+      )
+    )
+      return;
+    void run(() => api.mergeWorktree(projectId, t.id));
+  };
+  const abandon = () => {
+    const lost = t.ahead ?? 0;
+    const dirty = t.dirty ?? 0;
+    if (
+      !confirm(
+        `Abandon worktree ${t.id}?\n\nThis DELETES:\n • the worktree folder ${t.path}\n • the branch ${t.branch}${lost > 0 ? ` — ${lost} commit(s) not in ${t.base} will be LOST` : ""}\n${dirty > 0 ? ` • ${dirty} file(s) with uncommitted changes — LOST\n` : ""} • the worker memories (sessions) in this worktree\n\nUse merge instead to keep the work.`,
+      )
+    )
+      return;
+    void run(() => api.removeWorktree(projectId, t.id, lost > 0 || dirty > 0));
+  };
+  return (
+    <div className="worktree-row small">
+      <span className="mono" title={t.path}>
+        ⎇ {t.name}
+      </span>
+      <span className="muted tiny mono" title={`branch ${t.branch} from ${t.base}`}>
+        {t.branch} ← {t.base}
+      </span>
+      {!t.exists ? (
+        <span className="tag tag-warn">folder missing</span>
+      ) : (
+        <>
+          <span className="tag" title="commits ahead of / behind the base branch">
+            ↑{t.ahead ?? "?"} ↓{t.behind ?? "?"}
+          </span>
+          {(t.dirty ?? 0) > 0 && (
+            <span className="tag tag-warn" title="files with uncommitted changes">
+              {t.dirty} dirty
+            </span>
+          )}
+        </>
+      )}
+      {running && <span className="st-running" title={t.active_runs.join(", ")}>◐ {t.active_runs.length} running</span>}
+      <div className="spacer" />
+      {canManage && (
+        <>
+          <button className="link small" disabled={working || running || !t.exists || (t.ahead ?? 0) === 0} onClick={merge} title="Rebase onto the base, fast-forward it, then remove the worktree and branch">
+            merge
+          </button>
+          <button className="link small danger-link" disabled={working || running} onClick={abandon} title="Delete the worktree folder, branch and worker memories there">
+            abandon
+          </button>
+        </>
+      )}
     </div>
   );
 }
@@ -541,7 +687,7 @@ function ProjectDetails({
         )}
         {allWorkers.length === 0 && <div className="muted small">None yet. Prime defines permanent workers (e.g. coder, reviewer) when a workflow needs them.</div>}
         {workers.map((w) => (
-          <WorkerRow key={w.name} projectId={p.id} w={w} canManage={canManage} onChanged={onChanged} onFilter={allWorkers.length > 6 ? toggleFilter : undefined} activeLabel={filter} />
+          <WorkerRow key={w.name} projectId={p.id} worktrees={(detail.worktrees ?? []).filter((t) => t.worker === w.name)} w={w} canManage={canManage} onChanged={onChanged} onFilter={allWorkers.length > 6 ? toggleFilter : undefined} activeLabel={filter} />
         ))}
       </div>
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { Diagnostic, GraphView, InputSpec, JsonObject, JsonValue, PipelineListItem, Project } from "../api/types";
+import type { Diagnostic, GraphView, InputSpec, JsonObject, JsonValue, PipelineListItem, Project, WorktreeInfo } from "../api/types";
 import { Diagnostics } from "../components/common";
 import { PipelineGraphView } from "../graph/PipelineGraphView";
 import { useAuth } from "../state/auth";
@@ -142,6 +142,8 @@ export function NewRun({ initialPipeline, projectId }: { initialPipeline?: strin
   const [values, setValues] = useState<Record<string, string | boolean>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [workspace, setWorkspace] = useState("");
+  const [worktree, setWorktree] = useState("");
+  const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
   const [label, setLabel] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitErr, setSubmitErr] = useState<{ message: string; diagnostics: Diagnostic[] } | null>(null);
@@ -155,6 +157,7 @@ export function NewRun({ initialPipeline, projectId }: { initialPipeline?: strin
         const ownNames = new Set(own.map((p) => p.name));
         const all = [...own, ...global.filter((p) => !ownNames.has(p.name)).map((p) => ({ ...p, fromProject: false }))];
         setProject(detail?.project ?? null);
+        setWorktrees(detail?.worktrees ?? []);
         setPipelines(all);
         setSelected((cur) => (cur && all.some((p) => p.name === cur) ? cur : all[0]?.name ?? null));
       })
@@ -224,7 +227,8 @@ export function NewRun({ initialPipeline, projectId }: { initialPipeline?: strin
       const run = await api.startRun({
         ...(mode === "pipeline" ? { pipeline: selected ?? undefined } : { yaml }),
         arguments: args,
-        workspace: workspace.trim() || undefined,
+        workspace: worktree ? undefined : workspace.trim() || undefined,
+        worktree: worktree || undefined,
         label: label.trim() || undefined,
         project: projectId || undefined,
       });
@@ -341,7 +345,24 @@ export function NewRun({ initialPipeline, projectId }: { initialPipeline?: strin
           />
           <h2>Run settings</h2>
           <div className="form">
-            {showWorkspace && (
+            {worktrees.length > 0 && (
+              <label className="field">
+                <span className="field-label">worktree</span>
+                <span className="field-desc">
+                  Run in one of the project's git worktrees instead of the main workspace: every node starts there and workers use their memory for that worktree. Only the
+                  owner should edit; reviewers and testers can work there too.
+                </span>
+                <select value={worktree} onChange={(e) => setWorktree(e.target.value)}>
+                  <option value="">main workspace</option>
+                  {worktrees.map((t) => (
+                    <option key={t.id} value={t.id} disabled={!t.exists}>
+                      {t.id} ({t.branch} ← {t.base})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {showWorkspace && !worktree && (
               <label className="field">
                 <span className="field-label">workspace</span>
                 <span className="field-desc">

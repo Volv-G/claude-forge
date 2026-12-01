@@ -11,7 +11,7 @@ import type {
   RunSummary,
   Snapshot,
 } from "../api/types";
-import type { ChatStatus, ProjectDetail, ProjectSummary } from "../api/types";
+import type { ChatStatus, ProjectDetail, ProjectSummary, Worker } from "../api/types";
 import type { ChatStreamHandlers, StreamHandlers } from "../api/client";
 
 const t0 = Date.now() - 95_000;
@@ -275,16 +275,15 @@ nodes:
         test:   { depends_on: [code], agent: { worker: tester,   prompt: "Run the tests" } }
 `;
 
-const worker = (name: string, role: string, session?: string, busy = false) => ({
+const worker = (name: string, role: string, session?: string, busy = false): Worker => ({
   name,
   role,
   model: "sonnet",
   permission_mode: "acceptEdits",
   allowed_tools: ["Read", "Edit", "Bash"],
   disallowed_tools: [],
-  session_id: session,
+  instances: session ? { "": { session_id: session, last_used_at: iso(80_000), busy } } : {},
   created_at: iso(0),
-  last_used_at: session ? iso(80_000) : undefined,
   busy,
 });
 

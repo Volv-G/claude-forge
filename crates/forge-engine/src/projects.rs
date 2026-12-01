@@ -31,18 +31,98 @@ pub struct Worker {
     /// Short tags saying what the worker is dedicated to (see [normalize_labels]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
-    /// Claude Code session to resume; `None` until the worker first ran.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    /// Working directory, fixed on first use: sessions are stored per directory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
+    /// One session ("memory") per place the worker works, keyed by worktree id
+    /// (`<worker>/<name>`) or `""` for the main workspace.
+    #[serde(default)]
+    pub instances: IndexMap<String, WorkerInstance>,
     pub created_at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_used_at: Option<DateTime<Utc>>,
-    /// Runtime only: currently running in some node.
+    /// Runtime only: currently running in some node (any instance).
     #[serde(default, skip_deserializing)]
     pub busy: bool,
+    // Pre-worktree project.json files stored the session on the worker itself;
+    // read here and moved into instance `""` when the project is loaded.
+    #[serde(default, rename = "session_id", skip_serializing)]
+    legacy_session_id: Option<String>,
+    #[serde(default, rename = "cwd", skip_serializing)]
+    legacy_cwd: Option<String>,
+    #[serde(default, rename = "last_used_at", skip_serializing)]
+    legacy_last_used_at: Option<DateTime<Utc>>,
+}
+
+/// A worker's session in one directory (Claude Code sessions are per directory).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WorkerInstance {
+    /// Claude Code session to resume; `None` until it first ran there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Working directory, fixed on first use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<DateTime<Utc>>,
+    /// Runtime only: running in some node right now.
+    #[serde(default, skip_deserializing)]
+    pub busy: bool,
+}
+
+impl Worker {
+    fn blank(name: &str) -> Worker {
+        Worker {
+            name: name.to_string(),
+            role: String::new(),
+            model: None,
+            permission_mode: None,
+            allowed_tools: vec![],
+            disallowed_tools: vec![],
+            labels: vec![],
+            instances: IndexMap::new(),
+            created_at: Utc::now(),
+            busy: false,
+            legacy_session_id: None,
+            legacy_cwd: None,
+            legacy_last_used_at: None,
+        }
+    }
+
+    /// Does any instance have a session to resume?
+    pub fn has_memory(&self) -> bool {
+        self.instances.values().any(|i| i.session_id.is_some())
+    }
+
+    pub fn last_used_at(&self) -> Option<DateTime<Utc>> {
+        self.instances.values().filter_map(|i| i.last_used_at).max()
+    }
+
+    fn migrate(&mut self) -> bool {
+        let (sid, cwd, last) = (self.legacy_session_id.take(), self.legacy_cwd.take(), self.legacy_last_used_at.take());
+        if sid.is_none() && cwd.is_none() && last.is_none() {
+            return false;
+        }
+        let i = self.instances.entry(String::new()).or_default();
+        i.session_id = i.session_id.take().or(sid);
+        i.cwd = i.cwd.take().or(cwd);
+        i.last_used_at = i.last_used_at.or(last);
+        true
+    }
+}
+
+/// A git worktree owned by a worker: `<data>/projects/<project>/worktrees/<worker>/<name>`,
+/// on branch `<worker>/<name>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Worktree {
+    pub worker: String,
+    pub name: String,
+    pub branch: String,
+    /// Branch it was created from and merges back into.
+    pub base: String,
+    pub path: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl Worktree {
+    pub fn id(&self) -> String {
+        format!("{}/{}", self.worker, self.name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91,6 +171,13 @@ pub struct Project {
     /// Archived projects are read-only: no chat, no new runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<DateTime<Utc>>,
+    /// Git worktrees by id (`<worker>/<name>`).
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub worktrees: IndexMap<String, Worktree>,
+    /// Extra env vars for runs in a worktree; values are templates over
+    /// `{{ worktree.id|name|worker|slug|path }}`.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub worktree_env: IndexMap<String, String>,
 }
 
 /// Defaults for a worker created implicitly by the first node that uses it.
@@ -142,8 +229,9 @@ pub struct ProjectChange {
     pub reason: &'static str,
 }
 
-fn worker_key(project: &str, worker: &str) -> String {
-    format!("{project}/{worker}")
+/// Key of one worker instance (`worktree` is a worktree id or `""`).
+fn worker_key(project: &str, worker: &str, worktree: &str) -> String {
+    format!("{project}/{worker}/{worktree}")
 }
 
 /// Names usable as ids/file names: `[a-z0-9_-]`, 1..=64 chars, starting alphanumeric.
@@ -171,6 +259,14 @@ fn slugify(name: &str) -> String {
     }
 }
 
+fn write_project(dir: &Path, p: &Project) -> Result<()> {
+    std::fs::create_dir_all(dir.join("pipelines"))?;
+    let tmp = dir.join("project.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(p)?)?;
+    std::fs::rename(&tmp, dir.join("project.json"))?;
+    Ok(())
+}
+
 impl ProjectStore {
     pub fn open(data_dir: &Path) -> Result<Self> {
         let root = data_dir.join("projects");
@@ -182,7 +278,18 @@ impl ProjectStore {
                 continue;
             }
             match std::fs::read_to_string(&file).map_err(anyhow::Error::from).and_then(|t| Ok(serde_json::from_str::<Project>(&t)?)) {
-                Ok(p) => projects.push(p),
+                Ok(mut p) => {
+                    let mut migrated = false;
+                    for w in p.workers.values_mut() {
+                        migrated |= w.migrate();
+                    }
+                    if migrated {
+                        if let Err(e) = write_project(&entry.path(), &p) {
+                            tracing::warn!("migrating {}: {e:#}", file.display());
+                        }
+                    }
+                    projects.push(p)
+                }
                 Err(e) => tracing::warn!("skipping {}: {e:#}", file.display()),
             }
         }
@@ -218,7 +325,11 @@ impl ProjectStore {
     fn with_runtime_state(&self, mut p: Project) -> Project {
         let busy = self.busy_workers.lock().unwrap();
         for w in p.workers.values_mut() {
-            w.busy = busy.contains(&worker_key(&p.id, &w.name));
+            for (wt, i) in w.instances.iter_mut() {
+                i.busy = busy.contains(&worker_key(&p.id, &w.name, wt));
+            }
+            let prefix = format!("{}/{}/", p.id, w.name);
+            w.busy = busy.iter().any(|k| k.starts_with(&prefix));
         }
         p
     }
@@ -234,12 +345,7 @@ impl ProjectStore {
     }
 
     fn save(&self, p: &Project) -> Result<()> {
-        let dir = self.dir(&p.id);
-        std::fs::create_dir_all(dir.join("pipelines"))?;
-        let tmp = dir.join("project.json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(p)?)?;
-        std::fs::rename(&tmp, dir.join("project.json"))?;
-        Ok(())
+        write_project(&self.dir(&p.id), p)
     }
 
     pub fn create(&self, name: &str, description: Option<String>, workspace: &Path, created_by: Option<String>) -> Result<Project> {
@@ -263,6 +369,8 @@ impl ProjectStore {
             prime: PrimeInfo::default(),
             workers: IndexMap::new(),
             archived_at: None,
+            worktrees: IndexMap::new(),
+            worktree_env: IndexMap::new(),
         };
         self.save(&p)?;
         projects.insert(id, p.clone());
@@ -281,7 +389,13 @@ impl ProjectStore {
                 *p = before;
                 return Err(e);
             }
-            reason = Some(if p.workers != before.workers { "workers" } else { "settings" });
+            reason = Some(if p.workers != before.workers {
+                "workers"
+            } else if p.worktrees != before.worktrees {
+                "worktrees"
+            } else {
+                "settings"
+            });
         }
         let p = p.clone();
         drop(projects);
@@ -335,18 +449,13 @@ impl ProjectStore {
         let labels = normalize_labels(&defaults.labels.unwrap_or_default())?;
         let p = self.update(project, |p| {
             p.workers.entry(name.to_string()).or_insert_with(|| Worker {
-                name: name.to_string(),
                 role: defaults.role,
                 model: defaults.model,
                 permission_mode: defaults.permission_mode,
                 allowed_tools: defaults.allowed_tools,
                 disallowed_tools: defaults.disallowed_tools,
                 labels,
-                session_id: None,
-                cwd: None,
-                created_at: Utc::now(),
-                last_used_at: None,
-                busy: false,
+                ..Worker::blank(name)
             });
         })?;
         Ok(p.workers[name].clone())
@@ -357,20 +466,7 @@ impl ProjectStore {
         anyhow::ensure!(valid_name(name), "worker name must be lowercase letters, digits, `-` or `_`");
         let labels = def.labels.as_deref().map(normalize_labels).transpose()?;
         let p = self.update(project, |p| {
-            let w = p.workers.entry(name.to_string()).or_insert_with(|| Worker {
-                name: name.to_string(),
-                role: String::new(),
-                model: None,
-                permission_mode: None,
-                allowed_tools: vec![],
-                disallowed_tools: vec![],
-                labels: vec![],
-                session_id: None,
-                cwd: None,
-                created_at: Utc::now(),
-                last_used_at: None,
-                busy: false,
-            });
+            let w = p.workers.entry(name.to_string()).or_insert_with(|| Worker::blank(name));
             w.role = def.role;
             w.model = def.model;
             w.permission_mode = def.permission_mode;
@@ -403,19 +499,24 @@ impl ProjectStore {
 
     pub fn remove_worker(&self, project: &str, name: &str) -> Result<()> {
         anyhow::ensure!(!self.is_worker_busy(project, name), "worker `{name}` is busy");
+        if let Some(p) = self.get(project) {
+            let owned: Vec<String> = p.worktrees.values().filter(|w| w.worker == name).map(|w| w.id()).collect();
+            anyhow::ensure!(owned.is_empty(), "worker `{name}` still owns worktrees ({}); remove them first", owned.join(", "));
+        }
         let mut found = false;
         self.update(project, |p| found = p.workers.shift_remove(name).is_some())?;
         anyhow::ensure!(found, "worker `{name}` not found");
         Ok(())
     }
 
-    /// Serializes use of one worker (a session can't run twice at once).
-    pub fn worker_lock(&self, project: &str, worker: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.worker_locks.lock().unwrap().entry(worker_key(project, worker)).or_default().clone()
+    /// Serializes use of one worker instance (a session can't run twice at once);
+    /// `worktree` is a worktree id or `""` for the main workspace.
+    pub fn worker_lock(&self, project: &str, worker: &str, worktree: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.worker_locks.lock().unwrap().entry(worker_key(project, worker, worktree)).or_default().clone()
     }
 
-    pub fn set_worker_busy(&self, project: &str, worker: &str, busy: bool) {
-        let key = worker_key(project, worker);
+    pub fn set_worker_busy(&self, project: &str, worker: &str, worktree: &str, busy: bool) {
+        let key = worker_key(project, worker, worktree);
         let changed = {
             let mut set = self.busy_workers.lock().unwrap();
             if busy {
@@ -429,8 +530,85 @@ impl ProjectStore {
         }
     }
 
+    /// Is the worker running anywhere (any instance)?
     pub fn is_worker_busy(&self, project: &str, worker: &str) -> bool {
-        self.busy_workers.lock().unwrap().contains(&worker_key(project, worker))
+        let prefix = format!("{project}/{worker}/");
+        self.busy_workers.lock().unwrap().iter().any(|k| k.starts_with(&prefix))
+    }
+
+    pub fn is_instance_busy(&self, project: &str, worker: &str, worktree: &str) -> bool {
+        self.busy_workers.lock().unwrap().contains(&worker_key(project, worker, worktree))
+    }
+
+    /// Forget one instance's session (`Some(worktree id or "")`) or all of them (`None`).
+    /// Refused while an affected instance is running.
+    pub fn reset_worker(&self, project: &str, name: &str, instance: Option<&str>) -> Result<Worker> {
+        let affected: Vec<String> = match self.get(project).and_then(|p| p.workers.get(name).cloned()) {
+            Some(w) => w.instances.keys().filter(|k| instance.is_none_or(|i| i == k.as_str())).cloned().collect(),
+            None => anyhow::bail!("worker `{name}` not found"),
+        };
+        for k in &affected {
+            anyhow::ensure!(
+                !self.is_instance_busy(project, name, k),
+                "worker `{name}` is busy{}",
+                if k.is_empty() { String::new() } else { format!(" in worktree `{k}`") }
+            );
+        }
+        self.update_worker(project, name, |w| w.instances.retain(|k, _| !affected.contains(k)))
+    }
+
+    pub fn worktree(&self, project: &str, id: &str) -> Option<Worktree> {
+        self.projects.read().unwrap().get(project)?.worktrees.get(id).cloned()
+    }
+
+    /// Record a new worktree (the git side is done by the caller).
+    pub fn add_worktree(&self, project: &str, wt: Worktree) -> Result<()> {
+        let id = wt.id();
+        let mut err = None;
+        self.update(project, |p| {
+            if !p.workers.contains_key(&wt.worker) {
+                err = Some(anyhow::anyhow!("worker `{}` not found", wt.worker));
+            } else if p.worktrees.contains_key(&id) {
+                err = Some(anyhow::anyhow!("worktree `{id}` already exists"));
+            } else {
+                p.worktrees.insert(id.clone(), wt);
+            }
+        })?;
+        err.map_or(Ok(()), Err)
+    }
+
+    /// Forget a worktree: its record, the sessions workers had in it and their locks.
+    /// Returns how many worker instances were dropped.
+    pub fn remove_worktree_record(&self, project: &str, id: &str) -> Result<usize> {
+        let mut found = false;
+        let mut dropped = 0;
+        self.update(project, |p| {
+            found = p.worktrees.shift_remove(id).is_some();
+            for w in p.workers.values_mut() {
+                dropped += w.instances.shift_remove(id).is_some() as usize;
+            }
+        })?;
+        anyhow::ensure!(found, "worktree `{id}` not found");
+        let (prefix, suffix) = (format!("{project}/"), format!("/{id}"));
+        self.worker_locks.lock().unwrap().retain(|k, _| !(k.starts_with(&prefix) && k.ends_with(&suffix)));
+        Ok(dropped)
+    }
+
+    /// Drop instances that point at worktrees which no longer exist (stale
+    /// entries). Returns the dropped `(worker, worktree)` pairs.
+    pub fn prune_instances(&self, project: &str) -> Vec<(String, String)> {
+        let mut dropped = Vec::new();
+        let _ = self.update(project, |p| {
+            let known: HashSet<String> = p.worktrees.keys().cloned().collect();
+            for w in p.workers.values_mut() {
+                let stale: Vec<String> = w.instances.keys().filter(|k| !k.is_empty() && !known.contains(*k)).cloned().collect();
+                for k in stale {
+                    w.instances.shift_remove(&k);
+                    dropped.push((w.name.clone(), k));
+                }
+            }
+        });
+        dropped
     }
 }
 
@@ -462,10 +640,10 @@ mod tests {
         // ensure doesn't overwrite an existing definition
         let w = store.ensure_worker("demo", "coder", WorkerDefaults { role: "other".into(), ..Default::default() }).unwrap();
         assert_eq!(w.role, "write code");
-        store.update_worker("demo", "coder", |w| w.session_id = Some("s1".into())).unwrap();
+        store.update_worker("demo", "coder", |w| w.instances.entry(String::new()).or_default().session_id = Some("s1".into())).unwrap();
         // reopen from disk
         let store = ProjectStore::open(&dir).unwrap();
-        assert_eq!(store.get("demo").unwrap().workers["coder"].session_id.as_deref(), Some("s1"));
+        assert_eq!(store.get("demo").unwrap().workers["coder"].instances[""].session_id.as_deref(), Some("s1"));
         store.save_pipeline("demo", "loop", "name: loop\nnodes: {}\n").unwrap();
         assert!(store.pipelines_dir("demo").join("loop.yaml").is_file());
         assert!(store.save_pipeline("demo", "../evil", "x").is_err());
@@ -513,6 +691,69 @@ mod tests {
     }
 
     #[test]
+    fn old_worker_sessions_migrate_to_the_main_instance() {
+        let dir = std::env::temp_dir().join(format!("forge-proj-test-{}", rand::random::<u32>()));
+        let pdir = dir.join("projects").join("old");
+        std::fs::create_dir_all(&pdir).unwrap();
+        let old = r#"{"id":"old","name":"Old","workspace":"/w","created_at":"2025-01-01T00:00:00Z",
+            "workers":{"coder":{"name":"coder","role":"r","session_id":"sess-1","cwd":"/w/sub",
+            "created_at":"2025-01-01T00:00:00Z","last_used_at":"2025-02-01T00:00:00Z"},
+            "fresh":{"name":"fresh","created_at":"2025-01-01T00:00:00Z"}}}"#;
+        std::fs::write(pdir.join("project.json"), old).unwrap();
+        let store = ProjectStore::open(&dir).unwrap();
+        let w = &store.get("old").unwrap().workers["coder"];
+        assert_eq!(w.instances.len(), 1);
+        assert_eq!(w.instances[""].session_id.as_deref(), Some("sess-1"));
+        assert_eq!(w.instances[""].cwd.as_deref(), Some("/w/sub"));
+        assert!(w.instances[""].last_used_at.is_some() && w.has_memory());
+        assert!(store.get("old").unwrap().workers["fresh"].instances.is_empty());
+        // Rewritten in the new shape; reopening gives the same result.
+        let text = std::fs::read_to_string(pdir.join("project.json")).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(json["workers"]["coder"].get("session_id").is_none() && json["workers"]["coder"].get("cwd").is_none());
+        assert_eq!(json["workers"]["coder"]["instances"][""]["session_id"], "sess-1");
+        let again = ProjectStore::open(&dir).unwrap();
+        assert_eq!(again.get("old").unwrap().workers["coder"].instances[""].session_id.as_deref(), Some("sess-1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn locks_and_busy_are_per_worker_instance() {
+        let dir = std::env::temp_dir().join(format!("forge-proj-test-{}", rand::random::<u32>()));
+        let store = ProjectStore::open(&dir).unwrap();
+        store.create("Demo", None, &dir, None).unwrap();
+        store.define_worker("demo", WorkerDefaults { role: "r".into(), ..Default::default() }, "coder").unwrap();
+        // Same worker, two worktrees: both can be held at once. Same worktree: serialized.
+        let a = store.worker_lock("demo", "coder", "coder/a").try_lock_owned().expect("a");
+        let b = store.worker_lock("demo", "coder", "coder/b").try_lock_owned().expect("b in parallel with a");
+        let main = store.worker_lock("demo", "coder", "").try_lock_owned().expect("main in parallel");
+        assert!(store.worker_lock("demo", "coder", "coder/a").try_lock_owned().is_err());
+        assert!(store.worker_lock("demo", "coder", "").try_lock_owned().is_err());
+        drop(a);
+        assert!(store.worker_lock("demo", "coder", "coder/a").try_lock_owned().is_ok());
+        drop((b, main));
+
+        store.update_worker("demo", "coder", |w| {
+            w.instances.entry(String::new()).or_default().session_id = Some("m".into());
+            w.instances.entry("coder/a".into()).or_default().session_id = Some("a".into());
+        })
+        .unwrap();
+        store.set_worker_busy("demo", "coder", "coder/a", true);
+        assert!(store.is_worker_busy("demo", "coder") && store.is_instance_busy("demo", "coder", "coder/a"));
+        assert!(!store.is_instance_busy("demo", "coder", ""));
+        let w = store.get("demo").unwrap().workers["coder"].clone();
+        assert!(w.busy && w.instances["coder/a"].busy && !w.instances[""].busy);
+        // Resetting: the busy instance blocks only itself / reset-all.
+        assert!(store.reset_worker("demo", "coder", Some("coder/a")).is_err());
+        assert!(store.reset_worker("demo", "coder", None).is_err());
+        let w = store.reset_worker("demo", "coder", Some("")).unwrap();
+        assert!(w.instances.contains_key("coder/a") && !w.instances.contains_key(""));
+        store.set_worker_busy("demo", "coder", "coder/a", false);
+        assert!(store.reset_worker("demo", "coder", None).unwrap().instances.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn changes_are_broadcast_once() {
         let dir = std::env::temp_dir().join(format!("forge-proj-test-{}", rand::random::<u32>()));
         let store = ProjectStore::open(&dir).unwrap();
@@ -529,8 +770,8 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), ev("pipelines"));
         assert!(!store.delete_pipeline("demo", "nope").unwrap());
         assert!(rx.try_recv().is_err());
-        store.set_worker_busy("demo", "coder", true);
-        store.set_worker_busy("demo", "coder", true);
+        store.set_worker_busy("demo", "coder", "", true);
+        store.set_worker_busy("demo", "coder", "", true);
         assert_eq!(rx.try_recv().unwrap(), ev("workers"));
         assert!(rx.try_recv().is_err());
         store.update("demo", |p| p.archived_at = Some(Utc::now())).unwrap();

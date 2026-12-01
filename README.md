@@ -198,7 +198,13 @@ runs; graphs open on their own pages as before.
   project worker. Its session is resumed on every activation (across loop
   rounds and runs), so a `coder` remembers what it built and a `reviewer` what it
   asked for. The worker's role/model/tools are the node's defaults; a worker
-  runs in one node at a time. Nodes without `worker:` are ephemeral.
+  runs in one node at a time per place. Nodes without `worker:` are ephemeral.
+* **Worktrees**: if the workspace is a git repo, workers can own **git
+  worktrees** (`<worker>/<name>`, own branch, outside your profile under the data
+  folder) so work runs in parallel. A run started with `worktree: <id>` works in
+  it, workers keep a separate memory per worktree, and `merge_worktree` rebases and
+  fast-forwards the base branch, then cleans the worktree, branch and sessions up
+  (`remove_worktree` abandons). See [docs/worktrees.md](docs/worktrees.md).
 * **Progress**: while a run Prime started is going, each finished node
   activation is posted to the chat (e.g. `review #2 succeeded — approved:
   false, …`) without spending tokens; when the run ends

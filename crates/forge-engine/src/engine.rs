@@ -69,6 +69,9 @@ pub struct StartRunRequest {
     /// default, and `worker:` agent nodes use its workers.
     #[serde(default)]
     pub project: Option<String>,
+    /// Worktree (`<worker>/<name>`) of the project to run in: it becomes the run's workspace.
+    #[serde(default)]
+    pub worktree: Option<String>,
     /// Who started the run. Set by the server from the authenticated user,
     /// never taken from the request body.
     #[serde(skip)]
@@ -419,7 +422,20 @@ impl Engine {
             return Err(invalid(format!("missing required input(s): {}", missing.join(", "))));
         }
 
+        let worktree = match req.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => None,
+            Some(id) => {
+                let p = project.as_ref().ok_or_else(|| invalid("`worktree` needs a project run (pass `project`)"))?;
+                if req.workspace.as_deref().is_some_and(|w| !w.trim().is_empty()) {
+                    return Err(invalid("give either `worktree` or `workspace`, not both"));
+                }
+                let wt = p.worktrees.get(id).ok_or_else(|| EngineError::NotFound(format!("worktree `{id}` not found in project `{}`", p.id)))?;
+                let env = crate::worktrees::run_env(p, wt).map_err(invalid)?;
+                Some((wt.clone(), env))
+            }
+        };
         let workspace = match req.workspace.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            _ if worktree.is_some() => PathBuf::from(&worktree.as_ref().unwrap().0.path),
             Some(w) => PathBuf::from(w),
             None => match &project {
                 Some(p) => PathBuf::from(&p.workspace),
@@ -446,6 +462,7 @@ impl Engine {
             created_by: req.created_by.clone(),
             project_id: project.as_ref().map(|p| p.id.clone()),
             origin: Some(req.origin.clone().unwrap_or_else(|| "user".into())),
+            worktree: worktree.as_ref().map(|(w, _)| w.id()),
             spec: spec.clone(),
             graph: forge_core::view::graph_view(&spec, library.as_ref()).ok(),
             arguments: Value::Object(arguments.clone()),
@@ -463,7 +480,8 @@ impl Engine {
         let _ = self.inner.global.send(GlobalEvent::Run(run.summary()));
         self.inner.runs.write().unwrap().insert(id.clone(), handle.clone());
 
-        let ctx = Arc::new(RunCtx { inner: self.inner.clone(), run: handle.clone(), workspace, library });
+        let extra_env = worktree.map(|(_, env)| env).unwrap_or_default();
+        let ctx = Arc::new(RunCtx { inner: self.inner.clone(), run: handle.clone(), workspace, library, extra_env });
         tokio::spawn(drive_run(ctx, spec, Value::Object(arguments)));
         Ok(run)
     }
@@ -691,6 +709,8 @@ struct RunCtx {
     workspace: PathBuf,
     /// Library the run resolves components from (project-aware).
     library: Arc<FileLibrary>,
+    /// Env vars every node gets (worktree runs: `FORGE_WORKTREE*` and the project's `worktree_env`).
+    extra_env: Vec<(String, String)>,
 }
 
 impl RunCtx {
@@ -1894,6 +1914,9 @@ async fn run_task(ctx: &RunCtx, exec_id: &str, t: &TaskImpl, declared: &[OutputS
         .env("FORGE_WORKSPACE", &ctx.workspace)
         .env("FORGE_WORKDIR", &work)
         .env("FORGE_OUTPUTS_DIR", &outputs_dir);
+    for (k, v) in &ctx.extra_env {
+        cmd.env(k, v);
+    }
     for (name, path) in &output_paths {
         cmd.env(format!("FORGE_OUTPUT_{}", env_key(name)), path.as_str().unwrap_or_default());
     }
@@ -2048,6 +2071,9 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
     };
     let req = (|| -> Result<AgentRequest, String> {
         let mut env = IndexMap::new();
+        for (k, v) in &ctx.extra_env {
+            env.insert(k.clone(), v.clone());
+        }
         for (k, v) in &a.env {
             env.insert(k.clone(), render(v)?);
         }
@@ -2102,11 +2128,12 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
         if let Err(e) = projects.ensure_worker(&project, name, defaults) {
             return Outcome::failed(Value::Null, format!("worker `{name}`: {e:#}"));
         }
-        let lock = projects.worker_lock(&project, name);
+        let instance = ctx.run.state.lock().unwrap().worktree.clone().unwrap_or_default();
+        let lock = projects.worker_lock(&project, name, &instance);
         let guard = match lock.clone().try_lock_owned() {
             Ok(g) => g,
             Err(_) => {
-                sink.system(format!("waiting for worker `{name}` (busy in another node)"));
+                sink.system(format!("waiting for worker `{name}` (busy in another node{})", if instance.is_empty() { String::new() } else { format!(", worktree `{instance}`") }));
                 tokio::select! {
                     g = lock.lock_owned() => g,
                     _ = cancel.cancelled() => return Outcome::cancelled(),
@@ -2131,32 +2158,39 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
         if req.disallowed_tools.is_empty() {
             req.disallowed_tools = w.disallowed_tools.clone();
         }
+        let inst = w.instances.get(&instance).cloned().unwrap_or_default();
         if req.resume.is_none() {
-            resumed_worker_session = w.session_id.is_some();
-            req.resume = w.session_id.clone();
+            resumed_worker_session = inst.session_id.is_some();
+            req.resume = inst.session_id.clone();
         }
-        // Sessions are stored per directory: a worker always runs where it started.
-        match &w.cwd {
+        // Sessions are stored per directory: an instance always runs where it started.
+        match &inst.cwd {
             Some(cwd) => req.cwd = PathBuf::from(cwd),
             None => {
                 let cwd = req.cwd.display().to_string();
-                let _ = projects.update_worker(&project, name, |w| w.cwd = Some(cwd));
+                let key = instance.clone();
+                let _ = projects.update_worker(&project, name, |w| w.instances.entry(key).or_default().cwd = Some(cwd));
             }
         }
         req.session_name = Some(format!("forge worker {project}/{name}"));
-        projects.set_worker_busy(&project, name, true);
-        worker_guard = Some((guard, project, name.clone()));
+        projects.set_worker_busy(&project, name, &instance, true);
+        worker_guard = Some((guard, project, name.clone(), instance));
     }
     let release_worker = |session: Option<String>| {
-        if let Some((_, project, name)) = &worker_guard {
+        if let Some((_, project, name, instance)) = &worker_guard {
             let projects = &ctx.inner.projects;
-            let _ = projects.update_worker(project, name, |w| {
-                if session.is_some() {
-                    w.session_id = session.clone();
-                }
-                w.last_used_at = Some(Utc::now());
-            });
-            projects.set_worker_busy(project, name, false);
+            // The worktree may have been removed meanwhile: don't resurrect its instance.
+            let alive = instance.is_empty() || projects.worktree(project, instance).is_some();
+            if alive {
+                let _ = projects.update_worker(project, name, |w| {
+                    let i = w.instances.entry(instance.clone()).or_default();
+                    if session.is_some() {
+                        i.session_id = session.clone();
+                    }
+                    i.last_used_at = Some(Utc::now());
+                });
+            }
+            projects.set_worker_busy(project, name, instance, false);
         }
     };
 

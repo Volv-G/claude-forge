@@ -137,6 +137,11 @@ pub fn router(engine: Engine, auth: Arc<Auth>, opts: ServerOptions) -> Router {
 
 fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<ChatManager>) -> Router {
     use projects_api as pa;
+    // Fix stale worktree state left by a previous run (never deletes unmerged work).
+    if let Ok(h) = tokio::runtime::Handle::try_current() {
+        let e = engine.clone();
+        h.spawn_blocking(move || e.worktree_housekeeping_all());
+    }
     let state = AppState { engine, auth, opts: Arc::new(opts.clone()), chat };
     let api = Router::new()
         .route("/health", get(health))
@@ -163,6 +168,9 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/projects/{id}/pipelines/{name}", get(pa::get_project_pipeline))
         .route("/projects/{id}/workers/{name}", axum::routing::delete(pa::delete_worker).patch(pa::patch_worker))
         .route("/projects/{id}/workers/{name}/reset", post(pa::reset_worker))
+        .route("/projects/{id}/worktrees", get(pa::list_worktrees).post(pa::create_worktree))
+        .route("/projects/{id}/worktrees/{worker}/{name}", axum::routing::delete(pa::remove_worktree))
+        .route("/projects/{id}/worktrees/{worker}/{name}/merge", post(pa::merge_worktree))
         .route("/projects/{id}/chat", get(pa::get_chat).post(pa::post_chat))
         .route("/projects/{id}/chat/events", get(pa::chat_events))
         .route(

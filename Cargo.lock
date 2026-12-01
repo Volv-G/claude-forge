@@ -371,6 +371,7 @@ dependencies = [
  "forge-core",
  "forge-engine",
  "futures",
+ "indexmap",
  "pbkdf2",
  "rand",
  "serde",

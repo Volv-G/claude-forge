@@ -87,6 +87,11 @@ export function RunView({
           {run.label && <span className="muted">{run.pipeline_name}</span>}
           <span className="mono muted small">{run.id}</span>
           {run.created_by && <span className="muted small">by {run.created_by}</span>}
+          {run.worktree && (
+            <span className="tag tag-worktree" title={`Runs in worktree ${run.worktree}`}>
+              ⎇ {run.worktree}
+            </span>
+          )}
         </div>
         <StatusPill status={run.status} paused={run.paused} />
         <span className="run-stat" title="Elapsed">

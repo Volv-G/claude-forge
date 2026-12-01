@@ -21,11 +21,32 @@ interface Worker {
   allowed_tools: string[];
   disallowed_tools: string[];
   labels?: string[];            // short tags: what the worker is dedicated to (omitted when empty)
-  session_id?: string;          // set once the worker has run: it "has memory"
-  cwd?: string;                 // fixed on first use (sessions are per-directory)
+  instances: Record<string, WorkerInstance>;  // one memory per place: "" = main workspace, else a worktree id
   created_at: string;
+  busy: boolean;                // runtime only: running in some node (any instance)
+}
+
+interface WorkerInstance {      // (pre-worktree project.json files: the worker's session_id/cwd/last_used_at
+  session_id?: string;          //  become instance "" when the project is loaded)
+  cwd?: string;                 // fixed on first use (Claude Code sessions are per-directory)
   last_used_at?: string;
-  busy: boolean;                // runtime only: currently running in some node
+  busy?: boolean;               // runtime only
+}
+
+interface Worktree {            // stored in project.worktrees["<worker>/<name>"]; see docs/worktrees.md
+  worker: string; name: string;
+  branch: string;               // "<worker>/<name>"
+  base: string;                 // branch it was created from and merges into
+  path: string;                 // <data>/projects/<project>/worktrees/<worker>/<name>
+  created_at: string;
+}
+
+interface WorktreeInfo extends Worktree {  // + git status (cached ~3 s, git calls have timeouts)
+  id: string;                   // "<worker>/<name>"
+  exists: boolean;              // folder present
+  ahead?: number; behind?: number;  // commits only on the branch / only on base
+  dirty?: number;               // files with uncommitted changes
+  active_runs: string[];
 }
 
 interface Project {
@@ -43,6 +64,8 @@ interface Project {
     can_edit: boolean;          // Prime may edit files / run commands in the workspace (default true, also for old projects)
   };
   workers: Record<string, Worker>;
+  worktrees?: Record<string, Worktree>;
+  worktree_env?: Record<string, string>;  // env for runs in a worktree; templates over {{ worktree.id|name|worker|slug|path }}
   archived_at?: string;         // archived = read-only: chat and new runs are refused (409)
 }
 
@@ -113,12 +136,29 @@ DELETE /api/projects/{id}                    -> {ok}  (admin; 409 while runs are
 POST   /api/projects/{id}/prime/session      body: a session transcript (.jsonl, up to 64 MB)
                                              -> { ok, session_id }   (prime_role; 409 if busy/archived)
 GET    /api/projects/{id}/pipelines/{name}   -> PipelineDetail  (project-owned pipeline)
-POST   /api/projects/{id}/workers/{name}/reset -> Worker   (forget session)   (prime_role)
+POST   /api/projects/{id}/workers/{name}/reset[?worktree=<id>|main] -> Worker   (prime_role)
+          forgets the worker's memory: of one instance (a worktree id, or `main`) or, without the
+          parameter, of all of them. 409 if an affected instance is running.
+GET    /api/projects/{id}/worktrees          -> { worktrees: WorktreeInfo[] }   (viewer; also runs housekeeping)
+POST   /api/projects/{id}/worktrees {worker, name, base?} -> WorktreeInfo (201)  (prime_role)
+          400 not a git repo / bad name / unknown base, 404 unknown worker, 409 exists
+POST   /api/projects/{id}/worktrees/{worker}/{name}/merge {keep?: bool} -> MergeReport   (prime_role)
+          rebase the branch onto its base, fast-forward the base; then (unless keep) remove the folder,
+          the branch and the worker instances. 409 on rebase conflicts (aborted, nothing changed; the
+          message lists the files), active runs, uncommitted changes, nothing to merge, or local edits
+          in the workspace checkout of the base to files the merge touches.
+DELETE /api/projects/{id}/worktrees/{worker}/{name}[?force=true&delete_branch=false] -> Removed   (prime_role)
+          abandon: deletes folder, branch (default) and worker instances. 409 while runs are active, or
+          for uncommitted changes / commits not in the base (the message says how many) without force.
+GET    /api/projects/{id}  also returns `worktrees: WorktreeInfo[]`.
+PATCH  /api/projects/{id}  also accepts `worktree_env: {KEY: template}` (replaces the map; 400 for invalid
+          names, FORGE_* names or templates that don't render). Project changes of kind `worktrees` are
+          emitted on the chat stream when worktrees are added or removed.
 PATCH  /api/projects/{id}/workers/{name} {labels: string[]} -> Worker      (prime_role; 404 unknown worker,
           400 invalid labels). Replaces the labels ([] clears them) and emits a "workers" project change.
           Labels are normalised: trimmed, empties dropped, duplicates removed case-insensitively (first
           spelling kept); at most 12, each 1-40 characters, no control characters.
-DELETE /api/projects/{id}/workers/{name}     -> {ok}                         (prime_role)
+DELETE /api/projects/{id}/workers/{name}     -> {ok}                         (prime_role; 409 while it owns worktrees)
 
 MCP (Prime): `define_worker` takes an optional `labels: string[]` (omitted: the worker's labels are kept when
 it is redefined; `[]` clears them); `label_worker {name, labels}` sets the labels of an existing worker without
@@ -131,7 +171,7 @@ GET    /api/projects/{id}/chat/events        SSE:
           event "event":    { type: "entry",  entry: LogEntry }
                           | { type: "status", status: ChatStatus }
                           | { type: "run",    run: RunSummary }      (any run of this project changed)
-                          | { type: "project", reason: "workers" | "pipelines" | "settings" }
+                          | { type: "project", reason: "workers" | "pipelines" | "settings" | "worktrees" }
                             (stored state changed: workers defined/changed/removed or busy flag flipped,
                              pipelines saved/deleted, settings/archive/Prime session; only emitted on real
                              changes, whoever made them: MCP tools, REST, or the engine. Re-fetch the project.)
@@ -160,7 +200,11 @@ Resuming a session: the transcript is installed as
 changes.
 
 POST   /api/runs  gains optional `project` (project id): project pipelines resolve first,
-                  workspace defaults to the project's, `worker:` nodes work.
+                  workspace defaults to the project's, `worker:` nodes work; and optional `worktree`
+                  (`<worker>/<name>` of that project; not together with `workspace`): the run's workspace
+                  becomes the worktree, nodes get FORGE_WORKTREE / FORGE_WORKTREE_PATH plus the project's
+                  `worktree_env`, worker nodes use their memory for that worktree. Run and RunSummary
+                  carry `worktree`.
 GET    /api/runs?project={id}                -> only that project's runs
 ```
 

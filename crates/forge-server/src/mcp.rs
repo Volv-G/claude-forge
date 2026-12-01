@@ -118,7 +118,18 @@ impl Ctx {
             "list_workers" => self.list_workers(),
             "define_worker" => self.define_worker(a),
             "label_worker" => self.label_worker(a),
-            "reset_worker" => self.reset_worker(req_str(a, "name")?),
+            "reset_worker" => self.reset_worker(req_str(a, "name")?, a.get("worktree")),
+            "create_worktree" => self.create_worktree(a).await,
+            "list_worktrees" => self.list_worktrees(opt_str(a, "worker")).await,
+            "merge_worktree" => self.merge_worktree(req_str(a, "id")?, a.get("keep").and_then(Value::as_bool).unwrap_or(false)).await,
+            "remove_worktree" | "abandon_worktree" => {
+                self.remove_worktree(
+                    req_str(a, "id")?,
+                    a.get("delete_branch").and_then(Value::as_bool).unwrap_or(true),
+                    a.get("force").and_then(Value::as_bool).unwrap_or(false),
+                )
+                .await
+            }
             "start_run" => self.start_run(a),
             "list_runs" => self.list_runs(a.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize),
             "get_run" => self.get_run(req_str(a, "run_id")?),
@@ -220,6 +231,8 @@ impl Ctx {
         let list = |k: &str| -> Vec<String> {
             a.get(k).and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
         };
+        // Absent: keep the worker's labels; [] clears them. Anything but an array of strings is an error.
+        let labels = a.get("labels").map(strict_string_list).transpose()?;
         let def = WorkerDefaults {
             role: opt_str(a, "role").unwrap_or("").to_string(),
             model: opt_str(a, "model").map(String::from),
@@ -227,40 +240,70 @@ impl Ctx {
             allowed_tools: list("allowed_tools"),
             disallowed_tools: list("disallowed_tools"),
             // Absent: keep the worker's labels; [] clears them.
-            labels: a.get("labels").is_some().then(|| list("labels")),
+            labels,
         };
         let w = self.s.engine.projects().define_worker(&self.project, def, name).map_err(|e| format!("{e:#}"))?;
         self.s.chat.notice(&self.project, format!("Prime defined worker `{name}`"), "info", None);
-        Ok(json!({"worker": w.name, "has_memory": w.session_id.is_some(), "labels": w.labels}))
+        Ok(json!({"worker": w.name, "has_memory": w.has_memory(), "labels": w.labels}))
     }
 
     /// Set the labels of an existing worker without touching its role.
     fn label_worker(&self, a: &Value) -> ToolOut {
         let name = req_str(a, "name")?;
-        let labels: Vec<String> = a
-            .get("labels")
-            .and_then(Value::as_array)
-            .ok_or("missing labels (an array of strings; [] clears them)")?
-            .iter()
-            .filter_map(|x| x.as_str().map(String::from))
-            .collect();
+        let labels = strict_string_list(a.get("labels").ok_or("missing labels (an array of strings; [] clears them)")?)?;
         let w = self.s.engine.projects().set_worker_labels(&self.project, name, &labels).map_err(|e| format!("{e:#}"))?;
         Ok(json!({"worker": w.name, "labels": w.labels}))
     }
 
-    fn reset_worker(&self, name: &str) -> ToolOut {
-        let projects = self.s.engine.projects();
-        if projects.is_worker_busy(&self.project, name) {
-            return Err(format!("worker `{name}` is busy"));
-        }
-        projects
-            .update_worker(&self.project, name, |w| {
-                w.session_id = None;
-                w.cwd = None;
-            })
-            .map_err(|e| format!("{e:#}"))?;
+    /// `worktree` absent: forget all the worker's sessions; a worktree id or `"main"`: just that one.
+    fn reset_worker(&self, name: &str, worktree: Option<&Value>) -> ToolOut {
+        let instance = match worktree {
+            None | Some(Value::Null) => None,
+            Some(Value::String(w)) => Some(if w == "main" { "" } else { w.as_str() }),
+            Some(_) => return Err("`worktree` must be a worktree id or \"main\"".into()),
+        };
+        self.s.engine.projects().reset_worker(&self.project, name, instance).map_err(|e| format!("{e:#}"))?;
         self.s.chat.notice(&self.project, format!("Prime reset worker `{name}`"), "info", None);
-        Ok(json!({"reset": name}))
+        Ok(json!({"reset": name, "instance": instance.map(|i| if i.is_empty() { "main" } else { i })}))
+    }
+
+    async fn blocking<T: Send + 'static>(&self, f: impl FnOnce(forge_engine::Engine) -> T + Send + 'static) -> Result<T, String> {
+        let e = self.s.engine.clone();
+        tokio::task::spawn_blocking(move || f(e)).await.map_err(|e| e.to_string())
+    }
+
+    async fn create_worktree(&self, a: &Value) -> ToolOut {
+        let (worker, name) = (req_str(a, "worker")?.to_string(), req_str(a, "name")?.to_string());
+        let base = opt_str(a, "base").map(String::from);
+        let project = self.project.clone();
+        let info = self.blocking(move |e| e.create_worktree(&project, &worker, &name, base.as_deref())).await?.map_err(|e| e.to_string())?;
+        self.s.chat.notice(&self.project, format!("Prime created worktree `{}` (branch `{}` from `{}`)", info.id, info.branch, info.base), "info", None);
+        Ok(serde_json::to_value(info).unwrap_or_default())
+    }
+
+    async fn list_worktrees(&self, worker: Option<&str>) -> ToolOut {
+        let (project, worker) = (self.project.clone(), worker.map(String::from));
+        let list = self.blocking(move |e| e.list_worktrees(&project, worker.as_deref())).await?.map_err(|e| e.to_string())?;
+        Ok(json!({"worktrees": list}))
+    }
+
+    async fn merge_worktree(&self, id: &str, keep: bool) -> ToolOut {
+        let (project, wid) = (self.project.clone(), id.to_string());
+        let rep = self.blocking(move |e| e.merge_worktree(&project, &wid, keep)).await?.map_err(|e| e.to_string())?;
+        self.s.chat.notice(
+            &self.project,
+            format!("Prime merged worktree `{}` into `{}` ({} commit(s)){}", rep.id, rep.base, rep.commits, if rep.kept { "" } else { "; worktree and branch removed" }),
+            "info",
+            None,
+        );
+        Ok(serde_json::to_value(rep).unwrap_or_default())
+    }
+
+    async fn remove_worktree(&self, id: &str, delete_branch: bool, force: bool) -> ToolOut {
+        let (project, wid) = (self.project.clone(), id.to_string());
+        let rem = self.blocking(move |e| e.remove_worktree(&project, &wid, delete_branch, force)).await?.map_err(|e| e.to_string())?;
+        self.s.chat.notice(&self.project, format!("Prime removed worktree `{id}`"), "info", None);
+        Ok(serde_json::to_value(rem).unwrap_or_default())
     }
 
     fn start_run(&self, a: &Value) -> ToolOut {
@@ -272,6 +315,7 @@ impl Ctx {
             workspace: None,
             label: opt_str(a, "label").map(String::from),
             project: Some(self.project.clone()),
+            worktree: opt_str(a, "worktree").map(String::from),
             created_by: Some("Prime".into()),
             origin: Some("prime".into()),
         };
@@ -301,7 +345,7 @@ impl Ctx {
             .filter(|r| r.project_id.as_deref() == Some(&self.project))
             .take(limit.clamp(1, 100))
             .map(|r| {
-                json!({"run_id": r.id, "pipeline": r.pipeline_name, "label": r.label, "status": r.status,
+                json!({"run_id": r.id, "pipeline": r.pipeline_name, "label": r.label, "status": r.status, "worktree": r.worktree,
                        "origin": r.origin, "created_at": r.created_at, "ended_at": r.ended_at, "error": r.error})
             })
             .collect();
@@ -356,8 +400,18 @@ fn worker_json(w: &forge_engine::projects::Worker) -> Value {
     json!({
         "name": w.name, "role": w.role, "labels": w.labels, "model": w.model, "permission_mode": w.permission_mode,
         "allowed_tools": w.allowed_tools, "disallowed_tools": w.disallowed_tools,
-        "has_memory": w.session_id.is_some(), "busy": w.busy, "last_used_at": w.last_used_at,
+        "has_memory": w.has_memory(), "busy": w.busy, "last_used_at": w.last_used_at(),
+        "memory": w.instances.iter().map(|(k, i)| json!({
+            "worktree": if k.is_empty() { "main" } else { k.as_str() },
+            "has_memory": i.session_id.is_some(), "busy": i.busy, "last_used_at": i.last_used_at,
+        })).collect::<Vec<_>>(),
     })
+}
+
+/// An array of strings, or an error (no silent dropping of bad items).
+fn strict_string_list(v: &Value) -> Result<Vec<String>, String> {
+    let arr = v.as_array().ok_or("labels must be an array of strings ([] clears them)")?;
+    arr.iter().map(|x| x.as_str().map(String::from).ok_or_else(|| format!("labels must all be strings, got {x}"))).collect()
 }
 
 fn req_str<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
@@ -489,7 +543,42 @@ fn tool_list() -> Vec<Value> {
             }),
             &["name", "labels"],
         ),
-        tool("reset_worker", "Forget a worker's memory (its next use starts a fresh session).", json!({"name": s("worker name")}), &["name"]),
+        tool(
+            "reset_worker",
+            "Forget a worker's memory (its next use starts a fresh session). A worker has one memory per place it works: the main workspace and each of its worktrees. Without `worktree` all of them are forgotten.",
+            json!({"name": s("worker name"), "worktree": s("optional: a worktree id (<worker>/<name>) or \"main\" to reset only that one")}),
+            &["name"],
+        ),
+        tool(
+            "create_worktree",
+            "Create a git worktree owned by a worker (typically a coder) so it can work in parallel with others without touching the main workspace. Needs the project workspace to be a git repo. Branch `<worker>/<name>` is created from `base` (default: the branch checked out in the workspace) under Forge's data folder. Run pipelines in it with start_run's `worktree`. Only the owner should edit in it; other workers (reviewers, testers) may work there too.",
+            json!({"worker": s("owning worker"), "name": s("worktree name, e.g. feature-x (lowercase letters, digits, - _)"), "base": s("optional base branch")}),
+            &["worker", "name"],
+        ),
+        tool(
+            "list_worktrees",
+            "List worktrees (id, worker, name, branch, base, path, ahead/behind vs base, dirty file count, active runs). Also cleans up stale state (missing directories, merged leftovers); unmerged work is only reported, never deleted.",
+            json!({"worker": s("optional: only this worker's worktrees")}),
+            &[],
+        ),
+        tool(
+            "merge_worktree",
+            "Merge a worktree: rebase its branch onto its base and fast-forward the base branch. On success the worktree directory, its branch and the workers' sessions in it are removed (pass keep: true to keep them). On rebase conflicts the rebase is aborted, nothing changes and the conflicting files are reported. Refused if runs are active, the worktree has uncommitted changes, or the base is checked out in the workspace with uncommitted changes to the affected files.",
+            json!({"id": s("worktree id <worker>/<name>"), "keep": {"type": "boolean", "description": "keep the worktree and branch after merging (default false)"}}),
+            &["id"],
+        ),
+        tool(
+            "remove_worktree",
+            "Remove (abandon) a worktree: deletes its directory, its branch and the workers' sessions in it. Refused while runs are active, or if there are uncommitted changes or commits not in the base (the reply says how many would be lost) unless force: true. Use merge_worktree instead to keep the work. `abandon_worktree` is an alias.",
+            json!({"id": s("worktree id <worker>/<name>"), "delete_branch": {"type": "boolean", "description": "default true"}, "force": {"type": "boolean", "description": "discard uncommitted changes and unmerged commits"}}),
+            &["id"],
+        ),
+        tool(
+            "abandon_worktree",
+            "Alias of remove_worktree: throw a worktree away (directory, branch, worker sessions). Needs force: true when work would be lost.",
+            json!({"id": s("worktree id <worker>/<name>"), "delete_branch": {"type": "boolean"}, "force": {"type": "boolean"}}),
+            &["id"],
+        ),
         tool(
             "start_run",
             "Start a run in this project from a saved pipeline (`pipeline`) or inline `yaml`. Returns the run id immediately.",
@@ -498,6 +587,7 @@ fn tool_list() -> Vec<Value> {
                 "yaml": s("inline pipeline YAML (instead of `pipeline`)"),
                 "arguments": {"type": "object", "description": "pipeline inputs"},
                 "label": s("short human label for the run"),
+                "worktree": s("optional worktree id (<worker>/<name>): the run's workspace (every node's working directory) becomes that worktree"),
             }),
             &[],
         ),
@@ -535,6 +625,25 @@ mod label_tests {
         let find = |n: &str| defs.iter().find(|t| t["name"] == n).unwrap_or_else(|| panic!("tool {n}")).clone();
         assert!(find("define_worker")["inputSchema"]["properties"]["labels"]["description"].as_str().unwrap().contains("dedicated"));
         assert_eq!(find("label_worker")["inputSchema"]["required"], json!(["name", "labels"]));
+    }
+
+    #[test]
+    fn labels_must_be_an_array_of_strings() {
+        assert_eq!(strict_string_list(&json!(["a", "b"])).unwrap(), ["a", "b"]);
+        assert!(strict_string_list(&json!([])).unwrap().is_empty());
+        for bad in [json!("ui"), json!(null), json!({"a": 1}), json!(["ok", 3]), json!([["x"]])] {
+            assert!(strict_string_list(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn worktree_tools_are_listed() {
+        let defs = tool_list();
+        for n in ["create_worktree", "list_worktrees", "merge_worktree", "remove_worktree", "abandon_worktree"] {
+            assert!(defs.iter().any(|t| t["name"] == n), "{n}");
+        }
+        let start = defs.iter().find(|t| t["name"] == "start_run").unwrap();
+        assert!(start["inputSchema"]["properties"].get("worktree").is_some());
     }
 
     #[test]

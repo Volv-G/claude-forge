@@ -591,9 +591,19 @@ impl ChatManager {
             s.push_str("- workers:\n");
             for w in project.workers.values() {
                 let role = w.role.lines().next().unwrap_or("").chars().take(160).collect::<String>();
-                let memory = if w.session_id.is_some() { "has memory" } else { "fresh" };
+                let memory = if w.has_memory() { "has memory" } else { "fresh" };
                 let labels = if w.labels.is_empty() { String::new() } else { format!(" [{}]", w.labels.join(", ")) };
                 s.push_str(&format!("  - `{}`{labels} ({memory}): {role}\n", w.name));
+                for wt in project.worktrees.values().filter(|t| t.worker == w.name) {
+                    let mem = w.instances.get(&wt.id()).is_some_and(|i| i.session_id.is_some());
+                    s.push_str(&format!(
+                        "    - worktree `{}` (branch `{}` from `{}`, {})\n",
+                        wt.id(),
+                        wt.branch,
+                        wt.base,
+                        if mem { "worker has memory there" } else { "no memory there yet" }
+                    ));
+                }
             }
         }
         if project.prime.can_edit {

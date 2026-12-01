@@ -2,7 +2,7 @@
 
 use crate::auth::{Principal, Role};
 use crate::{err, ApiError, ApiResult, AppState};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::{Extension, Json};
@@ -169,8 +169,16 @@ pub(crate) async fn get_project(State(s): State<AppState>, Path(id): Path<String
     let project = s.engine.projects().get(&id).ok_or_else(|| not_found(&id))?;
     let pipelines = s.engine.project_pipelines(&id).list_pipelines();
     let chat: ChatStatus = s.chat.status(&id);
+    let worktrees = if project.worktrees.is_empty() {
+        vec![]
+    } else {
+        let e = s.engine.clone();
+        let pid = id.clone();
+        tokio::task::spawn_blocking(move || e.worktree_infos(&pid, None).unwrap_or_default()).await.unwrap_or_default()
+    };
     Ok(Json(json!({
         "project": project,
+        "worktrees": worktrees,
         "pipelines": pipelines,
         "runs": project_runs(&s, &id),
         "chat": chat,
@@ -192,6 +200,9 @@ pub(crate) struct ProjectPatch {
     /// Allow Prime to edit the workspace (true) or make it read-only (false).
     #[serde(default)]
     prime_can_edit: Option<bool>,
+    /// Env var templates for runs in a worktree (replaces the whole map).
+    #[serde(default)]
+    worktree_env: Option<indexmap::IndexMap<String, String>>,
 }
 
 pub(crate) async fn update_project(
@@ -210,6 +221,9 @@ pub(crate) async fn update_project(
         if s.chat.status(&id).busy {
             return Err(err(StatusCode::CONFLICT, "Prime is working; stop it first"));
         }
+    }
+    if let Some(env) = &b.worktree_env {
+        forge_engine::worktrees::validate_worktree_env(env).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     }
     let edit_change = b.prime_can_edit.filter(|e| *e != current.prime.can_edit);
     if b.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
@@ -233,6 +247,9 @@ pub(crate) async fn update_project(
             }
             if let Some(a) = archive_change {
                 proj.archived_at = a.then(chrono::Utc::now);
+            }
+            if let Some(env) = b.worktree_env {
+                proj.worktree_env = env;
             }
         })
         .map_err(internal)?;
@@ -304,24 +321,30 @@ pub(crate) async fn get_project_pipeline(State(s): State<AppState>, Path((id, na
     Ok(Json(serde_json::to_value(detail).unwrap_or_default()))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct ResetQuery {
+    /// Absent: reset every instance. A worktree id, or `main` / empty for the main workspace.
+    worktree: Option<String>,
+}
+
 pub(crate) async fn reset_worker(
     State(s): State<AppState>,
     Extension(p): Extension<Principal>,
     Path((id, name)): Path<(String, String)>,
+    Query(q): Query<ResetQuery>,
 ) -> ApiResult<Json<Value>> {
     require_prime_role(&s, &p)?;
-    if s.engine.projects().is_worker_busy(&id, &name) {
-        return Err(err(StatusCode::CONFLICT, format!("worker `{name}` is busy")));
-    }
-    let w = s
-        .engine
-        .projects()
-        .update_worker(&id, &name, |w| {
-            w.session_id = None;
-            w.cwd = None;
-        })
-        .map_err(|e| err(StatusCode::NOT_FOUND, format!("{e:#}")))?;
-    s.chat.notice(&id, format!("{} reset worker `{name}`: it starts with a fresh memory", p.username), "info", None);
+    let instance = q.worktree.as_deref().map(|w| if w == "main" { "" } else { w });
+    let w = s.engine.projects().reset_worker(&id, &name, instance).map_err(|e| {
+        let m = format!("{e:#}");
+        err(if m.contains("busy") { StatusCode::CONFLICT } else { StatusCode::NOT_FOUND }, m)
+    })?;
+    let what = match instance {
+        None => String::new(),
+        Some("") => " (main workspace)".to_string(),
+        Some(wt) => format!(" (worktree `{wt}`)"),
+    };
+    s.chat.notice(&id, format!("{} reset worker `{name}`{what}: it starts with a fresh memory", p.username), "info", None);
     Ok(Json(serde_json::to_value(w).unwrap_or_default()))
 }
 
@@ -353,6 +376,89 @@ pub(crate) async fn delete_worker(
     require_prime_role(&s, &p)?;
     s.engine.projects().remove_worker(&id, &name).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
     Ok(Json(json!({"ok": true})))
+}
+
+// -- worktrees ----------------------------------------------------------------
+
+pub(crate) async fn list_worktrees(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let e = s.engine.clone();
+    let list = tokio::task::spawn_blocking(move || e.list_worktrees(&id, None)).await.map_err(|e| internal(e.into()))??;
+    Ok(Json(json!({"worktrees": list})))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct NewWorktree {
+    worker: String,
+    name: String,
+    #[serde(default)]
+    base: Option<String>,
+}
+
+pub(crate) async fn create_worktree(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+    Json(b): Json<NewWorktree>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    require_prime_role(&s, &p)?;
+    let e = s.engine.clone();
+    let pid = id.clone();
+    let info = tokio::task::spawn_blocking(move || e.create_worktree(&pid, &b.worker, &b.name, b.base.as_deref()))
+        .await
+        .map_err(|e| internal(e.into()))??;
+    s.chat.notice(&id, format!("{} created worktree `{}` (branch `{}` from `{}`)", p.username, info.id, info.branch, info.base), "info", None);
+    Ok((StatusCode::CREATED, Json(serde_json::to_value(info).unwrap_or_default())))
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct MergeBody {
+    /// Keep the worktree and branch after merging.
+    #[serde(default)]
+    keep: bool,
+}
+
+pub(crate) async fn merge_worktree(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path((id, worker, name)): Path<(String, String, String)>,
+    body: Option<Json<MergeBody>>,
+) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    let keep = body.is_some_and(|b| b.0.keep);
+    let e = s.engine.clone();
+    let (pid, wid) = (id.clone(), format!("{worker}/{name}"));
+    let rep = tokio::task::spawn_blocking(move || e.merge_worktree(&pid, &wid, keep)).await.map_err(|e| internal(e.into()))??;
+    s.chat.notice(
+        &id,
+        format!("{} merged worktree `{}` into `{}` ({} commit(s)){}", p.username, rep.id, rep.base, rep.commits, if rep.kept { "" } else { "; worktree and branch removed" }),
+        "info",
+        None,
+    );
+    Ok(Json(serde_json::to_value(rep).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RemoveQuery {
+    /// Delete the branch too (default true).
+    delete_branch: Option<bool>,
+    /// Discard uncommitted changes and unmerged commits.
+    force: Option<bool>,
+}
+
+pub(crate) async fn remove_worktree(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path((id, worker, name)): Path<(String, String, String)>,
+    Query(q): Query<RemoveQuery>,
+) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    let e = s.engine.clone();
+    let (pid, wid) = (id.clone(), format!("{worker}/{name}"));
+    let (delete_branch, force) = (q.delete_branch.unwrap_or(true), q.force.unwrap_or(false));
+    let w2 = wid.clone();
+    let rem = tokio::task::spawn_blocking(move || e.remove_worktree(&pid, &w2, delete_branch, force)).await.map_err(|e| internal(e.into()))??;
+    s.chat.notice(&id, format!("{} removed worktree `{wid}`", p.username), "info", None);
+    Ok(Json(serde_json::to_value(rem).unwrap_or_default()))
 }
 
 // -- chat -------------------------------------------------------------------

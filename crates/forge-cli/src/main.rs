@@ -272,6 +272,7 @@ async fn run_headless(pipeline: String, args: Vec<String>, verbose: bool, engine
         workspace: engine_args.workspace.as_ref().map(|w| w.display().to_string()),
         label: None,
         project: None,
+        worktree: None,
         origin: Some("user".into()),
         created_by: std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok().map(|u| format!("{u} (terminal)")),
     };

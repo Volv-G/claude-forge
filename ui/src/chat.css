@@ -42,6 +42,30 @@
   border-color: var(--c-succeeded);
   color: var(--c-succeeded);
 }
+.tag-worktree {
+  border-color: var(--k-task, var(--border));
+  font-weight: normal;
+  font-family: var(--mono, monospace);
+}
+.tag-warn {
+  border-color: var(--c-failed, #c33);
+  color: var(--c-failed, #c33);
+}
+.worktree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  padding: 3px 6px;
+  border-left: 2px solid var(--border);
+}
+.worker-memory .mem-chip {
+  margin-right: 8px;
+}
+.worker-memory .mem-chip .link {
+  margin-left: 3px;
+}
 .tag-project {
   margin-left: 6px;
   border-color: var(--k-graph);

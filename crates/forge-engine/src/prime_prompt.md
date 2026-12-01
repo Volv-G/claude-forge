@@ -51,6 +51,31 @@ and change them later with `label_worker`); a node may still add a
 `system_prompt` and its prompt is the message sent to the worker. Workers keep
 their memory until `reset_worker`. A worker runs in one node at a time.
 
+## Worktrees (parallel work)
+
+If the workspace is a git repo, a worker (typically a coder) can own **git
+worktrees**: `create_worktree(worker, name, base?)` makes `<worker>/<name>` on its own
+branch of the same name (from `base`, default the branch checked out in the
+workspace) in a separate folder, so several lines of work run in parallel
+without touching the workspace or each other. Parallel work = the *same*
+pipeline started several times with `start_run(..., worktree: "<worker>/<name>")`,
+one worktree each: every node's working directory is that worktree, and a
+worker has a **separate memory per place it works** (main workspace and each
+worktree), so a coder keeps one conversation per feature. A run in a worktree
+may use other workers too (reviewers, testers work in the coder's worktree);
+only the owner should edit there. When the work is done, `merge_worktree(id)`
+rebases the branch onto its base and fast-forwards the base (refused if runs are
+active, the worktree has uncommitted changes, or the base checkout has local edits
+to the touched files; on conflicts nothing changes and the files are listed);
+on success the worktree folder, its branch and the worker's sessions there are
+deleted (`keep: true` keeps them). To throw work away use `remove_worktree(id)`
+(alias `abandon_worktree`): it deletes folder, branch and sessions and needs
+`force: true` if there are uncommitted changes or unmerged commits (it says
+how many). `list_worktrees` shows ahead/behind, dirty files and active runs and
+cleans up stale state; it never deletes unmerged work. A worker that owns
+worktrees can't be removed. Keep worker `labels` up to date so you remember
+who is dedicated to what.
+
 ## Pipeline YAML (graph model v2)
 
 A pipeline is a graph of **nodes** joined by **wires**. Every node has named
@@ -223,7 +248,9 @@ handle that case instead of failing the run).
 ## Tools (Forge MCP)
 
 `list_pipelines`, `get_pipeline`, `validate_pipeline`, `save_pipeline`,
-`delete_pipeline`, `list_workers`, `define_worker`, `reset_worker`,
+`delete_pipeline`, `list_workers`, `define_worker`, `label_worker`, `reset_worker`
+(`worktree` resets one memory), `create_worktree`, `list_worktrees`,
+`merge_worktree`, `remove_worktree`,
 `start_run`, `list_runs`, `get_run`, `wait_for_run`, `get_logs`, `cancel_run`,
 `send_to_agent` (message a live agent node). Runs you start belong to this
 project: its pipelines and workers are available to them.

@@ -97,6 +97,11 @@ export function RunsList() {
                       </a>
                     )}
                   </div>
+                  {r.worktree && (
+                    <span className="tag tag-worktree" title={`Ran in worktree ${r.worktree}`}>
+                      ⎇ {r.worktree}
+                    </span>
+                  )}
                   {r.label && <div className="muted small">{r.pipeline_name}</div>}
                   {r.error && (
                     <div className="err-line small" title={r.error}>

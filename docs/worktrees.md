@@ -1,0 +1,71 @@
+# Worktrees
+
+Native git worktree support for parallel work in a project. Needs the project's
+workspace to be a git repository.
+
+## Model
+
+* A worktree is **owned by a worker** (typically a coder); a worker can own many.
+  Id: `<worker>/<name>` (name: lowercase letters, digits, `-`, `_`).
+* It lives at `<data>/projects/<project>/worktrees/<worker>/<name>` (outside the
+  user's profile, so Claude Code's `acceptEdits` works there) on branch
+  `<worker>/<name>`, created from a **base** branch (default: the branch
+  checked out in the project workspace).
+* A worker that owns worktrees can't be deleted until they are removed.
+* Claude Code sessions are per directory, so a worker has **one memory per place
+  it works**: `instances[""]` = main workspace, `instances["<worktree id>"]` = a
+  worktree. Role, model, tools and labels are shared. Busy state and the "one
+  node at a time" lock are per (worker, worktree): the same worker can work in
+  two worktrees in parallel, never twice in the same one. Old `project.json`
+  files (`session_id`/`cwd`/`last_used_at` on the worker) migrate to instance `""`.
+
+## Running in a worktree
+
+`start_run` (REST `worktree`, MCP `worktree`, "New run" page picker) makes the
+worktree the run's workspace: every node's default cwd is the worktree, worker
+nodes use their memory for it, and nodes get `FORGE_WORKTREE=<id>` and
+`FORGE_WORKTREE_PATH`. The project setting `worktree_env` (PATCH project) adds
+env vars to runs in any worktree, templated with `{{ worktree.id }}`,
+`{{ worktree.name }}`, `{{ worktree.worker }}`, `{{ worktree.slug }}` (id with `/`
+replaced by `-`) and `{{ worktree.path }}`, e.g.
+
+```json
+{"worktree_env": {"CARGO_TARGET_DIR": "C:\\Users\\me\\target-{{ worktree.slug }}"}}
+```
+
+Agent nodes of a run in a worktree may use **any** worker (reviewers and testers
+work in the coder's worktree). Only the owner should edit there.
+Parallel work = the same pipeline started once per worktree.
+
+## Tools (MCP) and REST
+
+`create_worktree(worker, name, base?)`, `list_worktrees(worker?)`,
+`merge_worktree(id, keep?)`, `remove_worktree(id, delete_branch?, force?)`
+(alias `abandon_worktree`), `reset_worker(name, worktree?)`, `start_run(..., worktree)`.
+REST: see `docs/projects-api.md`.
+
+## Merging and cleanup
+
+* **merge**: refuses while runs are active in the worktree, if it has uncommitted
+  changes, or if the base branch is checked out in the project workspace with
+  uncommitted changes to files the merge touches. Then the branch is rebased
+  onto the base and the base is fast-forwarded (in the workspace checkout if the
+  base is checked out there). On **rebase conflicts** the rebase is aborted,
+  nothing changes and the conflicting files are reported. On success the
+  worktree folder, its branch and the workers' sessions there are removed
+  (`keep: true` opts out); the reply says what was removed.
+* **remove / abandon**: deletes folder, branch and sessions. Needs `force: true`
+  for uncommitted changes or commits not in the base (the error says how many
+  would be lost) and is refused while runs are active.
+* **housekeeping** (server start, and every `list_worktrees`): worktrees whose
+  folder is gone are pruned (`git worktree prune`) and dropped with their
+  sessions; branches already merged into their base are deleted; leftover
+  `<worker>/<name>` branches without a worktree that are fully merged into the
+  workspace branch are deleted; stale session entries for worktrees that no
+  longer exist are dropped. **Unmerged work is never deleted automatically**,
+  only reported.
+
+Git calls have timeouts, and the status shown in the UI (ahead/behind, dirty
+files) is cached for a few seconds, so a slow repository can't hang requests.
+Project changes of kind `worktrees` are pushed on the chat stream so the
+project panel updates live.

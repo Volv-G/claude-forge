@@ -245,6 +245,8 @@ export interface Run {
   graph?: GraphView;
   arguments: JsonValue;
   workspace: string;
+  /** Worktree id (`<worker>/<name>`) the run works in. */
+  worktree?: string;
   status: RunStatus;
   paused: boolean;
   created_at: string;
@@ -269,6 +271,7 @@ export interface RunSummary {
   workspace: string;
   project_id?: string;
   origin?: RunOrigin;
+  worktree?: string;
   /** Number of task/agent executions per ExecStatus. */
   counts: Partial<Record<ExecStatus, number>>;
   cost_usd: number;
@@ -382,6 +385,8 @@ export interface StartRunRequest {
   label?: string;
   /** Project id: project pipelines resolve first, workspace defaults to the project's. */
   project?: string;
+  /** Worktree id (`<worker>/<name>`) of the project: becomes the run's workspace. */
+  worktree?: string;
 }
 
 /** An image attached to a chat message; the text refers to it as `[label]`. */
@@ -407,12 +412,47 @@ export interface Worker {
   disallowed_tools: string[];
   /** Short tags saying what the worker is dedicated to. */
   labels?: string[];
-  /** Set once the worker has run: it "has memory". */
+  /** One memory (session) per place the worker works: "" = main workspace, else a worktree id. */
+  instances: Record<string, WorkerInstance>;
+  created_at: string;
+  /** Running somewhere (any instance). */
+  busy: boolean;
+}
+
+export interface WorkerInstance {
+  /** Set once the worker has run there: it "has memory". */
   session_id?: string;
   cwd?: string;
-  created_at: string;
   last_used_at?: string;
-  busy: boolean;
+  busy?: boolean;
+}
+
+/** A git worktree owned by a worker (docs/worktrees.md). */
+export interface WorktreeInfo {
+  id: string;
+  worker: string;
+  name: string;
+  branch: string;
+  base: string;
+  path: string;
+  created_at: string;
+  exists: boolean;
+  ahead?: number;
+  behind?: number;
+  dirty?: number;
+  active_runs: string[];
+}
+
+export function workerHasMemory(w: Worker): boolean {
+  return Object.values(w.instances ?? {}).some((i) => !!i.session_id);
+}
+
+export function workerLastUsed(w: Worker): string | undefined {
+  return Object.values(w.instances ?? {})
+    .map((i) => i.last_used_at)
+    .filter((t): t is string => !!t)
+    .sort()
+    .pop();
 }
 
 export interface Project {
@@ -433,6 +473,8 @@ export interface Project {
     can_edit?: boolean;
   };
   workers: Record<string, Worker>;
+  /** Env var templates for runs in a worktree ({{ worktree.id|name|worker|slug|path }}). */
+  worktree_env?: Record<string, string>;
   /** Archived projects are read-only (no chat, no new runs). */
   archived_at?: string;
 }
@@ -465,6 +507,7 @@ export interface ProjectDetail {
   pipelines: PipelineListItem[];
   runs: RunSummary[];
   chat: ChatStatus;
+  worktrees?: WorktreeInfo[];
 }
 
 export interface CreateProjectRequest {
@@ -486,4 +529,4 @@ export type ChatEvent =
   | { type: "entry"; entry: LogEntry }
   | { type: "status"; status: ChatStatus }
   | { type: "run"; run: RunSummary }
-  | { type: "project"; reason: "workers" | "pipelines" | "settings" };
+  | { type: "project"; reason: "workers" | "pipelines" | "settings" | "worktrees" };

@@ -21,6 +21,7 @@ import type {
   UserInfo,
   ValidateResponse,
   Worker,
+  WorktreeInfo,
 } from "./types";
 
 export class ApiError extends Error {
@@ -120,7 +121,10 @@ export const api = {
   projects: () => request<ProjectSummary[]>("GET", "api/projects"),
   project: (id: string) => request<ProjectDetail>("GET", `api/projects/${enc(id)}`),
   createProject: (req: CreateProjectRequest) => request<Project>("POST", "api/projects", req),
-  updateProject: (id: string, patch: { name?: string; description?: string; prime_model?: string; archived?: boolean; prime_can_edit?: boolean }) =>
+  updateProject: (
+    id: string,
+    patch: { name?: string; description?: string; prime_model?: string; archived?: boolean; prime_can_edit?: boolean; worktree_env?: Record<string, string> },
+  ) =>
     request<Project>("PATCH", `api/projects/${enc(id)}`, patch),
   /** Upload a Claude Code transcript (.jsonl) for Prime to continue. */
   importPrimeSession: (id: string, file: Blob) =>
@@ -128,8 +132,18 @@ export const api = {
   deleteProject: (id: string) => request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}`),
   projectPipeline: (id: string, name: string) =>
     request<PipelineDetail>("GET", `api/projects/${enc(id)}/pipelines/${enc(name)}`),
-  resetWorker: (id: string, name: string) =>
-    request<Worker>("POST", `api/projects/${enc(id)}/workers/${enc(name)}/reset`),
+  /** `worktree`: a worktree id or "main" to reset one memory; omitted resets all of them. */
+  resetWorker: (id: string, name: string, worktree?: string) =>
+    request<Worker>("POST", `api/projects/${enc(id)}/workers/${enc(name)}/reset${worktree === undefined ? "" : `?worktree=${enc(worktree)}`}`),
+  worktrees: (id: string) => request<{ worktrees: WorktreeInfo[] }>("GET", `api/projects/${enc(id)}/worktrees`),
+  createWorktree: (id: string, req: { worker: string; name: string; base?: string }) =>
+    request<WorktreeInfo>("POST", `api/projects/${enc(id)}/worktrees`, req),
+  /** Rebase onto the base, fast-forward it, then remove the worktree and branch (unless `keep`). */
+  mergeWorktree: (id: string, worktree: string, keep = false) =>
+    request<Record<string, unknown>>("POST", `api/projects/${enc(id)}/worktrees/${worktree.split("/").map(enc).join("/")}/merge`, { keep }),
+  /** Abandon: delete the directory, branch and worker memories. `force` discards uncommitted/unmerged work. */
+  removeWorktree: (id: string, worktree: string, force = false) =>
+    request<Record<string, unknown>>("DELETE", `api/projects/${enc(id)}/worktrees/${worktree.split("/").map(enc).join("/")}${force ? "?force=true" : ""}`),
   setWorkerLabels: (id: string, name: string, labels: string[]) =>
     request<Worker>("PATCH", `api/projects/${enc(id)}/workers/${enc(name)}`, { labels }),
   deleteWorker: (id: string, name: string) =>

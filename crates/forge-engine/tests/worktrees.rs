@@ -1,0 +1,362 @@
+//! Worktree tests. They only ever create worktrees in TEMPORARY git repos.
+
+use forge_engine::projects::WorkerDefaults;
+use forge_engine::{Engine, EngineConfig, EngineError, StartRunRequest};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").arg("-C").arg(dir).args(args).output().expect("git");
+    assert!(o.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn write(dir: &Path, file: &str, text: &str) {
+    std::fs::write(dir.join(file), text).unwrap();
+}
+
+fn commit(dir: &Path, file: &str, text: &str, msg: &str) {
+    write(dir, file, text);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", msg]);
+}
+
+struct Fixture {
+    engine: Engine,
+    repo: PathBuf,
+    root: PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// An engine, a temporary git repo (branch `main`, one commit) and project `demo`
+/// with worker `coder`.
+fn fixture(tag: &str) -> Fixture {
+    let root = std::env::temp_dir().join(format!("forge-wt-{tag}-{}-{}", std::process::id(), rand::random::<u16>()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    commit(&repo, "a.txt", "one\n", "first");
+    let engine = Engine::new(EngineConfig {
+        data_dir: root.join("data"),
+        pipeline_dirs: vec![],
+        component_dirs: vec![],
+        claude_bin: None,
+        max_parallel_agents: 1,
+        max_parallel_tasks: 2,
+        strip_api_key: true,
+        default_workspace: repo.clone(),
+    })
+    .unwrap();
+    let store = engine.projects();
+    store.create("Demo", None, &repo, None).unwrap();
+    for w in ["coder", "reviewer"] {
+        store.define_worker("demo", WorkerDefaults { role: "r".into(), ..Default::default() }, w).unwrap();
+    }
+    Fixture { engine, repo, root }
+}
+
+fn session(f: &Fixture, worker: &str, instance: &str) {
+    f.engine
+        .projects()
+        .update_worker("demo", worker, |w| w.instances.entry(instance.to_string()).or_default().session_id = Some("sess".into()))
+        .unwrap();
+}
+
+#[test]
+fn create_list_and_remove() {
+    let f = fixture("crud");
+    let e = &f.engine;
+    let wt = e.create_worktree("demo", "coder", "feat", None).unwrap();
+    assert_eq!((wt.id.as_str(), wt.branch.as_str(), wt.base.as_str()), ("coder/feat", "coder/feat", "main"));
+    assert!(Path::new(&wt.path).join("a.txt").is_file());
+    assert!(wt.path.contains("worktrees"));
+    assert_eq!(git(&f.repo, &["branch", "--list", "coder/feat"]).trim_start_matches("+ ").trim(), "coder/feat");
+
+    let list = e.list_worktrees("demo", None).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].ahead, list[0].behind, list[0].dirty), (Some(0), Some(0), Some(0)));
+    assert!(e.list_worktrees("demo", Some("reviewer")).unwrap().is_empty());
+
+    // Errors: duplicate, bad name, unknown worker / base.
+    assert!(matches!(e.create_worktree("demo", "coder", "feat", None), Err(EngineError::Conflict(_))));
+    assert!(matches!(e.create_worktree("demo", "coder", "Bad Name", None), Err(EngineError::Invalid { .. })));
+    assert!(matches!(e.create_worktree("demo", "nobody", "x", None), Err(EngineError::NotFound(_))));
+    assert!(matches!(e.create_worktree("demo", "coder", "y", Some("nope")), Err(EngineError::Invalid { .. })));
+
+    // Uncommitted changes need force.
+    write(Path::new(&wt.path), "scratch.txt", "x");
+    assert_eq!(e.list_worktrees("demo", None).unwrap().len(), 1);
+    let err = e.remove_worktree("demo", "coder/feat", true, false).unwrap_err();
+    assert!(matches!(err, EngineError::Conflict(_)) && err.to_string().contains("uncommitted"), "{err}");
+    assert!(Path::new(&wt.path).is_dir());
+    let rem = e.remove_worktree("demo", "coder/feat", true, true).unwrap();
+    assert!(rem.directory && rem.branch);
+    assert!(!Path::new(&wt.path).exists());
+    assert_eq!(git(&f.repo, &["branch", "--list", "coder/feat"]), "");
+    assert!(e.projects().get("demo").unwrap().worktrees.is_empty());
+}
+
+#[test]
+fn needs_a_git_repo() {
+    let f = fixture("norepo");
+    let plain = f.root.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    f.engine.projects().update("demo", |p| p.workspace = plain.display().to_string()).unwrap();
+    let err = f.engine.create_worktree("demo", "coder", "x", None).unwrap_err();
+    assert!(err.to_string().contains("git repository"), "{err}");
+}
+
+#[test]
+fn merge_fast_forwards_cleans_up_and_drops_sessions() {
+    let f = fixture("merge");
+    let e = &f.engine;
+    let wt = e.create_worktree("demo", "coder", "feat", None).unwrap();
+    let wtp = PathBuf::from(&wt.path);
+    session(&f, "coder", "coder/feat");
+    session(&f, "coder", "");
+    // main moves on, and the worktree commits: the merge must rebase.
+    commit(&f.repo, "main-only.txt", "m\n", "main work");
+    commit(&wtp, "feature.txt", "f\n", "feature work");
+    assert_eq!(git(&f.repo, &["rev-list", "--left-right", "--count", "main...coder/feat"]), "1	1");
+
+    let rep = e.merge_worktree("demo", "coder/feat", false).unwrap();
+    assert_eq!((rep.commits, rep.workspace_updated, rep.kept), (1, true, false));
+    assert!(rep.removed.directory && rep.removed.branch);
+    assert_eq!(rep.removed.instances, 1);
+    // The workspace checkout (main) has both files and a linear history.
+    assert!(f.repo.join("feature.txt").is_file() && f.repo.join("main-only.txt").is_file());
+    assert_eq!(git(&f.repo, &["rev-list", "--merges", "--count", "main"]), "0");
+    assert_eq!(git(&f.repo, &["log", "-1", "--format=%s"]), "feature work");
+    // Cleaned up: directory, branch, record; the main-workspace session stays.
+    assert!(!wtp.exists());
+    assert_eq!(git(&f.repo, &["branch", "--list", "coder/feat"]), "");
+    let p = e.projects().get("demo").unwrap();
+    assert!(p.worktrees.is_empty());
+    let keys: Vec<&String> = p.workers["coder"].instances.keys().collect();
+    assert_eq!(keys, [""]);
+}
+
+#[test]
+fn merge_keep_leaves_everything() {
+    let f = fixture("keep");
+    let e = &f.engine;
+    let wt = e.create_worktree("demo", "coder", "feat", None).unwrap();
+    commit(Path::new(&wt.path), "feature.txt", "f\n", "feature work");
+    let rep = e.merge_worktree("demo", "coder/feat", true).unwrap();
+    assert!(rep.kept && !rep.removed.directory && !rep.removed.branch);
+    assert!(Path::new(&wt.path).is_dir());
+    assert_eq!(e.list_worktrees("demo", None).unwrap()[0].ahead, Some(0));
+    // Nothing more to merge.
+    assert!(matches!(e.merge_worktree("demo", "coder/feat", false), Err(EngineError::Conflict(_))));
+}
+
+#[test]
+fn merge_conflict_changes_nothing() {
+    let f = fixture("conflict");
+    let e = &f.engine;
+    let wt = e.create_worktree("demo", "coder", "feat", None).unwrap();
+    let wtp = PathBuf::from(&wt.path);
+    commit(&wtp, "a.txt", "from worktree\n", "wt edit");
+    commit(&f.repo, "a.txt", "from main\n", "main edit");
+    let (main_head, wt_head) = (git(&f.repo, &["rev-parse", "main"]), git(&wtp, &["rev-parse", "HEAD"]));
+
+    let err = e.merge_worktree("demo", "coder/feat", false).unwrap_err();
+    assert!(matches!(err, EngineError::Conflict(_)), "{err}");
+    assert!(err.to_string().contains("a.txt") && err.to_string().contains("nothing was changed"), "{err}");
+    assert_eq!(git(&f.repo, &["rev-parse", "main"]), main_head);
+    assert_eq!(git(&wtp, &["rev-parse", "HEAD"]), wt_head);
+    assert_eq!(git(&wtp, &["status", "--porcelain"]), "");
+    assert!(!wtp.join(".git").is_dir()); // a linked worktree has a .git file, no rebase state
+    assert_eq!(git(&wtp, &["rev-parse", "--abbrev-ref", "HEAD"]), "coder/feat");
+    // Still there, still registered.
+    assert!(wtp.is_dir());
+    assert_eq!(e.projects().get("demo").unwrap().worktrees.len(), 1);
+}
+
+#[test]
+fn merge_refused_when_workspace_has_local_edits_to_affected_files() {
+    let f = fixture("dirtyws");
+    let e = &f.engine;
+    let wt = e.create_worktree("demo", "coder", "feat", None).unwrap();
+    commit(Path::new(&wt.path), "a.txt", "worktree\n", "wt edit");
+    write(&f.repo, "a.txt", "uncommitted local edit\n");
+    let head = git(&f.repo, &["rev-parse", "main"]);
+    let err = e.merge_worktree("demo", "coder/feat", false).unwrap_err();
+    assert!(matches!(err, EngineError::Conflict(_)) && err.to_string().contains("a.txt"), "{err}");
+    assert_eq!(git(&f.repo, &["rev-parse", "main"]), head);
+    assert_eq!(std::fs::read_to_string(f.repo.join("a.txt")).unwrap(), "uncommitted local edit\n");
+    // Unrelated local edits don't block the merge.
+    git(&f.repo, &["checkout", "--", "a.txt"]);
+    write(&f.repo, "unrelated.txt", "x");
+    e.merge_worktree("demo", "coder/feat", false).unwrap();
+    assert_eq!(std::fs::read_to_string(f.repo.join("unrelated.txt")).unwrap(), "x");
+}
+
+#[test]
+fn merge_into_a_base_that_is_not_checked_out() {
+    let f = fixture("otherbase");
+    let e = &f.engine;
+    git(&f.repo, &["branch", "release"]);
+    let wt = e.create_worktree("demo", "coder", "fix", Some("release")).unwrap();
+    commit(Path::new(&wt.path), "fix.txt", "x\n", "fix");
+    let main_head = git(&f.repo, &["rev-parse", "main"]);
+    let rep = e.merge_worktree("demo", "coder/fix", false).unwrap();
+    assert!(!rep.workspace_updated);
+    assert_eq!(git(&f.repo, &["log", "-1", "--format=%s", "release"]), "fix");
+    assert_eq!(git(&f.repo, &["rev-parse", "main"]), main_head);
+    assert!(!f.repo.join("fix.txt").exists());
+}
+
+#[test]
+fn abandoning_unmerged_work_needs_force_and_says_how_much() {
+    let f = fixture("abandon");
+    let e = &f.engine;
+    let wt = e.create_worktree("demo", "coder", "wip", None).unwrap();
+    commit(Path::new(&wt.path), "w1.txt", "1", "one");
+    commit(Path::new(&wt.path), "w2.txt", "2", "two");
+    session(&f, "coder", "coder/wip");
+    let err = e.remove_worktree("demo", "coder/wip", true, false).unwrap_err();
+    assert!(matches!(err, EngineError::Conflict(_)) && err.to_string().contains("2 commit"), "{err}");
+    assert!(Path::new(&wt.path).is_dir());
+    // Keeping the branch is allowed without force (nothing is lost).
+    let rem = e.remove_worktree("demo", "coder/wip", false, false).unwrap();
+    assert!(rem.directory && !rem.branch && rem.instances == 1);
+    assert_eq!(git(&f.repo, &["rev-list", "--count", "main..coder/wip"]), "2");
+    // Recreate is blocked by the leftover branch; force-abandon a fresh one.
+    let wt = e.create_worktree("demo", "coder", "wip2", None).unwrap();
+    commit(Path::new(&wt.path), "w.txt", "1", "one");
+    let rem = e.remove_worktree("demo", "coder/wip2", true, true).unwrap();
+    assert!(rem.branch && rem.lost_commits == 1);
+    assert_eq!(git(&f.repo, &["branch", "--list", "coder/wip2"]), "");
+}
+
+#[test]
+fn worker_with_worktrees_cannot_be_removed() {
+    let f = fixture("rmworker");
+    let e = &f.engine;
+    e.create_worktree("demo", "coder", "feat", None).unwrap();
+    let err = e.projects().remove_worker("demo", "coder").unwrap_err();
+    assert!(err.to_string().contains("coder/feat"), "{err}");
+    e.remove_worktree("demo", "coder/feat", true, false).unwrap();
+    e.projects().remove_worker("demo", "coder").unwrap();
+    // A reviewer without worktrees is fine all along.
+    e.projects().remove_worker("demo", "reviewer").unwrap();
+}
+
+#[test]
+fn housekeeping_fixes_stale_state_but_never_deletes_unmerged_work() {
+    let f = fixture("housekeeping");
+    let e = &f.engine;
+    // (a) directory gone, branch fully merged -> record, branch, sessions go.
+    let a = e.create_worktree("demo", "coder", "gone-merged", None).unwrap();
+    // (b) directory gone, unmerged commit -> record goes, branch kept and reported.
+    let b = e.create_worktree("demo", "coder", "gone-unmerged", None).unwrap();
+    commit(Path::new(&b.path), "b.txt", "b", "b work");
+    session(&f, "coder", "coder/gone-merged");
+    session(&f, "coder", "coder/gone-unmerged");
+    // (c) a stale instance for a worktree that never existed.
+    session(&f, "coder", "coder/ghost");
+    // (d) orphan branches: one merged, one with unmerged work.
+    git(&f.repo, &["branch", "coder/old-merged"]);
+    git(&f.repo, &["branch", "coder/old-unmerged"]);
+    git(&f.repo, &["checkout", "-q", "coder/old-unmerged"]);
+    commit(&f.repo, "u.txt", "u", "unmerged");
+    git(&f.repo, &["checkout", "-q", "main"]);
+    // An unrelated branch is never touched.
+    git(&f.repo, &["branch", "somebody/else"]);
+
+    std::fs::remove_dir_all(&a.path).unwrap();
+    std::fs::remove_dir_all(&b.path).unwrap();
+    let rep = e.worktree_housekeeping("demo").unwrap();
+    assert_eq!(rep.dropped_worktrees.len(), 2, "{rep:?}");
+    assert!(rep.deleted_branches.contains(&"coder/gone-merged".to_string()), "{rep:?}");
+    assert!(rep.deleted_branches.contains(&"coder/old-merged".to_string()), "{rep:?}");
+    assert_eq!(rep.unmerged.len(), 2, "{rep:?}");
+    assert!(rep.unmerged.iter().any(|m| m.contains("coder/gone-unmerged")));
+    assert!(rep.unmerged.iter().any(|m| m.contains("coder/old-unmerged")));
+    assert_eq!(rep.dropped_instances, ["coder in coder/ghost"]);
+
+    let branches = git(&f.repo, &["branch", "--format=%(refname:short)"]);
+    for kept in ["main", "coder/gone-unmerged", "coder/old-unmerged", "somebody/else"] {
+        assert!(branches.lines().any(|l| l == kept), "{kept} should remain: {branches}");
+    }
+    for gone in ["coder/gone-merged", "coder/old-merged"] {
+        assert!(!branches.lines().any(|l| l == gone), "{gone} should be deleted: {branches}");
+    }
+    let p = e.projects().get("demo").unwrap();
+    assert!(p.worktrees.is_empty());
+    assert!(p.workers["coder"].instances.is_empty());
+    // Idempotent apart from the report of unmerged branches.
+    let again = e.worktree_housekeeping("demo").unwrap();
+    assert!(again.dropped_worktrees.is_empty() && again.deleted_branches.is_empty() && again.dropped_instances.is_empty());
+    // list_worktrees runs it too.
+    assert!(e.list_worktrees("demo", None).unwrap().is_empty());
+}
+
+const ENV_PIPE: &str = r#"
+name: where
+nodes:
+  t:
+    task: { shell: bash, script: "echo \"$FORGE_WORKTREE|$FORGE_WORKTREE_PATH|$MY_TARGET|$FIXED\"" }
+output_values:
+  out: t.stdout
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_in_a_worktree_gets_cwd_and_env() {
+    let f = fixture("run");
+    let e = &f.engine;
+    let wt = e.create_worktree("demo", "coder", "feat", None).unwrap();
+    e.projects()
+        .update("demo", |p| {
+            p.worktree_env.insert("MY_TARGET".into(), "tgt-{{ worktree.slug }}-{{ worktree.name }}-{{ worktree.worker }}-{{ worktree.id }}".into());
+            p.worktree_env.insert("FIXED".into(), "yes".into());
+        })
+        .unwrap();
+    let start = |worktree: Option<&str>, workspace: Option<&str>| {
+        e.start_run(StartRunRequest {
+            yaml: Some(ENV_PIPE.into()),
+            project: Some("demo".into()),
+            worktree: worktree.map(String::from),
+            workspace: workspace.map(String::from),
+            ..Default::default()
+        })
+    };
+    assert!(matches!(start(Some("coder/nope"), None), Err(EngineError::NotFound(_))));
+    assert!(matches!(start(Some("coder/feat"), Some("/tmp")), Err(EngineError::Invalid { .. })));
+    let run = start(Some("coder/feat"), None).unwrap();
+    assert_eq!(run.worktree.as_deref(), Some("coder/feat"));
+    assert_eq!(run.workspace, wt.path);
+
+    let (_, _, mut rx) = e.subscribe(&run.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !e.get_run(&run.id).unwrap().status.is_terminal() {
+            let _ = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await;
+        }
+    })
+    .await
+    .expect("run timed out");
+    let done = e.get_run(&run.id).unwrap();
+    assert_eq!(done.status, forge_engine::RunStatus::Succeeded, "{:?}", done.error);
+    let out = done.outputs["out"].as_str().unwrap().trim().to_string();
+    assert_eq!(out, format!("coder/feat|{}|tgt-coder-feat-feat-coder-coder/feat|yes", wt.path), "{out}");
+    let cwd = done.executions.values().find_map(|x| x.task.as_ref().and_then(|t| t.cwd.clone())).unwrap();
+    assert_eq!(cwd, wt.path);
+    assert!(e.list_runs().iter().any(|r| r.id == run.id && r.worktree.as_deref() == Some("coder/feat")));
+    // A run in the worktree blocks merge/remove while it is active only; this one is done.
+    e.remove_worktree("demo", "coder/feat", true, false).unwrap();
+    // A bad template is rejected when the run starts.
+    let wt = e.create_worktree("demo", "coder", "feat2", None).unwrap();
+    e.projects().update("demo", |p| { p.worktree_env.insert("BAD".into(), "{{ ".into()); }).unwrap();
+    assert!(matches!(start(Some(&wt.id), None), Err(EngineError::Invalid { .. })));
+}

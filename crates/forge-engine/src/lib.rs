@@ -3,6 +3,7 @@
 
 pub mod chat;
 pub mod engine;
+pub mod git;
 pub mod library;
 pub mod model;
 pub mod process;
@@ -10,6 +11,7 @@ pub mod projects;
 pub mod sessions;
 pub mod runtime;
 pub mod store;
+pub mod worktrees;
 
 pub use engine::{Engine, EngineConfig, EngineError, ExecSink, GlobalEvent, StartRunRequest, ValidationResult};
 pub use model::*;
