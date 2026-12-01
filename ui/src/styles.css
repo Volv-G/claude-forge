@@ -20,6 +20,7 @@
   --c-failed: #ef5350;
   --c-skipped: #8b8f9c;
   --c-cancelled: #c58a2b;
+  --c-superseded: #a07fd0;
   --c-paused: #b388ff;
 
   --k-task: #5fb3b3;
@@ -345,6 +346,9 @@ textarea {
 }
 .st-skipped {
   --st: var(--c-skipped);
+}
+.st-superseded {
+  --st: var(--c-superseded);
 }
 .st-cancelled {
   --st: var(--c-cancelled);

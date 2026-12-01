@@ -33,6 +33,9 @@ pub enum ExecStatus {
     Failed,
     Skipped,
     Cancelled,
+    /// Cancelled because an `any` node fired again: its inputs belong to an older
+    /// round (see docs/graph-model.md). Its outputs are discarded.
+    Superseded,
 }
 
 impl ExecStatus {

@@ -74,6 +74,7 @@ export const STATUS_ICON: Record<ExecStatus | RunStatus, string> = {
   failed: "✕",
   skipped: "⤼",
   cancelled: "⊘",
+  superseded: "⇉",
 };
 
 export function isContainer(e: Execution): boolean {

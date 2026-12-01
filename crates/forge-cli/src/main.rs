@@ -332,6 +332,7 @@ async fn run_headless(pipeline: String, args: Vec<String>, verbose: bool, engine
                     ExecStatus::Failed => "✖",
                     ExecStatus::Skipped => "↷",
                     ExecStatus::Cancelled => "■",
+                    ExecStatus::Superseded => "⊘",
                 };
                 let reason = e.error.clone().or(e.skip_reason.clone()).map(|r| format!(" — {r}")).unwrap_or_default();
                 println!("[{ts}] {icon} {} ({kind}) {:?}{dur}{extra}{reason}", e.id, e.status);

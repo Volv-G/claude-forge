@@ -124,24 +124,65 @@ pipeline.task -> work(any) -> code -+-> review -> approved?(if) -neg-> fix_revie
    numbered from 1. Execution ids are `<node>#<n>` (e.g. `code#3`). Snapshots,
    events, logs, messages, cancel, pause, retries and timeouts work per
    activation. Worker nodes resume their worker's session on every activation.
-   A skipped node also gets an execution (status `skipped`).
+   A skipped node also gets an execution (status `skipped`). Statuses:
+   `pending`, `running`, `succeeded`, `failed`, `skipped`, `cancelled` and
+   `superseded` (see 5.6).
 2. **Values stick.** Each output keeps its latest value (or "skipped"). Values
    from outside a cycle (e.g. `pipeline.task`) stay available to every
    activation without re-firing.
 3. **Waves (provenance).** Every value carries a stamp: for each `any` node it
    descends from, that activation's `count`. A node's output stamp is the merge
-   of its inputs' stamps.
+   of its inputs' stamps. A value is **stale** when its stamp for some `any`
+   node is older than that node's current count.
 4. **Readiness.** A (non-`any`) node is ready when
-   * every required input has a value (a skipped required input skips the node);
+   * every required input has a value;
    * at least one input is newer than what the node last consumed;
    * for every `any` node A, all inputs that carry a stamp for A carry the
-     **same** count (never mixing iterations), and that count is not older than
-     the one the node already consumed;
-   * none of its direct upstream nodes is running.
-5. **Termination.** The run ends when no node is ready or running. Pipeline
+     **same** count (never mixing iterations), and it is A's **current** count
+     (stale values wait for the new round) and not older than what the node
+     already consumed;
+   * none of its direct upstream nodes is running **or about to act in the same
+     round** (a node never runs ahead of an upstream that is about to run).
+5. **Skipping.**
+   * A node whose *required* input is wired to a skipped output (or whose
+     `enabled` is falsy) is skipped **at once**, even if another required input
+     is still missing or from another round, provided the skipping value belongs
+     to the current round of every `any` node it descends from. If it comes from
+     an older round, the node waits for the new round's value. The same skip is
+     not recorded twice.
+   * An `any` node is skipped only when no input can deliver any more: every
+     input is skipped **and** nothing upstream of it is running or about to
+     act. It is never skipped early while a producer is still running.
+   * Termination: when nothing is ready or running, nodes that never ran and
+     still wait for a required input that nobody produced are **skipped**
+     (reason "inputs never arrived"); normal skip propagation then resolves
+     everything downstream. So no node silently stays unresolved. A pipeline
+     output wired to something that was never produced (or was skipped) is
+     `null`. A node that did run earlier but is stuck on inputs that never
+     line up again is left as it is.
+6. **Stale arrivals and superseding** (the dev-loop rule: the coder never edits
+   under a running tester).
+   * An `any` node **drops** arrivals whose stamp for that same node is older
+     than its current count: they do not fire it and do not use a
+     `max_activations` slot.
+   * When an `any` node fires, activations still **running** on an older count
+     of it are cancelled (the process or agent is killed like a cancel) and end
+     with status `superseded`; their outputs are discarded. Example: the review
+     fails first, so `work` fires again; the tester's in-flight run on the old
+     version is superseded, and both arms then check the coder's next version.
+7. **Determinism.** Scheduling does not depend on the order nodes are written
+   in. Each round plans every node against one snapshot of the state, in a
+   canonical order (topological order of the graph without feedback edges,
+   ties by node id), then applies the steps in that order.
+8. **The guard.** After an `any` guard trips (an arrival beyond
+   `max_activations` and `exhausted` not wired) no new activation is scheduled:
+   everything in flight is cancelled and the run fails promptly with the guard
+   error. With `exhausted` wired the run continues instead.
+9. **Termination.** The run ends when no node is ready or running. Pipeline
    outputs read the latest values of their wires. The run succeeds unless a
    node failed (and was not `allow_failure`) or an `any` guard tripped. A
-   failed node's outputs are treated as skipped.
+   failed node's outputs are treated as skipped. An activation whose executor
+   task is lost (aborted or panicked) is marked failed with the error.
 
 ## Components
 

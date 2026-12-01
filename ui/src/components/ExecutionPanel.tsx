@@ -82,7 +82,7 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
 
       <div className="panel-scroll">
         {exec.error && <div className="callout error">{exec.error}</div>}
-        {exec.skip_reason && <div className="callout muted">skipped: {exec.skip_reason}</div>}
+        {exec.skip_reason && <div className="callout muted">{exec.status === "superseded" ? exec.skip_reason : `skipped: ${exec.skip_reason}`}</div>}
         {err && <div className="callout error">{err}</div>}
 
         <KV

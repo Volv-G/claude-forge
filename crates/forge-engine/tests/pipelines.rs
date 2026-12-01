@@ -481,3 +481,331 @@ async fn graph_view_is_served() {
     let v = engine.validate_text("nodes:\n  a: { task: { script: x } }\n");
     assert_eq!(v.graph.unwrap().nodes.len(), 1);
 }
+
+// ---------------------------------------------------------------------------
+// Scheduler: a dev-loop shaped graph with scripted verdicts (agents replaced by
+// bash tasks). work(any) -> code -> review/test -> needs_fix/tests_red (if) -> done.
+// ---------------------------------------------------------------------------
+
+const DEV_NODES: [(&str, &str); 8] = [
+    (
+        "work",
+        r#"  work:
+    any: { max_activations: 4 }
+    inputs:
+      start: pipeline.task
+      review: needs_fix.comments
+      tests: tests_red.report
+"#,
+    ),
+    (
+        "code",
+        r#"  code:
+    task: { shell: bash, script: 'echo v{{ inputs.round }}' }
+    inputs: { round: work.count, feedback: work.value, source: work.source }
+"#,
+    ),
+    (
+        "review",
+        r#"  review:
+    task:
+      shell: bash
+      env: { SUMMARY: "{{ inputs.summary }}", VERDICTS: "{{ inputs.verdicts }}" }
+      script: |
+        n=${SUMMARY#v}; IFS=, read -ra A <<< "$VERDICTS"; v=${A[$((n-1))]:-${A[${#A[@]}-1]}}
+        sleep 0.1
+        if [ "$v" = pass ]; then echo true > "$FORGE_OUTPUT_APPROVED"; echo fine > "$FORGE_OUTPUT_COMMENTS"
+        else echo false > "$FORGE_OUTPUT_APPROVED"; echo "fix review v$n" > "$FORGE_OUTPUT_COMMENTS"; fi
+    inputs: { summary: code.stdout, verdicts: pipeline.review_verdicts }
+    outputs: [{ name: approved, type: boolean }, { name: comments, type: string }]
+"#,
+    ),
+    (
+        "test",
+        r#"  test:
+    task:
+      shell: bash
+      env: { SUMMARY: "{{ inputs.summary }}", VERDICTS: "{{ inputs.verdicts }}" }
+      script: |
+        n=${SUMMARY#v}; IFS=, read -ra A <<< "$VERDICTS"; v=${A[$((n-1))]:-${A[${#A[@]}-1]}}
+        sleep 2.5
+        if [ "$v" = pass ]; then echo true > "$FORGE_OUTPUT_PASSED"; echo green > "$FORGE_OUTPUT_REPORT"
+        else echo false > "$FORGE_OUTPUT_PASSED"; echo "red v$n" > "$FORGE_OUTPUT_REPORT"; fi
+    inputs: { summary: code.stdout, verdicts: pipeline.test_verdicts }
+    outputs: [{ name: passed, type: boolean }, { name: report, type: string }]
+"#,
+    ),
+    (
+        "needs_fix",
+        r#"  needs_fix:
+    if:
+      shell: bash
+      env: { APPROVED: "{{ inputs.approved }}", COMMENTS: "{{ inputs.comments }}" }
+      script: |
+        if [ "$APPROVED" = "true" ]; then echo false > "$FORGE_OUTPUT_PRIMARY"; else echo true > "$FORGE_OUTPUT_PRIMARY"; fi
+        printf '%s' "$COMMENTS" > "$FORGE_OUTPUT_COMMENTS"
+    inputs: { approved: review.approved, comments: review.comments }
+    outputs: [{ name: primary, type: boolean }, { name: comments, type: string }]
+"#,
+    ),
+    (
+        "tests_red",
+        r#"  tests_red:
+    if:
+      shell: bash
+      env: { PASSED: "{{ inputs.passed }}", REPORT: "{{ inputs.report }}" }
+      script: |
+        if [ "$PASSED" = "true" ]; then echo false > "$FORGE_OUTPUT_PRIMARY"; else echo true > "$FORGE_OUTPUT_PRIMARY"; fi
+        printf '%s' "$REPORT" > "$FORGE_OUTPUT_REPORT"
+    inputs: { passed: test.passed, report: test.report }
+    outputs: [{ name: primary, type: boolean }, { name: report, type: string }]
+"#,
+    ),
+    (
+        "done",
+        r#"  done:
+    if: { shell: bash, script: 'echo true > "$FORGE_OUTPUT_PRIMARY"' }
+    inputs: { approved: needs_fix.negative, green: tests_red.negative }
+    outputs: [{ name: primary, type: boolean }]
+"#,
+    ),
+    (
+        "sink",
+        r#"  sink:
+    task: { shell: bash, script: 'echo finished' }
+    inputs: { ok: done.primary }
+"#,
+    ),
+];
+
+fn dev_loop(order: &[usize]) -> String {
+    let mut y = String::from(
+        "name: dev-loop-scripted\ninputs:\n  - { name: task, default: build }\n  - { name: review_verdicts, default: pass }\n  - { name: test_verdicts, default: pass }\nnodes:\n",
+    );
+    for &i in order {
+        y.push_str(DEV_NODES[i].1);
+    }
+    y.push_str("output_values:\n  done: done.primary\n  rounds: work.count\n  review: review.comments\n  tests: test.report\n");
+    y
+}
+
+/// Run one scenario with the nodes declared in several orders; the results
+/// (outputs and the status of every activation) must be identical.
+async fn dev_scenario(engine: &Engine, review: &str, tests: &str) -> Run {
+    let orders: [Vec<usize>; 3] = [(0..8).collect(), (0..8).rev().collect(), vec![3, 6, 0, 5, 2, 7, 4, 1]];
+    let mut first: Option<(Run, Vec<(String, ExecStatus)>)> = None;
+    for order in orders {
+        let run = run_yaml(engine, &dev_loop(&order), args(&[("review_verdicts", json!(review)), ("test_verdicts", json!(tests))])).await;
+        let mut statuses: Vec<(String, ExecStatus)> = run.executions.iter().filter(|(k, _)| *k != "root").map(|(k, e)| (k.clone(), e.status)).collect();
+        statuses.sort_by(|a, b| a.0.cmp(&b.0));
+        match &first {
+            None => first = Some((run, statuses)),
+            Some((r0, s0)) => {
+                assert_eq!(&statuses, s0, "declaration order {order:?} changed the outcome for {review}/{tests}\n{}", dump(&run));
+                assert_eq!(run.outputs, r0.outputs, "declaration order {order:?} changed the outputs");
+                assert_eq!(run.status, r0.status);
+            }
+        }
+    }
+    first.unwrap().0
+}
+
+fn count(run: &Run, node: &str, st: ExecStatus) -> usize {
+    run.executions.values().filter(|e| e.node_id == node && e.status == st).count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_loop_both_pass_in_round_one() {
+    let engine = engine("dev1");
+    let run = dev_scenario(&engine, "pass", "pass").await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    assert_eq!(run.outputs["rounds"], json!(1));
+    assert_eq!(run.outputs["done"], json!(true));
+    assert_eq!(count(&run, "code", ExecStatus::Succeeded), 1);
+    assert_eq!(count(&run, "done", ExecStatus::Succeeded), 1);
+    assert_eq!(count(&run, "sink", ExecStatus::Succeeded), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_loop_review_fails_then_everything_passes() {
+    let engine = engine("dev2");
+    let run = dev_scenario(&engine, "fail,pass", "pass").await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    assert_eq!(run.outputs["rounds"], json!(2), "{}", dump(&run));
+    assert_eq!(run.outputs["done"], json!(true));
+    // The tester's in-flight run on the old version was superseded (and its result discarded).
+    assert_eq!(status(&run, "test#1"), ExecStatus::Superseded, "{}", dump(&run));
+    assert_eq!(count(&run, "tests_red", ExecStatus::Succeeded), 1, "only the second round's test result is judged\n{}", dump(&run));
+    // Both arms checked the coder's second version; the coder ran exactly twice.
+    assert_eq!(count(&run, "code", ExecStatus::Succeeded), 2);
+    assert_eq!(count(&run, "review", ExecStatus::Succeeded), 2);
+    assert_eq!(count(&run, "test", ExecStatus::Succeeded), 1);
+    assert_eq!(count(&run, "done", ExecStatus::Succeeded), 1);
+    assert_eq!(run.executions["work#2"].outputs["source"], json!("review"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_loop_both_fail_in_the_same_round() {
+    let engine = engine("dev3");
+    let run = dev_scenario(&engine, "fail,pass", "fail,pass").await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    // The review failure starts round 2 (the tester's stale run is superseded and its
+    // report does not start a third round); round 2 passes on both arms.
+    assert_eq!(run.outputs["rounds"], json!(2), "{}", dump(&run));
+    assert_eq!(run.outputs["done"], json!(true));
+    assert_eq!(status(&run, "test#1"), ExecStatus::Superseded);
+    assert_eq!(count(&run, "code", ExecStatus::Succeeded), 2);
+    assert!(!run.executions.contains_key("work#3"), "{}", dump(&run));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_loop_tests_fail_twice() {
+    let engine = engine("dev4");
+    let run = dev_scenario(&engine, "pass", "fail,fail,pass").await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    assert_eq!(run.outputs["rounds"], json!(3), "{}", dump(&run));
+    assert_eq!(run.outputs["done"], json!(true));
+    assert_eq!(count(&run, "code", ExecStatus::Succeeded), 3);
+    assert_eq!(count(&run, "tests_red", ExecStatus::Succeeded), 3);
+    assert_eq!(run.executions["work#2"].outputs["source"], json!("tests"));
+    assert_eq!(count(&run, "done", ExecStatus::Succeeded), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_loop_always_failing_trips_the_guard() {
+    let engine = engine("dev5");
+    let run = dev_scenario(&engine, "fail", "fail").await;
+    assert_eq!(run.status, RunStatus::Failed, "{}", dump(&run));
+    assert!(run.error.as_deref().unwrap().contains("max_activations"), "{:?}", run.error);
+    assert_eq!(run.outputs["done"], Value::Null);
+    // Nothing is left running.
+    assert!(run.executions.values().all(|e| e.status.is_terminal()), "{}", dump(&run));
+    assert_eq!(count(&run, "code", ExecStatus::Succeeded), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guard_cancels_in_flight_work_and_fails_promptly() {
+    let engine = engine("guard2");
+    let yaml = r#"
+name: guard
+inputs: [{ name: go, default: x }]
+nodes:
+  work:
+    any: { max_activations: 1 }
+    inputs: { start: pipeline.go, again: again.stdout }
+  again:
+    task: { shell: bash, script: "echo again" }
+    inputs: { n: work.count }
+  slow:
+    task: { shell: bash, script: "sleep 30; echo late" }
+    inputs: { n: work.count }
+"#;
+    let t0 = std::time::Instant::now();
+    let run = run_yaml(&engine, yaml, Map::new()).await;
+    assert!(t0.elapsed() < Duration::from_secs(15), "took {:?}", t0.elapsed());
+    assert_eq!(run.status, RunStatus::Failed, "{}", dump(&run));
+    assert!(run.error.as_deref().unwrap().contains("max_activations"), "{:?}", run.error);
+    assert_eq!(status(&run, "slow#1"), ExecStatus::Cancelled, "{}", dump(&run));
+    assert!(run.executions.values().all(|e| e.status.is_terminal()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skipped_required_input_does_not_wait_for_a_slow_producer() {
+    let engine = engine("skipwait");
+    let yaml = r#"
+name: skipwait
+nodes:
+  gate:
+    if: { shell: bash, script: 'echo false > "$FORGE_OUTPUT_OK"' }
+    outputs: [{ name: ok, type: boolean }]
+  slow:
+    task: { shell: bash, script: "sleep 1; echo slow" }
+  join:
+    task: { shell: bash, script: "echo joined" }
+    inputs: { a: gate.ok, b: slow.stdout }
+"#;
+    let run = run_yaml(&engine, yaml, Map::new()).await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    let join = &run.executions["join#1"];
+    assert_eq!(join.status, ExecStatus::Skipped);
+    assert!(join.ended_at.unwrap() < run.executions["slow#1"].ended_at.unwrap(), "join was skipped while slow was still running");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn any_waits_for_producers_before_it_is_skipped() {
+    let engine = engine("anyskip");
+    // `m` has two inputs; `a` is skipped at once, `b` arrives after a second.
+    let yaml = r#"
+name: anyskip
+nodes:
+  gate:
+    if: { shell: bash, script: 'echo false > "$FORGE_OUTPUT_OK"' }
+    outputs: [{ name: ok, type: boolean }]
+  slow:
+    task: { shell: bash, script: "sleep 1; echo late" }
+  m:
+    any: { max_activations: 2 }
+    inputs: { a: gate.ok, b: slow.stdout }
+  after:
+    task: { shell: bash, script: "echo got={{ inputs.v }}" }
+    inputs: { v: m.value }
+output_values: { out: after.stdout }
+"#;
+    let run = run_yaml(&engine, yaml, Map::new()).await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    assert_eq!(status(&run, "m#1"), ExecStatus::Succeeded, "m must wait for the running producer\n{}", dump(&run));
+    assert_eq!(run.outputs["out"], json!("got=late"));
+
+    // When nothing can arrive any more, it is skipped (and so is everything after it).
+    let yaml = r#"
+name: anyskip2
+nodes:
+  gate:
+    if: { shell: bash, script: 'echo false > "$FORGE_OUTPUT_OK"' }
+    outputs: [{ name: ok, type: boolean }]
+  m:
+    any: { max_activations: 2 }
+    inputs: { a: gate.ok }
+  after:
+    task: { shell: bash, script: "echo x" }
+    inputs: { v: m.value }
+"#;
+    let run = run_yaml(&engine, yaml, Map::new()).await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    assert_eq!(status(&run, "m#1"), ExecStatus::Skipped, "{}", dump(&run));
+    assert_eq!(status(&run, "after#1"), ExecStatus::Skipped);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nodes_whose_inputs_never_arrive_are_skipped_at_the_end() {
+    let engine = engine("never");
+    // A cycle that nothing starts: no input ever arrives anywhere.
+    let yaml = r#"
+name: never
+nodes:
+  c:
+    any: { max_activations: 2 }
+    inputs: { i: d.stdout }
+  d:
+    task: { shell: bash, script: "echo d" }
+    inputs: { v: c.value }
+  e:
+    task: { shell: bash, script: "echo e" }
+    inputs: { v: d.stdout }
+  ok:
+    task: { shell: bash, script: "echo fine" }
+output_values: { o: ok.stdout, e: e.stdout }
+"#;
+    let run = run_yaml(&engine, yaml, Map::new()).await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    assert_eq!(status(&run, "c#1"), ExecStatus::Skipped, "{}", dump(&run));
+    assert!(run.executions["c#1"].skip_reason.as_deref().unwrap().contains("never arrived"));
+    // Normal skip semantics resolve everything downstream.
+    assert_eq!(status(&run, "d#1"), ExecStatus::Skipped);
+    assert_eq!(status(&run, "e#1"), ExecStatus::Skipped);
+    assert_eq!(status(&run, "ok#1"), ExecStatus::Succeeded);
+    // Pipeline outputs of never-produced wires are null.
+    assert_eq!(run.outputs["e"], Value::Null);
+    assert_eq!(run.outputs["o"], json!("fine"));
+    assert!(run.executions.values().all(|e| e.status.is_terminal()), "{}", dump(&run));
+}

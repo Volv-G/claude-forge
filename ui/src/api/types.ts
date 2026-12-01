@@ -172,7 +172,7 @@ export const ROOT_EXECUTION_ID = "root";
 
 export type RunStatus = "running" | "succeeded" | "failed" | "cancelled";
 
-export type ExecStatus = "pending" | "running" | "succeeded" | "failed" | "skipped" | "cancelled";
+export type ExecStatus = "pending" | "running" | "succeeded" | "failed" | "skipped" | "cancelled" | "superseded";
 
 /** "graph" | "loop" | "iteration" | "legacy" only occur in runs recorded before graph model v2;
  *  the UI still renders them until the port-based UI lands. */

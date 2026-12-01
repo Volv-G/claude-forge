@@ -20,7 +20,7 @@ use futures::FutureExt;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -780,8 +780,17 @@ struct NodeRt {
     consumed_stamp: Stamp,
     running: bool,
     run_stamp: Stamp,
+    /// The running activation: its id and cancel token (to supersede it), and whether
+    /// it was superseded by a newer round of an `any` node.
+    run_exec: String,
+    run_cancel: Option<CancellationToken>,
+    superseded: bool,
+    /// Stamp of the last skip, so the same skip isn't recorded again.
+    last_skip: Option<Stamp>,
     /// An `any` node's current outputs are all skipped.
     out_skipped: bool,
+    /// Every node upstream of this one (transitively), itself excluded.
+    ancestors: Vec<String>,
 }
 
 enum Src {
@@ -798,6 +807,8 @@ enum Step {
     /// Advance the consumed marks only (skipped arrivals at an `any` node).
     Consume { consumed: HashMap<String, u64> },
     Skip { reason: String, stamp: Stamp, consumed: HashMap<String, u64> },
+    /// An `any` node whose inputs are all skipped: skipped too, unless something upstream may still deliver.
+    SkipAny { reason: String, stamp: Stamp, consumed: HashMap<String, u64> },
     Run { inputs: Map<String, Value>, stamp: Stamp, consumed: HashMap<String, u64> },
     Fire { source: String, value: Value, stamp: Stamp, consumed: HashMap<String, u64> },
     Exhaust { stamp: Stamp, consumed: HashMap<String, u64> },
@@ -807,16 +818,18 @@ struct Sched {
     nodes: IndexMap<String, NodeRt>,
     vals: HashMap<(String, String), Val>,
     seq: u64,
+    /// Canonical processing order: topological over the graph without feedback edges, ties by id.
+    order: Vec<String>,
     /// Output values of the pipeline: name -> wire (or literal).
     output_values: IndexMap<String, Value>,
 }
 
 impl Sched {
-    fn build(ctx: &RunCtx, spec: &ComponentSpec, arguments: &Value) -> Result<Sched, String> {
+    fn build(lib: &dyn ComponentLibrary, spec: &ComponentSpec, arguments: &Value) -> Result<Sched, String> {
         let (nodes, output_values) = spec.as_graph()?;
         let mut rts: IndexMap<String, NodeRt> = IndexMap::new();
         for (id, node) in &nodes {
-            let rn = resolve_node(node, ctx.library.as_ref()).map_err(|e| format!("node `{id}`: {e}"))?;
+            let rn = resolve_node(node, lib).map_err(|e| format!("node `{id}`: {e}"))?;
             let mut upstream: Vec<String> = Vec::new();
             for i in &rn.inputs {
                 if let InputSource::Wire(w) = &i.source {
@@ -837,7 +850,12 @@ impl Sched {
                     consumed_stamp: Stamp::new(),
                     running: false,
                     run_stamp: Stamp::new(),
+                    run_exec: String::new(),
+                    run_cancel: None,
+                    superseded: false,
+                    last_skip: None,
                     out_skipped: false,
+                    ancestors: Vec::new(),
                 },
             );
         }
@@ -868,7 +886,19 @@ impl Sched {
             let v = arguments.get(&input.name).cloned().unwrap_or(Value::Null);
             vals.insert((PIPELINE.to_string(), input.name.clone()), Val { v: Some(v), stamp: Stamp::new(), seq: 1 });
         }
-        Ok(Sched { nodes: rts, vals, seq: 1, output_values })
+        let order = canonical_order(&rts);
+        let ids: Vec<String> = rts.keys().cloned().collect();
+        for id in &ids {
+            let mut seen: BTreeSet<String> = BTreeSet::new();
+            let mut stack: Vec<String> = rts[id].upstream.clone();
+            while let Some(u) = stack.pop() {
+                if u != *id && rts.contains_key(&u) && seen.insert(u.clone()) {
+                    stack.extend(rts[&u].upstream.iter().cloned());
+                }
+            }
+            rts.get_mut(id).unwrap().ancestors = seen.into_iter().collect();
+        }
+        Ok(Sched { nodes: rts, vals, seq: 1, order, output_values })
     }
 
     fn src(&self, def: &InputDef) -> Src {
@@ -885,8 +915,20 @@ impl Sched {
         }
     }
 
-    /// Decide what (if anything) a node should do now.
-    fn plan(&self, id: &str, paused: bool) -> Step {
+    /// The current wave (firing count) of an `any` node.
+    fn cur(&self, any: &str) -> u32 {
+        self.nodes.get(any).map(|n| n.firings).unwrap_or(0)
+    }
+
+    /// A value from an older round of some `any` node than that node is in now.
+    fn stale(&self, stamp: &Stamp) -> bool {
+        stamp.iter().any(|(a, c)| *c < self.cur(a))
+    }
+
+    /// Decide what (if anything) a node should do now. Planning only reads the
+    /// state (a snapshot of this round); `pending` holds the nodes already known
+    /// to act in this round, which a node never runs ahead of.
+    fn plan(&self, id: &str, paused: bool, pending: &HashSet<String>) -> Step {
         let n = &self.nodes[id];
         if n.running {
             return Step::Idle;
@@ -898,7 +940,10 @@ impl Sched {
         let mut consumed = HashMap::new();
         let mut stamps: Vec<Stamp> = Vec::new();
         let mut fresh = false;
+        let mut missing = false;
         let mut skip: Option<String> = None;
+        // Stamps of the inputs that cause a skip (they must belong to the current round).
+        let mut skip_stamps: Vec<Stamp> = Vec::new();
         for def in &n.rn.inputs {
             let default = def.default.clone().unwrap_or(Value::Null);
             match self.src(def) {
@@ -910,16 +955,18 @@ impl Sched {
                 }
                 Src::Missing => {
                     if def.required {
-                        return Step::Idle;
+                        missing = true;
+                    } else {
+                        inputs.insert(def.name.clone(), default);
                     }
-                    inputs.insert(def.name.clone(), default);
                 }
                 Src::Skipped(seq, st) => {
                     fresh |= seq > n.consumed.get(&def.name).copied().unwrap_or(0);
                     consumed.insert(def.name.clone(), seq);
-                    stamps.push(st);
+                    stamps.push(st.clone());
                     if def.required {
                         skip.get_or_insert_with(|| format!("input `{}` is wired to a skipped output", def.name));
+                        skip_stamps.push(st);
                     } else {
                         inputs.insert(def.name.clone(), default);
                     }
@@ -927,10 +974,11 @@ impl Sched {
                 Src::Value(v, seq, st) => {
                     fresh |= seq > n.consumed.get(&def.name).copied().unwrap_or(0);
                     consumed.insert(def.name.clone(), seq);
-                    stamps.push(st);
                     if def.name == "enabled" && !is_truthy(Some(&v)) {
                         skip.get_or_insert_with(|| "`enabled` is false".into());
+                        skip_stamps.push(st.clone());
                     }
+                    stamps.push(st);
                     inputs.insert(def.name.clone(), coerce(v, Some(def.ty)));
                 }
             }
@@ -942,11 +990,29 @@ impl Sched {
         if !fresh {
             return Step::Idle;
         }
-        if n.upstream.iter().any(|u| self.nodes.get(u).is_some_and(|x| x.running)) {
+        if let Some(reason) = skip {
+            // A skipped required input skips the node at once, even if another required
+            // input is still missing or from another round: unless a newer round of an
+            // `any` node it descends from exists (then wait for that round's value).
+            if skip_stamps.iter().any(|s| self.stale(s)) {
+                return Step::Idle;
+            }
+            let mut stamp = Stamp::new();
+            stamps.iter().for_each(|s| merge_stamp(&mut stamp, s));
+            if n.last_skip.as_ref() == Some(&stamp) {
+                return Step::Consume { consumed };
+            }
+            return Step::Skip { reason, stamp, consumed };
+        }
+        if missing {
+            return Step::Idle;
+        }
+        // Never run ahead of a direct upstream node that is running or about to act.
+        if n.upstream.iter().any(|u| self.nodes.get(u).is_some_and(|x| x.running) || pending.contains(u)) {
             return Step::Idle;
         }
         // Waves: every input that descends from an `any` node must carry the same
-        // count for it, and never an older one than already consumed.
+        // count for it, which is the current one: never an older round.
         let mut counts: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
         for st in &stamps {
             for (k, c) in st {
@@ -959,13 +1025,10 @@ impl Sched {
                 return Step::Idle;
             }
             let c = *set.iter().next().unwrap();
-            if c < n.consumed_stamp.get(k).copied().unwrap_or(0) {
+            if c < self.cur(k) || c < n.consumed_stamp.get(k).copied().unwrap_or(0) {
                 return Step::Idle;
             }
             stamp.insert(k.clone(), c);
-        }
-        if let Some(reason) = skip {
-            return Step::Skip { reason, stamp, consumed };
         }
         if paused {
             return Step::Held;
@@ -980,9 +1043,10 @@ impl Sched {
             _ => 0,
         };
         let mut skip_enabled: Option<String> = None;
+        // Everything seen (to consume) vs. only arrivals to drop/ignore.
         let mut consumed: HashMap<String, u64> = HashMap::new();
+        let mut seen: HashMap<String, u64> = HashMap::new();
         let mut best: Option<(u64, String, Value, Stamp)> = None;
-        let mut skipped_arrival = false;
         let mut skipped_stamp = Stamp::new();
         let (mut all_skipped, mut any_wire) = (true, false);
         for def in &n.rn.inputs {
@@ -1011,16 +1075,22 @@ impl Sched {
                 Src::Const(_) => {}
                 Src::Missing => all_skipped = false,
                 Src::Skipped(seq, st) => {
+                    seen.insert(def.name.clone(), seq);
+                    merge_stamp(&mut skipped_stamp, &st);
                     if seq > done {
                         consumed.insert(def.name.clone(), seq);
-                        skipped_arrival = true;
-                        merge_stamp(&mut skipped_stamp, &st);
                     }
                 }
                 Src::Value(v, seq, st) => {
                     all_skipped = false;
-                    if seq > done && best.as_ref().is_none_or(|b| seq < b.0) {
-                        best = Some((seq, def.name.clone(), v, st));
+                    if seq > done {
+                        // An arrival from an older round of this very node is dropped: it
+                        // neither fires the node nor uses an activation slot.
+                        if st.get(id).is_some_and(|c| *c < n.firings) {
+                            consumed.insert(def.name.clone(), seq);
+                        } else if best.as_ref().is_none_or(|b| seq < b.0) {
+                            best = Some((seq, def.name.clone(), v, st));
+                        }
                     }
                 }
             }
@@ -1035,13 +1105,98 @@ impl Sched {
             }
             return Step::Fire { source: name, value, stamp, consumed };
         }
-        if skipped_arrival {
-            if all_skipped && any_wire && !n.out_skipped {
-                return Step::Skip { reason: "every input was skipped".into(), stamp: skipped_stamp, consumed };
-            }
+        // Skipped only when no input can deliver any more: every input has been
+        // skipped and (checked by the scheduler) nothing upstream is running or ready.
+        if all_skipped && any_wire && !n.out_skipped {
+            return Step::SkipAny { reason: "every input was skipped".into(), stamp: skipped_stamp, consumed: seen };
+        }
+        if !consumed.is_empty() {
             return Step::Consume { consumed };
         }
         Step::Idle
+    }
+
+    /// Is anything upstream of this `any` node running or about to act?
+    fn ancestors_busy(&self, id: &str, pending: &HashSet<String>) -> bool {
+        self.nodes[id].ancestors.iter().any(|a| self.nodes[a].running || pending.contains(a))
+    }
+
+    /// Start an activation of a node.
+    fn begin(&mut self, ctx: &RunCtx, id: &str, stamp: Stamp, consumed: HashMap<String, u64>, token: CancellationToken) -> (String, Arc<ResolvedNode>) {
+        self.take(id, consumed, &stamp);
+        let n = self.nodes.get_mut(id).unwrap();
+        n.activations += 1;
+        n.running = true;
+        n.run_stamp = stamp;
+        n.run_cancel = Some(token);
+        n.superseded = false;
+        n.last_skip = None;
+        let (activation, rn) = (n.activations, n.rn.clone());
+        let exec = self.new_exec(id, activation);
+        let exec_id = exec.id.clone();
+        self.nodes.get_mut(id).unwrap().run_exec = exec_id.clone();
+        ctx.run.insert_exec(exec);
+        (exec_id, rn)
+    }
+
+    /// An `any` node just fired round `count`: activations still running on an
+    /// older round of it are obsolete. Cancel them (they end `superseded`).
+    fn supersede(&mut self, any: &str, count: u32) -> Vec<String> {
+        let mut out = Vec::new();
+        for (id, n) in self.nodes.iter_mut() {
+            if n.running && n.run_stamp.get(any).is_some_and(|c| *c < count) {
+                n.superseded = true;
+                if let Some(t) = &n.run_cancel {
+                    t.cancel();
+                }
+                out.push(format!("{} ({id})", n.run_exec));
+            }
+        }
+        out
+    }
+
+    /// Cancel everything in flight (a guard tripped).
+    fn cancel_all(&self) {
+        for n in self.nodes.values().filter(|n| n.running) {
+            if let Some(t) = &n.run_cancel {
+                t.cancel();
+            }
+        }
+    }
+
+    /// A superseded activation ended: discard its outputs.
+    fn discard(&mut self, id: &str) {
+        let n = self.nodes.get_mut(id).unwrap();
+        n.running = false;
+        n.superseded = false;
+        n.run_cancel = None;
+    }
+
+    /// Nothing is ready or running. Nodes that never ran and still wait for a
+    /// required input nobody produced are skipped ("inputs never arrived"), so
+    /// normal skip propagation resolves everything downstream. Returns whether
+    /// anything changed.
+    fn resolve_unarrived(&mut self, ctx: &RunCtx) -> bool {
+        let mut changed = false;
+        for id in self.order.clone() {
+            let n = &self.nodes[&id];
+            if n.running || n.activations > 0 {
+                continue;
+            }
+            let wired: Vec<&InputDef> = n.rn.inputs.iter().filter(|d| matches!(d.source, InputSource::Wire(_))).collect();
+            if !wired.iter().any(|d| d.required && matches!(self.src(d), Src::Missing)) {
+                continue;
+            }
+            let mut stamp = Stamp::new();
+            for d in &wired {
+                if let Src::Value(_, _, st) | Src::Skipped(_, st) = self.src(d) {
+                    merge_stamp(&mut stamp, &st);
+                }
+            }
+            self.skip(ctx, &id, Some("inputs never arrived".into()), stamp, HashMap::new());
+            changed = true;
+        }
+        changed
     }
 
     fn new_exec(&self, id: &str, activation: u32) -> Execution {
@@ -1096,6 +1251,7 @@ impl Sched {
         let n = self.nodes.get_mut(id).unwrap();
         n.activations += 1;
         n.out_skipped = true;
+        n.last_skip = Some(stamp.clone());
         let activation = n.activations;
         let mut e = self.new_exec(id, activation);
         e.status = ExecStatus::Skipped;
@@ -1234,93 +1390,236 @@ impl Sched {
     }
 }
 
+/// Canonical processing order: topological over the graph without feedback
+/// edges (edges into an `any` node from its own cycle), ties broken by id, so
+/// scheduling never depends on the order the nodes are declared in.
+fn canonical_order(rts: &IndexMap<String, NodeRt>) -> Vec<String> {
+    let mut succ: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (id, n) in rts {
+        for u in &n.upstream {
+            if rts.contains_key(u) {
+                succ.entry(u.as_str()).or_default().insert(id.as_str());
+            }
+        }
+    }
+    let reaches = |from: &str, to: &str| -> bool {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut stack = vec![from];
+        while let Some(x) = stack.pop() {
+            if x == to {
+                return true;
+            }
+            if seen.insert(x) {
+                stack.extend(succ.get(x).into_iter().flatten().copied());
+            }
+        }
+        false
+    };
+    let mut indeg: BTreeMap<&str, usize> = rts.keys().map(|k| (k.as_str(), 0)).collect();
+    let mut fwd: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (id, n) in rts {
+        for u in &n.upstream {
+            if !rts.contains_key(u) {
+                continue;
+            }
+            let feedback = n.rn.kind == NodeKind::Any && reaches(id, u);
+            if !feedback {
+                *indeg.get_mut(id.as_str()).unwrap() += 1;
+                fwd.entry(u.as_str()).or_default().push(id.as_str());
+            }
+        }
+    }
+    let mut ready: BTreeSet<&str> = indeg.iter().filter(|(_, d)| **d == 0).map(|(k, _)| *k).collect();
+    let mut order: Vec<String> = Vec::new();
+    while let Some(x) = ready.iter().next().copied() {
+        ready.remove(x);
+        order.push(x.to_string());
+        for y in fwd.get(x).into_iter().flatten() {
+            let d = indeg.get_mut(y).unwrap();
+            *d -= 1;
+            if *d == 0 {
+                ready.insert(y);
+            }
+        }
+    }
+    // Defensive: validation rejects cycles without an `any` node.
+    let mut rest: Vec<String> = rts.keys().filter(|k| !order.contains(k)).cloned().collect();
+    rest.sort();
+    order.extend(rest);
+    order
+}
+
+/// Why a spawned node task ended without reporting an outcome.
+fn lost_activation(e: &tokio::task::JoinError) -> String {
+    if e.is_panic() {
+        "executor task panicked".into()
+    } else {
+        "executor task was aborted".into()
+    }
+}
+
 async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: Value) {
     let cancel = ctx.run.cancel.clone();
-    let mut sched = match Sched::build(&ctx, &spec, &arguments) {
+    let mut sched = match Sched::build(ctx.library.as_ref(), &spec, &arguments) {
         Ok(s) => s,
         Err(e) => {
             ctx.sink(ROOT_EXECUTION_ID).system(format!("invalid graph: {e}"));
             return finish_run(&ctx, ExecStatus::Failed, Value::Null, Some(e));
         }
     };
-    let ids: Vec<String> = sched.nodes.keys().cloned().collect();
+    let order = sched.order.clone();
     let mut joinset: JoinSet<(String, Outcome)> = JoinSet::new();
+    // Which node each spawned task runs, so a lost task (abort/panic) is attributed.
+    let mut task_nodes: HashMap<tokio::task::Id, String> = HashMap::new();
     let mut paused_rx = ctx.run.paused_tx.subscribe();
-    let (mut failed, mut cancelled) = (false, false);
+    let (mut failed, mut cancelled, mut halted) = (false, false, false);
     let mut guard_error: Option<String> = None;
 
     loop {
         let paused = *paused_rx.borrow_and_update();
         let mut held = false;
-        let mut progressed = true;
-        while progressed && !cancel.is_cancelled() {
-            progressed = false;
-            held = false;
-            for id in &ids {
-                match sched.plan(id, paused) {
-                    Step::Idle => {}
-                    Step::Held => held = true,
+        // Each round plans every node against the same snapshot, in a canonical
+        // (topological, then by id) order independent of how the YAML is ordered,
+        // then applies the steps in that order.
+        while !cancel.is_cancelled() && !halted {
+            let mut pending: HashSet<String> = HashSet::new();
+            let mut steps: Vec<(String, Step)> = Vec::with_capacity(order.len());
+            for id in &order {
+                let step = sched.plan(id, paused, &pending);
+                if !matches!(step, Step::Idle | Step::Consume { .. }) {
+                    pending.insert(id.clone());
+                }
+                steps.push((id.clone(), step));
+            }
+            held = steps.iter().any(|(_, s)| matches!(s, Step::Held));
+            let mut progressed = false;
+            for (id, step) in steps {
+                if halted {
+                    break;
+                }
+                match step {
+                    Step::Idle | Step::Held => {}
                     Step::Consume { consumed } => {
-                        sched.nodes.get_mut(id).unwrap().consumed.extend(consumed);
+                        sched.nodes.get_mut(&id).unwrap().consumed.extend(consumed);
+                        progressed = true;
+                    }
+                    Step::SkipAny { reason, stamp, consumed } => {
+                        if sched.ancestors_busy(&id, &pending) {
+                            continue;
+                        }
+                        sched.skip(&ctx, &id, Some(reason), stamp, consumed);
                         progressed = true;
                     }
                     Step::Skip { reason, stamp, consumed } => {
-                        sched.skip(&ctx, id, Some(reason), stamp, consumed);
+                        sched.skip(&ctx, &id, Some(reason), stamp, consumed);
                         progressed = true;
                     }
                     step @ (Step::Fire { .. } | Step::Exhaust { .. }) => {
-                        if let Some(e) = sched.fire(&ctx, id, step) {
+                        let fired = matches!(step, Step::Fire { .. });
+                        if let Some(e) = sched.fire(&ctx, &id, step) {
                             failed = true;
+                            halted = true;
                             guard_error.get_or_insert(e);
+                            // Stop scheduling: cancel what is in flight and fail promptly.
+                            sched.cancel_all();
+                        } else if fired {
+                            let count = sched.nodes[&id].firings;
+                            for victim in sched.supersede(&id, count) {
+                                ctx.sink(ROOT_EXECUTION_ID).system(format!("{victim} superseded: `{id}` started round {count}"));
+                            }
                         }
                         progressed = true;
                     }
                     Step::Run { inputs, stamp, consumed } => {
-                        sched.take(id, consumed, &stamp);
-                        let n = sched.nodes.get_mut(id).unwrap();
-                        n.activations += 1;
-                        n.running = true;
-                        n.run_stamp = stamp;
-                        let (activation, rn) = (n.activations, n.rn.clone());
-                        let exec = sched.new_exec(id, activation);
-                        let exec_id = exec.id.clone();
-                        ctx.run.insert_exec(exec);
-                        let fut = exec_node(ctx.clone(), exec_id, rn, inputs, cancel.child_token());
+                        // Planned before an `any` fired earlier in this round: obsolete.
+                        if sched.stale(&stamp) {
+                            continue;
+                        }
+                        let token = cancel.child_token();
+                        let (exec_id, rn) = sched.begin(&ctx, &id, stamp, consumed, token.clone());
+                        let fut = exec_node(ctx.clone(), exec_id, rn, inputs, token);
                         let id2 = id.clone();
-                        joinset.spawn(async move {
+                        let handle = joinset.spawn(async move {
                             let out = AssertUnwindSafe(fut)
                                 .catch_unwind()
                                 .await
                                 .unwrap_or_else(|_| Outcome::failed(Value::Null, "internal error: executor panicked"));
                             (id2, out)
                         });
+                        task_nodes.insert(handle.id(), id.clone());
                         progressed = true;
                     }
                 }
             }
+            if !progressed {
+                break;
+            }
         }
 
         if joinset.is_empty() {
-            if cancel.is_cancelled() || !held {
+            if cancel.is_cancelled() || halted {
                 break;
             }
-            // Paused with work waiting: wait for resume (or cancel).
-            tokio::select! {
-                _ = paused_rx.changed() => {}
-                _ = cancel.cancelled() => {}
+            if held {
+                // Paused with work waiting: wait for resume (or cancel).
+                tokio::select! {
+                    _ = paused_rx.changed() => {}
+                    _ = cancel.cancelled() => {}
+                }
+                continue;
             }
-            continue;
+            // Nothing is ready or running: resolve nodes that can never run.
+            if sched.resolve_unarrived(&ctx) {
+                continue;
+            }
+            break;
         }
 
         tokio::select! {
-            Some(res) = joinset.join_next() => {
-                if let Ok((id, outcome)) = res {
+            Some(res) = joinset.join_next_with_id() => {
+                let (node, outcome) = match res {
+                    Ok((tid, (node, outcome))) => {
+                        task_nodes.remove(&tid);
+                        (node, outcome)
+                    }
+                    // The task was aborted or panicked outside the executor's own guard:
+                    // the activation is lost; mark it failed rather than leaving it running.
+                    Err(e) => match task_nodes.remove(&e.id()) {
+                        Some(node) => (node, Outcome::failed(Value::Null, lost_activation(&e))),
+                        None => continue,
+                    },
+                };
+                let (exec_id, superseded) = {
+                    let n = &sched.nodes[&node];
+                    (n.run_exec.clone(), n.superseded)
+                };
+                if superseded && !halted {
+                    // Cancelled because a newer round started: not a failure, outputs discarded.
+                    ctx.run.update_exec(&exec_id, |e| {
+                        e.status = ExecStatus::Superseded;
+                        e.error = None;
+                        e.skip_reason = Some("superseded: a newer round started".into());
+                        e.ended_at.get_or_insert_with(Utc::now);
+                    });
+                    sched.discard(&node);
+                } else {
+                    if outcome.status == ExecStatus::Failed && outcome.outputs.is_null() && outcome.error.as_deref().is_some_and(|m| m.starts_with("executor ") || m.starts_with("internal error")) {
+                        // Make sure a lost activation shows its failure.
+                        let err = outcome.error.clone();
+                        ctx.run.update_exec(&exec_id, |e| {
+                            if !e.status.is_terminal() {
+                                e.status = ExecStatus::Failed;
+                                e.error = err;
+                                e.ended_at = Some(Utc::now());
+                            }
+                        });
+                    }
                     match outcome.status {
                         ExecStatus::Failed => failed = true,
                         ExecStatus::Cancelled => cancelled = true,
                         _ => {}
                     }
-                    sched.complete(&id, &outcome);
+                    sched.complete(&node, &outcome);
                 }
             }
             _ = paused_rx.changed() => {}
@@ -1935,4 +2234,158 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
 
 pub fn anyhow_not_found(what: &str) -> anyhow::Error {
     anyhow!("{what} not found")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forge_core::validate::EmptyLibrary;
+    use std::time::Duration;
+
+    fn sched(yaml: &str) -> Sched {
+        let spec = parse_component(yaml).unwrap();
+        Sched::build(&EmptyLibrary, &spec, &json!({})).unwrap()
+    }
+
+    fn stamp(pairs: &[(&str, u32)]) -> Stamp {
+        pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    }
+
+    fn set(s: &mut Sched, node: &str, out: &str, v: Option<Value>, st: Stamp, seq: u64) {
+        s.vals.insert((node.into(), out.into()), Val { v, stamp: st, seq });
+    }
+
+    const LOOP: &str = r#"
+nodes:
+  w: { any: { max_activations: 2 }, inputs: { a: f.stdout } }
+  f: { task: { script: x }, inputs: { n: w.count } }
+"#;
+
+    #[test]
+    fn any_drops_arrivals_from_older_rounds() {
+        let mut s = sched(LOOP);
+        s.nodes.get_mut("w").unwrap().firings = 2;
+        // Older round of `w`: dropped (consumed), no firing, no activation slot used.
+        set(&mut s, "f", "stdout", Some(json!("old")), stamp(&[("w", 1)]), 5);
+        assert!(matches!(s.plan("w", false, &HashSet::new()), Step::Consume { .. }));
+        // The current round fires... unless the slots are used up (then it is the guard).
+        set(&mut s, "f", "stdout", Some(json!("new")), stamp(&[("w", 2)]), 6);
+        assert!(matches!(s.plan("w", false, &HashSet::new()), Step::Exhaust { .. }));
+        s.nodes.get_mut("w").unwrap().firings = 1;
+        set(&mut s, "f", "stdout", Some(json!("new")), stamp(&[("w", 1)]), 7);
+        assert!(matches!(s.plan("w", false, &HashSet::new()), Step::Fire { .. }));
+        // Stale arrival with the slots used up must not trip the guard.
+        s.nodes.get_mut("w").unwrap().firings = 2;
+        set(&mut s, "f", "stdout", Some(json!("old")), stamp(&[("w", 1)]), 8);
+        assert!(matches!(s.plan("w", false, &HashSet::new()), Step::Consume { .. }));
+    }
+
+    #[test]
+    fn firing_supersedes_older_in_flight_activations() {
+        let mut s = sched(LOOP);
+        let token = CancellationToken::new();
+        {
+            let f = s.nodes.get_mut("f").unwrap();
+            f.running = true;
+            f.run_stamp = stamp(&[("w", 1)]);
+            f.run_exec = "f#1".into();
+            f.run_cancel = Some(token.clone());
+        }
+        assert!(s.supersede("w", 1).is_empty(), "same round is not superseded");
+        assert!(!token.is_cancelled());
+        let victims = s.supersede("w", 2);
+        assert_eq!(victims.len(), 1);
+        assert!(token.is_cancelled());
+        assert!(s.nodes["f"].superseded);
+        s.discard("f");
+        assert!(!s.nodes["f"].running);
+    }
+
+    const JOIN2: &str = r#"
+nodes:
+  w: { any: { max_activations: 3 }, inputs: { a: pipeline_in.x } }
+  x: { task: { script: x }, inputs: { n: w.count } }
+  y: { task: { script: x }, inputs: { n: w.count } }
+  n: { task: { script: x }, inputs: { a: x.stdout, b: y.stdout } }
+"#;
+
+    #[test]
+    fn skipped_input_skips_even_while_another_is_missing() {
+        let mut s = sched(JOIN2);
+        set(&mut s, "x", "stdout", None, Stamp::new(), 3);
+        // `y` has produced nothing yet.
+        match s.plan("n", false, &HashSet::new()) {
+            Step::Skip { reason, .. } => assert!(reason.contains("skipped output"), "{reason}"),
+            _ => panic!("n should be skipped at once"),
+        }
+        // A skipped value from a round that is no longer current waits for the new round.
+        s.nodes.get_mut("w").unwrap().firings = 2;
+        set(&mut s, "x", "stdout", None, stamp(&[("w", 1)]), 4);
+        assert!(matches!(s.plan("n", false, &HashSet::new()), Step::Idle));
+        // From the current round: skipped immediately.
+        set(&mut s, "x", "stdout", None, stamp(&[("w", 2)]), 5);
+        assert!(matches!(s.plan("n", false, &HashSet::new()), Step::Skip { .. }));
+        // The same skip is not recorded twice.
+        let mut st = Stamp::new();
+        st.insert("w".into(), 2);
+        s.nodes.get_mut("n").unwrap().last_skip = Some(st);
+        assert!(matches!(s.plan("n", false, &HashSet::new()), Step::Consume { .. }));
+    }
+
+    #[test]
+    fn a_node_never_runs_ahead_of_an_upstream_about_to_act() {
+        let mut s = sched(JOIN2);
+        set(&mut s, "x", "stdout", Some(json!(1)), Stamp::new(), 3);
+        set(&mut s, "y", "stdout", Some(json!(2)), Stamp::new(), 4);
+        assert!(matches!(s.plan("n", false, &HashSet::new()), Step::Run { .. }));
+        let pending: HashSet<String> = ["y".to_string()].into();
+        assert!(matches!(s.plan("n", false, &pending), Step::Idle), "y is about to act in this round");
+        s.nodes.get_mut("x").unwrap().running = true;
+        assert!(matches!(s.plan("n", false, &HashSet::new()), Step::Idle));
+    }
+
+    const ANY_SKIP: &str = r#"
+nodes:
+  src: { task: { script: x } }
+  slow: { task: { script: x }, inputs: { v: src.stdout } }
+  m: { any: { max_activations: 2 }, inputs: { a: src.stdout, b: slow.stdout } }
+"#;
+
+    #[test]
+    fn any_is_skipped_only_when_nothing_can_arrive_any_more() {
+        let mut s = sched(ANY_SKIP);
+        set(&mut s, "src", "stdout", None, Stamp::new(), 2);
+        // `slow` has not produced anything: an input may still deliver.
+        assert!(!matches!(s.plan("m", false, &HashSet::new()), Step::SkipAny { .. }));
+        set(&mut s, "slow", "stdout", None, Stamp::new(), 3);
+        assert!(matches!(s.plan("m", false, &HashSet::new()), Step::SkipAny { .. }));
+        // Skipped, yes, but never while something upstream runs or is about to act.
+        s.nodes.get_mut("slow").unwrap().running = true;
+        assert!(s.ancestors_busy("m", &HashSet::new()));
+        s.nodes.get_mut("slow").unwrap().running = false;
+        assert!(!s.ancestors_busy("m", &HashSet::new()));
+        assert!(s.ancestors_busy("m", &["src".to_string()].into()));
+    }
+
+    #[test]
+    fn canonical_order_ignores_declaration_order() {
+        let a = sched(LOOP);
+        let b = sched("nodes:\n  f: { task: { script: x }, inputs: { n: w.count } }\n  w: { any: { max_activations: 2 }, inputs: { a: f.stdout } }\n");
+        assert_eq!(a.order, b.order);
+        assert_eq!(a.order, vec!["w", "f"]);
+    }
+
+    #[tokio::test]
+    async fn a_lost_task_is_reported_not_forgotten() {
+        let mut set: JoinSet<(String, Outcome)> = JoinSet::new();
+        let h = set.spawn(async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            ("n".to_string(), Outcome::ok(Value::Null))
+        });
+        let id = h.id();
+        set.abort_all();
+        let err = set.join_next_with_id().await.unwrap().unwrap_err();
+        assert_eq!(err.id(), id);
+        assert!(lost_activation(&err).contains("aborted"), "{}", lost_activation(&err));
+    }
 }

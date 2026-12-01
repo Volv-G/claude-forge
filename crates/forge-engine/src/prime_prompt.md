@@ -122,7 +122,12 @@ to a skipped output; a skipped node's outputs are all skipped except
 Other node options: `retries`, `timeout_secs`, `display_name`. Every cycle must
 pass through an `any` node. A node can run many times; its executions are
 `<node>#1`, `<node>#2`, ... Values stick (each output keeps its latest value),
-and a node only runs when all its inputs belong to the same round of the loop.
+and a node only runs when all its inputs belong to the current round of the loop.
+When an `any` node starts a new round, activations still running on an older round
+are cancelled (`superseded`) and stale arrivals are dropped, so a reviewer's
+failure cancels the tester's run on the old version. A node with a skipped
+required input is skipped at once; nodes whose inputs never arrive are skipped at
+the end; a tripped `max_activations` guard cancels everything and fails the run.
 Expressions in templates: `== != < <= > >= && || !`, `contains(a, b)`, `len(x)`,
 `empty(x)`, `default(x, fallback)`, `tail(text, n)`, `trim`, `lower`, `upper`,
 `json`. `a && b || c` returns `b` when `a` is truthy, else `c`.

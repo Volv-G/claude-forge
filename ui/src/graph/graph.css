@@ -18,9 +18,12 @@
 .gnode.st-failed { --st: var(--c-failed); }
 .gnode.st-skipped { --st: var(--c-skipped); }
 .gnode.st-cancelled { --st: var(--c-cancelled); }
+.gnode.st-superseded { --st: var(--c-superseded); }
+.gnode.st-superseded { border-style: dashed; }
 .gnode.st-running,
 .gnode.st-succeeded,
 .gnode.st-failed,
+.gnode.st-superseded,
 .gnode.st-cancelled {
   border-color: var(--st);
 }
@@ -206,4 +209,5 @@
 .act-tab.st-running { border-left: 3px solid var(--c-running); }
 .act-tab.st-skipped { border-left: 3px solid var(--c-skipped); opacity: 0.7; }
 .act-tab.st-cancelled { border-left: 3px solid var(--c-cancelled); }
+.act-tab.st-superseded { border-left: 3px solid var(--c-superseded); opacity: 0.8; }
 .legacy-note { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 5; font-size: 11px; }
