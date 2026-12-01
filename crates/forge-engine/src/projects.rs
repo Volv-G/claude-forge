@@ -105,6 +105,14 @@ pub struct ProjectStore {
     projects: RwLock<IndexMap<String, Project>>,
     worker_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     busy_workers: Mutex<HashSet<String>>,
+    changes: tokio::sync::broadcast::Sender<ProjectChange>,
+}
+
+/// A project's stored state changed (`reason`: `workers`, `pipelines` or `settings`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectChange {
+    pub project: String,
+    pub reason: &'static str,
 }
 
 fn worker_key(project: &str, worker: &str) -> String {
@@ -157,7 +165,17 @@ impl ProjectStore {
             projects: RwLock::new(projects.into_iter().map(|p| (p.id.clone(), p)).collect()),
             worker_locks: Mutex::new(HashMap::new()),
             busy_workers: Mutex::new(HashSet::new()),
+            changes: tokio::sync::broadcast::channel(256).0,
         })
+    }
+
+    /// Notifications about changed projects (workers, pipelines, settings).
+    pub fn subscribe_changes(&self) -> tokio::sync::broadcast::Receiver<ProjectChange> {
+        self.changes.subscribe()
+    }
+
+    fn notify(&self, project: &str, reason: &'static str) {
+        let _ = self.changes.send(ProjectChange { project: project.to_string(), reason });
     }
 
     pub fn dir(&self, id: &str) -> PathBuf {
@@ -230,14 +248,19 @@ impl ProjectStore {
         let p = projects.get_mut(id).with_context(|| format!("project `{id}` not found"))?;
         let before = p.clone();
         f(p);
+        let mut reason = None;
         if *p != before {
             if let Err(e) = self.save(p) {
                 *p = before;
                 return Err(e);
             }
+            reason = Some(if p.workers != before.workers { "workers" } else { "settings" });
         }
         let p = p.clone();
         drop(projects);
+        if let Some(r) = reason {
+            self.notify(id, r);
+        }
         Ok(self.with_runtime_state(p))
     }
 
@@ -262,6 +285,7 @@ impl ProjectStore {
         }
         let path = dir.join(format!("{name}.yaml"));
         std::fs::write(&path, text)?;
+        self.notify(id, "pipelines");
         Ok(path)
     }
 
@@ -271,6 +295,9 @@ impl ProjectStore {
         let mut removed = false;
         for ext in ["yaml", "yml", "json"] {
             removed |= std::fs::remove_file(dir.join(format!("{name}.{ext}"))).is_ok();
+        }
+        if removed {
+            self.notify(id, "pipelines");
         }
         Ok(removed)
     }
@@ -349,11 +376,16 @@ impl ProjectStore {
 
     pub fn set_worker_busy(&self, project: &str, worker: &str, busy: bool) {
         let key = worker_key(project, worker);
-        let mut set = self.busy_workers.lock().unwrap();
-        if busy {
-            set.insert(key);
-        } else {
-            set.remove(&key);
+        let changed = {
+            let mut set = self.busy_workers.lock().unwrap();
+            if busy {
+                set.insert(key)
+            } else {
+                set.remove(&key)
+            }
+        };
+        if changed {
+            self.notify(project, "workers");
         }
     }
 
@@ -399,6 +431,32 @@ mod tests {
         assert!(store.save_pipeline("demo", "../evil", "x").is_err());
         store.delete("demo-2").unwrap();
         assert!(store.get("demo-2").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changes_are_broadcast_once() {
+        let dir = std::env::temp_dir().join(format!("forge-proj-test-{}", rand::random::<u32>()));
+        let store = ProjectStore::open(&dir).unwrap();
+        store.create("Demo", None, &dir, None).unwrap();
+        let mut rx = store.subscribe_changes();
+        let ev = |reason| ProjectChange { project: "demo".into(), reason };
+        let def = || WorkerDefaults { role: "r".into(), ..Default::default() };
+        store.define_worker("demo", def(), "coder").unwrap();
+        assert_eq!(rx.try_recv().unwrap(), ev("workers"));
+        // no-op redefinition: nothing emitted
+        store.define_worker("demo", def(), "coder").unwrap();
+        assert!(rx.try_recv().is_err());
+        store.save_pipeline("demo", "loop", "x").unwrap();
+        assert_eq!(rx.try_recv().unwrap(), ev("pipelines"));
+        assert!(!store.delete_pipeline("demo", "nope").unwrap());
+        assert!(rx.try_recv().is_err());
+        store.set_worker_busy("demo", "coder", true);
+        store.set_worker_busy("demo", "coder", true);
+        assert_eq!(rx.try_recv().unwrap(), ev("workers"));
+        assert!(rx.try_recv().is_err());
+        store.update("demo", |p| p.archived_at = Some(Utc::now())).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), ev("settings"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

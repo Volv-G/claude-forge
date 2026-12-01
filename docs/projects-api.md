@@ -118,6 +118,10 @@ GET    /api/projects/{id}/chat/events        SSE:
           event "event":    { type: "entry",  entry: LogEntry }
                           | { type: "status", status: ChatStatus }
                           | { type: "run",    run: RunSummary }      (any run of this project changed)
+                          | { type: "project", reason: "workers" | "pipelines" | "settings" }
+                            (stored state changed: workers defined/changed/removed or busy flag flipped,
+                             pipelines saved/deleted, settings/archive/Prime session; only emitted on real
+                             changes, whoever made them: MCP tools, REST, or the engine. Re-fetch the project.)
 POST   /api/projects/{id}/chat {text, images?: [{label, file}]} -> { ok, queued }   (prime_role)
           queued=true if Prime was busy. `text` may be empty if there are images. Labels are
           `image-<n>` (unique), files come from the upload below (409 for unknown/invalid ones).

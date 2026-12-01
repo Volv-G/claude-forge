@@ -70,6 +70,8 @@ pub enum ChatEvent {
     Entry { entry: LogEntry },
     Status { status: ChatStatus },
     Run { run: RunSummary },
+    /// The project's stored state changed (`workers` | `pipelines` | `settings`).
+    Project { reason: String },
 }
 
 enum Pending {
@@ -207,6 +209,8 @@ impl ChatManager {
             notified: Mutex::new(HashSet::new()),
         });
         tokio::spawn(mgr.clone().watch_runs());
+        let changes = mgr.projects().subscribe_changes();
+        tokio::spawn(mgr.clone().watch_projects(changes));
         mgr
     }
 
@@ -613,6 +617,22 @@ impl ChatManager {
 
     // -- following Prime's runs ------------------------------------------------
 
+    /// Forward project changes to the project's chat stream (if its chat is loaded).
+    async fn watch_projects(self: Arc<Self>, mut rx: broadcast::Receiver<crate::projects::ProjectChange>) {
+        loop {
+            match rx.recv().await {
+                Ok(ch) => {
+                    let chat = self.chats.lock().unwrap().get(&ch.project).cloned();
+                    if let Some(chat) = chat {
+                        let _ = chat.events.send(ChatEvent::Project { reason: ch.reason.to_string() });
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }
+
     async fn watch_runs(self: Arc<Self>) {
         let mut rx = self.engine.subscribe_global();
         loop {
@@ -810,6 +830,46 @@ mod tests {
         assert_eq!(mode, None);
         assert_eq!(tools.len(), PRIME_TOOLS.len());
         assert!(!tools.iter().any(|t| PRIME_EDIT_TOOLS.contains(&t.as_str())));
+    }
+
+    #[tokio::test]
+    async fn project_changes_reach_the_chat_stream() {
+        use crate::engine::EngineConfig;
+        use crate::projects::WorkerDefaults;
+        let root = std::env::temp_dir().join(format!("forge-chat-proj-{}", rand::random::<u32>()));
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let engine = Engine::new(EngineConfig {
+            data_dir: root.join("data"),
+            pipeline_dirs: vec![],
+            component_dirs: vec![],
+            claude_bin: None,
+            max_parallel_agents: 1,
+            max_parallel_tasks: 1,
+            strip_api_key: true,
+            default_workspace: ws.clone(),
+        })
+        .unwrap();
+        let store = engine.projects().clone();
+        let p = store.create("Demo", None, &ws, None).unwrap();
+        let mgr = ChatManager::new(engine);
+        let (_, _, _, mut rx) = mgr.subscribe(&p.id).unwrap();
+        let def = || WorkerDefaults { role: "r".into(), ..Default::default() };
+        let next = |rx: &mut broadcast::Receiver<ChatEvent>| {
+            let mut got = vec![];
+            while let Ok(ev) = rx.try_recv() {
+                if let ChatEvent::Project { reason } = ev {
+                    got.push(reason);
+                }
+            }
+            got
+        };
+        store.define_worker(&p.id, def(), "coder").unwrap();
+        store.save_pipeline(&p.id, "loop", "x").unwrap();
+        store.define_worker(&p.id, def(), "coder").unwrap(); // no-op
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(next(&mut rx), vec!["workers".to_string(), "pipelines".to_string()]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

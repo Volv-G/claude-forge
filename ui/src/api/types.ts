@@ -483,4 +483,5 @@ export interface ChatSnapshot {
 export type ChatEvent =
   | { type: "entry"; entry: LogEntry }
   | { type: "status"; status: ChatStatus }
-  | { type: "run"; run: RunSummary };
+  | { type: "run"; run: RunSummary }
+  | { type: "project"; reason: "workers" | "pipelines" | "settings" };
