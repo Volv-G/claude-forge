@@ -58,7 +58,7 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
           <span className="panel-name" title={exec.id}>
             {exec.name}
           </span>
-          <StatusPill status={exec.status} />
+          <StatusPill status={exec.status} waiting={exec.awaiting_human} />
         </div>
         <div className="panel-actions">
           {canControl && exec.status === "running" && !isRoot && (

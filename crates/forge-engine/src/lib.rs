@@ -8,6 +8,7 @@ pub mod library;
 pub mod model;
 pub mod process;
 pub mod projects;
+pub mod questions;
 pub mod sessions;
 pub mod runtime;
 pub mod store;

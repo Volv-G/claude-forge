@@ -1,0 +1,620 @@
+//! "Ask a human": questions that agents (Prime, pipeline agents, workers) put to
+//! the user, and the user's answers. See docs/ask-human.md.
+//!
+//! Questions are stored per scope as an append-only `questions.jsonl` (every state
+//! change appends the full question; the last line per id wins):
+//! `<project>/questions.jsonl` for project questions (Prime's and those of the
+//! project's runs) and `<data_dir>/runs/<run>/questions.jsonl` for runs without a
+//! project. Observers are told about every change (after the store's lock is
+//! released) so the chat, the run graph and message delivery can react.
+
+use crate::projects::ProjectStore;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::sync::oneshot;
+
+pub const MAX_QUESTION_CHARS: usize = 20_000;
+pub const MAX_OPTIONS: usize = 30;
+pub const MAX_OPTION_CHARS: usize = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionStatus {
+    Open,
+    Answered,
+    Dismissed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Asker {
+    /// `prime` or `agent` (a pipeline agent node, possibly a worker).
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+    /// The worker's memory slot (worktree id; empty = main workspace).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+}
+
+impl Asker {
+    pub fn prime() -> Self {
+        Asker { kind: "prime".into(), run_id: None, exec_id: None, worker: None, instance: None }
+    }
+    pub fn is_prime(&self) -> bool {
+        self.kind == "prime"
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Answer {
+    #[serde(default)]
+    pub choices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+impl Answer {
+    /// One line for the asking agent / the transcript.
+    pub fn display(&self) -> String {
+        let choices = self.choices.join("; ");
+        match (choices.is_empty(), self.text.as_deref().filter(|t| !t.trim().is_empty())) {
+            (false, Some(t)) => format!("{choices}; other: {t}"),
+            (false, None) => choices,
+            (true, Some(t)) => t.to_string(),
+            (true, None) => String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    /// `Q<n>`, unique within the project (or the run, for runs without a project).
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The run of a pipeline agent's question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    pub asker: Asker,
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub multiple: bool,
+    pub allow_free_text: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// The asker's tool call blocks until the answer.
+    pub wait: bool,
+    pub status: QuestionStatus,
+    pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Answer>,
+    /// Why the user dismissed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<String>,
+}
+
+impl Question {
+    pub fn scope(&self) -> String {
+        scope_key(self.project.as_deref(), self.run_id.as_deref())
+    }
+
+    /// `[human answer to Q3] ...` / `[human dismissed Q3] ...`
+    pub fn message(&self) -> String {
+        match self.status {
+            QuestionStatus::Answered => format!("[human answer to {}] {}", self.id, self.answer.as_ref().map(Answer::display).unwrap_or_default()),
+            QuestionStatus::Dismissed => format!("[human dismissed {}] {}", self.id, self.explanation.clone().unwrap_or_default()),
+            _ => format!("[human question {}] {:?}", self.id, self.status),
+        }
+    }
+}
+
+/// What an asker supplies.
+#[derive(Debug, Clone, Default)]
+pub struct NewQuestion {
+    pub question: String,
+    pub options: Vec<String>,
+    pub multiple: bool,
+    pub allow_free_text: bool,
+    pub context: Option<String>,
+    pub wait: bool,
+}
+
+/// The user's reply.
+#[derive(Debug, Clone)]
+pub enum Reply {
+    Answer(Answer),
+    Dismiss(String),
+}
+
+#[derive(Debug)]
+pub enum QuestionError {
+    NotFound(String),
+    /// Already answered, dismissed or cancelled.
+    Closed(String),
+    Invalid(String),
+}
+
+impl std::fmt::Display for QuestionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            QuestionError::NotFound(m) | QuestionError::Closed(m) | QuestionError::Invalid(m) => f.write_str(m),
+        }
+    }
+}
+impl std::error::Error for QuestionError {}
+
+fn invalid(m: impl Into<String>) -> QuestionError {
+    QuestionError::Invalid(m.into())
+}
+
+pub fn scope_key(project: Option<&str>, run_id: Option<&str>) -> String {
+    match (project, run_id) {
+        (Some(p), _) => p.to_string(),
+        (None, Some(r)) => format!("run:{r}"),
+        (None, None) => "run:".into(),
+    }
+}
+
+/// Normalise and check what an agent asked.
+pub fn validate_new(n: &NewQuestion) -> Result<NewQuestion, QuestionError> {
+    let mut n = n.clone();
+    n.question = n.question.trim().to_string();
+    if n.question.is_empty() {
+        return Err(invalid("the question is empty"));
+    }
+    if n.question.chars().count() > MAX_QUESTION_CHARS {
+        return Err(invalid(format!("the question is longer than {MAX_QUESTION_CHARS} characters")));
+    }
+    let mut options: Vec<String> = Vec::new();
+    for o in &n.options {
+        let o = o.trim();
+        if o.is_empty() {
+            continue;
+        }
+        if o.chars().count() > MAX_OPTION_CHARS {
+            return Err(invalid(format!("an option is longer than {MAX_OPTION_CHARS} characters")));
+        }
+        if !options.iter().any(|x| x == o) {
+            options.push(o.to_string());
+        }
+    }
+    if options.len() > MAX_OPTIONS {
+        return Err(invalid(format!("at most {MAX_OPTIONS} options")));
+    }
+    if options.is_empty() && !n.allow_free_text {
+        return Err(invalid("give `options`, or leave `allow_free_text` on so the user can type an answer"));
+    }
+    if n.multiple && options.len() < 2 {
+        return Err(invalid("`multiple` needs at least two options"));
+    }
+    n.options = options;
+    n.context = n.context.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+    Ok(n)
+}
+
+/// Check an answer against a question.
+pub fn validate_answer(q: &Question, a: &Answer) -> Result<Answer, QuestionError> {
+    let text = a.text.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(String::from);
+    let mut choices: Vec<String> = Vec::new();
+    for c in &a.choices {
+        if !q.options.iter().any(|o| o == c) {
+            return Err(invalid(format!("`{c}` is not one of the options")));
+        }
+        if !choices.contains(c) {
+            choices.push(c.clone());
+        }
+    }
+    if !q.multiple && choices.len() > 1 {
+        return Err(invalid("this question takes a single choice"));
+    }
+    if text.is_some() && !q.allow_free_text {
+        return Err(invalid("this question does not take a free-text answer"));
+    }
+    if choices.is_empty() && text.is_none() {
+        return Err(invalid(if q.options.is_empty() { "an answer is required" } else { "choose an option (or write an answer)" }));
+    }
+    Ok(Answer { choices, text })
+}
+
+pub type Observer = Arc<dyn Fn(&Question) + Send + Sync>;
+
+#[derive(Default)]
+struct Inner {
+    loaded: HashMap<String, Vec<Question>>,
+    waiters: HashMap<(String, String), oneshot::Sender<Question>>,
+}
+
+pub struct QuestionStore {
+    projects: Arc<ProjectStore>,
+    runs_dir: PathBuf,
+    inner: Mutex<Inner>,
+    observers: Mutex<Vec<Observer>>,
+}
+
+/// Held by a blocking asker; dropping it before the answer arrived (the tool
+/// call was abandoned: cancelled node, closed connection) cancels the question.
+pub struct Pending {
+    rx: oneshot::Receiver<Question>,
+    store: Arc<QuestionStore>,
+    scope: String,
+    id: String,
+    done: bool,
+}
+
+impl Pending {
+    /// The question once it is no longer open.
+    pub async fn wait(mut self) -> Question {
+        let r = (&mut self.rx).await;
+        self.done = true;
+        match r {
+            Ok(q) => q,
+            // The store dropped the sender (cannot normally happen): treat as cancelled.
+            Err(_) => self.store.get(&self.scope, &self.id).unwrap_or_else(|| unreachable_question(&self.id)),
+        }
+    }
+}
+
+fn unreachable_question(id: &str) -> Question {
+    Question {
+        id: id.into(),
+        project: None,
+        run_id: None,
+        asker: Asker::prime(),
+        question: String::new(),
+        options: vec![],
+        multiple: false,
+        allow_free_text: true,
+        context: None,
+        wait: true,
+        status: QuestionStatus::Cancelled,
+        created_at: Utc::now(),
+        resolved_at: None,
+        resolved_by: None,
+        answer: None,
+        explanation: None,
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.store.cancel(&self.scope, &self.id);
+        }
+    }
+}
+
+impl QuestionStore {
+    pub fn new(projects: Arc<ProjectStore>, data_dir: &std::path::Path) -> Arc<Self> {
+        Arc::new(QuestionStore { projects, runs_dir: data_dir.join("runs"), inner: Mutex::new(Inner::default()), observers: Mutex::new(vec![]) })
+    }
+
+    pub fn add_observer(&self, o: Observer) {
+        self.observers.lock().unwrap().push(o);
+    }
+
+    fn notify(&self, q: &Question) {
+        let obs = self.observers.lock().unwrap().clone();
+        for o in obs {
+            o(q);
+        }
+    }
+
+    fn path(&self, scope: &str) -> PathBuf {
+        match scope.strip_prefix("run:") {
+            Some(run) => self.runs_dir.join(run).join("questions.jsonl"),
+            None => self.projects.dir(scope).join("questions.jsonl"),
+        }
+    }
+
+    fn load(&self, scope: &str) -> Vec<Question> {
+        let mut out: Vec<Question> = Vec::new();
+        if let Ok(text) = std::fs::read_to_string(self.path(scope)) {
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                match serde_json::from_str::<Question>(line) {
+                    Ok(q) => match out.iter_mut().find(|x| x.id == q.id) {
+                        Some(slot) => *slot = q,
+                        None => out.push(q),
+                    },
+                    Err(e) => tracing::warn!("questions {scope}: skipping bad line: {e}"),
+                }
+            }
+        }
+        out
+    }
+
+    fn persist(&self, q: &Question) {
+        let path = self.path(&q.scope());
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(mut f) => {
+                if let Ok(line) = serde_json::to_string(q) {
+                    let _ = writeln!(f, "{line}");
+                }
+            }
+            Err(e) => tracing::warn!("questions: cannot write {}: {e}", path.display()),
+        }
+    }
+
+    fn with_scope<T>(&self, scope: &str, f: impl FnOnce(&mut Inner, &str) -> T) -> T {
+        let mut inner = self.inner.lock().unwrap();
+        if !inner.loaded.contains_key(scope) {
+            let loaded = self.load(scope);
+            inner.loaded.insert(scope.to_string(), loaded);
+        }
+        f(&mut inner, scope)
+    }
+
+    /// All questions of a scope, oldest first.
+    pub fn list(&self, scope: &str) -> Vec<Question> {
+        self.with_scope(scope, |i, s| i.loaded.get(s).cloned().unwrap_or_default())
+    }
+
+    pub fn get(&self, scope: &str, id: &str) -> Option<Question> {
+        self.list(scope).into_iter().find(|q| q.id == id)
+    }
+
+    /// Open questions a node is blocked on.
+    pub fn open_blocking_for(&self, scope: &str, exec_id: &str) -> usize {
+        self.list(scope).iter().filter(|q| q.status == QuestionStatus::Open && q.wait && q.asker.exec_id.as_deref() == Some(exec_id)).count()
+    }
+
+    /// Forget a deleted project's questions (the files go with its folder).
+    pub fn forget(&self, scope: &str) {
+        self.inner.lock().unwrap().loaded.remove(scope);
+    }
+
+    /// Record a new open question. A blocking one returns a [`Pending`] to wait on.
+    pub fn ask(self: &Arc<Self>, project: Option<String>, run_id: Option<String>, asker: Asker, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
+        let n = validate_new(n)?;
+        let run_id = if asker.is_prime() { None } else { run_id };
+        let scope = scope_key(project.as_deref(), run_id.as_deref());
+        let (q, rx) = self.with_scope(&scope, |inner, s| {
+            let next = inner.loaded.get(s).map(|l| l.iter().filter_map(|q| q.id.strip_prefix('Q').and_then(|n| n.parse::<u64>().ok())).max().unwrap_or(0)).unwrap_or(0) + 1;
+            let q = Question {
+                id: format!("Q{next}"),
+                project,
+                run_id,
+                asker,
+                question: n.question,
+                options: n.options,
+                multiple: n.multiple,
+                allow_free_text: n.allow_free_text,
+                context: n.context,
+                wait: n.wait,
+                status: QuestionStatus::Open,
+                created_at: Utc::now(),
+                resolved_at: None,
+                resolved_by: None,
+                answer: None,
+                explanation: None,
+            };
+            let rx = n.wait.then(|| {
+                let (tx, rx) = oneshot::channel();
+                inner.waiters.insert((s.to_string(), q.id.clone()), tx);
+                rx
+            });
+            inner.loaded.get_mut(s).unwrap().push(q.clone());
+            self.persist(&q);
+            (q, rx)
+        });
+        self.notify(&q);
+        let pending = rx.map(|rx| Pending { rx, store: self.clone(), scope: q.scope(), id: q.id.clone(), done: false });
+        Ok((q, pending))
+    }
+
+    fn close(&self, scope: &str, id: &str, apply: impl FnOnce(&mut Question) -> Result<(), QuestionError>) -> Result<Question, QuestionError> {
+        let q = self.with_scope(scope, |inner, s| {
+            let list = inner.loaded.get_mut(s).unwrap();
+            let q = list.iter_mut().find(|q| q.id == id).ok_or_else(|| QuestionError::NotFound(format!("question `{id}` not found")))?;
+            if q.status != QuestionStatus::Open {
+                return Err(QuestionError::Closed(format!("question `{id}` is already {}", status_word(q.status))));
+            }
+            apply(q)?;
+            q.resolved_at = Some(Utc::now());
+            let q = q.clone();
+            self.persist(&q);
+            if let Some(tx) = inner.waiters.remove(&(s.to_string(), id.to_string())) {
+                let _ = tx.send(q.clone());
+            }
+            Ok(q)
+        })?;
+        self.notify(&q);
+        Ok(q)
+    }
+
+    /// The user answers or dismisses an open question.
+    pub fn resolve(&self, scope: &str, id: &str, reply: Reply, by: &str) -> Result<Question, QuestionError> {
+        self.close(scope, id, |q| {
+            match reply {
+                Reply::Answer(a) => {
+                    q.answer = Some(validate_answer(q, &a)?);
+                    q.status = QuestionStatus::Answered;
+                }
+                Reply::Dismiss(why) => {
+                    let why = why.trim();
+                    if why.is_empty() {
+                        return Err(invalid("an explanation is required to dismiss a question"));
+                    }
+                    q.explanation = Some(why.to_string());
+                    q.status = QuestionStatus::Dismissed;
+                }
+            }
+            q.resolved_by = Some(by.to_string());
+            Ok(())
+        })
+    }
+
+    pub fn cancel(&self, scope: &str, id: &str) -> Result<Question, QuestionError> {
+        self.close(scope, id, |q| {
+            q.status = QuestionStatus::Cancelled;
+            Ok(())
+        })
+    }
+
+    /// Cancel the open blocking questions of an execution (it ended or was cancelled).
+    pub fn cancel_exec(&self, scope: &str, exec_id: &str) {
+        let ids: Vec<String> = self
+            .list(scope)
+            .into_iter()
+            .filter(|q| q.status == QuestionStatus::Open && q.wait && q.asker.exec_id.as_deref() == Some(exec_id))
+            .map(|q| q.id)
+            .collect();
+        for id in ids {
+            let _ = self.cancel(scope, &id);
+        }
+    }
+}
+
+pub fn status_word(s: QuestionStatus) -> &'static str {
+    match s {
+        QuestionStatus::Open => "open",
+        QuestionStatus::Answered => "answered",
+        QuestionStatus::Dismissed => "dismissed",
+        QuestionStatus::Cancelled => "cancelled",
+    }
+}
+
+/// The tool result a blocked asker gets.
+pub fn tool_result(q: &Question) -> Result<String, String> {
+    match q.status {
+        QuestionStatus::Answered => Ok(format!("The user answered {}: {}", q.id, q.answer.as_ref().map(Answer::display).unwrap_or_default())),
+        QuestionStatus::Dismissed => Ok(format!("The user dismissed {} without answering: {}", q.id, q.explanation.clone().unwrap_or_default())),
+        _ => Err(format!("question {} was cancelled before the user answered", q.id)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (Arc<QuestionStore>, Arc<ProjectStore>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("forge-questions-{}", rand::random::<u32>()));
+        let projects = Arc::new(ProjectStore::open(&dir).unwrap());
+        projects.create("Demo", None, &dir, None).unwrap();
+        (QuestionStore::new(projects.clone(), &dir), projects, dir)
+    }
+
+    fn nq(options: &[&str], multiple: bool, free: bool, wait: bool) -> NewQuestion {
+        NewQuestion { question: "Which?".into(), options: options.iter().map(|s| s.to_string()).collect(), multiple, allow_free_text: free, context: None, wait }
+    }
+
+    fn agent(run: &str, exec: &str) -> Asker {
+        Asker { kind: "agent".into(), run_id: Some(run.into()), exec_id: Some(exec.into()), worker: None, instance: None }
+    }
+
+    #[test]
+    fn asking_validates_and_numbers() {
+        let (s, _, dir) = store();
+        assert!(s.ask(Some("demo".into()), None, Asker::prime(), &NewQuestion { question: "  ".into(), allow_free_text: true, ..Default::default() }).is_err());
+        // neither options nor free text: nothing to answer with
+        assert!(s.ask(Some("demo".into()), None, Asker::prime(), &nq(&[], false, false, false)).is_err());
+        // multiple needs options
+        assert!(s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a"], true, true, false)).is_err());
+        let (q1, p) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", " a ", "b", ""], false, true, false)).unwrap();
+        assert!(p.is_none());
+        assert_eq!((q1.id.as_str(), q1.options.clone()), ("Q1", vec!["a".to_string(), "b".to_string()]));
+        let (q2, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&[], false, true, false)).unwrap();
+        assert_eq!(q2.id, "Q2");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn answers_are_validated() {
+        let (s, _, dir) = store();
+        let (single, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b"], false, false, false)).unwrap();
+        let ans = |choices: &[&str], text: Option<&str>| Reply::Answer(Answer { choices: choices.iter().map(|c| c.to_string()).collect(), text: text.map(String::from) });
+        for bad in [ans(&[], None), ans(&["zzz"], None), ans(&["a", "b"], None), ans(&[], Some("free")), ans(&["a"], Some("free"))] {
+            assert!(matches!(s.resolve("demo", &single.id, bad, "ann"), Err(QuestionError::Invalid(_))));
+        }
+        let q = s.resolve("demo", &single.id, ans(&["b"], None), "ann").unwrap();
+        assert_eq!((q.status, q.resolved_by.as_deref(), q.answer.unwrap().display()), (QuestionStatus::Answered, Some("ann"), "b".to_string()));
+        // closed: no second answer
+        assert!(matches!(s.resolve("demo", &single.id, ans(&["a"], None), "ann"), Err(QuestionError::Closed(_))));
+
+        let (multi, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b", "c"], true, true, false)).unwrap();
+        let q = s.resolve("demo", &multi.id, ans(&["a", "c"], Some("and d")), "ann").unwrap();
+        assert_eq!(q.message(), "[human answer to Q2] a; c; other: and d");
+        let (free, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&[], false, true, false)).unwrap();
+        assert_eq!(s.resolve("demo", &free.id, ans(&[], Some("  typed ")), "ann").unwrap().answer.unwrap().display(), "typed");
+        assert!(matches!(s.resolve("demo", "Q99", ans(&["a"], None), "ann"), Err(QuestionError::NotFound(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dismissing_needs_an_explanation() {
+        let (s, _, dir) = store();
+        let (q, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a"], false, true, false)).unwrap();
+        assert!(matches!(s.resolve("demo", &q.id, Reply::Dismiss("  ".into()), "ann"), Err(QuestionError::Invalid(_))));
+        let q = s.resolve("demo", &q.id, Reply::Dismiss("not now".into()), "ann").unwrap();
+        assert_eq!(q.status, QuestionStatus::Dismissed);
+        assert_eq!(q.message(), "[human dismissed Q1] not now");
+        assert_eq!(tool_result(&q).unwrap(), "The user dismissed Q1 without answering: not now");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn blocking_ask_gets_the_answer_and_abandoning_cancels() {
+        let (s, _, dir) = store();
+        let (q, p) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b"], false, true, true)).unwrap();
+        let waiter = tokio::spawn(p.unwrap().wait());
+        s.resolve("demo", &q.id, Reply::Answer(Answer { choices: vec!["a".into()], text: None }), "ann").unwrap();
+        let done = waiter.await.unwrap();
+        assert_eq!(tool_result(&done).unwrap(), "The user answered Q1: a");
+
+        // dropping the pending call (cancelled node / closed connection) cancels the question
+        let (q2, p2) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a"], false, true, true)).unwrap();
+        drop(p2);
+        assert_eq!(s.get("demo", &q2.id).unwrap().status, QuestionStatus::Cancelled);
+        assert!(s.resolve("demo", &q2.id, Reply::Dismiss("x".into()), "ann").is_err());
+
+        // the node ending cancels what it is still blocked on
+        let (q3, p3) = s.ask(None, Some("run1".into()), agent("run1", "n#1"), &nq(&[], false, true, true)).unwrap();
+        assert_eq!(q3.scope(), "run:run1");
+        assert_eq!(s.open_blocking_for("run:run1", "n#1"), 1);
+        s.cancel_exec("run:run1", "n#1");
+        assert_eq!(s.open_blocking_for("run:run1", "n#1"), 0);
+        assert_eq!(p3.unwrap().wait().await.status, QuestionStatus::Cancelled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn questions_survive_a_reload_and_observers_hear_changes() {
+        let (s, projects, dir) = store();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        s.add_observer(Arc::new(move |q| sink.lock().unwrap().push((q.id.clone(), q.status))));
+        let (a, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["x", "y"], false, true, false)).unwrap();
+        let _keep = s.ask(Some("demo".into()), Some("r1".into()), agent("r1", "n#1"), &nq(&[], false, true, true)).unwrap();
+        s.ask(None, Some("r2".into()), agent("r2", "n#1"), &nq(&[], false, true, false)).unwrap();
+        s.resolve("demo", &a.id, Reply::Answer(Answer { choices: vec!["y".into()], text: None }), "ann").unwrap();
+        assert_eq!(*seen.lock().unwrap(), [("Q1".to_string(), QuestionStatus::Open), ("Q2".into(), QuestionStatus::Open), ("Q1".into(), QuestionStatus::Open), ("Q1".into(), QuestionStatus::Answered)]);
+
+        let again = QuestionStore::new(projects, &dir);
+        let list = again.list("demo");
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].status, list[0].answer.as_ref().unwrap().display()), (QuestionStatus::Answered, "y".to_string()));
+        assert_eq!((list[1].status, list[1].run_id.as_deref(), list[1].asker.exec_id.as_deref()), (QuestionStatus::Open, Some("r1"), Some("n#1")));
+        // a run without a project keeps its questions in the run; numbering continues
+        assert_eq!(again.list("run:r2").len(), 1);
+        let (next, _) = again.ask(Some("demo".into()), None, Asker::prime(), &nq(&[], false, true, false)).unwrap();
+        assert_eq!(next.id, "Q3");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

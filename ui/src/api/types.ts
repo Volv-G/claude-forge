@@ -231,6 +231,8 @@ export interface Execution {
   ended_at?: string;
   agent?: AgentInfo;
   task?: TaskInfo;
+  /** Blocked on a question it asked the user (ask_human). */
+  awaiting_human?: boolean;
   /** Pre-v2 runs only. */
   loop?: LoopInfo;
 }
@@ -289,6 +291,18 @@ export type LogBody =
   | { kind: "user_message"; text: string; author?: string; images?: ChatImage[]; steer?: boolean }
   | { kind: "notice"; text: string; level: NoticeLevel; run_id?: string }
   | { kind: "run_started"; run_id: string; pipeline: string; label?: string }
+  | {
+      kind: "question";
+      id: string;
+      asker: string;
+      question: string;
+      context?: string;
+      options?: string[];
+      status: "answered" | "dismissed" | "cancelled";
+      answer?: string;
+      by?: string;
+      run_id?: string;
+    }
   | {
       kind: "agent_result";
       subtype: string;
@@ -525,10 +539,43 @@ export interface ChatSnapshot {
   entries: LogEntry[];
   status: ChatStatus;
   runs: RunSummary[];
+  /** Open and recent questions agents asked the user. */
+  questions?: Question[];
 }
 
 export type ChatEvent =
   | { type: "entry"; entry: LogEntry }
   | { type: "status"; status: ChatStatus }
   | { type: "run"; run: RunSummary }
-  | { type: "project"; reason: "workers" | "pipelines" | "settings" | "worktrees" };
+  | { type: "project"; reason: "workers" | "pipelines" | "settings" | "worktrees" }
+  | { type: "question"; question: Question };
+
+export type QuestionStatus = "open" | "answered" | "dismissed" | "cancelled";
+
+/** A question an agent (Prime or a pipeline agent / worker) asked the user. */
+export interface Question {
+  /** `Q<n>`, unique within the project (or the run, for runs without a project). */
+  id: string;
+  project?: string;
+  run_id?: string;
+  asker: { kind: "prime" | "agent"; run_id?: string; exec_id?: string; worker?: string; instance?: string };
+  question: string;
+  options: string[];
+  multiple: boolean;
+  allow_free_text: boolean;
+  context?: string;
+  wait: boolean;
+  status: QuestionStatus;
+  created_at: string;
+  resolved_at?: string;
+  resolved_by?: string;
+  answer?: { choices: string[]; text?: string };
+  explanation?: string;
+  /** Open question whose asking node is gone (e.g. after a restart). */
+  asker_gone?: boolean;
+}
+
+export interface QuestionAnswer {
+  choices?: string[];
+  text?: string;
+}

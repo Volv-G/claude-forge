@@ -6,6 +6,8 @@ import { ExecutionPanel } from "../components/ExecutionPanel";
 import { StatusPill } from "../components/common";
 import { nodeExecutions } from "../graph/values";
 import { useRunStream } from "../state/runState";
+import { useRunQuestions } from "../state/runQuestions";
+import { QuestionDialog } from "../components/QuestionDialog";
 import { useAuth } from "../state/auth";
 import { elapsed, fmtCost, navigate, useNow } from "../util/format";
 
@@ -34,6 +36,7 @@ export function RunView({
   const { state, loadLogs } = useRunStream(runId);
   const canControl = useAuth().can("operator");
   const run = state.run;
+  const questions = useRunQuestions(runId, run);
   const now = useNow(run?.status === "running");
 
   /** Selected graph node (null = the pipeline itself) and the activation picked in it (null = follow the latest). */
@@ -125,6 +128,7 @@ export function RunView({
       </div>
       {run.error && <div className="callout error run-error">{run.error}</div>}
 
+      <QuestionDialog questions={questions} base={{ run: run.id }} canAnswer={canControl} />
       <div className="run-body">
         <div className="graph-pane">
           <div className="graph-toolbar">

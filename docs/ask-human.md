@@ -1,0 +1,64 @@
+# Ask a human
+
+Any agent (a project's Prime, a pipeline agent node, a permanent worker) can ask the user a
+question with the `ask_human` tool. The user sees a dialog, answers (or dismisses it with an
+explanation) and the answer goes back to the asking agent.
+
+## The tool
+
+`ask_human { question, options?, multiple?, allow_free_text?, context?, wait? }`
+
+| param | meaning |
+| --- | --- |
+| `question` | the question, Markdown |
+| `options` | choices to offer (strings, max 30) |
+| `multiple` | allow several choices (default `false`: exactly one; needs at least 2 options) |
+| `allow_free_text` | also offer an `Other…` free-text answer (default `true`; with no options and `false` the call is refused) |
+| `context` | why it asks / what depends on it (Markdown) |
+| `wait` | `true`: the call blocks until the user answers and returns the answer; `false`: returns at once, the answer arrives later as a message. Default: `false` for Prime, `true` for pipeline agents |
+
+* **Prime** has it on its Forge MCP server (`mcp__forge__ask_human`).
+* **Every agent node** (task agents and workers) gets its own MCP server `forge-human`
+  (`mcp__forge-human__ask_human`, added to its allowed tools, plus a line of guidance in its system
+  prompt). It is `POST /mcp-human` on the loopback interface with a per-execution bearer token that
+  Forge issues when the session starts and revokes when it ends; the token is written into a config
+  file in the run's folder (`runs/<run>/mcp/`, deleted afterwards). Only `ask_human` is exposed,
+  requests that came through the reverse proxy are refused, and Prime's project token does not
+  work there (nor the other way round). Runs without a project work too (the question shows on the
+  run page). `MCP_TOOL_TIMEOUT` is raised to 24 h for these sessions so a blocked call is not cut
+  short. Without a running server (CLI-only use) nodes get no `forge-human` server.
+
+## Delivery
+
+* **wait = true**: the node shows *waiting for you* (graph, node panel; `awaiting_human` on the
+  execution). Pause and cancel still work; cancelling the node or run (or the session ending, or the
+  connection dropping) cancels the question. The tool result is
+  `The user answered Q3: <answer>` or `The user dismissed Q3 without answering: <explanation>`.
+* **wait = false**: the tool returns `Question Q3 posted…`. When the user answers, the message
+  `[human answer to Q3] <answer>` (or `[human dismissed Q3] <explanation>`) is delivered:
+  * Prime, idle: starts a turn (like a Forge notification). Prime, busy: steered into the running
+    turn; if the turn cannot take it (finishing), queued for the next turn.
+  * Agent node still running: sent into its live session. Worker whose node is gone: queued in the
+    worker's memory (`pending_messages` of that worker/worktree) and put in front of the prompt at
+    the start of its next use. An ephemeral node that is gone loses it.
+
+The answer text is the chosen options joined by `; `, then `other: <text>` for free text.
+
+## Storing
+
+`<project>/questions.jsonl` for a project's questions (Prime's and those of its runs),
+`runs/<run>/questions.jsonl` for runs without a project. Each state change appends the full
+question; the last line per id wins. Ids are `Q<n>` per project (or run). Statuses: `open`,
+`answered`, `dismissed`, `cancelled`. Questions survive restarts; an open one whose asking node is
+gone is marked `asker_gone` and can still be answered (it reaches Prime, or a worker's memory).
+
+## UI
+
+A dialog appears on the project's chat page (all the project's questions) and on run pages (that
+run's questions): who asks, the question, context, radio buttons or checkboxes, an `Other…`
+field, **Answer** and **Dismiss…** (needs an explanation). It can be minimized to a pill (`2
+questions waiting`) and restored; several questions are shown one at a time with a counter. Live
+through the chat stream (`question` event) and the run stream (`awaiting_human`). Resolved
+questions are recorded in the chat transcript (`question` entries).
+
+REST and events: [projects-api.md](projects-api.md#questions-agents-ask-the-user-ask-a-human).

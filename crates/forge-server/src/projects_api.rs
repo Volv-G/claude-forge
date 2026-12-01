@@ -574,7 +574,8 @@ struct ChatSse {
 fn chat_snapshot(s: &AppState, id: &str) -> Option<(Event, tokio::sync::broadcast::Receiver<ChatEvent>)> {
     let (seq, entries, status, rx) = s.chat.subscribe(id).ok()?;
     let runs = project_runs(s, id);
-    let data = json!({"seq": seq, "entries": entries, "status": status, "runs": runs});
+    let questions = recent_questions(s.engine.question_views(id, None));
+    let data = json!({"seq": seq, "entries": entries, "status": status, "runs": runs, "questions": questions});
     Some((Event::default().event("snapshot").data(data.to_string()), rx))
 }
 
@@ -602,4 +603,99 @@ pub(crate) async fn chat_events(
         }
     });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+// ---------------------------------------------------------------------------
+// Questions agents ask the user (see docs/ask-human.md)
+// ---------------------------------------------------------------------------
+
+use forge_engine::questions::{Answer, QuestionError, Reply};
+
+/// Resolved questions shown besides the open ones.
+const RECENT_QUESTIONS: usize = 50;
+
+fn question_error(e: QuestionError) -> ApiError {
+    match e {
+        QuestionError::NotFound(m) => err(StatusCode::NOT_FOUND, m),
+        QuestionError::Closed(m) => err(StatusCode::CONFLICT, m),
+        QuestionError::Invalid(m) => err(StatusCode::BAD_REQUEST, m),
+    }
+}
+
+/// Open questions and the most recent resolved ones, oldest first.
+pub(crate) fn recent_questions(views: Vec<forge_engine::engine::QuestionView>) -> Vec<forge_engine::engine::QuestionView> {
+    use forge_engine::questions::QuestionStatus;
+    let closed = views.iter().filter(|v| v.question.status != QuestionStatus::Open).count();
+    let mut skip = closed.saturating_sub(RECENT_QUESTIONS);
+    views
+        .into_iter()
+        .filter(|v| {
+            if v.question.status == QuestionStatus::Open {
+                return true;
+            }
+            if skip > 0 {
+                skip -= 1;
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AnswerBody {
+    #[serde(default)]
+    pub choices: Vec<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DismissBody {
+    #[serde(default)]
+    pub explanation: String,
+}
+
+pub(crate) fn answer_in(s: &AppState, scope: &str, qid: &str, b: AnswerBody, by: &str) -> ApiResult<Json<Value>> {
+    let q = s.engine.questions().resolve(scope, qid, Reply::Answer(Answer { choices: b.choices, text: b.text }), by).map_err(question_error)?;
+    Ok(Json(json!({"ok": true, "question": q})))
+}
+
+pub(crate) fn dismiss_in(s: &AppState, scope: &str, qid: &str, b: DismissBody, by: &str) -> ApiResult<Json<Value>> {
+    let q = s.engine.questions().resolve(scope, qid, Reply::Dismiss(b.explanation), by).map_err(question_error)?;
+    Ok(Json(json!({"ok": true, "question": q})))
+}
+
+pub(crate) async fn list_questions(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    if s.engine.projects().get(&id).is_none() {
+        return Err(not_found(&id));
+    }
+    Ok(Json(json!({"questions": recent_questions(s.engine.question_views(&id, None))})))
+}
+
+pub(crate) async fn answer_question(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path((id, qid)): Path<(String, String)>,
+    Json(b): Json<AnswerBody>,
+) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    if s.engine.projects().get(&id).is_none() {
+        return Err(not_found(&id));
+    }
+    answer_in(&s, &id, &qid, b, &p.username)
+}
+
+pub(crate) async fn dismiss_question(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path((id, qid)): Path<(String, String)>,
+    Json(b): Json<DismissBody>,
+) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    if s.engine.projects().get(&id).is_none() {
+        return Err(not_found(&id));
+    }
+    dismiss_in(&s, &id, &qid, b, &p.username)
 }

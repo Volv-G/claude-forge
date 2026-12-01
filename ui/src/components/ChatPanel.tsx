@@ -7,6 +7,8 @@ import { useAuth } from "../state/auth";
 import { elapsed, fmtCost, fmtTime, navigate, useNow } from "../util/format";
 import { StatusPill } from "./common";
 import { Markdown } from "./Markdown";
+import { QuestionDialog } from "./QuestionDialog";
+import { QuestionEntry } from "./QuestionEntry";
 import { ACCEPTED_IMAGE_TYPES, nextImageLabel, prepareImage } from "../util/images";
 import { insertQuote, removeImageMarker } from "../util/selection";
 import { SelectionMenu } from "./SelectionMenu";
@@ -194,6 +196,8 @@ function Entry({
           <span className="muted tiny chat-notice-time">{fmtTime(entry.ts)}</span>
         </div>
       );
+    case "question":
+      return <QuestionEntry entry={entry} />;
     case "run_started":
       return <RunCard runId={entry.run_id} pipeline={entry.pipeline} label={entry.label} run={runs[entry.run_id]} />;
     case "agent_result":
@@ -621,6 +625,7 @@ export function ChatPanel({ project, chat }: { project: Project; chat: ChatState
       </div>
       <Composer projectId={project.id} status={status} canChat={canChat} roleNeeded={roleNeeded} archived={archived} quoteRef={quoteRef} />
       <SelectionMenu sourceOf={sourceOf} onQuote={(md) => quoteRef.current?.(md)} canQuote={canChat && !archived} />
+      <QuestionDialog questions={chat.questions} base={{ project: project.id }} canAnswer={canChat} />
     </div>
   );
 }

@@ -205,6 +205,10 @@ runs; graphs open on their own pages as before.
   it, workers keep a separate memory per worktree, and `merge_worktree` rebases and
   fast-forwards the base branch, then cleans the worktree, branch and sessions up
   (`remove_worktree` abandons). See [docs/worktrees.md](docs/worktrees.md).
+* **Ask a human**: any agent (Prime, pipeline agents, workers) can ask you a
+  question with the `ask_human` tool; a dialog shows it (choices, "Other…", or
+  dismiss with an explanation) and the answer goes back to the asker, blocking
+  or as a message. See [docs/ask-human.md](docs/ask-human.md).
 * **Progress**: while a run Prime started is going, each finished node
   activation is posted to the chat (e.g. `review #2 succeeded — approved:
   false, …`) without spending tokens; when the run ends

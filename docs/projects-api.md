@@ -106,6 +106,10 @@ these changes/additions to the body union:
   These are the *intermediate results* the user sees without Prime spending tokens.
 * `{ kind: "run_started", run_id, pipeline, label?: string }` — Prime started a
   run; the UI renders a live run card (status from the chat stream's `run` events).
+* `{ kind: "question", id, asker, question, context?, options?, status: "answered" | "dismissed" | "cancelled", answer?, by?, run_id? }`
+  — the record of a question an agent asked the user ([ask-human.md](ask-human.md)), appended when it
+  is resolved. `asker` is `prime` or `<run>/<exec>` (`(worker <name>)` for workers); `answer` is the
+  answer (or the dismissal's explanation); `by` the user who resolved it.
 * Prime's own turn produces the usual `agent_text`, `agent_thinking`,
   `tool_use` (`name` like `mcp__forge__start_run`), `tool_result`, and a final
   `agent_result` (cost/turns) per turn. `system`/`stderr` entries may appear
@@ -167,10 +171,11 @@ touching its role; `list_workers` returns each worker's `labels`. Prime's contex
 
 GET    /api/projects/{id}/chat               -> { seq, entries: LogEntry[], status: ChatStatus }
 GET    /api/projects/{id}/chat/events        SSE:
-          event "snapshot": { seq, entries: LogEntry[], status: ChatStatus, runs: RunSummary[] }
+          event "snapshot": { seq, entries: LogEntry[], status: ChatStatus, runs: RunSummary[], questions: Question[] }
           event "event":    { type: "entry",  entry: LogEntry }
                           | { type: "status", status: ChatStatus }
                           | { type: "run",    run: RunSummary }      (any run of this project changed)
+                          | { type: "question", question: Question }  (a question was opened, answered, dismissed or cancelled)
                           | { type: "project", reason: "workers" | "pipelines" | "settings" | "worktrees" }
                             (stored state changed: workers defined/changed/removed or busy flag flipped,
                              pipelines saved/deleted, settings/archive/Prime session; only emitted on real
@@ -192,6 +197,27 @@ GET    /api/projects/{id}/chat/images/{file} -> the image (viewer)  `file` must 
           `Cache-Control: private, max-age=31536000, immutable`.
 POST   /api/projects/{id}/chat/stop          -> { ok }           (prime_role)  stop the current turn
 POST   /api/projects/{id}/chat/reset         -> { ok }           (prime_role)  start a new Prime conversation
+
+### Questions agents ask the user ("ask a human")
+
+See [ask-human.md](ask-human.md). `Question` = `{ id: "Q<n>", project?, run_id?, asker: { kind: "prime" | "agent",
+run_id?, exec_id?, worker?, instance? }, question (markdown), options: string[], multiple, allow_free_text,
+context?, wait, status: "open" | "answered" | "dismissed" | "cancelled", created_at, resolved_at?,
+resolved_by?, answer?: { choices: string[], text? }, explanation?, asker_gone? }`. `asker_gone` (in
+responses): the asking node no longer exists (e.g. after a restart).
+
+GET    /api/projects/{id}/questions          -> { questions: Question[] }   (prime_role)  all open + the 50 latest resolved, oldest first
+POST   /api/projects/{id}/questions/{qid}/answer  {choices?: string[], text?: string} -> { ok, question }   (prime_role)
+POST   /api/projects/{id}/questions/{qid}/dismiss {explanation: string}               -> { ok, question }   (prime_role)
+GET    /api/runs/{id}/questions              -> { questions: Question[] }   questions of the agents of this run (any run)
+POST   /api/runs/{id}/questions/{qid}/answer | /dismiss    same bodies (operator)
+
+Validation (400): every choice must be one of `options`; a single-choice question takes at most one;
+`text` only if `allow_free_text`; an answer needs a choice or text; `explanation` is required to dismiss.
+404 unknown question, 409 already answered/dismissed/cancelled. Answering a question whose asker is a
+blocked tool call returns the answer to it; for a non-blocking one it is delivered as a message
+`[human answer to Q<n>] …` / `[human dismissed Q<n>] …`. Nodes waiting on a question have
+`awaiting_human: true` on their execution (run stream).
 
 Resuming a session: the transcript is installed as
 `<claude config>/projects/<workspace with non-alphanumerics as "-">/<id>.jsonl`

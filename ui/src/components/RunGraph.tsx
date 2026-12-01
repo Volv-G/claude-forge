@@ -17,7 +17,8 @@ const FINISHED = new Set(["succeeded", "skipped", "failed", "cancelled"]);
 function nodeStateOf(list: Execution[] | undefined): NodeState {
   const last = list?.[list.length - 1];
   if (!last) return { count: 0, status: null };
-  const note = last.task?.exit_code !== undefined && last.task.exit_code !== null ? `exit ${last.task.exit_code}` : undefined;
+  const exit = last.task?.exit_code !== undefined && last.task.exit_code !== null ? `exit ${last.task.exit_code}` : undefined;
+  const note = last.awaiting_human ? "⏳ waiting for you" : exit;
   return { count: list.length, status: last.status, started_at: last.started_at, ended_at: last.ended_at, attempt: last.attempt, maxAttempts: last.max_attempts, note, worker: last.agent?.worker };
 }
 

@@ -9,6 +9,8 @@ import type {
   LogEntry,
   PipelineDetail,
   PipelineListItem,
+  Question,
+  QuestionAnswer,
   Project,
   ProjectDetail,
   ProjectSummary,
@@ -156,7 +158,21 @@ export const api = {
     request<{ file: string; media_type: string; url: string }>("POST", `api/projects/${enc(id)}/chat/images`, image),
   stopChat: (id: string) => request<{ ok: boolean }>("POST", `api/projects/${enc(id)}/chat/stop`),
   resetChat: (id: string) => request<{ ok: boolean }>("POST", `api/projects/${enc(id)}/chat/reset`),
+  /** Questions agents asked the user: open ones and the recent resolved ones. */
+  projectQuestions: (id: string) => request<{ questions: Question[] }>("GET", `api/projects/${enc(id)}/questions`),
+  runQuestions: (runId: string) => request<{ questions: Question[] }>("GET", `api/runs/${enc(runId)}/questions`),
+  answerQuestion: (base: QuestionBase, qid: string, a: QuestionAnswer) =>
+    request<{ ok: boolean }>("POST", `${questionPath(base)}/${enc(qid)}/answer`, a),
+  dismissQuestion: (base: QuestionBase, qid: string, explanation: string) =>
+    request<{ ok: boolean }>("POST", `${questionPath(base)}/${enc(qid)}/dismiss`, { explanation }),
 };
+
+/** Where a question is answered: a project's (`{project}`) or a run's (`{run}`) endpoints. */
+export type QuestionBase = { project: string } | { run: string };
+
+function questionPath(b: QuestionBase): string {
+  return "project" in b ? `api/projects/${enc(b.project)}/questions` : `api/runs/${enc(b.run)}/questions`;
+}
 
 export interface ChatStreamHandlers {
   onSnapshot: (s: ChatSnapshot) => void;

@@ -63,6 +63,10 @@ pub struct WorkerInstance {
     /// Runtime only: running in some node right now.
     #[serde(default, skip_deserializing)]
     pub busy: bool,
+    /// Messages for the worker (e.g. human answers to its questions) that arrived
+    /// while it was not running; delivered at the start of its next use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_messages: Vec<String>,
 }
 
 impl Worker {

@@ -2,6 +2,7 @@
 
 use crate::library::FileLibrary;
 use crate::projects::{ProjectStore, WorkerDefaults};
+use crate::questions::{self, Asker, NewQuestion, Pending, Question, QuestionError, QuestionStatus, QuestionStore};
 use crate::model::*;
 use crate::process;
 use crate::runtime::claude_code::ClaudeCodeRuntime;
@@ -81,6 +82,53 @@ pub struct StartRunRequest {
     pub origin: Option<String>,
 }
 
+/// A question plus whether the node that asked it still exists.
+#[derive(Debug, Clone, Serialize)]
+pub struct QuestionView {
+    #[serde(flatten)]
+    pub question: Question,
+    /// Open question whose asking node is gone (e.g. after a restart): the answer
+    /// is stored in the worker's memory when it was a worker, otherwise dropped.
+    pub asker_gone: bool,
+}
+
+/// Keep the node's "waiting for you" flag right and deliver answers to
+/// non-blocking askers (called after every question change).
+fn on_question_changed(inner: &Arc<Inner>, q: &Question) {
+    if q.asker.is_prime() {
+        return; // the chat manager follows Prime's questions
+    }
+    let (Some(run_id), Some(exec_id)) = (q.asker.run_id.as_deref(), q.asker.exec_id.as_deref()) else { return };
+    let handle = inner.runs.read().unwrap().get(run_id).cloned();
+    if let Some(h) = &handle {
+        let waiting = inner.questions.open_blocking_for(&q.scope(), exec_id) > 0;
+        let current = h.state.lock().unwrap().executions.get(exec_id).map(|e| e.awaiting_human);
+        if current.is_some_and(|c| c != waiting) {
+            h.update_exec(exec_id, |e| e.awaiting_human = waiting);
+        }
+    }
+    if q.wait || !matches!(q.status, QuestionStatus::Answered | QuestionStatus::Dismissed) {
+        return;
+    }
+    let text = q.message();
+    if let Some(h) = &handle {
+        let tx = h.controls.lock().unwrap().get(exec_id).and_then(|c| c.input.clone());
+        if let Some(tx) = tx {
+            if tx.send(text.clone().into()).is_ok() {
+                h.log(exec_id, LogBody::System { text: format!("delivered the human's reply to {}", q.id) });
+                return;
+            }
+        }
+    }
+    // Not running any more: a worker keeps it in its memory for its next use.
+    if let (Some(project), Some(worker)) = (&q.project, &q.asker.worker) {
+        let instance = q.asker.instance.clone().unwrap_or_default();
+        if instance.is_empty() || inner.projects.worktree(project, &instance).is_some() {
+            let _ = inner.projects.update_worker(project, worker, |w| w.instances.entry(instance).or_default().pending_messages.push(text));
+        }
+    }
+}
+
 /// Engine-wide event feed (all runs), for project chats and dashboards.
 #[derive(Debug, Clone)]
 pub enum GlobalEvent {
@@ -149,6 +197,11 @@ struct Inner {
     task_slots: Arc<Semaphore>,
     projects: Arc<ProjectStore>,
     global: broadcast::Sender<GlobalEvent>,
+    questions: Arc<QuestionStore>,
+    /// Loopback base URL of Forge's MCP endpoints (set by the server); without it agent nodes get no Forge tools.
+    mcp_base: RwLock<Option<String>>,
+    /// Per-execution MCP bearer tokens -> (run id, execution id), for the lifetime of the agent session.
+    exec_tokens: Mutex<HashMap<String, (String, String)>>,
 }
 
 impl Engine {
@@ -168,9 +221,13 @@ impl Engine {
         }
         let projects = Arc::new(ProjectStore::open(&config.data_dir)?);
         let (global, _) = broadcast::channel(4096);
+        let questions = QuestionStore::new(projects.clone(), &config.data_dir);
         let inner = Arc::new(Inner {
             projects,
             global,
+            questions,
+            mcp_base: RwLock::new(None),
+            exec_tokens: Mutex::new(HashMap::new()),
             agent_slots: Arc::new(Semaphore::new(config.max_parallel_agents.max(1))),
             task_slots: Arc::new(Semaphore::new(config.max_parallel_tasks.max(1))),
             config,
@@ -179,9 +236,93 @@ impl Engine {
             runtimes,
             runs: RwLock::new(IndexMap::new()),
         });
+        let weak = Arc::downgrade(&inner);
+        inner.questions.add_observer(Arc::new(move |q| {
+            if let Some(inner) = weak.upgrade() {
+                on_question_changed(&inner, q);
+            }
+        }));
         let engine = Engine { inner };
         engine.load_existing_runs();
         Ok(engine)
+    }
+
+    // -- ask a human -------------------------------------------------------
+
+    pub fn questions(&self) -> &Arc<QuestionStore> {
+        &self.inner.questions
+    }
+
+    /// Base URL (loopback) agents use to reach Forge's MCP endpoints.
+    pub fn set_mcp_base(&self, base: String) {
+        *self.inner.mcp_base.write().unwrap() = Some(base.trim_end_matches('/').to_string());
+    }
+
+    /// A new bearer token for an execution's `forge-human` MCP endpoint (valid until
+    /// the agent session ends).
+    pub fn issue_exec_token(&self, run_id: &str, exec_id: &str) -> String {
+        issue_exec_token(&self.inner, run_id, exec_id)
+    }
+
+    /// (run id, execution id) a per-execution MCP token belongs to.
+    pub fn resolve_exec_token(&self, presented: &str) -> Option<(String, String)> {
+        let tokens = self.inner.exec_tokens.lock().unwrap();
+        // Constant-time comparison per candidate (the map is small).
+        let mut found = None;
+        for (t, v) in tokens.iter() {
+            let (a, b) = (t.as_bytes(), presented.as_bytes());
+            if a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0 {
+                found = Some(v.clone());
+            }
+        }
+        found
+    }
+
+    /// Prime of a project asks the user.
+    pub fn ask_human_prime(&self, project: &str, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
+        if self.inner.projects.get(project).is_none() {
+            return Err(QuestionError::NotFound(format!("project `{project}` not found")));
+        }
+        self.inner.questions.ask(Some(project.to_string()), None, Asker::prime(), n)
+    }
+
+    /// An agent node of a run asks the user.
+    pub fn ask_human_exec(&self, run_id: &str, exec_id: &str, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
+        let h = self.handle(run_id).map_err(|e| QuestionError::NotFound(e.to_string()))?;
+        let (worker, instance, project) = {
+            let st = h.state.lock().unwrap();
+            let e = st.executions.get(exec_id).ok_or_else(|| QuestionError::NotFound(format!("execution `{exec_id}` not found")))?;
+            (e.agent.as_ref().and_then(|a| a.worker.clone()), st.worktree.clone().unwrap_or_default(), st.project_id.clone())
+        };
+        let asker = Asker { kind: "agent".into(), run_id: Some(run_id.into()), exec_id: Some(exec_id.into()), instance: worker.is_some().then_some(instance), worker };
+        self.inner.questions.ask(project, Some(run_id.to_string()), asker, n)
+    }
+
+    /// The scope (project id, or `run:<id>`) a run's questions are stored under.
+    pub fn run_question_scope(&self, run_id: &str) -> Result<String, EngineError> {
+        let h = self.handle(run_id)?;
+        let project = h.state.lock().unwrap().project_id.clone();
+        Ok(questions::scope_key(project.as_deref(), Some(run_id)))
+    }
+
+    /// Questions of a scope with whether their asker is still there; a project's
+    /// scope restricted to one run if `run_id` is given.
+    pub fn question_views(&self, scope: &str, run_id: Option<&str>) -> Vec<QuestionView> {
+        self.inner
+            .questions
+            .list(scope)
+            .into_iter()
+            .filter(|q| run_id.is_none_or(|r| q.run_id.as_deref() == Some(r)))
+            .map(|q| {
+                let asker_gone = q.status == QuestionStatus::Open && !q.asker.is_prime() && !self.asker_live(&q);
+                QuestionView { question: q, asker_gone }
+            })
+            .collect()
+    }
+
+    fn asker_live(&self, q: &Question) -> bool {
+        let (Some(r), Some(e)) = (&q.asker.run_id, &q.asker.exec_id) else { return false };
+        self.handle(r).map(|h| h.controls.lock().unwrap().contains_key(e)).unwrap_or(false)
     }
 
     fn load_existing_runs(&self) {
@@ -197,6 +338,7 @@ impl Engine {
                     if !e.status.is_terminal() {
                         e.status = ExecStatus::Cancelled;
                         e.ended_at = Some(now);
+                        e.awaiting_human = false;
                         if let Some(a) = e.agent.as_mut() {
                             a.accepts_input = false;
                             a.pid = None;
@@ -2059,6 +2201,47 @@ fn is_missing_session_error(msg: &str) -> bool {
     m.contains("no conversation found") || m.contains("session not found")
 }
 
+/// Name of the per-node MCP server and the tool it offers.
+pub const HUMAN_MCP_SERVER: &str = "forge-human";
+pub const HUMAN_TOOL: &str = "mcp__forge-human__ask_human";
+
+const HUMAN_GUIDANCE: &str = "You can ask the human with the `ask_human` tool (mcp__forge-human__ask_human) when you are blocked on a decision only they can make; give `options` when you can. Don't ask what you can decide yourself.";
+
+fn issue_exec_token(inner: &Inner, run_id: &str, exec_id: &str) -> String {
+    let token: String = (0..32).map(|_| format!("{:02x}", rand::random::<u8>())).collect();
+    inner.exec_tokens.lock().unwrap().insert(token.clone(), (run_id.to_string(), exec_id.to_string()));
+    token
+}
+
+/// Give an agent request its own `forge-human` MCP server (config file, token,
+/// allowed tool, guidance). Returns the config file to delete when the session
+/// ends; `None` when the server has no MCP endpoint (CLI/tests).
+fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentRequest) -> Option<PathBuf> {
+    let base = ctx.inner.mcp_base.read().unwrap().clone()?;
+    let token = issue_exec_token(&ctx.inner, &ctx.run.id, exec_id);
+    let cfg = json!({"mcpServers": {HUMAN_MCP_SERVER: {
+        "type": "http",
+        "url": format!("{base}/mcp-human"),
+        "headers": {"Authorization": format!("Bearer {token}")},
+    }}});
+    let path = ctx.inner.store.run_dir(&ctx.run.id).join("mcp").join(format!("{}.json", crate::store::exec_file_token(exec_id)));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).ok()?;
+    }
+    std::fs::write(&path, serde_json::to_vec_pretty(&cfg).ok()?).ok()?;
+    req.extra_args.extend(["--mcp-config".to_string(), path.display().to_string()]);
+    if !req.allowed_tools.iter().any(|t| t == HUMAN_TOOL) {
+        req.allowed_tools.push(HUMAN_TOOL.to_string());
+    }
+    // The tool blocks until the human answers; Claude Code's default tool timeout would cut that short.
+    req.env.entry("MCP_TOOL_TIMEOUT".into()).or_insert_with(|| "86400000".into());
+    req.system_prompt = Some(match req.system_prompt.take() {
+        Some(s) if !s.trim().is_empty() => format!("{s}\n\n{HUMAN_GUIDANCE}"),
+        _ => HUMAN_GUIDANCE.to_string(),
+    });
+    Some(path)
+}
+
 async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[OutputSpec], scope: Value, cancel: CancellationToken) -> Outcome {
     let sink = ctx.sink(exec_id);
     let runtime_name = a.runtime.clone().unwrap_or_else(|| "claude-code".into());
@@ -2159,6 +2342,16 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
             req.disallowed_tools = w.disallowed_tools.clone();
         }
         let inst = w.instances.get(&instance).cloned().unwrap_or_default();
+        // Messages that arrived while the worker was away (human answers to its questions).
+        if !inst.pending_messages.is_empty() {
+            let key = instance.clone();
+            let _ = projects.update_worker(&project, name, |w| {
+                if let Some(i) = w.instances.get_mut(&key) {
+                    i.pending_messages.clear();
+                }
+            });
+            req.prompt = format!("Messages that arrived for you while you were away:\n{}\n\n---\n\n{}", inst.pending_messages.join("\n"), req.prompt);
+        }
         if req.resume.is_none() {
             resumed_worker_session = inst.session_id.is_some();
             req.resume = inst.session_id.clone();
@@ -2211,6 +2404,9 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
         info.cost_usd = 0.0;
         info.worker = worker.clone();
     });
+    // Every agent node can ask the human: its own MCP endpoint (loopback, per-execution
+    // token) that exposes only `ask_human`.
+    let human_mcp = register_human_mcp(ctx, exec_id, &mut req);
     let has_schema = req.output_schema.is_some();
     let mut attempt_req = req.clone();
     let result = loop {
@@ -2236,6 +2432,13 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
     };
     release_worker(result.as_ref().ok().and_then(|r| r.session_id.clone()));
     drop(worker_guard);
+    if let Some(path) = human_mcp {
+        ctx.inner.exec_tokens.lock().unwrap().retain(|_, v| !(v.0 == ctx.run.id && v.1 == exec_id));
+        let _ = std::fs::remove_file(path);
+    }
+    // A blocked ask_human can't outlive the session that asked it.
+    let scope = questions::scope_key(ctx.run.project_id.as_deref(), Some(&ctx.run.id));
+    ctx.inner.questions.cancel_exec(&scope, exec_id);
 
     match result {
         Err(AgentError::Cancelled) => Outcome::cancelled(),

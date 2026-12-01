@@ -1,0 +1,205 @@
+import { useEffect, useState } from "react";
+import { api, type QuestionBase } from "../api/client";
+import type { Question } from "../api/types";
+import { navigate } from "../util/format";
+import { Markdown } from "./Markdown";
+import "./question.css";
+
+/** Who asked, for people: `Prime`, `worker coder`, `agent <node>`. */
+export function askerLabel(q: Pick<Question, "asker">): string {
+  const a = q.asker;
+  if (a.kind === "prime") return "Prime";
+  const node = a.exec_id ?? "an agent";
+  return a.worker ? `worker ${a.worker} (${node})` : `agent ${node}`;
+}
+
+/**
+ * The dialog for questions agents ask the user. Shows the open ones one at a
+ * time (with a counter), can be minimized to a pill and restored. `base` says
+ * which endpoints answer them (the project's, or the run's).
+ */
+export function QuestionDialog({ questions, base, canAnswer = true }: { questions: Question[]; base: QuestionBase; canAnswer?: boolean }) {
+  const open = questions.filter((q) => q.status === "open");
+  const [minimized, setMinimized] = useState(false);
+  const [index, setIndex] = useState(0);
+  const count = open.length;
+
+  // A new question pops the dialog back up; the index stays in range.
+  const newest = open.length ? open[open.length - 1].id : "";
+  useEffect(() => {
+    if (newest) setMinimized(false);
+  }, [newest]);
+  useEffect(() => {
+    if (index >= count) setIndex(Math.max(0, count - 1));
+  }, [count, index]);
+
+  if (count === 0) return null;
+  const q = open[Math.min(index, count - 1)];
+
+  if (minimized) {
+    return (
+      <button className="q-pill" onClick={() => setMinimized(false)} title="Show the question">
+        <span className="q-pill-icon">?</span>
+        {count === 1 ? "1 question waiting" : `${count} questions waiting`}
+      </button>
+    );
+  }
+  return (
+    <div className="q-backdrop">
+      <div className="q-dialog" role="dialog" aria-label="Question from an agent">
+        <div className="q-head">
+          <span className="q-title">
+            <span className="q-pill-icon">?</span> {askerLabel(q)} asks
+          </span>
+          {count > 1 && (
+            <span className="q-counter">
+              <button className="btn ghost small" disabled={index === 0} onClick={() => setIndex(index - 1)} aria-label="Previous question">
+                ‹
+              </button>
+              <span className="muted small">
+                {Math.min(index, count - 1) + 1} of {count}
+              </span>
+              <button className="btn ghost small" disabled={index >= count - 1} onClick={() => setIndex(index + 1)} aria-label="Next question">
+                ›
+              </button>
+            </span>
+          )}
+          <div className="spacer" />
+          <button className="btn ghost small" onClick={() => setMinimized(true)} title="Minimize (the question stays open)">
+            ▁ Minimize
+          </button>
+        </div>
+        <QuestionForm key={q.id} q={q} base={base} canAnswer={canAnswer} />
+      </div>
+    </div>
+  );
+}
+
+function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase; canAnswer: boolean }) {
+  const [choices, setChoices] = useState<string[]>([]);
+  const [other, setOther] = useState(false);
+  const [text, setText] = useState("");
+  const [dismissing, setDismissing] = useState(false);
+  const [why, setWhy] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const hasOptions = q.options.length > 0;
+
+  const pick = (o: string) => {
+    if (q.multiple) setChoices((c) => (c.includes(o) ? c.filter((x) => x !== o) : [...c, o]));
+    else {
+      setChoices([o]);
+      setOther(false);
+    }
+  };
+  const pickOther = () => {
+    if (q.multiple) setOther((v) => !v);
+    else {
+      setChoices([]);
+      setOther(true);
+    }
+  };
+  const freeText = hasOptions ? (other ? text.trim() : "") : text.trim();
+  const ready = choices.length > 0 || freeText !== "";
+
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await fn();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const submit = () => run(() => api.answerQuestion(base, q.id, { choices, ...(freeText ? { text: freeText } : {}) }));
+  const dismiss = () => run(() => api.dismissQuestion(base, q.id, why.trim()));
+
+  return (
+    <div className="q-body">
+      <div className="q-text">
+        <Markdown text={q.question} />
+      </div>
+      {q.context && (
+        <div className="q-context">
+          <div className="q-context-label muted tiny">Why it asks</div>
+          <Markdown text={q.context} />
+        </div>
+      )}
+      {q.asker_gone && (
+        <div className="callout q-gone">
+          {q.asker.worker
+            ? `${askerLabel(q)} is no longer running; your answer is kept in the worker's memory and delivered the next time it works.`
+            : `${askerLabel(q)} is no longer running; an answer cannot reach it.`}
+        </div>
+      )}
+      {q.asker.run_id && (
+        <div className="muted small">
+          from run{" "}
+          <button className="link" onClick={() => navigate(`#/runs/${encodeURIComponent(q.asker.run_id!)}`)}>
+            {q.asker.run_id}
+          </button>
+        </div>
+      )}
+      {!canAnswer && <div className="callout">You don't have the role needed to answer.</div>}
+
+      <fieldset className="q-choices" disabled={!canAnswer || busy}>
+        {hasOptions && <legend className="muted small">{q.multiple ? "Choose one or more" : "Choose one"}</legend>}
+        {q.options.map((o) => (
+          <label key={o} className="q-choice">
+            <input type={q.multiple ? "checkbox" : "radio"} name={`q-${q.id}`} checked={choices.includes(o)} onChange={() => pick(o)} />
+            <span>{o}</span>
+          </label>
+        ))}
+        {hasOptions && q.allow_free_text && (
+          <label className="q-choice">
+            <input type={q.multiple ? "checkbox" : "radio"} name={`q-${q.id}`} checked={other} onChange={pickOther} />
+            <span>Other…</span>
+          </label>
+        )}
+        {q.allow_free_text && (!hasOptions || other) && (
+          <textarea
+            className="q-other"
+            rows={3}
+            autoFocus={!hasOptions}
+            placeholder={hasOptions ? "Your own answer" : "Your answer"}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+        )}
+      </fieldset>
+
+      {dismissing && (
+        <div className="q-dismiss">
+          <label className="muted small">Why are you not answering? (the agent gets this)</label>
+          <textarea className="q-other" rows={2} autoFocus value={why} onChange={(e) => setWhy(e.target.value)} placeholder="e.g. not relevant, decide yourself" />
+        </div>
+      )}
+      {err && <div className="callout error">{err}</div>}
+      <div className="q-actions">
+        {!dismissing ? (
+          <>
+            <button className="btn ghost" disabled={!canAnswer || busy} onClick={() => setDismissing(true)}>
+              Dismiss…
+            </button>
+            <div className="spacer" />
+            <button className="btn primary" disabled={!canAnswer || busy || !ready} onClick={submit}>
+              Answer
+            </button>
+          </>
+        ) : (
+          <>
+            <button className="btn ghost" disabled={busy} onClick={() => setDismissing(false)}>
+              Back
+            </button>
+            <div className="spacer" />
+            <button className="btn danger" disabled={!canAnswer || busy || why.trim() === ""} onClick={dismiss}>
+              Dismiss question
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

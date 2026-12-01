@@ -140,6 +140,7 @@ impl Ctx {
             "get_logs" => self.get_logs(req_str(a, "run_id")?, req_str(a, "node_id")?, a.get("tail").and_then(Value::as_u64).unwrap_or(60) as usize),
             "cancel_run" => self.cancel_run(req_str(a, "run_id")?),
             "send_to_agent" => self.send_to_agent(req_str(a, "run_id")?, req_str(a, "node_id")?, req_str(a, "text")?),
+            "ask_human" => ask_human(&self.s, Asking::Prime(&self.project), a).await,
             other => Err(format!("unknown tool `{other}`")),
         }
     }
@@ -507,6 +508,140 @@ impl Ctx {
     }
 }
 
+// ---------------------------------------------------------------------------
+// ask_human
+// ---------------------------------------------------------------------------
+
+/// Who is asking.
+enum Asking<'a> {
+    Prime(&'a str),
+    Exec(&'a str, &'a str),
+}
+
+fn ask_human_def() -> Value {
+    tool(
+        "ask_human",
+        "Ask the human user a question and get their answer. Use it only when the decision is genuinely theirs (a preference, an approval, missing information only they have); don't ask what you can decide or find out yourself. Prefer `options` over open questions. The user sees a dialog and answers with a choice, several choices, free text, or dismisses the question with an explanation (you then get the explanation).",
+        json!({
+            "question": {"type": "string", "description": "the question (markdown)"},
+            "options": {"type": "array", "items": {"type": "string"}, "description": "choices to offer"},
+            "multiple": {"type": "boolean", "description": "let the user pick several options (default false: exactly one)"},
+            "allow_free_text": {"type": "boolean", "description": "also offer an `Other…` free-text answer (default true)"},
+            "context": {"type": "string", "description": "why you are asking / what depends on it (markdown)"},
+            "wait": {"type": "boolean", "description": "true: this call blocks until the user answers and returns the answer. false: returns at once and the answer arrives later as a message `[human answer to Q<n>] …`. Default: false for Prime, true for pipeline agents"},
+        }),
+        &["question"],
+    )
+}
+
+fn new_question(a: &Value, default_wait: bool) -> Result<forge_engine::questions::NewQuestion, String> {
+    let options = match a.get("options") {
+        None | Some(Value::Null) => vec![],
+        Some(v) => v
+            .as_array()
+            .ok_or("`options` must be an array of strings")?
+            .iter()
+            .map(|x| x.as_str().map(String::from).ok_or_else(|| format!("`options` must all be strings, got {x}")))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    let flag = |k: &str, default: bool| -> Result<bool, String> {
+        match a.get(k) {
+            None | Some(Value::Null) => Ok(default),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => Err(format!("`{k}` must be true or false")),
+        }
+    };
+    Ok(forge_engine::questions::NewQuestion {
+        question: req_str(a, "question")?.to_string(),
+        options,
+        multiple: flag("multiple", false)?,
+        allow_free_text: flag("allow_free_text", true)?,
+        context: opt_str(a, "context").map(String::from),
+        wait: flag("wait", default_wait)?,
+    })
+}
+
+async fn ask_human(s: &AppState, who: Asking<'_>, a: &Value) -> ToolOut {
+    let n = new_question(a, matches!(who, Asking::Exec(..)))?;
+    let asked = match who {
+        Asking::Prime(p) => s.engine.ask_human_prime(p, &n),
+        Asking::Exec(r, e) => s.engine.ask_human_exec(r, e, &n),
+    };
+    let (q, pending) = asked.map_err(|e| e.to_string())?;
+    match pending {
+        // Dropping this future (the call was abandoned) cancels the question.
+        Some(p) => forge_engine::questions::tool_result(&p.wait().await).map(Value::String),
+        None => Ok(Value::String(format!(
+            "Question {id} posted to the user. The answer will arrive as a message `[human answer to {id}] …` (or `[human dismissed {id}] …`); carry on meanwhile.",
+            id = q.id
+        ))),
+    }
+}
+
+/// `POST /mcp-human`: the per-execution endpoint of pipeline agent nodes. Loopback
+/// only; the bearer token identifies the execution, and the only tool is `ask_human`.
+pub(crate) async fn mcp_human_post(State(s): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    if crate::auth::came_through_proxy(&headers) {
+        return (StatusCode::FORBIDDEN, "the MCP endpoint is only available locally").into_response();
+    }
+    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    let Some((run_id, exec_id)) = s.engine.resolve_exec_token(token) else {
+        return (StatusCode::UNAUTHORIZED, "invalid MCP token").into_response();
+    };
+    let msg: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return rpc_json(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}})),
+    };
+    let items = match msg {
+        Value::Array(items) => items,
+        m => vec![m],
+    };
+    let batch = items.len() != 1;
+    let mut out = Vec::new();
+    for m in items {
+        if let Some(r) = human_rpc(&s, &run_id, &exec_id, m).await {
+            out.push(r);
+        }
+    }
+    match (out.len(), batch) {
+        (0, _) => StatusCode::ACCEPTED.into_response(),
+        (1, false) => rpc_json(out.remove(0)),
+        _ => rpc_json(Value::Array(out)),
+    }
+}
+
+async fn human_rpc(s: &AppState, run_id: &str, exec_id: &str, msg: Value) -> Option<Value> {
+    let id = msg.get("id").cloned()?;
+    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    let result = match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_FALLBACK),
+            "capabilities": {"tools": {"listChanged": false}},
+            "serverInfo": {"name": "forge-human", "version": env!("CARGO_PKG_VERSION")},
+            "instructions": "Ask the human user a question when you are blocked on a decision only they can make.",
+        })),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({"tools": [ask_human_def()]})),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let out = if name == "ask_human" { ask_human(s, Asking::Exec(run_id, exec_id), &args).await } else { Err(format!("unknown tool `{name}`")) };
+            let (text, is_error) = match out {
+                Ok(Value::String(t)) => (t, false),
+                Ok(v) => (v.to_string(), false),
+                Err(e) => (e, true),
+            };
+            Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
+        }
+        other => Err((-32601, format!("method not found: {other}"))),
+    };
+    Some(match result {
+        Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+        Err((code, message)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
+    })
+}
+
 fn worker_json(w: &forge_engine::projects::Worker) -> Value {
     json!({
         "name": w.name, "role": w.role, "labels": w.labels, "model": w.model, "permission_mode": w.permission_mode,
@@ -605,7 +740,7 @@ fn log_line(b: &LogBody) -> Option<String> {
             if *is_error { " (error)" } else { "" },
             structured_output.as_ref().map(|s| format!(" output={}", clip(&s.to_string(), 1500))).unwrap_or_default()
         ),
-        LogBody::AgentThinking { .. } | LogBody::AgentInit { .. } | LogBody::Notice { .. } | LogBody::RunStarted { .. } => return None,
+        LogBody::AgentThinking { .. } | LogBody::AgentInit { .. } | LogBody::Notice { .. } | LogBody::RunStarted { .. } | LogBody::Question { .. } => return None,
     })
 }
 
@@ -740,6 +875,7 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
             &["run_id", "node_id", "text"],
         ),
     ];
+    tools.push(ask_human_def());
     if self_deploy {
         tools.push(tool(
             "deploy_forge",
@@ -917,3 +1053,7 @@ mod self_deploy_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_human_tests.rs"]
+mod ask_human_tests;

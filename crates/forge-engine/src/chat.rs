@@ -73,6 +73,8 @@ pub enum ChatEvent {
     Run { run: RunSummary },
     /// The project's stored state changed (`workers` | `pipelines` | `settings`).
     Project { reason: String },
+    /// A question asked of the user was opened, answered, dismissed or cancelled.
+    Question { question: crate::questions::Question },
 }
 
 enum Pending {
@@ -142,7 +144,7 @@ fn route_user(st: &mut ChatState, text: &str, author: &str, images: &[ChatImage]
     if st.busy {
         if let Some(tx) = &st.steer {
             if tx.send(AgentMessage { text: steer_line(author, text), images: loaded }).is_ok() {
-                st.track.sent.push_back(SteerMsg { text: text.to_string(), author: author.to_string(), images: images.to_vec() });
+                st.track.sent.push_back(SteerMsg { text: text.to_string(), author: author.to_string(), images: images.to_vec(), forge: false });
                 return Delivery::Steered;
             }
             st.steer = None;
@@ -157,6 +159,8 @@ struct SteerMsg {
     text: String,
     author: String,
     images: Vec<ChatImage>,
+    /// A Forge message (e.g. a human answer), not typed by a user.
+    forge: bool,
 }
 
 /// Where the steer messages of the running turn stand, so that none is lost:
@@ -201,7 +205,7 @@ fn finish_session(st: &mut ChatState, cancelled: bool) {
         return;
     }
     for m in lost.into_iter().rev() {
-        st.queue.push_front(Pending::User { text: m.text, author: m.author, images: m.images });
+        st.queue.push_front(if m.forge { Pending::Forge { text: m.text } } else { Pending::User { text: m.text, author: m.author, images: m.images } });
     }
 }
 
@@ -299,6 +303,12 @@ impl ChatManager {
             tokens: Mutex::new(HashMap::new()),
             notified: Mutex::new(HashSet::new()),
         });
+        let weak = Arc::downgrade(&mgr);
+        mgr.engine.questions().add_observer(Arc::new(move |q| {
+            if let Some(m) = weak.upgrade() {
+                m.on_question(q);
+            }
+        }));
         tokio::spawn(mgr.clone().watch_runs());
         let changes = mgr.projects().subscribe_changes();
         tokio::spawn(mgr.clone().watch_projects(changes));
@@ -733,6 +743,68 @@ impl ChatManager {
         chat.state.lock().unwrap().cancel = None;
     }
 
+    // -- ask a human ---------------------------------------------------------
+
+    /// A question changed: tell the chat stream, keep the record, and hand a
+    /// non-blocking answer to Prime.
+    fn on_question(self: &Arc<Self>, q: &crate::questions::Question) {
+        use crate::questions::{status_word, QuestionStatus};
+        let Some(project) = q.project.clone() else { return };
+        let Ok(chat) = self.chat(&project) else { return };
+        if q.status != QuestionStatus::Open {
+            let asker = match (&q.asker.run_id, &q.asker.exec_id) {
+                _ if q.asker.is_prime() => "prime".to_string(),
+                (Some(r), Some(e)) => match &q.asker.worker {
+                    Some(w) => format!("{r}/{e} (worker {w})"),
+                    None => format!("{r}/{e}"),
+                },
+                _ => "agent".to_string(),
+            };
+            chat.append(LogBody::Question {
+                id: q.id.clone(),
+                asker,
+                question: q.question.clone(),
+                context: q.context.clone(),
+                options: q.options.clone(),
+                status: status_word(q.status).into(),
+                answer: match q.status {
+                    QuestionStatus::Answered => q.answer.as_ref().map(|a| a.display()),
+                    QuestionStatus::Dismissed => q.explanation.clone(),
+                    _ => None,
+                },
+                by: q.resolved_by.clone(),
+                run_id: q.run_id.clone(),
+            });
+        }
+        let _ = chat.events.send(ChatEvent::Question { question: q.clone() });
+        if q.asker.is_prime() && !q.wait && matches!(q.status, QuestionStatus::Answered | QuestionStatus::Dismissed) {
+            self.deliver_to_prime(&chat, q.message());
+        }
+    }
+
+    /// A message from the human's reply to Prime: starts a turn when Prime is idle;
+    /// steered into the running turn when possible, else queued for the next turn.
+    fn deliver_to_prime(self: &Arc<Self>, chat: &Arc<ProjectChat>, text: String) {
+        {
+            let mut st = chat.state.lock().unwrap();
+            let mut steered = false;
+            if st.busy {
+                if let Some(tx) = &st.steer {
+                    if tx.send(AgentMessage { text: format!("{text}\n(delivered while you were working)"), images: vec![] }).is_ok() {
+                        st.track.sent.push_back(SteerMsg { text: text.clone(), author: "forge".into(), images: vec![], forge: true });
+                        steered = true;
+                    } else {
+                        st.steer = None;
+                    }
+                }
+            }
+            if !steered {
+                st.queue.push_back(Pending::Forge { text });
+            }
+        }
+        self.kick(chat);
+    }
+
     // -- following Prime's runs ------------------------------------------------
 
     /// Forward project changes to the project's chat stream (if its chat is loaded).
@@ -1105,6 +1177,109 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+
+    fn question_env(tag: &str) -> (Arc<ChatManager>, Engine, String, PathBuf) {
+        use crate::engine::EngineConfig;
+        let root = std::env::temp_dir().join(format!("forge-chat-{tag}-{}", rand::random::<u32>()));
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let engine = Engine::new(EngineConfig {
+            data_dir: root.join("data"),
+            pipeline_dirs: vec![],
+            component_dirs: vec![],
+            // A binary that cannot start: a Prime turn begins and fails at once, deterministically.
+            claude_bin: Some(root.join("no-such-claude")),
+            max_parallel_agents: 1,
+            max_parallel_tasks: 1,
+            strip_api_key: true,
+            default_workspace: ws.clone(),
+        })
+        .unwrap();
+        let p = engine.projects().create("Demo", None, &ws, None).unwrap();
+        let mgr = ChatManager::new(engine.clone());
+        mgr.set_mcp_base("http://127.0.0.1:1".into());
+        (mgr, engine, p.id, root)
+    }
+
+    fn nq(wait: bool) -> crate::questions::NewQuestion {
+        crate::questions::NewQuestion { question: "Which one?".into(), options: vec!["a".into(), "b".into()], allow_free_text: true, wait, ..Default::default() }
+    }
+
+    fn pick(a: &str) -> crate::questions::Reply {
+        crate::questions::Reply::Answer(crate::questions::Answer { choices: vec![a.into()], text: None })
+    }
+
+    #[tokio::test]
+    async fn prime_question_is_announced_recorded_and_delivered_to_an_idle_prime() {
+        let (mgr, engine, id, root) = question_env("idle");
+        let (_, _, _, mut rx) = mgr.subscribe(&id).unwrap();
+        let (q, pending) = engine.ask_human_prime(&id, &nq(false)).unwrap();
+        assert!(pending.is_none());
+        assert!(matches!(rx.try_recv(), Ok(ChatEvent::Question { question }) if question.id == q.id && question.status == crate::questions::QuestionStatus::Open));
+
+        engine.questions().resolve(&id, &q.id, pick("b"), "ann").unwrap();
+        // the transcript records question and answer
+        let (_, entries) = mgr.entries(&id).unwrap();
+        assert!(entries.iter().any(|e| matches!(&e.body, LogBody::Question { id: qid, status, answer, by, .. }
+            if qid == "Q1" && status == "answered" && answer.as_deref() == Some("b") && by.as_deref() == Some("ann"))));
+        // the idle Prime was started with the answer: the turn ran (and failed to spawn the fake binary)
+        let mut started = false;
+        for _ in 0..100 {
+            let (_, entries) = mgr.entries(&id).unwrap();
+            if entries.iter().any(|e| matches!(&e.body, LogBody::Notice { text, .. } if text.starts_with("Prime failed"))) {
+                started = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(started, "a turn should have started for the answer");
+        assert_eq!(mgr.status(&id).queued, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn answer_to_a_busy_prime_is_steered_or_queued() {
+        let (mgr, engine, id, root) = question_env("busy");
+        let chat = mgr.chat(&id).unwrap();
+        // Busy with a live session: steered into the running turn (not queued).
+        let (tx, mut srx) = mpsc::unbounded_channel();
+        {
+            let mut st = chat.state.lock().unwrap();
+            st.busy = true;
+            st.steer = Some(tx);
+        }
+        let (q, _) = engine.ask_human_prime(&id, &nq(false)).unwrap();
+        engine.questions().resolve(&id, &q.id, pick("a"), "ann").unwrap();
+        let m = srx.try_recv().unwrap();
+        assert!(m.text.starts_with("[human answer to Q1] a"), "{}", m.text);
+        assert!(chat.state.lock().unwrap().queue.is_empty());
+        // The turn ends before answering it: the message is queued again, as a Forge message.
+        finish_session(&mut chat.state.lock().unwrap(), false);
+        assert!(matches!(chat.state.lock().unwrap().queue.front(), Some(Pending::Forge { text }) if text == "[human answer to Q1] a"));
+
+        // Busy without a steerable session: queued for the next turn.
+        {
+            let mut st = chat.state.lock().unwrap();
+            st.queue.clear();
+            st.steer = None;
+        }
+        let (q, _) = engine.ask_human_prime(&id, &nq(false)).unwrap();
+        engine.questions().resolve(&id, &q.id, crate::questions::Reply::Dismiss("no idea".into()), "ann").unwrap();
+        assert!(matches!(chat.state.lock().unwrap().queue.front(), Some(Pending::Forge { text }) if text == "[human dismissed Q2] no idea"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn blocking_prime_question_is_not_also_delivered_as_a_message() {
+        let (mgr, engine, id, root) = question_env("blocking");
+        let chat = mgr.chat(&id).unwrap();
+        chat.state.lock().unwrap().busy = true;
+        let (q, pending) = engine.ask_human_prime(&id, &nq(true)).unwrap();
+        engine.questions().resolve(&id, &q.id, pick("a"), "ann").unwrap();
+        assert_eq!(pending.unwrap().wait().await.answer.unwrap().display(), "a");
+        assert!(chat.state.lock().unwrap().queue.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
     #[test]
     fn durations_and_lines() {
         assert_eq!(fmt_duration(5), "5s");

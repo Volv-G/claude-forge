@@ -173,6 +173,9 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/runs/{id}/executions/cancel", post(cancel_execution))
         .route("/runs/{id}/executions/message", post(send_message))
         .route("/runs/{id}/logs", get(get_logs))
+        .route("/runs/{id}/questions", get(run_questions))
+        .route("/runs/{id}/questions/{qid}/answer", post(run_answer_question))
+        .route("/runs/{id}/questions/{qid}/dismiss", post(run_dismiss_question))
         .route("/projects", get(pa::list_projects).post(pa::create_project))
         .route("/projects/{id}", get(pa::get_project).patch(pa::update_project).delete(pa::delete_project))
         .route("/projects/{id}/pipelines/{name}", get(pa::get_project_pipeline))
@@ -189,6 +192,9 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         )
         .route("/projects/{id}/chat/images/{file}", get(pa::get_chat_image))
         .route("/projects/{id}/chat/stop", post(pa::stop_chat))
+        .route("/projects/{id}/questions", get(pa::list_questions))
+        .route("/projects/{id}/questions/{qid}/answer", post(pa::answer_question))
+        .route("/projects/{id}/questions/{qid}/dismiss", post(pa::dismiss_question))
         .route("/projects/{id}/chat/reset", post(pa::reset_chat))
         .route(
             "/projects/{id}/prime/session",
@@ -198,7 +204,11 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .with_state(state.clone());
 
     // Prime's MCP endpoint: outside /api (own bearer-token auth, loopback only).
-    let mcp = Router::new().route("/mcp/{project}", post(mcp::mcp_post).get(mcp::mcp_get)).with_state(state);
+    let mcp = Router::new()
+        .route("/mcp/{project}", post(mcp::mcp_post).get(mcp::mcp_get))
+        // Per-execution endpoint of pipeline agent nodes: only `ask_human`.
+        .route("/mcp-human", post(mcp::mcp_human_post).get(mcp::mcp_get))
+        .with_state(state);
 
     let mut app = Router::new().nest("/api", api).merge(mcp);
     if let Some(dir) = opts.ui_dir.filter(|d| d.join("index.html").is_file()) {
@@ -233,6 +243,7 @@ pub async fn serve(engine: Engine, addr: SocketAddr, opts: ServerOptions) -> any
     let chat = ChatManager::new(engine.clone());
     // Prime runs on this machine and always reaches Forge over loopback.
     chat.set_mcp_base(format!("http://127.0.0.1:{}", local.port()));
+    engine.set_mcp_base(format!("http://127.0.0.1:{}", local.port()));
     if opts.self_deploy {
         tracing::info!("self-deploy enabled (running commit {})", opts.commit);
         deploy::report_last_deploy(&engine, &chat, &opts.commit);
@@ -618,6 +629,40 @@ struct LogQuery {
 async fn get_logs(State(s): State<AppState>, Path(id): Path<String>, Query(q): Query<LogQuery>) -> ApiResult<Json<Value>> {
     let entries = s.engine.read_log(&id, &q.execution_id)?;
     Ok(Json(json!({"entries": entries})))
+}
+
+async fn run_questions(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let scope = s.engine.run_question_scope(&id)?;
+    Ok(Json(json!({"questions": projects_api::recent_questions(s.engine.question_views(&scope, Some(&id)))})))
+}
+
+async fn run_answer_question(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path((id, qid)): Path<(String, String)>,
+    Json(b): Json<projects_api::AnswerBody>,
+) -> ApiResult<Json<Value>> {
+    let scope = run_question_scope_of(&s, &id, &qid)?;
+    projects_api::answer_in(&s, &scope, &qid, b, &p.username)
+}
+
+async fn run_dismiss_question(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path((id, qid)): Path<(String, String)>,
+    Json(b): Json<projects_api::DismissBody>,
+) -> ApiResult<Json<Value>> {
+    let scope = run_question_scope_of(&s, &id, &qid)?;
+    projects_api::dismiss_in(&s, &scope, &qid, b, &p.username)
+}
+
+/// The scope of a question of this run (the question must belong to the run).
+fn run_question_scope_of(s: &AppState, run_id: &str, qid: &str) -> Result<String, ApiError> {
+    let scope = s.engine.run_question_scope(run_id)?;
+    match s.engine.questions().get(&scope, qid) {
+        Some(q) if q.run_id.as_deref() == Some(run_id) => Ok(scope),
+        _ => Err(err(StatusCode::NOT_FOUND, format!("run `{run_id}` has no question `{qid}`"))),
+    }
 }
 
 struct SseState {

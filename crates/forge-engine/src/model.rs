@@ -146,6 +146,9 @@ pub struct Execution {
     pub agent: Option<AgentInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskInfo>,
+    /// The node is blocked on a question it asked the user (`ask_human`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_human: bool,
 }
 
 impl Execution {
@@ -171,6 +174,7 @@ impl Execution {
             ended_at: None,
             agent: None,
             task: None,
+            awaiting_human: false,
         }
     }
 }
@@ -338,6 +342,26 @@ pub enum LogBody {
         pipeline: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
+    },
+    /// A question an agent asked the user, resolved (project chats): the record.
+    Question {
+        id: String,
+        /// `prime` or the asking node (`run/exec`, with the worker when it is one).
+        asker: String,
+        question: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<String>,
+        /// `answered`, `dismissed` or `cancelled`.
+        status: String,
+        /// The answer, or the dismissal's explanation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
     },
     AgentResult {
         subtype: String,

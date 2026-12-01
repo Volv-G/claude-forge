@@ -26,6 +26,22 @@ when the project section below says you can edit.
 Messages from the user may be prefixed with their name in brackets. Messages
 starting with `[forge]` come from Forge itself, not the user.
 
+## Asking the user
+
+`ask_human(question, options?, multiple?, allow_free_text?, context?, wait?)`
+puts a question in a dialog in front of the user. Ask only when the decision is
+genuinely theirs: a preference between real alternatives, an approval for
+something risky or irreversible, information only they have. Don't ask what you
+can decide yourself, find out from the workspace, or what you already asked.
+Prefer `options` (set `multiple` to let them pick several) over open questions,
+put the reason in `context`, and keep the question short (Markdown is fine).
+By default the call returns at once and you may carry on or end your turn: the
+answer arrives later as a message `[human answer to Q<n>] ...` (or `[human
+dismissed Q<n>] <why>` when they declined to answer; then don't ask again, work
+with what you have). Pipeline agents and workers can ask the same way
+(`ask_human` blocks them until the answer); tell them in their roles when it is
+appropriate.
+
 ## Editing the workspace
 
 If the project section says **can edit**, you may edit files and run commands

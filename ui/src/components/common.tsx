@@ -2,7 +2,15 @@ import { useState, type ReactNode } from "react";
 import type { Diagnostic, ExecStatus, JsonValue, RunStatus } from "../api/types";
 import { STATUS_ICON, copyText } from "../util/format";
 
-export function StatusPill({ status, paused }: { status: ExecStatus | RunStatus; paused?: boolean }) {
+export function StatusPill({ status, paused, waiting }: { status: ExecStatus | RunStatus; paused?: boolean; waiting?: boolean }) {
+  if (waiting && status === "running") {
+    return (
+      <span className="pill st-paused">
+        <span className="pill-icon">?</span>
+        waiting for you
+      </span>
+    );
+  }
   const label = paused && status === "running" ? "paused" : status;
   return (
     <span className={`pill st-${paused && status === "running" ? "paused" : status}`}>
