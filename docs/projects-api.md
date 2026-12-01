@@ -73,7 +73,10 @@ these changes/additions to the body union:
   `ChatImage = { label: "image-1", file: "<uuid>.<png|jpg|gif|webp>", media_type }`. The text
   refers to them as `[image-1]` (clients render the image inline there; unknown markers stay text;
   images the text doesn't mention follow it). Prime receives each image as an image content block
-  introduced by a text block `[image-1]:`.
+  introduced by a text block `[image-1]:`. Also optional `steer` (boolean, omitted when
+  false): the message was delivered into a turn that was already running (its images go
+  along). `queued` in ChatStatus does not count steered messages. Forge's own notifications
+  (e.g. run finished) are always queued for the next turn.
 * `{ kind: "notice", text, level: "info" | "success" | "warning" | "error", run_id?: string }`
   — Forge progress lines: node/iteration finished, run finished, errors.
   These are the *intermediate results* the user sees without Prime spending tokens.
@@ -122,8 +125,13 @@ GET    /api/projects/{id}/chat/events        SSE:
                             (stored state changed: workers defined/changed/removed or busy flag flipped,
                              pipelines saved/deleted, settings/archive/Prime session; only emitted on real
                              changes, whoever made them: MCP tools, REST, or the engine. Re-fetch the project.)
-POST   /api/projects/{id}/chat {text, images?: [{label, file}]} -> { ok, queued }   (prime_role)
-          queued=true if Prime was busy. `text` may be empty if there are images. Labels are
+POST   /api/projects/{id}/chat {text, images?: [{label, file}]} -> { ok, queued, steered }   (prime_role)
+          steered=true: Prime was busy and the message went into the running turn (prefixed
+          `[author] (sent while you were working)`); queued=true: Prime was busy but the turn
+          was finishing, so it waits for the next turn. Both false: a new turn started. A message
+          is never both. A steer the session never answered (turn ended right then, or the
+          process died) is queued again for the next turn, without a second transcript entry.
+          `text` may be empty if there are images. Labels are
           `image-<n>` (unique), files come from the upload below (409 for unknown/invalid ones).
 POST   /api/projects/{id}/chat/images       body: the raw image bytes -> { file, media_type, url }   (prime_role)
           PNG/JPEG/GIF/WebP, type sniffed from the bytes (the Content-Type header is not trusted);

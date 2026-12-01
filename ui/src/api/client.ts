@@ -134,7 +134,7 @@ export const api = {
     request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}/workers/${enc(name)}`),
   chat: (id: string) => request<{ seq: number; entries: LogEntry[]; status: ChatStatus }>("GET", `api/projects/${enc(id)}/chat`),
   sendChat: (id: string, text: string, images?: Array<{ label: string; file: string }>) =>
-    request<{ ok: boolean; queued: boolean }>("POST", `api/projects/${enc(id)}/chat`, images?.length ? { text, images } : { text }),
+    request<{ ok: boolean; queued: boolean; steered: boolean }>("POST", `api/projects/${enc(id)}/chat`, images?.length ? { text, images } : { text }),
   /** Upload an image for the chat (raw bytes); `url` is relative (`api/...`). */
   uploadChatImage: (id: string, image: Blob) =>
     request<{ file: string; media_type: string; url: string }>("POST", `api/projects/${enc(id)}/chat/images`, image),

@@ -3,8 +3,9 @@
 //! Each user message (or Forge notification) becomes a Prime *turn*: a
 //! `claude -p` invocation that resumes Prime's session, with Forge's MCP
 //! server attached so Prime can design, save and run pipelines. Messages that
-//! arrive while a turn is running are queued and delivered together in the next
-//! turn. The transcript is appended to `<project>/chat.jsonl` as [`LogEntry`]s.
+//! arrive while a turn is running *steer* it (written into the live session);
+//! only if the turn is already finishing are they queued for the next turn
+//! (as are Forge's own notifications). The transcript is appended to `<project>/chat.jsonl` as [`LogEntry`]s.
 //!
 //! Runs that Prime starts are followed: node completions become
 //! `notice` entries (intermediate results, no tokens spent), and when the run
@@ -13,7 +14,7 @@
 use crate::engine::{Engine, GlobalEvent};
 use crate::model::{AgentInfo, ChatImage, ExecKind, ExecStatus, Execution, LogBody, LogEntry, RunStatus, RunSummary};
 use crate::projects::{Project, ProjectStore};
-use crate::runtime::{AgentError, AgentIo, AgentRequest, AgentSink, PromptImage};
+use crate::runtime::{AgentError, AgentIo, AgentMessage, AgentRequest, AgentSink, PromptImage};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -117,10 +118,100 @@ pub fn valid_image_label(label: &str) -> bool {
     label.strip_prefix("image-").is_some_and(|n| !n.is_empty() && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0'))
 }
 
+/// What happened to a user message sent to Prime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// Prime was idle: the message starts a new turn.
+    Started,
+    /// Prime was busy and the message went into the running turn.
+    Steered,
+    /// Prime was busy but the turn could not take it: queued for the next turn.
+    Queued,
+}
+
+/// Prefix that tells Prime a message arrived while it was working.
+fn steer_line(author: &str, text: &str) -> String {
+    format!("[{author}] (sent while you were working) {text}")
+}
+
+/// Route a user message under the state lock: into the running turn if there
+/// is one that still accepts input, otherwise onto the queue. A failed send
+/// (the runtime closed its input: turn finishing) drops the dead sender and
+/// queues, so the message is delivered exactly once, in the next turn.
+fn route_user(st: &mut ChatState, text: &str, author: &str, images: &[ChatImage], loaded: Vec<PromptImage>) -> Delivery {
+    if st.busy {
+        if let Some(tx) = &st.steer {
+            if tx.send(AgentMessage { text: steer_line(author, text), images: loaded }).is_ok() {
+                st.track.sent.push_back(SteerMsg { text: text.to_string(), author: author.to_string(), images: images.to_vec() });
+                return Delivery::Steered;
+            }
+            st.steer = None;
+        }
+    }
+    st.queue.push_back(Pending::User { text: text.to_string(), author: author.to_string(), images: images.to_vec() });
+    if st.busy { Delivery::Queued } else { Delivery::Started }
+}
+
+/// A user message delivered into a running turn.
+struct SteerMsg {
+    text: String,
+    author: String,
+    images: Vec<ChatImage>,
+}
+
+/// Where the steer messages of the running turn stand, so that none is lost:
+/// `sent` went into the session's input channel, `written` reached Claude
+/// Code's stdin since its last result. Whatever is still in either when the
+/// turn ends was never answered and is queued again.
+#[derive(Default)]
+struct SteerTrack {
+    sent: VecDeque<SteerMsg>,
+    written: Vec<SteerMsg>,
+}
+
+impl SteerTrack {
+    /// The runtime wrote the oldest sent message to the session.
+    fn on_written(&mut self) {
+        if let Some(m) = self.sent.pop_front() {
+            self.written.push(m);
+        }
+    }
+
+    /// The session produced a result: what was written before it is answered.
+    fn on_result(&mut self) {
+        self.written.clear();
+    }
+
+    /// Unanswered messages, oldest first (and forget them).
+    fn take_unanswered(&mut self) -> Vec<SteerMsg> {
+        let mut out: Vec<SteerMsg> = self.written.drain(..).collect();
+        out.extend(self.sent.drain(..));
+        out
+    }
+}
+
+/// The turn's session ended: nothing can be steered into it any more. Unless
+/// it was cancelled (stop drops everything), steer messages it never answered
+/// go back to the front of the queue as ordinary messages. Their transcript
+/// entries already exist, so they are not logged again.
+fn finish_session(st: &mut ChatState, cancelled: bool) {
+    st.steer = None;
+    let lost = st.track.take_unanswered();
+    if cancelled {
+        return;
+    }
+    for m in lost.into_iter().rev() {
+        st.queue.push_front(Pending::User { text: m.text, author: m.author, images: m.images });
+    }
+}
+
 #[derive(Default)]
 struct ChatState {
     busy: bool,
     queue: VecDeque<Pending>,
+    /// Input of the running Prime turn (set only while a session is live).
+    steer: Option<mpsc::UnboundedSender<AgentMessage>>,
+    track: SteerTrack,
     cancel: Option<CancellationToken>,
     total_cost: f64,
     last_error: Option<String>,
@@ -285,8 +376,8 @@ impl ChatManager {
         Ok((entries.last().map(|e| e.seq).unwrap_or(0), entries))
     }
 
-    /// A user message for Prime. Returns `true` if it was queued behind a running turn.
-    pub fn send_user(self: &Arc<Self>, project: &str, text: &str, author: &str, images: Vec<ChatImage>) -> Result<bool> {
+    /// A user message for Prime: starts a turn, or steers the running one.
+    pub fn send_user(self: &Arc<Self>, project: &str, text: &str, author: &str, images: Vec<ChatImage>) -> Result<Delivery> {
         let text = text.trim();
         anyhow::ensure!(!text.is_empty() || !images.is_empty(), "message is empty");
         anyhow::ensure!(
@@ -303,14 +394,22 @@ impl ChatManager {
             anyhow::ensure!(self.image_path(project, &img.file).is_file(), "image `{}` not found (upload it first)", img.file);
         }
         let chat = self.chat(project)?;
-        chat.append(LogBody::UserMessage { text: text.to_string(), author: Some(author.to_string()), images: images.clone() });
-        let queued = {
+        // Read the files before taking the lock: a busy turn may take the message.
+        let loaded = self.load_images(&chat, images.clone());
+        let delivery = {
+            // Append under the state lock so the transcript order matches delivery.
             let mut st = chat.state.lock().unwrap();
-            st.queue.push_back(Pending::User { text: text.to_string(), author: author.to_string(), images });
-            st.busy
+            let delivery = route_user(&mut st, text, author, &images, loaded);
+            chat.append(LogBody::UserMessage {
+                text: text.to_string(),
+                author: Some(author.to_string()),
+                images,
+                steer: delivery == Delivery::Steered,
+            });
+            delivery
         };
         self.kick(&chat);
-        Ok(queued)
+        Ok(delivery)
     }
 
     /// A message from Forge to Prime (not shown as a user message).
@@ -339,6 +438,8 @@ impl ChatManager {
             let mut st = chat.state.lock().unwrap();
             let dropped = st.queue.len();
             st.queue.clear();
+            // The turn is being cancelled: nothing may be steered into it any more.
+            st.steer = None;
             if let Some(c) = &st.cancel {
                 c.cancel();
             }
@@ -575,8 +676,14 @@ impl ChatManager {
                 ..Default::default()
             };
             let sink = Arc::new(ChatSink { chat: chat.clone(), projects: self.projects().clone(), project: id.clone(), info: Mutex::new(AgentInfo::default()) });
-            let (_tx, rx) = mpsc::unbounded_channel();
+            let (tx, rx) = mpsc::unbounded_channel();
+            {
+                let mut st = chat.state.lock().unwrap();
+                st.track = SteerTrack::default();
+                st.steer = Some(tx);
+            }
             let result = runtime.run(req, AgentIo { sink, input: rx, cancel: cancel.clone() }).await;
+            finish_session(&mut chat.state.lock().unwrap(), matches!(result, Err(AgentError::Cancelled)));
             match result {
                 Ok(r) => {
                     if let Some(sid) = r.session_id.clone() {
@@ -730,7 +837,15 @@ impl AgentSink for ChatSink {
         match &body {
             // User messages are logged by the chat itself (with their author);
             // the command line carries config paths; init is noise in a chat.
-            LogBody::UserMessage { .. } | LogBody::AgentInit { .. } => return,
+            LogBody::UserMessage { steer, .. } => {
+                if *steer {
+                    // The runtime wrote a steer message to the session.
+                    self.chat.state.lock().unwrap().track.on_written();
+                }
+                return;
+            }
+            LogBody::AgentInit { .. } => return,
+            LogBody::AgentResult { .. } => self.chat.state.lock().unwrap().track.on_result(),
             LogBody::System { text } if text.starts_with("$ ") => return,
             _ => {}
         }
@@ -818,6 +933,113 @@ fn progress_line(e: &Execution) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn queued_users(st: &ChatState) -> usize {
+        st.queue.iter().filter(|p| matches!(p, Pending::User { .. })).count()
+    }
+
+    #[test]
+    fn route_idle_starts_and_queues() {
+        let mut st = ChatState::default();
+        assert_eq!(route_user(&mut st, "hi", "ann", &[], vec![]), Delivery::Started);
+        assert_eq!(queued_users(&st), 1);
+    }
+
+    #[test]
+    fn route_busy_without_session_queues() {
+        let mut st = ChatState { busy: true, ..Default::default() };
+        assert_eq!(route_user(&mut st, "hi", "ann", &[], vec![]), Delivery::Queued);
+        assert_eq!(queued_users(&st), 1);
+    }
+
+    #[test]
+    fn route_busy_with_live_session_steers() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = ChatState { busy: true, steer: Some(tx), ..Default::default() };
+        assert_eq!(route_user(&mut st, "stop that", "ann", &[], vec![]), Delivery::Steered);
+        assert_eq!(queued_users(&st), 0, "a steered message is not also queued");
+        assert_eq!(rx.try_recv().unwrap().text, "[ann] (sent while you were working) stop that");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn route_closed_session_falls_back_to_queue_once() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        rx.close(); // the runtime stopped accepting input (turn finishing)
+        let mut st = ChatState { busy: true, steer: Some(tx), ..Default::default() };
+        assert_eq!(route_user(&mut st, "late", "ann", &[], vec![]), Delivery::Queued);
+        assert_eq!(queued_users(&st), 1);
+        assert!(st.steer.is_none());
+        assert!(rx.try_recv().is_err());
+        // Later messages go straight to the queue too.
+        assert_eq!(route_user(&mut st, "later", "ann", &[], vec![]), Delivery::Queued);
+        assert_eq!(queued_users(&st), 2);
+    }
+
+    fn img() -> (ChatImage, PromptImage) {
+        (
+            ChatImage { label: "image-1".into(), file: "f.png".into(), media_type: "image/png".into() },
+            PromptImage { label: "image-1".into(), media_type: "image/png".into(), data: "AAAA".into() },
+        )
+    }
+
+    #[test]
+    fn steered_message_carries_its_images() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut st = ChatState { busy: true, steer: Some(tx), ..Default::default() };
+        let (chat_img, prompt_img) = img();
+        assert_eq!(route_user(&mut st, "look [image-1]", "ann", &[chat_img], vec![prompt_img]), Delivery::Steered);
+        let m = rx.try_recv().unwrap();
+        assert_eq!(m.images.len(), 1);
+        assert_eq!(m.images[0].label, "image-1");
+        assert_eq!(st.track.sent.len(), 1);
+    }
+
+    #[test]
+    fn unanswered_steers_are_requeued_once_in_order() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut st = ChatState { busy: true, steer: Some(tx), ..Default::default() };
+        let (chat_img, prompt_img) = img();
+        // a: written before the result (answered). b: written after it. c: never written.
+        route_user(&mut st, "a", "ann", &[], vec![]);
+        st.track.on_written();
+        st.track.on_result();
+        route_user(&mut st, "b", "ann", &[chat_img.clone()], vec![prompt_img]);
+        st.track.on_written();
+        route_user(&mut st, "c", "ann", &[], vec![]);
+        st.queue.push_back(Pending::User { text: "later".into(), author: "bob".into(), images: vec![] });
+        finish_session(&mut st, false);
+        assert!(st.steer.is_none());
+        let texts: Vec<_> = st.queue.iter().map(|p| match p { Pending::User { text, .. } => text.clone(), _ => String::new() }).collect();
+        assert_eq!(texts, ["b", "c", "later"]);
+        match &st.queue[0] {
+            Pending::User { images, .. } => assert_eq!(images, &vec![chat_img]),
+            _ => panic!(),
+        }
+        // Nothing is requeued a second time.
+        finish_session(&mut st, false);
+        assert_eq!(st.queue.len(), 3);
+    }
+
+    #[test]
+    fn cancelled_turn_drops_steers() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut st = ChatState { busy: true, steer: Some(tx), ..Default::default() };
+        route_user(&mut st, "a", "ann", &[], vec![]);
+        finish_session(&mut st, true);
+        assert!(st.queue.is_empty());
+        assert!(st.track.sent.is_empty());
+    }
+
+    #[test]
+    fn steer_flag_serialization() {
+        let steered = serde_json::to_value(LogBody::UserMessage { text: "x".into(), author: None, images: vec![], steer: true }).unwrap();
+        assert_eq!(steered["steer"], true);
+        let plain = serde_json::to_value(LogBody::UserMessage { text: "x".into(), author: None, images: vec![], steer: false }).unwrap();
+        assert!(plain.get("steer").is_none());
+        let old: LogBody = serde_json::from_value(json!({"kind": "user_message", "text": "x"})).unwrap();
+        assert!(matches!(old, LogBody::UserMessage { steer: false, .. }));
+    }
 
     #[test]
     fn prime_access_modes() {

@@ -354,7 +354,7 @@ impl Engine {
             .and_then(|c| c.input.clone())
             .ok_or_else(|| EngineError::Conflict(format!("execution `{exec_id}` is not a live agent session")))?;
         h.log(exec_id, LogBody::System { text: format!("message from {actor}") });
-        tx.send(text).map_err(|_| EngineError::Conflict("agent session no longer accepts input".into()))
+        tx.send(text.into()).map_err(|_| EngineError::Conflict("agent session no longer accepts input".into()))
     }
 
     pub fn start_run(&self, req: StartRunRequest) -> Result<Run, EngineError> {
@@ -502,7 +502,7 @@ fn coerce(v: Value, ty: Option<ValueType>) -> Value {
 
 struct ExecControl {
     cancel: CancellationToken,
-    input: Option<mpsc::UnboundedSender<String>>,
+    input: Option<mpsc::UnboundedSender<crate::runtime::AgentMessage>>,
 }
 
 enum Persist {

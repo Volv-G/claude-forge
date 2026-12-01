@@ -417,8 +417,13 @@ pub(crate) async fn post_chat(
         let media = forge_engine::chat::valid_image_file(&i.file).ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("invalid image file `{}`", i.file)))?;
         images.push(forge_engine::ChatImage { label: i.label, file: i.file, media_type: media.to_string() });
     }
-    let queued = s.chat.send_user(&id, &b.text, &p.username, images).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
-    Ok(Json(json!({"ok": true, "queued": queued})))
+    let delivery = s.chat.send_user(&id, &b.text, &p.username, images).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
+    use forge_engine::chat::Delivery;
+    Ok(Json(json!({
+        "ok": true,
+        "queued": delivery == Delivery::Queued,
+        "steered": delivery == Delivery::Steered
+    })))
 }
 
 pub(crate) async fn stop_chat(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {

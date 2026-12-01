@@ -8,7 +8,7 @@
 //! * Declared outputs are requested through `--json-schema`; the validated
 //!   object arrives as `structured_output` on the `result` event.
 
-use super::{AgentError, AgentIo, AgentRequest, AgentResult, AgentRuntime, PromptImage};
+use super::{AgentError, AgentIo, AgentMessage, AgentRequest, AgentResult, AgentRuntime, PromptImage};
 use crate::model::LogBody;
 use crate::process;
 use futures::future::BoxFuture;
@@ -135,10 +135,6 @@ impl ClaudeCodeRuntime {
         args.extend(req.extra_args.iter().cloned());
         args
     }
-}
-
-fn user_message(text: &str) -> String {
-    user_message_with_images(text, &[])
 }
 
 /// A stream-json user message; with images, the content is the text followed
@@ -279,7 +275,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                     return Err(AgentError::Failed(format!("failed to send prompt: {e}")));
                 }
                 let _ = w.flush().await;
-                sink.log(LogBody::UserMessage { text: req.prompt.clone(), author: None, images: vec![] });
+                sink.log(LogBody::UserMessage { text: req.prompt.clone(), author: None, images: vec![], steer: false });
             }
 
             let mut reader = BufReader::new(stdout);
@@ -302,12 +298,12 @@ impl AgentRuntime for ClaudeCodeRuntime {
                     }
                     msg = input.recv(), if input_open && stdin.is_some() => {
                         match msg {
-                            Some(text) => {
+                            Some(msg) => {
                                 if let Some(w) = stdin.as_mut() {
-                                    let line = user_message(&text) + "\n";
+                                    let line = user_message_with_images(&msg.text, &msg.images) + "\n";
                                     if w.write_all(line.as_bytes()).await.is_ok() {
                                         let _ = w.flush().await;
-                                        sink.log(LogBody::UserMessage { text, author: None, images: vec![] });
+                                        sink.log(LogBody::UserMessage { text: msg.text, author: None, images: vec![], steer: true });
                                     } else {
                                         sink.log(LogBody::System { text: "could not deliver message: session input is closed".into() });
                                     }
@@ -430,6 +426,25 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                 // Claude Code folds follow-ups sent mid-turn into the
                                 // running turn (so results != messages), and still
                                 // answers anything it already read before exiting.
+                                //
+                                // Close the input channel first so senders learn the
+                                // session no longer accepts messages (their `send`
+                                // fails and they can queue it elsewhere), then flush
+                                // what was sent before that point: it is written
+                                // before stdin closes, so Claude Code still answers it.
+                                input.close();
+                                let late = drain_input(&mut input);
+                                if let Some(w) = stdin.as_mut() {
+                                    for msg in late {
+                                        let line = user_message_with_images(&msg.text, &msg.images) + "\n";
+                                        if w.write_all(line.as_bytes()).await.is_ok() {
+                                            sink.log(LogBody::UserMessage { text: msg.text, author: None, images: vec![], steer: true });
+                                        } else {
+                                            sink.log(LogBody::System { text: "could not deliver message: session input is closed".into() });
+                                        }
+                                    }
+                                    let _ = w.flush().await;
+                                }
                                 if stdin.take().is_some() {
                                     sink.update_agent(|a| a.accepts_input = false);
                                 }
@@ -463,9 +478,30 @@ impl AgentRuntime for ClaudeCodeRuntime {
     }
 }
 
+/// Messages already sent into a (closed) input channel but not yet read.
+fn drain_input(input: &mut tokio::sync::mpsc::UnboundedReceiver<AgentMessage>) -> Vec<AgentMessage> {
+    let mut out = Vec::new();
+    while let Ok(m) = input.try_recv() {
+        out.push(m);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_input_rejects_senders_but_keeps_buffered_messages() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentMessage>();
+        tx.send("before".to_string().into()).unwrap();
+        rx.close();
+        assert!(tx.send("after".to_string().into()).is_err());
+        let got = drain_input(&mut rx);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].text, "before");
+        assert!(drain_input(&mut rx).is_empty());
+    }
 
     #[test]
     fn parent_session_vars() {

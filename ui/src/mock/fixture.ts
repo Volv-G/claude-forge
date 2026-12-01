@@ -179,7 +179,7 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
   if (p === "/api/validate") return out({ spec: { inputs: [{ name: "goal", type: "string" }] }, diagnostics: [] });
   if (p === "/api/projects" && method === "GET") return out(mockProjects);
   if (p === "/api/projects" && method === "POST") return out(projectDetail.project);
-  if (p.endsWith("/chat") && method === "POST") return out({ ok: true, queued: chatStatus.busy });
+  if (p.endsWith("/chat") && method === "POST") return out({ ok: true, queued: false, steered: chatStatus.busy });
   if (p.includes("/chat/")) return out({ ok: true });
   if (p.includes("/pipelines/") && p.startsWith("/api/projects/"))
     return out({ name: "code-review-test", file: "projects/demo/pipelines/code-review-test.yaml", spec: {}, yaml: CODE_REVIEW_YAML, diagnostics: [] });

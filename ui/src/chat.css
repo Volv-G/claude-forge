@@ -775,3 +775,7 @@
 .chat-img-rest {
   margin-top: 4px;
 }
+
+.chat-steer-tag {
+  font-style: italic;
+}

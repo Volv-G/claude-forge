@@ -314,6 +314,9 @@ pub enum LogBody {
         /// Images pasted into a chat message; the text refers to them as `[label]`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<ChatImage>,
+        /// Delivered into a turn that was already running (chat steer).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        steer: bool,
     },
     /// Forge's own progress/status line (project chats).
     Notice {

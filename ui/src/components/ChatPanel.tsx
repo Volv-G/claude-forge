@@ -172,6 +172,12 @@ function Entry({
         <div className="chat-user">
           <div className="chat-user-meta muted tiny">
             {entry.author ?? "you"} · {fmtTime(entry.ts)}
+            {entry.steer && (
+              <span className="chat-steer-tag" title="Delivered into the turn Prime was already working on"> · steered</span>
+            )}
+            {entry.steer && (
+              <span className="chat-steer-tag" title="Delivered into the turn Prime was already working on"> · steered</span>
+            )}
           </div>
           <div className="chat-bubble">
             <UserText text={entry.text} images={entry.images ?? []} projectId={projectId} />
@@ -436,7 +442,7 @@ function Composer({
           value={text}
           placeholder={
             status?.busy
-              ? "Prime is working — your message will be queued for its next turn…"
+              ? "Prime is working — your message will be delivered into the current turn…"
               : "Message Prime…  (Enter to send, Shift+Enter for a new line; paste or drop images)"
           }
           onChange={(e) => {
@@ -454,7 +460,7 @@ function Composer({
           }}
         />
         <button className="btn primary" disabled={!canSend} title={uploading ? "Waiting for the images to upload" : hasError ? "Remove the failed image first" : undefined} onClick={() => void send()}>
-          {sending ? "…" : status?.busy ? "Queue" : "Send"}
+          {sending ? "…" : status?.busy ? "Steer" : "Send"}
         </button>
       </div>
     </div>

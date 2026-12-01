@@ -88,10 +88,23 @@ impl<'s> dyn AgentSink + 's {
     }
 }
 
+/// A follow-up user message for a live session.
+#[derive(Debug, Clone, Default)]
+pub struct AgentMessage {
+    pub text: String,
+    pub images: Vec<PromptImage>,
+}
+
+impl From<String> for AgentMessage {
+    fn from(text: String) -> Self {
+        AgentMessage { text, images: Vec::new() }
+    }
+}
+
 pub struct AgentIo {
     pub sink: Arc<dyn AgentSink>,
     /// Follow-up user messages for the live session.
-    pub input: mpsc::UnboundedReceiver<String>,
+    pub input: mpsc::UnboundedReceiver<AgentMessage>,
     pub cancel: CancellationToken,
 }
 

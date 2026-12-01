@@ -203,7 +203,11 @@ runs; graphs open on their own pages as before.
   activation is posted to the chat (e.g. `review #2 succeeded — approved:
   false, …`) without spending tokens; when the run ends
   Prime gets a `[forge]` message and reports the outcome.
-* Messages sent while Prime is working are queued and delivered together.
+* Messages sent while Prime is working **steer** the running turn: they are
+  written into Prime's live session (marked *steered* in the chat; pasted images
+  go along) instead of waiting for the turn to end. Only if the turn is just
+  finishing, or the session ends without answering them, are they queued for the
+  next turn; Forge's own `[forge]` notifications always queue.
 * **Images**: paste (or drop) an image into the message box. It is uploaded at once
   (big screenshots are downscaled to 2000px first), shown as a thumbnail above the box,
   and `[image-1]` is inserted at the cursor. Prime sees the images; in the chat the marker
