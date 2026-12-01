@@ -317,6 +317,8 @@ export interface Health {
   version: string;
   claude_bin: string | null;
   auth_enabled?: boolean;
+  commit?: string;
+  self_deploy?: boolean;
 }
 
 // ---- access control (crates/forge-server/src/auth.rs, lib.rs `me`) ----

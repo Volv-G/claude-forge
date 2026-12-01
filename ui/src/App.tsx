@@ -37,7 +37,7 @@ function HealthBadge() {
   if (!health) return null;
   return (
     <span className={`health ${health.claude_bin ? "good" : "warn"}`} title={health.claude_bin ?? "Claude Code binary not found"}>
-      v{health.version} · {health.claude_bin ? "claude ✓" : "claude not found"}
+      v{health.version}{health.commit ? ` (${health.commit})` : ""} · {health.claude_bin ? "claude ✓" : "claude not found"}
     </span>
   );
 }

@@ -23,7 +23,11 @@ $serviceName = Get-ServiceName
 
 Push-Location $root
 try {
-    Write-Host "Building forge (release)..." -ForegroundColor Cyan
+    # build.rs embeds the commit (+dirty for uncommitted changes) into forge.exe;
+    # /api/health and the UI header show it.
+    $commit = (& git rev-parse --short HEAD 2>$null)
+    if ($commit -and (& git status --porcelain --untracked-files=no 2>$null)) { $commit += "+dirty" }
+    Write-Host "Building forge (release), commit: $commit" -ForegroundColor Cyan
     Invoke-Checked "cargo build" { cargo build --release -p forge-cli }
 
     if (-not $SkipUi) {

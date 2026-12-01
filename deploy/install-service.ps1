@@ -23,6 +23,8 @@
       Re-running reuses the existing secret unless -ResetClaudeAuth.
     * Installs the service: `forge serve --require-auth` on 127.0.0.1; IIS is
       the public listener (deploy\setup-iis.ps1).
+    * Sets up self-deploy (deploy\install-self-deploy.ps1): Prime can redeploy
+      Forge through a SYSTEM scheduled task the service account may only trigger.
 
     Must run as Administrator.
 #>
@@ -190,6 +192,8 @@ $svcArgs = @(
     "--claude-bin", $claudeExe
 ) + $pipelines + $components
 if ($authVars.ContainsKey("ANTHROPIC_API_KEY")) { $svcArgs += "--keep-api-key" }
+# Let Prime redeploy Forge (needs the one-time setup in deploy\install-self-deploy.ps1, run below).
+$svcArgs += "--self-deploy"
 
 $envPairs = @(
     "RUST_LOG=info",
@@ -241,6 +245,10 @@ if ($LASTEXITCODE -ne 0) { Write-Error "Setting the service logon failed."; exit
 $accountPassword = $null
 
 Write-Settings @{ FORGE_WORKSPACE = $Workspace; FORGE_DATA_DIR = $DataDir; FORGE_SERVICE_ACCOUNT = $ServiceAccount }
+
+# Self-deploy: staging folder, privileged apply script + scheduled task (the
+# service arguments, including --self-deploy, are set above).
+& (Join-Path $PSScriptRoot "install-self-deploy.ps1") -ServiceAccount $ServiceAccount -SkipService
 
 Write-Host "Starting service..." -ForegroundColor Cyan
 & $nssm start $serviceName | Out-Null

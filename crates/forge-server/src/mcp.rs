@@ -88,7 +88,7 @@ impl Ctx {
                 "instructions": "Claude Forge: design, save and run pipelines for this project; inspect runs; manage workers.",
             })),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tool_list()})),
+            "tools/list" => Ok(json!({"tools": tool_list(self.s.opts.self_deploy)})),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -116,6 +116,9 @@ impl Ctx {
             "save_pipeline" => self.save_pipeline(opt_str(a, "name"), req_str(a, "yaml")?),
             "delete_pipeline" => self.delete_pipeline(req_str(a, "name")?),
             "list_workers" => self.list_workers(),
+            "delete_worker" => self.delete_worker(req_str(a, "name")?),
+            "update_project" => self.update_project(a),
+            "deploy_forge" => self.deploy_forge(a).await,
             "define_worker" => self.define_worker(a),
             "label_worker" => self.label_worker(a),
             "reset_worker" => self.reset_worker(req_str(a, "name")?, a.get("worktree")),
@@ -253,6 +256,114 @@ impl Ctx {
         let labels = strict_string_list(a.get("labels").ok_or("missing labels (an array of strings; [] clears them)")?)?;
         let w = self.s.engine.projects().set_worker_labels(&self.project, name, &labels).map_err(|e| format!("{e:#}"))?;
         Ok(json!({"worker": w.name, "labels": w.labels}))
+    }
+
+    /// Same rules as the REST delete: refused while the worker is busy or owns worktrees.
+    fn delete_worker(&self, name: &str) -> ToolOut {
+        self.s.engine.projects().remove_worker(&self.project, name).map_err(|e| format!("{e:#}"))?;
+        self.s.chat.notice(&self.project, format!("Prime deleted worker `{name}`"), "info", None);
+        Ok(json!({"deleted": name}))
+    }
+
+    /// Same fields and validation as PATCH /api/projects/{id} (the ones Prime may touch).
+    fn update_project(&self, a: &Value) -> ToolOut {
+        let model = match a.get("prime_model") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(m)) => Some(m.trim().to_string()),
+            Some(_) => return Err("`prime_model` must be a string (empty = default model)".into()),
+        };
+        let description = match a.get("description") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(d)) => Some(d.clone()),
+            Some(_) => return Err("`description` must be a string".into()),
+        };
+        let env = match a.get("worktree_env") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(o)) => {
+                let mut map = indexmap::IndexMap::new();
+                for (k, v) in o {
+                    map.insert(k.clone(), v.as_str().ok_or_else(|| format!("worktree_env value for `{k}` must be a string"))?.to_string());
+                }
+                forge_engine::worktrees::validate_worktree_env(&map)?;
+                Some(map)
+            }
+            Some(_) => return Err("`worktree_env` must be an object of strings (replaces the whole map; {} clears it)".into()),
+        };
+        if model.is_none() && description.is_none() && env.is_none() {
+            return Err("give at least one of prime_model, worktree_env, description".into());
+        }
+        let project = self
+            .s
+            .engine
+            .projects()
+            .update(&self.project, |p| {
+                if let Some(m) = model {
+                    p.prime.model = Some(m).filter(|m| !m.is_empty());
+                }
+                if let Some(d) = description {
+                    p.description = Some(d).filter(|d| !d.trim().is_empty());
+                }
+                if let Some(e) = env {
+                    p.worktree_env = e;
+                }
+            })
+            .map_err(|e| format!("{e:#}"))?;
+        self.s.chat.notice(&self.project, "Prime updated the project settings", "info", None);
+        Ok(json!({"prime_model": project.prime.model, "description": project.description, "worktree_env": project.worktree_env}))
+    }
+
+    /// Build the requested ref in a clean checkout, stage it and trigger the privileged
+    /// apply task (see docs/self-deploy.md). The run is cut off by the restart.
+    async fn deploy_forge(&self, a: &Value) -> ToolOut {
+        if !self.s.opts.self_deploy {
+            return Err("self-deploy is not enabled on this server (it must run with --self-deploy; see docs/self-deploy.md)".into());
+        }
+        let git_ref = opt_str(a, "ref").unwrap_or("master");
+        if !crate::deploy::valid_ref(git_ref) {
+            return Err(format!("`{git_ref}` is not a valid git ref"));
+        }
+        let force = a.get("force").and_then(Value::as_bool).unwrap_or(false);
+        let projects = self.s.engine.projects().list();
+        let primes: Vec<(String, bool)> =
+            projects.iter().filter(|p| p.archived_at.is_none()).map(|p| (p.id.clone(), self.s.chat.status(&p.id).busy)).collect();
+        crate::deploy::check_allowed(&self.s.engine.list_runs(), &primes, &self.project, force)?;
+        let project = projects.iter().find(|p| p.id == self.project).ok_or("project not found")?;
+        let data_dir = self.s.engine.config().data_dir.clone();
+        let src = crate::deploy::deploy_dir(&data_dir).join("src");
+        let staging = crate::deploy::staging_dir(&data_dir, self.s.opts.staging_dir.as_deref());
+        let forge_exe = std::env::current_exe().map_err(|e| format!("cannot locate forge.exe: {e}"))?;
+        let mut arguments = Map::new();
+        for (k, v) in [
+            ("ref", git_ref.to_string()),
+            ("repo", crate::deploy::safe_path_arg(std::path::Path::new(&project.workspace))?),
+            ("src", crate::deploy::safe_path_arg(&src)?),
+            ("forge_exe", crate::deploy::safe_path_arg(&forge_exe)?),
+            ("staging", crate::deploy::safe_path_arg(&staging)?),
+            ("project", self.project.clone()),
+        ] {
+            arguments.insert(k.into(), Value::String(v));
+        }
+        let req = StartRunRequest {
+            pipeline: None,
+            yaml: Some(crate::deploy::DEPLOY_PIPELINE.to_string()),
+            arguments,
+            workspace: None,
+            label: Some(format!("deploy Forge ({git_ref})")),
+            project: Some(self.project.clone()),
+            worktree: None,
+            created_by: Some("Prime".into()),
+            origin: Some("prime".into()),
+        };
+        let run = self.s.engine.start_run(req).map_err(|e| e.to_string())?;
+        self.s.chat.log_run_started(&self.project, &run.id, &run.pipeline_name, run.label.clone());
+        self.s.chat.notice(&self.project, format!("Prime started a Forge deploy of `{git_ref}`; Forge will restart when the build is done"), "warning", Some(run.id.clone()));
+        tracing::warn!("Prime ({}) started a Forge deploy of {git_ref} (run {}, force={force})", self.project, run.id);
+        Ok(json!({
+            "run_id": run.id,
+            "ref": git_ref,
+            "status": "running",
+            "note": "Building (several minutes), then staging; the server restarts ~10 s after the build finishes and this run is cut off by that. After the restart you get a [forge] message with the outcome (deployed / rolled back / failed). Tell the user now that Forge is about to restart.",
+        }))
     }
 
     /// `worktree` absent: forget all the worker's sessions; a worktree id or `"main"`: just that one.
@@ -506,9 +617,9 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     })
 }
 
-fn tool_list() -> Vec<Value> {
+fn tool_list(self_deploy: bool) -> Vec<Value> {
     let s = |d: &str| json!({"type": "string", "description": d});
-    vec![
+    let mut tools = vec![
         tool("list_pipelines", "List this project's pipelines and the shared library pipelines (name, description, inputs, problems).", json!({}), &[]),
         tool("get_pipeline", "Get a pipeline's YAML (project pipelines first, then the library).", json!({"name": s("pipeline name")}), &["name"]),
         tool("validate_pipeline", "Validate pipeline YAML without saving it.", json!({"yaml": s("pipeline YAML")}), &["yaml"]),
@@ -520,6 +631,22 @@ fn tool_list() -> Vec<Value> {
         ),
         tool("delete_pipeline", "Delete one of this project's pipelines.", json!({"name": s("pipeline name")}), &["name"]),
         tool("list_workers", "List this project's permanent workers.", json!({}), &[]),
+        tool(
+            "delete_worker",
+            "Delete a permanent worker (and its memory). Refused while it is busy or still owns worktrees (remove or merge those first).",
+            json!({"name": s("worker name")}),
+            &["name"],
+        ),
+        tool(
+            "update_project",
+            "Change this project's settings: Prime's model, the env vars for runs in worktrees, the description. Only the given fields change.",
+            json!({
+                "prime_model": s("model for Prime (e.g. opus, sonnet); empty string = default; applies from its next session"),
+                "worktree_env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "env var templates for runs in a worktree (values may use {{ worktree.id|name|worker|slug|path }}); REPLACES the whole map, {} clears it"},
+                "description": s("project description (empty clears it)"),
+            }),
+            &[],
+        ),
         tool(
             "define_worker",
             "Create or redefine a permanent worker (keeps its memory). Agent nodes use it with `worker: <name>`.",
@@ -612,7 +739,19 @@ fn tool_list() -> Vec<Value> {
             json!({"run_id": s("run id"), "node_id": s("agent execution id"), "text": s("message")}),
             &["run_id", "node_id", "text"],
         ),
-    ]
+    ];
+    if self_deploy {
+        tools.push(tool(
+            "deploy_forge",
+            "Redeploy Claude Forge itself from a git ref of this project's repo (default master): builds it in a clean checkout, stages it and triggers the privileged apply task. Forge RESTARTS about 10 s after the build finishes, which kills every running run and Prime turn, so only call it when the user asked for or approved a deploy and the change is merged and tested. Refused (unless force) while other runs are active or another project's Prime is busy; the reply lists what would be interrupted. The outcome arrives as a [forge] message after the restart.",
+            json!({
+                "ref": s("branch, tag or commit of this project's repo (default master)"),
+                "force": {"type": "boolean", "description": "deploy even though other runs / Primes are busy (they will be interrupted)"},
+            }),
+            &[],
+        ));
+    }
+    tools
 }
 
 #[cfg(test)]
@@ -621,7 +760,7 @@ mod label_tests {
 
     #[test]
     fn define_worker_and_label_worker_tools_document_labels() {
-        let defs = tool_list();
+        let defs = tool_list(false);
         let find = |n: &str| defs.iter().find(|t| t["name"] == n).unwrap_or_else(|| panic!("tool {n}")).clone();
         assert!(find("define_worker")["inputSchema"]["properties"]["labels"]["description"].as_str().unwrap().contains("dedicated"));
         assert_eq!(find("label_worker")["inputSchema"]["required"], json!(["name", "labels"]));
@@ -638,7 +777,7 @@ mod label_tests {
 
     #[test]
     fn worktree_tools_are_listed() {
-        let defs = tool_list();
+        let defs = tool_list(false);
         for n in ["create_worktree", "list_worktrees", "merge_worktree", "remove_worktree", "abandon_worktree"] {
             assert!(defs.iter().any(|t| t["name"] == n), "{n}");
         }
@@ -654,6 +793,127 @@ mod label_tests {
         let def = forge_engine::projects::WorkerDefaults { role: "r".into(), labels: Some(vec!["ui".into(), "UI".into()]), ..Default::default() };
         let w = store.define_worker("demo", def, "coder").unwrap();
         assert_eq!(worker_json(&w)["labels"], json!(["ui"]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod self_deploy_tests {
+    use super::*;
+    use forge_engine::{Engine, EngineConfig};
+    use std::sync::Arc;
+
+    fn ctx(self_deploy: bool) -> (Ctx, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("forge-mcp-deploy-{}", rand::random::<u32>()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Engine::new(EngineConfig {
+            data_dir: dir.join("data"),
+            pipeline_dirs: vec![],
+            component_dirs: vec![],
+            claude_bin: None,
+            max_parallel_agents: 1,
+            max_parallel_tasks: 2,
+            strip_api_key: true,
+            default_workspace: dir.clone(),
+        })
+        .unwrap();
+        engine.projects().create("Demo", None, &dir, None).unwrap();
+        let opts = crate::ServerOptions { self_deploy, staging_dir: Some(dir.join("staging")), ..Default::default() };
+        let s = AppState {
+            auth: crate::auth::Auth::new(&dir.join("data"), false, false),
+            chat: forge_engine::chat::ChatManager::new(engine.clone()),
+            engine,
+            opts: Arc::new(opts),
+        };
+        (Ctx { s, project: "demo".into() }, dir)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn embedded_deploy_pipeline_is_valid_in_a_project() {
+        let (c, dir) = ctx(true);
+        let v = c.s.engine.validate_in_project(Some("demo"), crate::deploy::DEPLOY_PIPELINE);
+        assert!(v.error.is_none(), "{:?}", v.error);
+        assert!(!v.diagnostics.iter().any(is_blocking), "{:?}", v.diagnostics);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deploy_tool_is_only_listed_with_self_deploy() {
+        assert!(!tool_list(false).iter().any(|t| t["name"] == "deploy_forge"));
+        let on = tool_list(true);
+        let t = on.iter().find(|t| t["name"] == "deploy_forge").expect("listed");
+        assert!(t["inputSchema"]["properties"].get("ref").is_some() && t["inputSchema"]["properties"].get("force").is_some());
+        for n in ["delete_worker", "update_project"] {
+            assert!(tool_list(false).iter().any(|t| t["name"] == n), "{n}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deploy_forge_refused_without_self_deploy() {
+        let (c, dir) = ctx(false);
+        let e = c.call("deploy_forge", &json!({})).await.unwrap_err();
+        assert!(e.contains("--self-deploy"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deploy_forge_refuses_while_other_runs_are_active_and_bad_refs() {
+        let (c, dir) = ctx(true);
+        let e = c.call("deploy_forge", &json!({"ref": "--upload-pack=x"})).await.unwrap_err();
+        assert!(e.contains("not a valid git ref"), "{e}");
+        let yaml = "name: slow\nnodes:\n  wait:\n    task:\n      command: [\"powershell\", \"-NoProfile\", \"-Command\", \"Start-Sleep -Seconds 30\"]\n";
+        let run = c
+            .s
+            .engine
+            .start_run(StartRunRequest { yaml: Some(yaml.into()), project: Some("demo".into()), ..Default::default() })
+            .unwrap();
+        let e = c.call("deploy_forge", &json!({})).await.unwrap_err();
+        assert!(e.contains("interrupt") && e.contains(&run.id) && e.contains("force"), "{e}");
+        let _ = c.s.engine.cancel_run(&run.id, "test");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn delete_worker_rules() {
+        let (c, dir) = ctx(false);
+        let def = || WorkerDefaults { role: "r".into(), ..Default::default() };
+        c.s.engine.projects().define_worker("demo", def(), "tester").unwrap();
+        let out = c.call("delete_worker", &json!({"name": "tester"})).await.unwrap();
+        assert_eq!(out["deleted"], "tester");
+        assert!(c.call("delete_worker", &json!({"name": "tester"})).await.unwrap_err().contains("not found"));
+        assert!(c.call("delete_worker", &json!({})).await.is_err());
+        // busy workers can't be deleted
+        c.s.engine.projects().define_worker("demo", def(), "coder").unwrap();
+        c.s.engine.projects().set_worker_busy("demo", "coder", "", true);
+        assert!(c.call("delete_worker", &json!({"name": "coder"})).await.unwrap_err().contains("busy"));
+        c.s.engine.projects().set_worker_busy("demo", "coder", "", false);
+        assert!(c.call("delete_worker", &json!({"name": "coder"})).await.is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn update_project_validates_like_patch() {
+        let (c, dir) = ctx(false);
+        let out = c
+            .call("update_project", &json!({"prime_model": "opus", "description": "A demo", "worktree_env": {"PORT": "{{ worktree.slug }}"}}))
+            .await
+            .unwrap();
+        assert_eq!(out["prime_model"], "opus");
+        let p = c.s.engine.projects().get("demo").unwrap();
+        assert_eq!(p.prime.model.as_deref(), Some("opus"));
+        assert_eq!(p.description.as_deref(), Some("A demo"));
+        assert_eq!(p.worktree_env.get("PORT").map(String::as_str), Some("{{ worktree.slug }}"));
+        // absent fields are kept; empty model = default, {} clears the env
+        c.call("update_project", &json!({"prime_model": "", "worktree_env": {}})).await.unwrap();
+        let p = c.s.engine.projects().get("demo").unwrap();
+        assert!(p.prime.model.is_none() && p.worktree_env.is_empty());
+        assert_eq!(p.description.as_deref(), Some("A demo"));
+        // validation
+        assert!(c.call("update_project", &json!({})).await.is_err());
+        assert!(c.call("update_project", &json!({"worktree_env": {"BAD NAME": "x"}})).await.is_err());
+        assert!(c.call("update_project", &json!({"worktree_env": {"A": 1}})).await.is_err());
+        assert!(c.call("update_project", &json!({"prime_model": 3})).await.is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -5,6 +5,11 @@ use serde_json::{Map, Value};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+mod commit;
+
+/// The git commit this binary was built from (build.rs).
+const COMMIT: &str = env!("FORGE_COMMIT");
+
 #[derive(Parser)]
 #[command(name = "forge", version, about = "Claude Forge — an agentic pipeline harness on top of Claude Code")]
 struct Cli {
@@ -48,6 +53,24 @@ enum Command {
         /// Allow cross-origin requests (UI dev server on another origin).
         #[arg(long)]
         dev_cors: bool,
+        /// Let Prime redeploy Forge itself (needs the one-time setup in
+        /// docs/self-deploy.md; off by default).
+        #[arg(long)]
+        self_deploy: bool,
+    },
+    /// Used by the deploy pipeline: copy a build into the staging folder and write its manifest.
+    DeployStage {
+        /// Clean checkout the build came from (its commit is recorded).
+        #[arg(long)]
+        src: PathBuf,
+        /// The built forge.exe.
+        #[arg(long)]
+        exe: PathBuf,
+        #[arg(long)]
+        staging: PathBuf,
+        /// Project that asked for the deploy.
+        #[arg(long)]
+        project: String,
     },
     /// Manage users (stored in <data-dir>/users.json; a running server picks up changes).
     User {
@@ -189,7 +212,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::User { action, data_dir } => user_command(action, data_dir.unwrap_or_else(|| home().join(".claude-forge"))),
-        Command::Serve { engine, host, port, ui_dir, require_auth, secure_cookies, workspace_roots, inline_role, prime_role, session_dirs, dev_cors } => {
+        Command::Serve { engine, host, port, ui_dir, require_auth, secure_cookies, workspace_roots, inline_role, prime_role, session_dirs, dev_cors, self_deploy } => {
             let config = engine.config(None)?;
             for d in &config.pipeline_dirs {
                 tracing::info!("pipelines: {}", d.display());
@@ -210,8 +233,17 @@ async fn main() -> Result<()> {
                 prime_role: prime_role.parse().map_err(anyhow::Error::msg)?,
                 session_dirs,
                 dev_cors,
+                commit: COMMIT.to_string(),
+                self_deploy,
+                staging_dir: None,
             };
             forge_server::serve(engine, addr, opts).await
+        }
+        Command::DeployStage { src, exe, staging, project } => {
+            let commit = commit::compute(&src);
+            let m = forge_server::deploy::stage(&src, &exe, &staging, &commit, &project)?;
+            println!("staged {} ({} files) in {}", m.commit, m.files.len(), staging.display());
+            Ok(())
         }
         Command::Validate { file } => {
             let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;

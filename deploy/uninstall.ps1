@@ -20,6 +20,11 @@ if (Get-Service $serviceName -ErrorAction SilentlyContinue) {
     Write-Host "Service removed." -ForegroundColor Green
 }
 
+if (Get-ScheduledTask -TaskName "ClaudeForge Deploy" -ErrorAction SilentlyContinue) {
+    Unregister-ScheduledTask -TaskName "ClaudeForge Deploy" -Confirm:$false
+    Write-Host "Self-deploy task removed." -ForegroundColor Green
+}
+
 if ($Iis) {
     Import-Module WebAdministration
     $prefix = (Get-ForgeSettings)["FORGE_URL_PREFIX"].TrimStart("/")

@@ -306,6 +306,15 @@ an elevated shell with
 `C:\ProgramData\ClaudeForge\app\forge.exe user … --data-dir C:\ProgramData\ClaudeForge\data`,
 or in the UI.
 
+**Self-deploy.** Prime can redeploy Forge itself (`deploy_forge`): the
+unprivileged `forge` account builds a clean checkout and stages it; a SYSTEM
+scheduled task that `forge` may only trigger verifies the files, swaps them in,
+health-checks the new commit and rolls back on failure. One-time setup:
+`.\deploy\install-self-deploy.ps1` (elevated; `install-service.ps1` runs it
+too). Details and the security model: [docs/self-deploy.md](docs/self-deploy.md).
+`/api/health` and the UI header show the commit the running binary was built
+from.
+
 ## API
 
 ```

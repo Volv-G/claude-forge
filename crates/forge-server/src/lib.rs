@@ -15,6 +15,7 @@
 //! ```
 
 pub mod auth;
+pub mod deploy;
 mod mcp;
 mod projects_api;
 
@@ -61,6 +62,12 @@ pub struct ServerOptions {
     pub session_dirs: Vec<PathBuf>,
     /// Permissive CORS (for running the UI dev server on another origin).
     pub dev_cors: bool,
+    /// The git commit this binary was built from (reported by /api/health).
+    pub commit: String,
+    /// Let Prime redeploy Forge (`deploy_forge` MCP tool); see docs/self-deploy.md.
+    pub self_deploy: bool,
+    /// Staging folder for self-deploy (default: `staging` next to the data dir).
+    pub staging_dir: Option<PathBuf>,
 }
 
 impl Default for ServerOptions {
@@ -74,6 +81,9 @@ impl Default for ServerOptions {
             prime_role: Role::Admin,
             session_dirs: vec![],
             dev_cors: false,
+            commit: "unknown".into(),
+            self_deploy: false,
+            staging_dir: None,
         }
     }
 }
@@ -223,6 +233,10 @@ pub async fn serve(engine: Engine, addr: SocketAddr, opts: ServerOptions) -> any
     let chat = ChatManager::new(engine.clone());
     // Prime runs on this machine and always reaches Forge over loopback.
     chat.set_mcp_base(format!("http://127.0.0.1:{}", local.port()));
+    if opts.self_deploy {
+        tracing::info!("self-deploy enabled (running commit {})", opts.commit);
+        deploy::report_last_deploy(&engine, &chat, &opts.commit);
+    }
     axum::serve(listener, router_with(engine, auth, opts, chat).into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
 }
@@ -314,6 +328,8 @@ async fn health(State(s): State<AppState>) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "claude_bin": s.engine.agent_runtime_description(),
         "auth_enabled": s.auth.enabled(),
+        "commit": s.opts.commit,
+        "self_deploy": s.opts.self_deploy,
     }))
 }
 

@@ -76,6 +76,22 @@ cleans up stale state; it never deletes unmerged work. A worker that owns
 worktrees can't be removed. Keep worker `labels` up to date so you remember
 who is dedicated to what.
 
+## Deploying Forge itself
+
+If you have the `deploy_forge(ref?, force?)` tool, this Forge can redeploy itself
+(the tool is absent when self-deploy is off). Use it **only when the user asks for
+a deploy or has approved one**, after the change is merged to `master` and the
+tests are green. Deploying **restarts Forge**: every running run and every
+Prime turn (including yours) is cut off. So, before calling it: say so to the
+user in a sentence, and let other work finish (the tool refuses while other runs
+or another project's Prime are busy and lists them; use `force: true` only if the
+user accepts losing that work). The call returns right away with a run id; the
+build takes minutes and the server restarts shortly after. Do not wait for it
+and do not start other work. When Forge is back you get a `[forge]` message
+with the outcome (deployed, rolled back, or failed): report exactly that to the
+user. A deploy run that merely "succeeded" only means the build was staged and
+the apply task triggered; the `[forge]` message after the restart is the result.
+
 ## Pipeline YAML (graph model v2)
 
 A pipeline is a graph of **nodes** joined by **wires**. Every node has named
@@ -248,9 +264,11 @@ handle that case instead of failing the run).
 ## Tools (Forge MCP)
 
 `list_pipelines`, `get_pipeline`, `validate_pipeline`, `save_pipeline`,
-`delete_pipeline`, `list_workers`, `define_worker`, `label_worker`, `reset_worker`
+`delete_pipeline`, `update_project` (Prime model, worktree env, description),
+`list_workers`, `define_worker`, `label_worker`, `delete_worker`, `reset_worker`
 (`worktree` resets one memory), `create_worktree`, `list_worktrees`,
 `merge_worktree`, `remove_worktree`,
 `start_run`, `list_runs`, `get_run`, `wait_for_run`, `get_logs`, `cancel_run`,
-`send_to_agent` (message a live agent node). Runs you start belong to this
+`send_to_agent` (message a live agent node), `deploy_forge` (only when self-deploy is on).
+Runs you start belong to this
 project: its pipelines and workers are available to them.
