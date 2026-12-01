@@ -1,6 +1,7 @@
 //! Pipelines and reusable components loaded from directories of YAML/JSON files.
 
 use forge_core::validate::{validate_component, ComponentLibrary, Diagnostic};
+use forge_core::view::{graph_view, GraphView};
 use forge_core::{parse_component, ComponentSpec, InputSpec};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,9 @@ pub struct PipelineDetail {
     pub name: String,
     pub file: String,
     pub spec: Option<ComponentSpec>,
+    /// Resolved nodes/ports/wires for rendering (absent if a node can't be resolved).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph: Option<GraphView>,
     pub yaml: String,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -103,7 +107,8 @@ impl FileLibrary {
                 Ok(s) => validate_component(s, self),
                 Err(e) => vec![Diagnostic { path: "/".into(), message: e.clone() }],
             };
-            PipelineDetail { name, file: path.display().to_string(), spec: spec.ok(), yaml, diagnostics }
+            let graph = spec.as_ref().ok().and_then(|s| graph_view(s, self).ok());
+            PipelineDetail { name, file: path.display().to_string(), spec: spec.ok(), graph, yaml, diagnostics }
         })
     }
 

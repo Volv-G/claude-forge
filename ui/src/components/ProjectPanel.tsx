@@ -5,6 +5,7 @@ import { useAuth } from "../state/auth";
 import { hasRole } from "../api/types";
 import { fmtCost, fmtRelative, fmtTime, navigate, useNow } from "../util/format";
 import { Copyable, Diagnostics, StatusPill } from "./common";
+import { PipelineGraphView } from "../graph/PipelineGraphView";
 import { Modal } from "./Modal";
 
 export function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: string) => void }) {
@@ -121,6 +122,7 @@ function PipelineModal({ projectId, name, onClose }: { projectId: string; name: 
   const { can } = useAuth();
   const [detail, setDetail] = useState<PipelineDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [tab, setTab] = useState<"graph" | "yaml">("graph");
   useEffect(() => {
     api
       .projectPipeline(projectId, name)
@@ -128,14 +130,28 @@ function PipelineModal({ projectId, name, onClose }: { projectId: string; name: 
       .catch((e) => setErr((e as Error).message));
   }, [projectId, name]);
   return (
-    <Modal title={`Graph · ${name}`} onClose={onClose}>
+    <Modal title={`Graph · ${name}`} onClose={onClose} className="modal-graph">
       {err && <div className="callout error">{err}</div>}
       {!detail && !err && <div className="muted">Loading…</div>}
       {detail && (
         <>
           {detail.spec?.description && <p className="muted">{detail.spec.description}</p>}
           <Diagnostics items={detail.diagnostics} />
-          <pre className="mono yaml-view">{detail.yaml}</pre>
+          <div className="tabs">
+            <button className={`tab ${tab === "graph" ? "active" : ""}`} onClick={() => setTab("graph")}>
+              Graph
+            </button>
+            <button className={`tab ${tab === "yaml" ? "active" : ""}`} onClick={() => setTab("yaml")}>
+              YAML
+            </button>
+          </div>
+          {tab === "graph" && detail.graph ? (
+            <PipelineGraphView graph={detail.graph} />
+          ) : tab === "graph" ? (
+            <div className="callout muted">No graph yet: fix the problems above (the graph needs every node to resolve). The YAML tab shows the source.</div>
+          ) : (
+            <pre className="mono yaml-view">{detail.yaml}</pre>
+          )}
           <div className="modal-actions">
             <span className="mono tiny muted">{detail.file}</span>
             <div className="spacer" />

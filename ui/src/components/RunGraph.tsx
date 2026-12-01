@@ -1,237 +1,83 @@
-import { createContext, memo, useContext, useEffect, useMemo, useRef } from "react";
-import {
-  Background,
-  Controls,
-  Handle,
-  MarkerType,
-  Position,
-  ReactFlow,
-  ReactFlowProvider,
-  useReactFlow,
-  type Edge,
-  type Node,
-  type NodeProps,
-} from "@xyflow/react";
-import dagre from "@dagrejs/dagre";
-import "@xyflow/react/dist/style.css";
+import { useMemo } from "react";
 import type { Execution, Run } from "../api/types";
-import { KIND_ICON, KIND_LABEL, STATUS_ICON, childrenOf, elapsed, fmtCost } from "../util/format";
+import { FlowGraph, type NodeState, type WireState } from "../graph/FlowGraph";
+import { PIPELINE_ID, buildLayout, layoutKey, legacyLayout, type Layout } from "../graph/layout";
+import { nodeExecutions, resolvePath, valueText } from "../graph/values";
 
-const NODE_W = 230;
-const NODE_H = 78;
-const FIT_VIEW = { padding: 0.15, maxZoom: 1 };
+interface Props {
+  run: Run;
+  /** Selected graph node id (or null). */
+  selectedId: string | null;
+  now: number;
+  onSelect: (nodeId: string | null) => void;
+}
 
-type ExecNodeData = {
-  exec: Execution;
-  selected: boolean;
-  onDrill: (e: Execution) => void;
-};
-type ExecFlowNode = Node<ExecNodeData, "exec">;
+const FINISHED = new Set(["succeeded", "skipped", "failed", "cancelled"]);
 
-/**
- * The ticking clock for elapsed timers. It goes through context rather than
- * node data so node objects only change when their execution does: React Flow
- * re-adopts every node whose object changed, and doing that once a second made
- * it intermittently treat nodes as unmeasured (hidden nodes, missing edges).
- */
-const NowContext = createContext(0);
+function nodeStateOf(list: Execution[] | undefined): NodeState {
+  const last = list?.[list.length - 1];
+  if (!last) return { count: 0, status: null };
+  const note = last.task?.exit_code !== undefined && last.task.exit_code !== null ? `exit ${last.task.exit_code}` : undefined;
+  return { count: list.length, status: last.status, started_at: last.started_at, ended_at: last.ended_at, attempt: last.attempt, maxAttempts: last.max_attempts, note };
+}
 
-const ExecNode = memo(function ExecNode({ data }: NodeProps<ExecFlowNode>) {
-  const { exec: e, selected, onDrill } = data;
-  const now = useContext(NowContext);
-  const drillable = e.kind === "loop" || e.kind === "graph";
-  return (
-    <div
-      className={`exec-node kind-${e.kind} st-${e.status} ${selected ? "selected" : ""}`}
-      style={{ width: NODE_W, height: NODE_H }}
-    >
-      <Handle type="target" position={Position.Left} isConnectable={false} />
-      <div className="exec-node-top">
-        <span className={`kind-badge kind-${e.kind}`}>
-          {KIND_ICON[e.kind]} {KIND_LABEL[e.kind]}
-        </span>
-        <span className="exec-node-status" title={e.status}>
-          {STATUS_ICON[e.status]} {e.status}
-        </span>
-      </div>
-      <div className="exec-node-name" title={e.name}>
-        {e.name}
-      </div>
-      <div className="exec-node-meta">
-        <span>{e.started_at ? elapsed(e.started_at, e.ended_at, now) : e.status === "skipped" ? "skipped" : "waiting"}</span>
-        {e.agent?.worker && (
-          <span className="node-worker" title={`permanent worker: ${e.agent.worker}`}>
-            ⚇ {e.agent.worker}
-          </span>
-        )}
-        {e.agent && (
-          <span>
-            {e.agent.num_turns} turns · {fmtCost(e.agent.cost_usd)}
-          </span>
-        )}
-        {e.loop && (
-          <span>
-            iter {e.loop.iteration}/{e.loop.max_iterations}
-            {e.loop.converged ? " ✓" : ""}
-          </span>
-        )}
-        {e.task?.exit_code !== undefined && e.task.exit_code !== null && <span>exit {e.task.exit_code}</span>}
-        {e.attempt > 1 && (
-          <span>
-            try {e.attempt}/{e.max_attempts}
-          </span>
-        )}
-        {drillable && (
-          <button
-            className="drill"
-            title="Open"
-            onClick={(ev) => {
-              ev.stopPropagation();
-              onDrill(e);
-            }}
-          >
-            open ›
-          </button>
-        )}
-      </div>
-      <Handle type="source" position={Position.Right} isConnectable={false} />
-    </div>
-  );
-});
-
-const nodeTypes = { exec: ExecNode };
-
-function layout(children: Execution[]): Map<string, { x: number; y: number }> {
-  const g = new dagre.graphlib.Graph();
-  g.setGraph({ rankdir: "LR", nodesep: 28, ranksep: 70, marginx: 20, marginy: 20 });
-  g.setDefaultEdgeLabel(() => ({}));
-  const ids = new Set(children.map((c) => c.id));
-  for (const c of children) g.setNode(c.id, { width: NODE_W, height: NODE_H });
-  for (const c of children) for (const d of c.depends_on) if (ids.has(d)) g.setEdge(d, c.id);
-  dagre.layout(g);
-  const out = new Map<string, { x: number; y: number }>();
-  for (const c of children) {
-    const n = g.node(c.id) as { x: number; y: number } | undefined;
-    out.set(c.id, n ? { x: n.x - NODE_W / 2, y: n.y - NODE_H / 2 } : { x: 0, y: 0 });
+/** The latest value on each wire, derived from the latest finished activation of its source. */
+function wireStates(run: Run, layout: Layout, groups: Map<string, Execution[]>): Map<string, WireState> {
+  const kinds = new Map(layout.nodes.map((n) => [n.id, n.node?.kind]));
+  const out = new Map<string, WireState>();
+  for (const w of layout.wires) {
+    const path = w.wire?.path ?? w.label.slice(w.fromPort.length);
+    let st: WireState;
+    if (w.from === PIPELINE_ID) {
+      const args = (run.arguments ?? {}) as Record<string, unknown>;
+      st = { kind: "value", active: false, text: valueText(resolvePath(args[w.fromPort], path)) };
+    } else {
+      const list = groups.get(w.from) ?? [];
+      let src: Execution | undefined;
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (FINISHED.has(list[i].status)) {
+          src = list[i];
+          break;
+        }
+      }
+      if (!src) st = { kind: "pending", active: false };
+      else if (src.status !== "succeeded") st = { kind: "skipped", active: false };
+      else {
+        const outputs = (src.outputs ?? {}) as Record<string, unknown>;
+        const has = w.fromPort in outputs;
+        if (!has && kinds.get(w.from) === "if") st = { kind: "skipped", active: false };
+        else st = { kind: "value", active: false, text: valueText(resolvePath(outputs[w.fromPort], path)) };
+      }
+      const target = groups.get(w.to);
+      if (st.kind === "value" && target && target[target.length - 1]?.status === "running") st = { ...st, active: true };
+    }
+    out.set(w.id, st);
   }
   return out;
 }
 
-interface Props {
-  run: Run;
-  containerId: string;
-  selectedId: string | null;
-  now: number;
-  onSelect: (id: string) => void;
-  onDrill: (e: Execution) => void;
-}
+export function RunGraph({ run, selectedId, now, onSelect }: Props) {
+  const legacy = !run.graph;
+  const topCount = legacy ? Object.values(run.executions).filter((e) => e.parent === "root").length : 0;
+  const graphKey = run.graph ? layoutKey(run.graph) : `legacy:${run.id}:${topCount}`;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const layout = useMemo(() => (run.graph ? buildLayout(run.graph) : legacyLayout(run)), [graphKey]);
+  const groups = useMemo(() => nodeExecutions(run), [run.executions, run.graph]); // eslint-disable-line react-hooks/exhaustive-deps
 
-function Graph({ run, containerId, selectedId, now, onSelect, onDrill }: Props) {
-  const children = useMemo(() => childrenOf(run, containerId), [run, containerId]);
-  // Re-layout only when the structure changes, not on every status update.
-  const structureKey = children.map((c) => `${c.id}<${c.depends_on.join(",")}`).join("|");
-  const positions = useMemo(() => layout(children), [structureKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const nodeState = useMemo(() => {
+    const m = new Map<string, NodeState>();
+    for (const n of layout.nodes) if (n.id !== PIPELINE_ID && !n.id.startsWith("@")) m.set(n.id, nodeStateOf(groups.get(n.id)));
+    return m;
+  }, [layout, groups]);
+  const wireState = useMemo(() => wireStates(run, layout, groups), [run, layout, groups]);
 
-  // Reuse each node object until its execution, selection or position changes
-  // (see NowContext). Nodes are a fixed size, so React Flow never has to wait
-  // for a measurement before laying out or fitting the view.
-  const nodeCache = useRef(new Map<string, ExecFlowNode>());
-  const nodes = useMemo(() => {
-    const next = new Map<string, ExecFlowNode>();
-    const list = children.map((e) => {
-      const position = positions.get(e.id) ?? { x: 0, y: 0 };
-      const selected = e.id === selectedId;
-      const prev = nodeCache.current.get(e.id);
-      const reuse =
-        prev &&
-        prev.data.exec === e &&
-        prev.data.selected === selected &&
-        prev.data.onDrill === onDrill &&
-        prev.position.x === position.x &&
-        prev.position.y === position.y;
-      const node: ExecFlowNode = reuse
-        ? prev
-        : {
-            id: e.id,
-            type: "exec",
-            position,
-            width: NODE_W,
-            height: NODE_H,
-            data: { exec: e, selected, onDrill },
-            draggable: false,
-            connectable: false,
-          };
-      next.set(e.id, node);
-      return node;
-    });
-    nodeCache.current = next;
-    return list;
-  }, [children, positions, selectedId, onDrill]);
-
-  const edges = useMemo(() => {
-    const ids = new Set(children.map((c) => c.id));
-    const out: Edge[] = [];
-    for (const c of children) {
-      for (const d of c.depends_on) {
-        if (!ids.has(d)) continue;
-        const src = run.executions[d];
-        const active = c.status === "running" || (src?.status === "succeeded" && c.status === "pending");
-        out.push({
-          id: `${d}->${c.id}`,
-          source: d,
-          target: c.id,
-          animated: active,
-          className: `edge st-${src?.status ?? "pending"}`,
-          markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
-        });
-      }
-    }
-    return out;
-  }, [children, run.executions]);
-
-  // Refit when nodes are added/removed or the user drills into another container.
-  const { fitView } = useReactFlow();
-  useEffect(() => {
-    const t = setTimeout(() => void fitView({ ...FIT_VIEW, duration: 150 }), 20);
-    return () => clearTimeout(t);
-  }, [structureKey, containerId, fitView]);
-
-  if (children.length === 0) {
-    return <div className="graph-empty">Nothing here yet — nodes appear when this container starts.</div>;
+  if (layout.nodes.length === 0) {
+    return <div className="graph-empty">Nothing here yet.</div>;
   }
-
   return (
-    <NowContext.Provider value={now}>
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={nodeTypes}
-        nodesDraggable={false}
-        nodesConnectable={false}
-        elementsSelectable={false}
-        fitView
-        fitViewOptions={FIT_VIEW}
-        minZoom={0.2}
-        maxZoom={2}
-        proOptions={{ hideAttribution: true }}
-        onNodeClick={(_, n) => onSelect(n.id)}
-        onNodeDoubleClick={(_, n) => {
-          const e = run.executions[n.id];
-          if (e && (e.kind === "loop" || e.kind === "graph")) onDrill(e);
-        }}
-        onPaneClick={() => onSelect(containerId)}
-      >
-        <Background gap={18} size={1} />
-        <Controls showInteractive={false} />
-      </ReactFlow>
-    </NowContext.Provider>
-  );
-}
-
-export function RunGraph(props: Props) {
-  return (
-    <ReactFlowProvider>
-      <Graph {...props} />
-    </ReactFlowProvider>
+    <>
+      {legacy && <div className="callout muted small legacy-note">Recorded with the old graph model — limited view (no ports, loops or activations).</div>}
+      <FlowGraph layout={layout} nodeState={nodeState} wireState={wireState} selectedId={selectedId} now={now} onSelect={onSelect} />
+    </>
   );
 }

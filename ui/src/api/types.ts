@@ -99,6 +99,65 @@ export interface NodeSpec {
 
 export type NodeKind = "task" | "agent" | "if" | "any";
 
+// ------------------------------------------------- view.rs (resolved graph)
+
+/** One input or output port of a node. */
+export interface GraphPort {
+  name: string;
+  type?: string;
+  /** Inputs: the wire (`node.output.path`) this input is bound to. */
+  from?: string;
+  literal?: JsonValue;
+  required?: boolean;
+  default?: JsonValue;
+  /** The special `enabled` port. */
+  special?: boolean;
+}
+
+export interface GraphNode {
+  id: string;
+  kind: NodeKind;
+  name: string;
+  component?: string;
+  description?: string;
+  inputs: GraphPort[];
+  /** Declared outputs first, then builtins, then `enabled`. */
+  outputs: GraphPort[];
+  /** The implementation's configuration (prompt, script, worker, ...). */
+  config: Record<string, JsonValue>;
+  max_activations?: number;
+  retries?: number;
+  timeout_secs?: number;
+}
+
+/** A wire from one exact output to one exact input. */
+export interface GraphWire {
+  id: string;
+  /** Source node id, or `pipeline` for a pipeline input. */
+  from_node: string;
+  from_output: string;
+  /** JSON path applied to the value (`.items[0]`), empty if none. */
+  path: string;
+  to_node: string;
+  to_input: string;
+  required: boolean;
+}
+
+export interface GraphOutput {
+  name: string;
+  from_node?: string;
+  from_output?: string;
+  path: string;
+  literal?: JsonValue;
+}
+
+export interface GraphView {
+  nodes: GraphNode[];
+  wires: GraphWire[];
+  pipeline_inputs: InputSpec[];
+  outputs: GraphOutput[];
+}
+
 // ------------------------------------------------------------ validate.rs
 
 export interface Diagnostic {
@@ -182,6 +241,8 @@ export interface Run {
   label?: string;
   created_by?: string;
   spec: ComponentSpec;
+  /** Resolved graph for rendering; absent for runs recorded before graph model v2. */
+  graph?: GraphView;
   arguments: JsonValue;
   workspace: string;
   status: RunStatus;
@@ -301,12 +362,14 @@ export interface PipelineDetail {
   name: string;
   file: string;
   spec: ComponentSpec;
+  graph?: GraphView;
   yaml: string;
   diagnostics: Diagnostic[];
 }
 
 export interface ValidateResponse {
   spec?: ComponentSpec;
+  graph?: GraphView;
   diagnostics: Diagnostic[];
   error?: string;
 }

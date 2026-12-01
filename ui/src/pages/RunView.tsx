@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { ROOT_EXECUTION_ID, type Execution, type Run } from "../api/types";
 import { RunGraph } from "../components/RunGraph";
 import { ExecutionPanel } from "../components/ExecutionPanel";
 import { StatusPill } from "../components/common";
+import { nodeExecutions } from "../graph/values";
 import { useRunStream } from "../state/runState";
 import { useAuth } from "../state/auth";
-import { ancestry, childrenOf, elapsed, fmtCost, KIND_ICON, navigate, STATUS_ICON, useNow } from "../util/format";
+import { elapsed, fmtCost, navigate, useNow } from "../util/format";
 
 function totalCost(run: Run): number {
   let c = 0;
@@ -14,13 +15,19 @@ function totalCost(run: Run): number {
   return c;
 }
 
+/** `code#3` -> node `code` (legacy executions use their own id as the node). */
+function nodeOfExec(execId: string | null | undefined): string | null {
+  if (!execId) return null;
+  const m = /^(.*)#d+$/.exec(execId);
+  return m ? m[1] : execId;
+}
+
 export function RunView({
   runId,
-  initialFocus,
   initialExec,
 }: {
   runId: string;
-  /** Deep link: container to show (`#/runs/<id>?focus=build&exec=build/2/fix`). */
+  /** Deep link: `#/runs/<id>?exec=code%233`. */
   initialFocus?: string | null;
   initialExec?: string | null;
 }) {
@@ -29,34 +36,25 @@ export function RunView({
   const run = state.run;
   const now = useNow(run?.status === "running");
 
-  const [focusId, setFocusId] = useState<string>(initialFocus || ROOT_EXECUTION_ID);
-  /** Selected iteration per loop id; missing → follow the latest iteration. */
-  const [iterSel, setIterSel] = useState<Record<string, string>>({});
-  const [selectedId, setSelectedId] = useState<string>(initialExec || initialFocus || ROOT_EXECUTION_ID);
+  /** Selected graph node (null = the pipeline itself) and the activation picked in it (null = follow the latest). */
+  const [selNode, setSelNode] = useState<string | null>(nodeOfExec(initialExec));
+  const [pick, setPick] = useState<string | null>(initialExec ?? null);
+
+  const groups = useMemo(() => (run ? nodeExecutions(run) : new Map<string, Execution[]>()), [run?.executions, run?.graph]); // eslint-disable-line react-hooks/exhaustive-deps
+  const activations = selNode ? (groups.get(selNode) ?? []) : [];
+  const selected = !run
+    ? undefined
+    : (activations.find((e) => e.id === pick) ?? activations[activations.length - 1] ?? (pick ? run.executions[pick] : undefined) ?? run.executions[ROOT_EXECUTION_ID] ?? Object.values(run.executions)[0]);
 
   // Keep the URL shareable without triggering a route change.
+  const selectedExecId = selected?.id;
   useEffect(() => {
     const q = new URLSearchParams();
-    if (focusId !== ROOT_EXECUTION_ID) q.set("focus", focusId);
-    if (selectedId !== focusId && selectedId !== ROOT_EXECUTION_ID) q.set("exec", selectedId);
+    if (selectedExecId && selectedExecId !== ROOT_EXECUTION_ID) q.set("exec", selectedExecId);
     const qs = q.toString();
     const target = `#/runs/${encodeURIComponent(runId)}${qs ? `?${qs}` : ""}`;
     if (window.location.hash !== target) window.history.replaceState(null, "", target);
-  }, [runId, focusId, selectedId]);
-
-  const focus = run?.executions[focusId];
-  const iterations = useMemo(
-    () => (run && focus?.kind === "loop" ? childrenOf(run, focus.id).filter((c) => c.kind === "iteration") : []),
-    [run, focus],
-  );
-  const currentIteration =
-    focus?.kind === "loop" ? (iterations.find((i) => i.id === iterSel[focus.id]) ?? iterations[iterations.length - 1]) : undefined;
-  const containerId = focus?.kind === "loop" ? currentIteration?.id ?? focus.id : focusId;
-
-  const drill = useCallback((e: Execution) => {
-    setFocusId(e.id);
-    setSelectedId(e.id);
-  }, []);
+  }, [runId, selectedExecId]);
 
   if (!run) {
     return (
@@ -66,9 +64,8 @@ export function RunView({
     );
   }
 
-  const selected = run.executions[selectedId] ?? run.executions[ROOT_EXECUTION_ID] ?? Object.values(run.executions)[0];
-  const crumbs = ancestry(run, focusId);
   const running = run.status === "running" && canControl;
+  const activationCount = [...groups.values()].reduce((n, l) => n + l.length, 0);
 
   const act = async (fn: () => Promise<unknown>, confirmText?: string) => {
     if (confirmText && !confirm(confirmText)) return;
@@ -126,72 +123,20 @@ export function RunView({
       <div className="run-body">
         <div className="graph-pane">
           <div className="graph-toolbar">
-            <nav className="crumbs">
-              {crumbs.map((c, i) => {
-                const last = i === crumbs.length - 1;
-                const label = c.kind === "pipeline" ? run.pipeline_name : c.kind === "iteration" ? `iter ${c.node_id}` : c.name;
-                const onClick = () => {
-                  if (c.kind === "iteration" && c.parent) {
-                    setFocusId(c.parent);
-                    setIterSel((s) => ({ ...s, [c.parent!]: c.id }));
-                  } else {
-                    setFocusId(c.id);
-                  }
-                  setSelectedId(c.id);
-                };
-                return (
-                  <span key={c.id} className="crumb-wrap">
-                    {i > 0 && <span className="crumb-sep">›</span>}
-                    <button className={`crumb ${last ? "current" : ""}`} onClick={onClick}>
-                      {KIND_ICON[c.kind]} {label}
-                    </button>
-                  </span>
-                );
-              })}
-            </nav>
-            {focus?.kind === "loop" && (
-              <div className="iterations">
-                <span className="muted small">iteration</span>
-                {iterations.length === 0 && <span className="muted small">none yet</span>}
-                {iterations.map((it) => (
-                  <button
-                    key={it.id}
-                    className={`iter-tab st-${it.status} ${it.id === currentIteration?.id ? "active" : ""}`}
-                    title={`${it.name} · ${it.status}`}
-                    onClick={() => {
-                      setIterSel((s) => ({ ...s, [focus.id]: it.id }));
-                      setSelectedId(it.id);
-                    }}
-                  >
-                    {STATUS_ICON[it.status]} {it.node_id}
-                  </button>
-                ))}
-                {iterSel[focus.id] && (
-                  <button className="link small" onClick={() => setIterSel((s) => {
-                    const n = { ...s };
-                    delete n[focus.id];
-                    return n;
-                  })}>
-                    follow latest
-                  </button>
-                )}
-                {focus.loop && (
-                  <span className="muted small">
-                    max {focus.loop.max_iterations}
-                    {focus.loop.until ? ` · until ${focus.loop.until}` : ""}
-                  </span>
-                )}
-              </div>
-            )}
+            <span className="muted small">
+              {run.graph ? `${run.graph.nodes.length} nodes · ${activationCount} activations` : "old graph model"}
+            </span>
+            <span className="muted small">click a node to inspect its activations</span>
           </div>
           <div className="graph-canvas">
             <RunGraph
               run={run}
-              containerId={containerId}
-              selectedId={selected?.id ?? null}
+              selectedId={selNode}
               now={now}
-              onSelect={setSelectedId}
-              onDrill={drill}
+              onSelect={(id) => {
+                setSelNode(id);
+                setPick(null);
+              }}
             />
           </div>
         </div>
@@ -204,6 +149,8 @@ export function RunView({
               entries={state.logs[selected.id] ?? []}
               loaded={!!state.logsLoaded[selected.id]}
               loadLogs={loadLogs}
+              activations={activations}
+              onPick={setPick}
               now={now}
               canControl={canControl}
             />

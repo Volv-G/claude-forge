@@ -1,0 +1,209 @@
+/* Port-level graph rendering (graph model v2). */
+.gnode {
+  --st: var(--border-2);
+  --k: var(--k-task);
+  position: relative;
+  background: var(--bg-2);
+  border: 1px solid var(--border-2);
+  border-top: 3px solid var(--k);
+  border-radius: var(--radius);
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: border-color 0.15s, box-shadow 0.15s, opacity 0.15s;
+  font-size: 12px;
+}
+.gnode.st-pending { --st: var(--c-pending); }
+.gnode.st-running { --st: var(--c-running); }
+.gnode.st-succeeded { --st: var(--c-succeeded); }
+.gnode.st-failed { --st: var(--c-failed); }
+.gnode.st-skipped { --st: var(--c-skipped); }
+.gnode.st-cancelled { --st: var(--c-cancelled); }
+.gnode.st-running,
+.gnode.st-succeeded,
+.gnode.st-failed,
+.gnode.st-cancelled {
+  border-color: var(--st);
+}
+.gnode:hover { border-color: var(--text-2); }
+.gnode.selected { box-shadow: 0 0 0 2px var(--accent); }
+.gnode.dim { opacity: 0.4; }
+.gnode.never { opacity: 0.7; }
+.gnode.kind-agent { --k: var(--k-agent); background: color-mix(in srgb, var(--k-agent) 7%, var(--bg-2)); }
+.gnode.kind-if { --k: #e0b341; }
+.gnode.kind-any { --k: var(--k-loop); }
+.gnode.kind-pipeline, .gnode.kind-outputs { --k: var(--k-pipeline); border-style: dashed; border-top-style: solid; }
+.gnode.kind-legacy { --k: var(--k-iteration); }
+.gnode.st-running::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  border: 2px solid transparent;
+  background: conic-gradient(from var(--angle), transparent 0 70%, var(--c-running) 85%, transparent 100%) border-box;
+  mask: linear-gradient(#000 0 0) padding-box exclude, linear-gradient(#000 0 0);
+  -webkit-mask: linear-gradient(#000 0 0) padding-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  animation: spin 2s linear infinite;
+  pointer-events: none;
+}
+
+/* if: a diamond below a caption */
+.gnode.shape-if {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+.gnode.shape-if.selected { box-shadow: none; }
+.gnode.shape-if.st-running::after { display: none; }
+.gnode .diamond { position: absolute; left: 0; overflow: visible; pointer-events: none; }
+.gnode .diamond polygon {
+  fill: color-mix(in srgb, var(--k) 8%, var(--bg-2));
+  stroke: var(--st, var(--k));
+  stroke-width: 1.5;
+}
+.gnode.shape-if:not([class*="st-"]) .diamond polygon { stroke: var(--k); }
+.gnode.shape-if.selected .diamond polygon { stroke: var(--accent); stroke-width: 2.5; }
+.gnode.shape-if.st-running .diamond polygon { stroke: var(--c-running); stroke-dasharray: 6 4; animation: dash 0.8s linear infinite; }
+
+.gnode-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.gnode-icon { color: var(--k); }
+.gnode-title { overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+.gnode-kind {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--k);
+  border: 1px solid var(--k);
+  border-radius: 8px;
+  padding: 0 5px;
+}
+.gnode-count {
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--bg-3);
+  border: 1px solid var(--border-2);
+  border-radius: 8px;
+  padding: 0 5px;
+  color: var(--text-2);
+}
+.gnode-status { font-size: 12px; color: var(--st); }
+.gnode-sub {
+  position: absolute;
+  top: 21px;
+  left: 8px;
+  right: 8px;
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gnode-sub.if-sub { left: 0; right: 0; text-align: center; top: auto; }
+
+.port {
+  position: absolute;
+  height: 18px;
+  line-height: 18px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  max-width: 105px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.port.out { text-align: right; }
+.port.optional { font-style: italic; }
+.port.lit { color: var(--muted); }
+.port.unwired { color: var(--c-failed); }
+.port.primary { color: var(--c-succeeded); font-weight: 700; }
+.port.negative { color: #e0823d; font-weight: 700; }
+.port-enabled {
+  position: absolute;
+  font-size: 8.5px;
+  line-height: 10px;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+  pointer-events: none;
+}
+
+.gnode .h {
+  width: 7px;
+  height: 7px;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--bg-2);
+  background: var(--text-2);
+  border-radius: 50%;
+}
+.gnode .h-special { width: 6px; height: 6px; background: var(--border-2); border-radius: 2px; }
+.gnode .h-negative { background: #e0823d; }
+
+/* wires */
+.wire .react-flow__edge-path {
+  stroke: #8b93a5;
+  stroke-width: 1.4;
+  fill: none;
+  transition: opacity 0.15s;
+}
+.wire.out-enabled .react-flow__edge-path { stroke-dasharray: 3 4; stroke-width: 1.1; }
+.wire.out-negative .react-flow__edge-path { stroke: #e0823d; }
+.wire.back .react-flow__edge-path { stroke: #6aa3ff; }
+.wire.back.out-negative .react-flow__edge-path { stroke: #e0823d; }
+.wire.v-pending .react-flow__edge-path { opacity: 0.55; }
+.wire.v-skipped .react-flow__edge-path { opacity: 0.18; }
+.wire.v-skipped .wire-label { opacity: 0.35; }
+.wire.v-value .react-flow__edge-path { stroke-width: 1.8; }
+.wire.hl .react-flow__edge-path { stroke-width: 2.4; opacity: 1; }
+.wire.active .react-flow__edge-path { stroke-dasharray: 5 4; animation: dash 0.6s linear infinite; stroke: var(--c-running); }
+.wire-label {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  fill: var(--text-2);
+  paint-order: stroke;
+  stroke: var(--bg);
+  stroke-width: 3px;
+  pointer-events: none;
+}
+@keyframes dash { to { stroke-dashoffset: -9; } }
+
+/* graph + inspector layout (project graph modal) */
+.modal.modal-graph.modal-graph {
+  width: min(1600px, 98vw);
+  height: 94vh;
+  display: flex;
+  flex-direction: column;
+}
+.modal-backdrop:has(.modal-graph) { padding-top: 3vh; }
+.modal.modal-graph .modal-body { flex: 1; min-height: 0; padding: 10px 14px; max-height: none; overflow: hidden; }
+.modal.modal-graph .yaml-view { flex: 1; max-height: none; min-height: 0; }
+.gview { display: flex; gap: 10px; flex: 1; min-height: 0; }
+.gview-canvas { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); position: relative; }
+.gview-side { width: 340px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; font-size: 12px; display: flex; flex-direction: column; gap: 8px; }
+.insp-title { font-weight: 700; font-size: 13px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.insp-sec { display: flex; flex-direction: column; gap: 3px; }
+.insp-sec h4 { margin: 0; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.insp-pre { margin: 0; white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 6px; font-family: var(--mono); font-size: 11px; max-height: 260px; overflow: auto; }
+.insp-row { display: flex; gap: 6px; font-family: var(--mono); font-size: 11px; flex-wrap: wrap; }
+.insp-row .k { color: var(--text-2); }
+.insp-row .wire-ref { color: var(--link); }
+.insp-row .opt { color: var(--muted); font-style: italic; }
+
+/* activations strip (run view) */
+.acts { display: flex; gap: 4px; flex-wrap: wrap; padding: 6px 10px; border-bottom: 1px solid var(--border); align-items: center; }
+.act-tab { border: 1px solid var(--border-2); background: var(--bg-3); color: var(--text-2); border-radius: 10px; padding: 0 8px; font-size: 11px; cursor: pointer; line-height: 18px; }
+.act-tab.active { border-color: var(--accent); color: var(--text); }
+.act-tab.st-succeeded { border-left: 3px solid var(--c-succeeded); }
+.act-tab.st-failed { border-left: 3px solid var(--c-failed); }
+.act-tab.st-running { border-left: 3px solid var(--c-running); }
+.act-tab.st-skipped { border-left: 3px solid var(--c-skipped); opacity: 0.7; }
+.act-tab.st-cancelled { border-left: 3px solid var(--c-cancelled); }
+.legacy-note { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 5; font-size: 11px; }

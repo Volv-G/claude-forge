@@ -152,6 +152,22 @@ pub fn parse_wire(src: &str) -> Result<WireRef, String> {
     Ok(WireRef { node, output, path })
 }
 
+/// Render a JSON path back to wire syntax (`.field`, `[0]`, `["key with spaces"]`).
+pub fn render_path(path: &[PathSeg]) -> String {
+    let mut out = String::new();
+    for seg in path {
+        match seg {
+            PathSeg::Index(i) => out.push_str(&format!("[{i}]")),
+            PathSeg::Key(k) if !k.is_empty() && k.chars().all(is_ident_char) => {
+                out.push('.');
+                out.push_str(k);
+            }
+            PathSeg::Key(k) => out.push_str(&format!("[\"{}\"]", k.replace('\\', "\\\\").replace('"', "\\\""))),
+        }
+    }
+    out
+}
+
 /// Look a path up in a value; missing paths give `null`.
 pub fn resolve_path(v: &Value, path: &[PathSeg]) -> Value {
     crate::expr::lookup(v, path).cloned().unwrap_or(Value::Null)
@@ -183,6 +199,13 @@ mod tests {
         for bad in ["", "review", "review.", ".x", "a b.c", "a.b[", "a.b[x]", "a.b[\"x]", "a.b.", "a.b]", "1a.b"] {
             assert!(parse_wire(bad).is_err(), "{bad:?} should fail");
         }
+    }
+
+    #[test]
+    fn renders_paths() {
+        let w = parse_wire(r#"a.b.items[0]["k k"].x"#).unwrap();
+        assert_eq!(render_path(&w.path), r#".items[0]["k k"].x"#);
+        assert_eq!(parse_path(&render_path(&w.path)).unwrap(), w.path);
     }
 
     #[test]

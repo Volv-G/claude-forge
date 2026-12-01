@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { Diagnostic, InputSpec, JsonObject, JsonValue, PipelineListItem, Project } from "../api/types";
+import type { Diagnostic, GraphView, InputSpec, JsonObject, JsonValue, PipelineListItem, Project } from "../api/types";
 import { Diagnostics } from "../components/common";
+import { PipelineGraphView } from "../graph/PipelineGraphView";
 import { useAuth } from "../state/auth";
 import { hasRole } from "../api/types";
 import { navigate } from "../util/format";
@@ -135,6 +136,7 @@ export function NewRun({ initialPipeline, projectId }: { initialPipeline?: strin
   const [yamlInputs, setYamlInputs] = useState<InputSpec[]>([]);
   const [yamlDiags, setYamlDiags] = useState<Diagnostic[]>([]);
   const [yamlErr, setYamlErr] = useState<string | null>(null);
+  const [yamlGraph, setYamlGraph] = useState<GraphView | null>(null);
   const [validating, setValidating] = useState(false);
 
   const [values, setValues] = useState<Record<string, string | boolean>>({});
@@ -183,6 +185,7 @@ export function NewRun({ initialPipeline, projectId }: { initialPipeline?: strin
       setYamlDiags([]);
       setYamlErr(null);
       setYamlInputs([]);
+      setYamlGraph(null);
       return;
     }
     const t = setTimeout(() => {
@@ -193,6 +196,7 @@ export function NewRun({ initialPipeline, projectId }: { initialPipeline?: strin
           setYamlDiags(r.diagnostics ?? []);
           setYamlErr(r.error ?? null);
           setYamlInputs(r.spec?.inputs ?? []);
+          setYamlGraph(r.graph ?? null);
         })
         .catch((e) => setYamlErr((e as Error).message))
         .finally(() => setValidating(false));
@@ -318,6 +322,11 @@ export function NewRun({ initialPipeline, projectId }: { initialPipeline?: strin
                 ) : null}
                 <Diagnostics items={yamlDiags} />
               </div>
+              {yamlGraph && (
+                <div className="yaml-graph">
+                  <PipelineGraphView graph={yamlGraph} height={420} />
+                </div>
+              )}
             </div>
           )}
         </div>

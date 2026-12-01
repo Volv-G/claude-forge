@@ -188,6 +188,10 @@ pub struct Run {
     pub origin: Option<String>,
     #[serde(deserialize_with = "forge_core::lenient_spec")]
     pub spec: ComponentSpec,
+    /// The resolved graph (nodes with ports, wires) for rendering; absent for
+    /// runs recorded before graph model v2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<forge_core::view::GraphView>,
     pub arguments: Value,
     pub workspace: String,
     pub status: RunStatus,

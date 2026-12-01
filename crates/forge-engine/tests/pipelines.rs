@@ -456,3 +456,28 @@ async fn documented_examples_validate() {
     }
     assert!(checked >= 4, "only {checked} documented pipelines found");
 }
+
+/// The UI renders from the resolved graph (ports + wires) served with runs,
+/// pipeline details and validation results.
+#[tokio::test(flavor = "multi_thread")]
+async fn graph_view_is_served() {
+    let engine = engine("graphview");
+    let detail = engine.library().pipeline("hello-tasks").unwrap();
+    let g = detail.graph.expect("pipeline detail has a graph");
+    let work = g.nodes.iter().find(|n| n.id == "work").unwrap();
+    assert_eq!(work.max_activations, Some(5));
+    assert!(g.wires.iter().any(|w| w.from_node == "retry" && w.from_output == "stdout" && w.to_node == "work" && w.to_input == "again"));
+    assert!(g.wires.iter().any(|w| w.from_node == "greet" && w.from_output == "info" && w.path == ".shout" && w.to_node == "celebrate"));
+    assert!(g.wires.iter().any(|w| w.from_node == "pipeline" && w.from_output == "target"));
+    // Component nodes get the component's ports.
+    let lint = g.nodes.iter().find(|n| n.id == "lint").unwrap();
+    assert!(lint.outputs.iter().any(|o| o.name == "passed"));
+    assert!(lint.inputs.iter().any(|i| i.name == "command" && i.literal.is_some()));
+    // The run carries the same graph.
+    let id = start(&engine, StartRunRequest { pipeline: Some("hello-tasks".into()), ..Default::default() });
+    let run = wait(&engine, &id).await;
+    assert_eq!(run.graph.as_ref().map(|g| g.wires.len()), Some(g.wires.len()));
+    // And validation results.
+    let v = engine.validate_text("nodes:\n  a: { task: { script: x } }\n");
+    assert_eq!(v.graph.unwrap().nodes.len(), 1);
+}

@@ -119,6 +119,9 @@ fn invalid(message: impl Into<String>) -> EngineError {
 pub struct ValidationResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spec: Option<ComponentSpec>,
+    /// Resolved nodes/ports/wires for rendering (absent if a node can't be resolved).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph: Option<forge_core::view::GraphView>,
     pub diagnostics: Vec<Diagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -246,9 +249,9 @@ impl Engine {
         match parse_component(text) {
             Ok(spec) => {
                 let diagnostics = validate_component(&spec, library.as_ref());
-                ValidationResult { spec: Some(spec), diagnostics, error: None }
+                ValidationResult { graph: forge_core::view::graph_view(&spec, library.as_ref()).ok(), spec: Some(spec), diagnostics, error: None }
             }
-            Err(e) => ValidationResult { spec: None, diagnostics: vec![], error: Some(e) },
+            Err(e) => ValidationResult { spec: None, graph: None, diagnostics: vec![], error: Some(e) },
         }
     }
 
@@ -260,9 +263,9 @@ impl Engine {
         match parse_component(text) {
             Ok(spec) => {
                 let diagnostics = validate_component(&spec, self.inner.library.as_ref());
-                ValidationResult { spec: Some(spec), diagnostics, error: None }
+                ValidationResult { graph: forge_core::view::graph_view(&spec, self.inner.library.as_ref()).ok(), spec: Some(spec), diagnostics, error: None }
             }
-            Err(e) => ValidationResult { spec: None, diagnostics: vec![], error: Some(e) },
+            Err(e) => ValidationResult { spec: None, graph: None, diagnostics: vec![], error: Some(e) },
         }
     }
 
@@ -444,6 +447,7 @@ impl Engine {
             project_id: project.as_ref().map(|p| p.id.clone()),
             origin: Some(req.origin.clone().unwrap_or_else(|| "user".into())),
             spec: spec.clone(),
+            graph: forge_core::view::graph_view(&spec, library.as_ref()).ok(),
             arguments: Value::Object(arguments.clone()),
             workspace: workspace.display().to_string(),
             status: RunStatus::Running,

@@ -11,6 +11,9 @@ interface Props {
   entries: LogEntry[];
   loaded: boolean;
   loadLogs: (executionId: string) => void;
+  /** All activations of the selected node (graph model v2), oldest first. */
+  activations?: Execution[];
+  onPick?: (execId: string) => void;
   now: number;
   /** Operator or above: may cancel nodes and message agents. */
   canControl: boolean;
@@ -20,7 +23,7 @@ function isEmpty(v: unknown): boolean {
   return v === null || v === undefined || (typeof v === "object" && Object.keys(v as object).length === 0);
 }
 
-export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, now, canControl }: Props) {
+export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activations = [], onPick, now, canControl }: Props) {
   useEffect(() => {
     if (!loaded) loadLogs(exec.id);
   }, [exec.id, loaded, loadLogs]);
@@ -66,6 +69,17 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, now, canC
         </div>
       </div>
 
+      {activations.length > 1 && onPick && (
+        <div className="acts">
+          <span className="muted small">activation</span>
+          {activations.map((a) => (
+            <button key={a.id} className={`act-tab st-${a.status} ${a.id === exec.id ? "active" : ""}`} title={`${a.id} · ${a.status}`} onClick={() => onPick(a.id)}>
+              #{a.activation ?? a.id}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="panel-scroll">
         {exec.error && <div className="callout error">{exec.error}</div>}
         {exec.skip_reason && <div className="callout muted">skipped: {exec.skip_reason}</div>}
@@ -74,12 +88,12 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, now, canC
         <KV
           rows={[
             ["id", <span className="mono">{exec.id}</span>],
+            ["activation", exec.activation ? String(exec.activation) : undefined],
             ["component", exec.component],
             ["description", exec.description],
             ["started", exec.started_at ? fmtTime(exec.started_at) : undefined],
             ["duration", exec.started_at ? elapsed(exec.started_at, exec.ended_at, now) : undefined],
             ["attempt", exec.max_attempts > 1 ? `${exec.attempt} / ${exec.max_attempts}` : undefined],
-            ["when", exec.when ? <span className="mono">{exec.when}</span> : undefined],
             ["command", exec.task ? <span className="mono wrap">{exec.task.command_line}</span> : undefined],
             ["cwd", exec.task?.cwd ?? exec.agent?.cwd],
             ["exit code", exec.task?.exit_code !== undefined && exec.task?.exit_code !== null ? String(exec.task.exit_code) : undefined],
@@ -89,13 +103,6 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, now, canC
             ["model", exec.agent?.model],
             ["permissions", exec.agent?.permission_mode],
             ["turns / cost", exec.agent ? `${exec.agent.num_turns} · ${fmtCost(exec.agent.cost_usd)}` : undefined],
-            [
-              "loop",
-              exec.loop
-                ? `iteration ${exec.loop.iteration}/${exec.loop.max_iterations}${exec.loop.converged ? " · converged" : ""}`
-                : undefined,
-            ],
-            ["until", exec.loop?.until ? <span className="mono">{exec.loop.until}</span> : undefined],
           ]}
         />
 

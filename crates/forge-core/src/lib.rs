@@ -6,6 +6,7 @@ pub mod graph;
 pub mod spec;
 pub mod template;
 pub mod validate;
+pub mod view;
 pub mod wire;
 
 pub use spec::*;
