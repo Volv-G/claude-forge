@@ -31,7 +31,7 @@ fn deploy_scripts_parse() {
         return;
     };
     let dir = deploy_dir();
-    let scripts = ["_common.ps1", "build.ps1", "install-service.ps1", "install-self-deploy.ps1", "uninstall.ps1", "self-deploy/apply-staged.ps1"];
+    let scripts = ["_common.ps1", "build.ps1", "install-service.ps1", "install-self-deploy.ps1", "grant-sessions.ps1", "uninstall.ps1", "self-deploy/apply-staged.ps1"];
     let mut failures = Vec::new();
     for s in scripts {
         let path = dir.join(s);
@@ -42,6 +42,43 @@ fn deploy_scripts_parse() {
         }
     }
     assert!(failures.is_empty(), "PowerShell parse errors:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn grant_sessions_regexes() {
+    let Some(ps) = powershell() else {
+        eprintln!("PowerShell not available; skipping");
+        return;
+    };
+    // Run the real helpers from _common.ps1 and the --sessions-dir pattern from grant-sessions.ps1.
+    let script = r#"
+. $env:FORGE_COMMON
+$bad = @()
+foreach ($p in @('C:\Users\a\.claude\projects\X', 'C:\Users\a\.claude\projects\X\sub', 'C:\Users\a\.claude\projects\X\')) {
+    if (-not (Test-SessionFolderPath $p)) { $bad += "should accept $p" }
+}
+foreach ($p in @('C:\Users\a\.claude', 'C:\Users\a\.claude\projects', 'C:\Users\a\.claude\projects\', 'C:\Users\a\Documents')) {
+    if (Test-SessionFolderPath $p) { $bad += "should refuse $p" }
+}
+$text = Get-Content -Raw $env:FORGE_GRANT
+$m = [regex]::Match($text, '\$pattern = ''([^'']+)''')
+if (-not $m.Success) { $bad += 'pattern not found' } else {
+    $re = $m.Groups[1].Value
+    $params = 'serve --sessions-dir "C:\a b\x" --port 1 --sessions-dir C:\c\d'
+    $found = [regex]::Matches($params, $re)
+    if ($found.Count -ne 2) { $bad += "pattern found $($found.Count)" }
+    if ([regex]::Replace($params, $re, '') -ne 'serve --port 1') { $bad += 'replace result wrong' }
+}
+if ($bad) { $bad; exit 1 }
+"#;
+    let dir = deploy_dir();
+    let out = Command::new(ps)
+        .args(["-NoProfile", "-Command", script])
+        .env("FORGE_COMMON", dir.join("_common.ps1"))
+        .env("FORGE_GRANT", dir.join("grant-sessions.ps1"))
+        .output()
+        .expect("run powershell");
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]

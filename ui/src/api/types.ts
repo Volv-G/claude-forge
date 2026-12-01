@@ -352,6 +352,8 @@ export interface Policy {
   prime_role?: Role;
   workspace_roots: string[];
   default_workspace: string;
+  /** Extra folders (--sessions-dir) the server can read Claude Code sessions from. */
+  session_dirs?: string[];
 }
 
 export interface Me {

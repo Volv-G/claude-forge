@@ -180,6 +180,12 @@ if (-not $authVars.Count) {
     }
 }
 
+# Keep session folders granted with deploygrant-sessions.ps1.
+$sessionDirArgs = @()
+if (Get-Service $serviceName -ErrorAction SilentlyContinue) {
+    foreach ($d in (Get-ServiceSessionDirs $nssm $serviceName)) { $sessionDirArgs += @("--sessions-dir", $d) }
+}
+
 $svcArgs = @(
     "serve",
     "--host", "127.0.0.1",
@@ -190,7 +196,7 @@ $svcArgs = @(
     "--workspace-root", $Workspace,
     "--ui-dir", (Join-Path $install "ui"),
     "--claude-bin", $claudeExe
-) + $pipelines + $components
+) + $pipelines + $components + $sessionDirArgs
 if ($authVars.ContainsKey("ANTHROPIC_API_KEY")) { $svcArgs += "--keep-api-key" }
 # Let Prime redeploy Forge (needs the one-time setup in deploy\install-self-deploy.ps1, run below).
 $svcArgs += "--self-deploy"

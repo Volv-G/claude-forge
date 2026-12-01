@@ -445,9 +445,11 @@
 .chat-scroll {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 .chat-log {
+  min-width: 0;
   max-width: 920px;
   margin: 0 auto;
   padding: 16px 18px 10px;
@@ -483,8 +485,13 @@
   align-items: flex-end;
   gap: 2px;
   margin-top: 6px;
+  min-width: 0;
 }
 .chat-bubble {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
   background: var(--bg-3);
   border: 1px solid var(--border-2);
   border-radius: 12px 12px 3px 12px;
@@ -744,10 +751,15 @@
 .md {
   line-height: 1.55;
   word-break: break-word;
+  overflow-wrap: anywhere;
   white-space: normal;
+  max-width: 100%;
+  min-width: 0;
 }
 .md pre {
   white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 .md li + li {
   margin-top: 2px;
@@ -800,9 +812,15 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 8px 10px;
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: auto;
+  max-width: 100%;
+  max-height: 360px;
+  color: var(--text);
 }
 .md pre code {
+  color: inherit;
+  white-space: pre;
   background: none;
   border: none;
   padding: 0;
@@ -844,6 +862,9 @@
   background: var(--bg-2);
 }
 .md table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   font-size: 12px;
 }

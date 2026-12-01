@@ -355,6 +355,7 @@ async fn me(State(s): State<AppState>, principal: Option<Extension<Principal>>) 
                 "prime_role": s.opts.prime_role,
                 "workspace_roots": s.opts.workspace_roots,
                 "default_workspace": s.engine.config().default_workspace,
+                "session_dirs": s.opts.session_dirs,
             },
         })),
         None => Json(json!({"authenticated": false, "auth_enabled": s.auth.enabled()})),

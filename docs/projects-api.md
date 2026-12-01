@@ -121,6 +121,7 @@ these changes/additions to the body union:
 `/api/auth/me` → `policy.prime_role: Role` (default `admin`): minimum role to
 create projects and chat with Prime (Prime can run arbitrary pipelines, so it
 defaults to the same role as pasted YAML).
+`policy.session_dirs: string[]`: the `--sessions-dir` folders the server can read sessions from.
 
 ## Endpoints
 
@@ -129,7 +130,10 @@ GET    /api/projects                         -> ProjectSummary[]            (vie
 POST   /api/projects {name, description?, workspace?, resume?}  -> Project   (prime_role)
           resume: a Claude Code session id, found in the server account's ~/.claude/projects
           (or CLAUDE_CONFIG_DIR) and any --sessions-dir; admins may give a server path to a
-          .jsonl. 400 if not found (nothing is created).
+          .jsonl. 400 if not found (nothing is created); the error lists the searched folders
+          and points to deploy\grant-sessions.ps1 (grants the service account read-only access
+          to one session folder and adds it to --sessions-dir; anything running as the service
+          account can then read those transcripts).
 GET    /api/projects/{id}                    -> { project: Project, pipelines: PipelineListItem[],
                                                   runs: RunSummary[], chat: ChatStatus }   (viewer)
 PATCH  /api/projects/{id} {name?, description?, prime_model?, archived?, prime_can_edit?} -> Project  (prime_role)
@@ -138,7 +142,8 @@ PATCH  /api/projects/{id} {name?, description?, prime_model?, archived?, prime_c
           archived: true archives (409 while runs are active or Prime is busy), false restores
 DELETE /api/projects/{id}                    -> {ok}  (admin; 409 while runs are active or Prime is busy)
           the project folder is kept on the server, renamed to projects/.deleted-<id>-<time>
-POST   /api/projects/{id}/prime/session      body: a session transcript (.jsonl, up to 64 MB)
+POST   /api/projects/{id}/prime/session      body: a session transcript (.jsonl, up to 256 MB),
+                                             or no body with ?session=<id> (a session the server can read)
                                              -> { ok, session_id }   (prime_role; 409 if busy/archived)
 GET    /api/projects/{id}/pipelines/{name}   -> PipelineDetail  (project-owned pipeline)
 POST   /api/projects/{id}/workers/{name}/reset[?worktree=<id>|main] -> Worker   (prime_role)

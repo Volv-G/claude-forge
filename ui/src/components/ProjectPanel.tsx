@@ -84,9 +84,16 @@ export function NewProjectModal({ onClose, onCreated }: { onClose: () => void; o
           <span className="field-label">continue a Claude Code session (optional)</span>
           <span className="field-desc">
             Prime starts from that conversation (<code className="mono">--resume … --fork-session</code>: the original session is
-            untouched). For your own sessions, upload the <code className="mono">.jsonl</code> from{" "}
-            <code className="mono">%USERPROFILE%\.claude\projects\&lt;folder&gt;\</code> with Choose File. The text field is for ids
-            or paths the server itself can read (it runs as its own account).
+            untouched). Prefer the session id: it works for sessions in folders the server can read (granted with{" "}
+            <code className="mono">deploy\grant-sessions.ps1</code>). Otherwise upload the <code className="mono">.jsonl</code> from{" "}
+            <code className="mono">%USERPROFILE%\.claude\projects\&lt;folder&gt;\</code> with Choose File (the server runs as its
+            own account and can't read your profile).
+            {!!me?.policy?.session_dirs?.length && (
+              <>
+                {" "}
+                Sessions readable from: <code className="mono">{me.policy.session_dirs.join(", ")}</code>.
+              </>
+            )}
           </span>
           <input
             type="text"
@@ -567,8 +574,24 @@ function ProjectActions({
           <button
             className="link small"
             disabled={working || busy}
-            title={busy ? "Stop Prime first" : "Prime continues an existing Claude Code session (upload its .jsonl)"}
-            onClick={() => fileRef.current?.click()}
+            title={busy ? "Stop Prime first" : "Prime continues an existing Claude Code session (by id, or upload its .jsonl)"}
+            onClick={() => {
+              const dirs = me?.policy?.session_dirs ?? [];
+              const sid = window.prompt(
+                "Session id to attach (works for folders granted with deploy\\grant-sessions.ps1).\nLeave empty to upload a .jsonl file instead." +
+                  (dirs.length ? `\nSessions readable from: ${dirs.join(", ")}` : ""),
+                "",
+              );
+              if (sid === null) return;
+              const id = sid.trim();
+              if (id)
+                void act(
+                  () => api.importPrimeSessionById(p.id, id),
+                  onChanged,
+                  `Attach session ${id}? Prime's next message continues it${p.prime.session_id ? " and forgets its current conversation" : ""}.`,
+                );
+              else fileRef.current?.click();
+            }}
           >
             attach session…
           </button>

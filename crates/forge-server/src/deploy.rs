@@ -402,30 +402,71 @@ pub fn describe(last: &LastDeploy, running: &str) -> (String, &'static str, Stri
     }
 }
 
-/// On startup: if last.json is newer than what was reported before, tell the
-/// requesting project (chat notice + a `[forge]` message to its Prime).
-pub fn report_last_deploy(engine: &Engine, chat: &Arc<ChatManager>, running_commit: &str) {
+/// Should `last` be announced by the server that is running `running` and started
+/// at `started`? apply-staged.ps1 writes last.json only after its health check, i.e.
+/// after this server started, so a result found at startup is usually the previous
+/// deploy's: only the result of the deploy that produced this server counts.
+pub fn should_announce(
+    last: &LastDeploy,
+    running: &str,
+    reported: Option<&str>,
+    started: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    if !is_unreported(last, reported) {
+        return false;
+    }
+    match last.status.as_str() {
+        "deployed" => last.commit == running,
+        "rolled_back" | "failed" => {
+            last.previous_commit.as_deref() == Some(running) && parse_time(&last.finished_at).is_some_and(|t| t > started)
+        }
+        _ => false,
+    }
+}
+
+fn read_last(dir: &Path) -> Option<LastDeploy> {
+    let text = std::fs::read_to_string(dir.join("last.json")).ok()?;
+    serde_json::from_str::<LastDeploy>(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// One look at last.json: announce (and mark as reported) a matching result.
+/// Returns whether something was announced.
+fn try_report(engine: &Engine, chat: &Arc<ChatManager>, running: &str, started: chrono::DateTime<chrono::Utc>) -> bool {
     let dir = deploy_dir(&engine.config().data_dir);
-    let Ok(text) = std::fs::read_to_string(dir.join("last.json")) else { return };
-    let Ok(last) = serde_json::from_str::<LastDeploy>(text.trim_start_matches('\u{feff}')) else {
-        tracing::warn!("deploy/last.json is not valid; ignoring");
-        return;
-    };
+    let Some(last) = read_last(&dir) else { return false };
     let marker = dir.join("reported.json");
     let reported = std::fs::read_to_string(&marker)
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| v["finished_at"].as_str().map(String::from));
-    if !is_unreported(&last, reported.as_deref()) {
-        return;
+    if !should_announce(&last, running, reported.as_deref(), started) {
+        return false;
     }
     // Mark first: a crash loop must not repeat the announcement.
     let _ = std::fs::write(&marker, serde_json::json!({"finished_at": last.finished_at}).to_string());
     tracing::info!("deploy outcome: {} {} (was {:?})", last.status, last.commit, last.previous_commit);
-    let Some(project) = last.requested_by_project.as_deref().filter(|p| engine.projects().get(p).is_some()) else { return };
-    let (notice, level, prime_msg) = describe(&last, running_commit);
-    chat.notice(project, notice, level, None);
-    chat.notify_prime(project, prime_msg);
+    if let Some(project) = last.requested_by_project.as_deref().filter(|p| engine.projects().get(p).is_some()) {
+        let (notice, level, prime_msg) = describe(&last, running);
+        chat.notice(project, notice, level, None);
+        chat.notify_prime(project, prime_msg);
+    }
+    true
+}
+
+/// On startup: watch last.json (every 2 s, up to 3 min) for the outcome of the deploy
+/// that started this server, and tell the requesting project (chat notice + a `[forge]`
+/// message to its Prime). Stays silent when nothing matching appears.
+pub fn report_last_deploy(engine: &Engine, chat: &Arc<ChatManager>, running_commit: &str) {
+    let (engine, chat, running) = (engine.clone(), chat.clone(), running_commit.to_string());
+    let started = chrono::Utc::now();
+    tokio::spawn(async move {
+        for _ in 0..90 {
+            if try_report(&engine, &chat, &running, started) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    });
 }
 
 #[cfg(test)]
@@ -445,6 +486,40 @@ mod tests {
             "created_at": "2026-01-01T00:00:00Z", "workspace": ".", "project_id": "demo", "counts": {}, "cost_usd": 0.0,
         }))
         .unwrap()
+    }
+
+    fn last(status: &str, commit: &str, prev: &str, finished: &str) -> LastDeploy {
+        LastDeploy {
+            status: status.into(),
+            commit: commit.into(),
+            previous_commit: Some(prev.into()),
+            requested_by_project: None,
+            started_at: None,
+            finished_at: finished.into(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn announcement_selection() {
+        let started = parse_time("2026-01-01T12:00:00Z").unwrap();
+        // stale result of the previous deploy (the observed bug)
+        let stale = last("deployed", "6a1e89d", "53f35c8", "2026-01-01T11:00:00Z");
+        assert!(!should_announce(&stale, "adf3784", None, started));
+        // this deploy's result, written after the health check
+        let ours = last("deployed", "adf3784", "6a1e89d", "2026-01-01T12:00:30Z");
+        assert!(should_announce(&ours, "adf3784", None, started));
+        assert!(should_announce(&ours, "adf3784", Some("2026-01-01T11:00:00Z"), started));
+        // already reported
+        assert!(!should_announce(&ours, "adf3784", Some("2026-01-01T12:00:30Z"), started));
+        // rollback: previous version is running again, result is fresh
+        let rb = last("rolled_back", "bbb", "adf3784", "2026-01-01T12:01:00Z");
+        assert!(should_announce(&rb, "adf3784", None, started));
+        // old rollback, or one for a different running commit
+        let old_rb = last("rolled_back", "bbb", "adf3784", "2026-01-01T11:00:00Z");
+        assert!(!should_announce(&old_rb, "adf3784", None, started));
+        assert!(!should_announce(&rb, "other", None, started));
+        assert!(should_announce(&last("failed", "bbb", "adf3784", "2026-01-01T12:01:00Z"), "adf3784", None, started));
     }
 
     #[test]

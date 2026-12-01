@@ -80,7 +80,7 @@ pub(crate) struct NewProject {
 }
 
 /// Uploaded transcripts can be large (long sessions run to tens of MB).
-pub(crate) const MAX_SESSION_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_SESSION_BYTES: usize = 256 * 1024 * 1024;
 
 fn server_account() -> String {
     std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "the server account".into())
@@ -97,7 +97,7 @@ fn resolve_session(s: &AppState, p: &Principal, resume: &str) -> ApiResult<(std:
                 Err(err(
                     StatusCode::BAD_REQUEST,
                     format!(
-                        "session {resume} was not found in {} (the server runs as {}). Upload its .jsonl file instead (on your machine it is %USERPROFILE%\\.claude\\projects\\<folder>\\{resume}.jsonl).",
+                        "session {resume} was not found in: {} (the server runs as {}). Grant it read access to the folder that holds the session with deploy\\grant-sessions.ps1 -Folder <path> (run elevated), or upload the .jsonl file instead (on your machine it is %USERPROFILE%\\.claude\\projects\\<folder>\\{resume}.jsonl).",
                         dirs.join(", "),
                         server_account()
                     ),
@@ -298,12 +298,20 @@ pub(crate) async fn delete_project(
     Ok(Json(json!({"ok": true})))
 }
 
-/// Upload a Claude Code transcript (`.jsonl`) for Prime to continue.
+#[derive(Deserialize)]
+pub(crate) struct ImportQuery {
+    /// Use a session the server can read (id or admin path) instead of an uploaded body.
+    session: Option<String>,
+}
+
+/// Upload a Claude Code transcript (`.jsonl`) for Prime to continue, or name one
+/// the server can read (`?session=<id>`).
 pub(crate) async fn import_prime_session(
     State(s): State<AppState>,
     Extension(p): Extension<Principal>,
     Path(id): Path<String>,
-    body: String,
+    Query(q): Query<ImportQuery>,
+    body: axum::body::Bytes,
 ) -> ApiResult<Json<Value>> {
     require_prime_role(&s, &p)?;
     let project = s.engine.projects().get(&id).ok_or_else(|| not_found(&id))?;
@@ -313,7 +321,15 @@ pub(crate) async fn import_prime_session(
     if s.chat.status(&id).busy {
         return Err(err(StatusCode::CONFLICT, "Prime is working; stop it first"));
     }
-    let sid = sessions::install_session(std::path::Path::new(&project.workspace), &body, None).map_err(internal)?;
+    let sid = if let Some(resume) = q.session.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        // A session id (or, for admins, a server path) the server can read itself: no upload.
+        let (file, expected) = resolve_session(&s, &p, resume)?;
+        sessions::install_session_file(std::path::Path::new(&project.workspace), &file, expected.as_deref()).map_err(internal)?
+    } else {
+        // Borrow the received bytes as text: no second copy of a large transcript.
+        let text = std::str::from_utf8(&body).map_err(|_| err(StatusCode::BAD_REQUEST, "the transcript is not valid UTF-8"))?;
+        sessions::install_session(std::path::Path::new(&project.workspace), text, None).map_err(internal)?
+    };
     s.chat.resume_from(&id, &sid, &p.username).map_err(internal)?;
     tracing::info!("{} attached session {sid} to project {id}", p.username);
     Ok(Json(json!({"ok": true, "session_id": sid})))

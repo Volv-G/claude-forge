@@ -87,7 +87,10 @@ pub fn install_session(cwd: &Path, text: &str, expected: Option<&str>) -> Result
     let dir = config.join("projects").join(project_dir_name(cwd));
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let target = dir.join(format!("{id}.jsonl"));
-    if std::fs::read_to_string(&target).is_ok_and(|existing| existing == text) {
+    // Only read the existing file when its size matches (avoids a second big copy in memory).
+    if std::fs::metadata(&target).is_ok_and(|m| m.len() == text.len() as u64)
+        && std::fs::read(&target).is_ok_and(|existing| existing == text.as_bytes())
+    {
         return Ok(id);
     }
     let tmp = dir.join(format!("{id}.jsonl.forge-tmp"));

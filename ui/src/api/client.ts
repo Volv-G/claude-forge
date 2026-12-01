@@ -25,6 +25,7 @@ import type {
   Worker,
   WorktreeInfo,
 } from "./types";
+import { plainErrorMessage } from "../util/httpError";
 
 export class ApiError extends Error {
   status: number;
@@ -80,7 +81,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   if (!res.ok) {
     const obj = (data && typeof data === "object" ? data : {}) as { error?: string; diagnostics?: Diagnostic[] };
-    const msg = obj.error ?? (typeof data === "string" && data ? data : `${res.status} ${res.statusText}`);
+    const msg = obj.error ?? plainErrorMessage(res.status, res.statusText, typeof data === "string" ? data : "");
     // Login failures are 401s too, but those are handled by the login form.
     if (res.status === 401 && !path.startsWith("api/auth/")) onUnauthorized?.();
     throw new ApiError(res.status, msg, obj.diagnostics ?? []);
@@ -131,6 +132,9 @@ export const api = {
   /** Upload a Claude Code transcript (.jsonl) for Prime to continue. */
   importPrimeSession: (id: string, file: Blob) =>
     request<{ ok: boolean; session_id: string }>("POST", `api/projects/${enc(id)}/prime/session`, file),
+  /** Attach a session the server can read itself (by id), no upload. */
+  importPrimeSessionById: (id: string, sessionId: string) =>
+    request<{ ok: boolean; session_id: string }>("POST", `api/projects/${enc(id)}/prime/session?session=${enc(sessionId)}`),
   deleteProject: (id: string) => request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}`),
   projectPipeline: (id: string, name: string) =>
     request<PipelineDetail>("GET", `api/projects/${enc(id)}/pipelines/${enc(name)}`),

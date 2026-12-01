@@ -229,7 +229,13 @@ runs; graphs open on their own pages as before.
   for an existing project). Prime forks it (`--resume … --fork-session`), so the
   original is untouched. The service looks ids up in its own account's
   sessions and in `--sessions-dir` folders; your own sessions live in your
-  profile, which the service account can't read, so upload the file.
+  profile, which the service account can't read, so either upload the file
+  (up to 256 MB) or, to use ids, run `deploy\grant-sessions.ps1 -Folder
+  <...\.claude\projects\folder>` (elevated): it gives the service account
+  read-only access to that one folder, adds it to `--sessions-dir` and restarts
+  the service (`-Remove` undoes it). **Security:** anything running as the
+  service account (Prime, workers, agents) can then read every transcript in
+  that folder. The readable folders are shown in the new-project form.
 * **Archive** makes a project read-only (no chat, no new runs) and moves it to
   the collapsed *Archived* list; **delete** (admin) removes it from Forge,
   keeping its folder on the server as `projects/.deleted-<id>-<time>`.

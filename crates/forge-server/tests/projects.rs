@@ -71,7 +71,8 @@ async fn project_lifecycle() {
     // Unknown session: refused, and no project is created.
     let (st, body) = json_call(&app, "POST", "/api/projects", Some(json!({"name": "X", "resume": "99999999-2222-4333-8444-555555555555"}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body["error"].as_str().unwrap().contains("Upload"), "{body}");
+    let msg = body["error"].as_str().unwrap();
+    assert!(msg.contains("upload") && msg.contains("grant-sessions.ps1") && msg.contains("claude-cfg"), "{body}");
     let (st, body) = json_call(&app, "POST", "/api/projects", Some(json!({"name": "X", "resume": "not-a-session"}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(json_call(&app, "GET", "/api/projects", None).await.1, json!([]));

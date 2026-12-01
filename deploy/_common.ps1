@@ -121,3 +121,20 @@ function Find-ClaudeExe {
     }
     return $best
 }
+
+# Is $path a folder INSIDE some <...>\.claude\projects (not .claude or projects itself)?
+function Test-SessionFolderPath([string]$path) {
+    return ($path.TrimEnd('\') -match '\\\.claude\\projects\\[^\\]+')
+}
+
+# The --sessions-dir folders in the service's current arguments (empty if none / no service).
+function Get-ServiceSessionDirs([string]$nssm, [string]$serviceName) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    $params = ((& $nssm get $serviceName AppParameters 2>$null) | Out-String).Replace([string][char]0, "").Trim()
+    $ErrorActionPreference = $old
+    $dirs = @()
+    foreach ($m in [regex]::Matches($params, '--sessions-dir\s+(?:"((?:[^"\\]|\\.)*)"|(\S+))')) {
+        if ($m.Groups[1].Success) { $dirs += $m.Groups[1].Value.Replace('\"', '"') } else { $dirs += $m.Groups[2].Value }
+    }
+    return $dirs
+}
