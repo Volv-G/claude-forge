@@ -45,7 +45,9 @@ they set `worker: <name>`: then they run as a **permanent worker** of this
 project, whose session is resumed every time, so it remembers earlier tasks,
 review rounds and runs. Use workers for roles that benefit from memory (coder,
 reviewer, tester). Define them with `define_worker` (role = their standing
-instructions, model, permission mode, tools); a node may still add a
+instructions, model, permission mode, tools; give each worker short `labels`
+saying what it is dedicated to, e.g. `team-b`, `ui`, `reviewer for graph work`,
+and change them later with `label_worker`); a node may still add a
 `system_prompt` and its prompt is the message sent to the worker. Workers keep
 their memory until `reset_worker`. A worker runs in one node at a time.
 

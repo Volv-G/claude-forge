@@ -117,6 +117,7 @@ impl Ctx {
             "delete_pipeline" => self.delete_pipeline(req_str(a, "name")?),
             "list_workers" => self.list_workers(),
             "define_worker" => self.define_worker(a),
+            "label_worker" => self.label_worker(a),
             "reset_worker" => self.reset_worker(req_str(a, "name")?),
             "start_run" => self.start_run(a),
             "list_runs" => self.list_runs(a.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize),
@@ -209,13 +210,7 @@ impl Ctx {
         let workers: Vec<Value> = p
             .workers
             .values()
-            .map(|w| {
-                json!({
-                    "name": w.name, "role": w.role, "model": w.model, "permission_mode": w.permission_mode,
-                    "allowed_tools": w.allowed_tools, "disallowed_tools": w.disallowed_tools,
-                    "has_memory": w.session_id.is_some(), "busy": w.busy, "last_used_at": w.last_used_at,
-                })
-            })
+            .map(worker_json)
             .collect();
         Ok(json!({"workers": workers}))
     }
@@ -231,10 +226,26 @@ impl Ctx {
             permission_mode: opt_str(a, "permission_mode").map(String::from),
             allowed_tools: list("allowed_tools"),
             disallowed_tools: list("disallowed_tools"),
+            // Absent: keep the worker's labels; [] clears them.
+            labels: a.get("labels").is_some().then(|| list("labels")),
         };
         let w = self.s.engine.projects().define_worker(&self.project, def, name).map_err(|e| format!("{e:#}"))?;
         self.s.chat.notice(&self.project, format!("Prime defined worker `{name}`"), "info", None);
-        Ok(json!({"worker": w.name, "has_memory": w.session_id.is_some()}))
+        Ok(json!({"worker": w.name, "has_memory": w.session_id.is_some(), "labels": w.labels}))
+    }
+
+    /// Set the labels of an existing worker without touching its role.
+    fn label_worker(&self, a: &Value) -> ToolOut {
+        let name = req_str(a, "name")?;
+        let labels: Vec<String> = a
+            .get("labels")
+            .and_then(Value::as_array)
+            .ok_or("missing labels (an array of strings; [] clears them)")?
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect();
+        let w = self.s.engine.projects().set_worker_labels(&self.project, name, &labels).map_err(|e| format!("{e:#}"))?;
+        Ok(json!({"worker": w.name, "labels": w.labels}))
     }
 
     fn reset_worker(&self, name: &str) -> ToolOut {
@@ -339,6 +350,14 @@ impl Ctx {
         self.s.engine.send_message(run_id, node_id, text.to_string(), "Prime").map_err(|e| e.to_string())?;
         Ok(json!({"sent": true}))
     }
+}
+
+fn worker_json(w: &forge_engine::projects::Worker) -> Value {
+    json!({
+        "name": w.name, "role": w.role, "labels": w.labels, "model": w.model, "permission_mode": w.permission_mode,
+        "allowed_tools": w.allowed_tools, "disallowed_tools": w.disallowed_tools,
+        "has_memory": w.session_id.is_some(), "busy": w.busy, "last_used_at": w.last_used_at,
+    })
 }
 
 fn req_str<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
@@ -457,8 +476,18 @@ fn tool_list() -> Vec<Value> {
                 "permission_mode": s("default | acceptEdits | plan | bypassPermissions (optional)"),
                 "allowed_tools": {"type": "array", "items": {"type": "string"}, "description": "e.g. [Read, Edit, Write, Glob, Grep, Bash]"},
                 "disallowed_tools": {"type": "array", "items": {"type": "string"}},
+                "labels": {"type": "array", "items": {"type": "string"}, "description": "short tags saying what the worker is dedicated to, e.g. [team-b, steering, ui]. Max 12, 40 chars each. Omit to keep the current labels; [] clears them"},
             }),
             &["name", "role"],
+        ),
+        tool(
+            "label_worker",
+            "Set the labels of an existing worker (what it is dedicated to) without redefining its role.",
+            json!({
+                "name": s("worker name"),
+                "labels": {"type": "array", "items": {"type": "string"}, "description": "replaces the worker's labels; [] clears them"},
+            }),
+            &["name", "labels"],
         ),
         tool("reset_worker", "Forget a worker's memory (its next use starts a fresh session).", json!({"name": s("worker name")}), &["name"]),
         tool(
@@ -494,4 +523,28 @@ fn tool_list() -> Vec<Value> {
             &["run_id", "node_id", "text"],
         ),
     ]
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn define_worker_and_label_worker_tools_document_labels() {
+        let defs = tool_list();
+        let find = |n: &str| defs.iter().find(|t| t["name"] == n).unwrap_or_else(|| panic!("tool {n}")).clone();
+        assert!(find("define_worker")["inputSchema"]["properties"]["labels"]["description"].as_str().unwrap().contains("dedicated"));
+        assert_eq!(find("label_worker")["inputSchema"]["required"], json!(["name", "labels"]));
+    }
+
+    #[test]
+    fn list_workers_shape_includes_labels() {
+        let dir = std::env::temp_dir().join(format!("forge-mcp-labels-{}", rand::random::<u32>()));
+        let store = forge_engine::projects::ProjectStore::open(&dir).unwrap();
+        store.create("Demo", None, &dir, None).unwrap();
+        let def = forge_engine::projects::WorkerDefaults { role: "r".into(), labels: Some(vec!["ui".into(), "UI".into()]), ..Default::default() };
+        let w = store.define_worker("demo", def, "coder").unwrap();
+        assert_eq!(worker_json(&w)["labels"], json!(["ui"]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

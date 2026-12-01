@@ -251,3 +251,51 @@ async fn chat_images() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn worker_labels() {
+    let root = std::env::temp_dir().join(format!("forge-wlabels-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (data, ws) = (root.join("data"), root.join("ws"));
+    std::fs::create_dir_all(&ws).unwrap();
+    let engine = Engine::new(EngineConfig {
+        data_dir: data.clone(),
+        pipeline_dirs: vec![],
+        component_dirs: vec![],
+        claude_bin: None,
+        max_parallel_agents: 1,
+        max_parallel_tasks: 1,
+        strip_api_key: true,
+        default_workspace: ws.clone(),
+    })
+    .unwrap();
+    let projects = engine.projects().clone();
+    let app = router(engine, Auth::new(&data, false, false), ServerOptions::default());
+    let (st, p) = json_call(&app, "POST", "/api/projects", Some(json!({"name": "Demo"}))).await;
+    assert_eq!(st, StatusCode::CREATED, "{p}");
+    let id = p["id"].as_str().unwrap().to_string();
+    projects.define_worker(&id, forge_engine::projects::WorkerDefaults { role: "r".into(), ..Default::default() }, "coder").unwrap();
+    let mut changes = projects.subscribe_changes();
+
+    let url = format!("/api/projects/{id}/workers/coder");
+    let (st, w) = json_call(&app, "PATCH", &url, Some(json!({"labels": [" team-b ", "Steering", "steering", ""]}))).await;
+    assert_eq!(st, StatusCode::OK, "{w}");
+    assert_eq!(w["labels"], json!(["team-b", "Steering"]));
+    assert_eq!(changes.try_recv().unwrap().project, id, "open UIs are told about the change");
+    // Visible in the project detail.
+    let (_, detail) = json_call(&app, "GET", &format!("/api/projects/{id}"), None).await;
+    assert_eq!(detail["project"]["workers"]["coder"]["labels"], json!(["team-b", "Steering"]));
+
+    // Unknown worker; invalid labels (nothing changes); clearing.
+    assert_eq!(json_call(&app, "PATCH", &format!("/api/projects/{id}/workers/nobody"), Some(json!({"labels": []}))).await.0, StatusCode::NOT_FOUND);
+    let (st, e) = json_call(&app, "PATCH", &url, Some(json!({"labels": ["x".repeat(41)]}))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{e}");
+    let (st, _) = json_call(&app, "PATCH", &url, Some(json!({"labels": (0..13).map(|i| format!("l{i}")).collect::<Vec<_>>()}))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(projects.get(&id).unwrap().workers["coder"].labels, ["team-b", "Steering"]);
+    let (st, w) = json_call(&app, "PATCH", &url, Some(json!({"labels": []}))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(w.get("labels").is_none() || w["labels"] == json!([]));
+
+    let _ = std::fs::remove_dir_all(&root);
+}

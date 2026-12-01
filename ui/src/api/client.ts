@@ -130,6 +130,8 @@ export const api = {
     request<PipelineDetail>("GET", `api/projects/${enc(id)}/pipelines/${enc(name)}`),
   resetWorker: (id: string, name: string) =>
     request<Worker>("POST", `api/projects/${enc(id)}/workers/${enc(name)}/reset`),
+  setWorkerLabels: (id: string, name: string, labels: string[]) =>
+    request<Worker>("PATCH", `api/projects/${enc(id)}/workers/${enc(name)}`, { labels }),
   deleteWorker: (id: string, name: string) =>
     request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}/workers/${enc(name)}`),
   chat: (id: string) => request<{ seq: number; entries: LogEntry[]; status: ChatStatus }>("GET", `api/projects/${enc(id)}/chat`),

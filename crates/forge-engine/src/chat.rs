@@ -592,7 +592,8 @@ impl ChatManager {
             for w in project.workers.values() {
                 let role = w.role.lines().next().unwrap_or("").chars().take(160).collect::<String>();
                 let memory = if w.session_id.is_some() { "has memory" } else { "fresh" };
-                s.push_str(&format!("  - `{}` ({memory}): {role}\n", w.name));
+                let labels = if w.labels.is_empty() { String::new() } else { format!(" [{}]", w.labels.join(", ")) };
+                s.push_str(&format!("  - `{}`{labels} ({memory}): {role}\n", w.name));
             }
         }
         if project.prime.can_edit {

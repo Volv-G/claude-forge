@@ -325,6 +325,26 @@ pub(crate) async fn reset_worker(
     Ok(Json(serde_json::to_value(w).unwrap_or_default()))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct WorkerPatch {
+    labels: Vec<String>,
+}
+
+pub(crate) async fn patch_worker(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path((id, name)): Path<(String, String)>,
+    Json(b): Json<WorkerPatch>,
+) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    let projects = s.engine.projects();
+    if !projects.get(&id).is_some_and(|pr| pr.workers.contains_key(&name)) {
+        return Err(err(StatusCode::NOT_FOUND, format!("worker {name} not found")));
+    }
+    let w = projects.set_worker_labels(&id, &name, &b.labels).map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(serde_json::to_value(w).unwrap_or_default()))
+}
+
 pub(crate) async fn delete_worker(
     State(s): State<AppState>,
     Extension(p): Extension<Principal>,

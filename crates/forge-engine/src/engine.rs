@@ -2097,6 +2097,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
             permission_mode: a.permission_mode.clone(),
             allowed_tools: a.allowed_tools.clone(),
             disallowed_tools: a.disallowed_tools.clone(),
+            labels: None,
         };
         if let Err(e) = projects.ensure_worker(&project, name, defaults) {
             return Outcome::failed(Value::Null, format!("worker `{name}`: {e:#}"));

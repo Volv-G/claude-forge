@@ -170,8 +170,80 @@ function PipelineModal({ projectId, name, onClose }: { projectId: string; name: 
   );
 }
 
-function WorkerRow({ projectId, w, canManage, onChanged }: { projectId: string; w: Worker; canManage: boolean; onChanged: () => void }) {
+/** Same label, same colour: hue from a hash of the (lower-cased) text. */
+function labelColor(label: string): { background: string; color: string; borderColor: string } {
+  let h = 0;
+  for (const ch of label.toLowerCase()) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  const hue = h % 360;
+  return {
+    background: `hsl(${hue} 60% 50% / 0.16)`,
+    color: `hsl(${hue} 70% 62%)`,
+    borderColor: `hsl(${hue} 60% 50% / 0.4)`,
+  };
+}
+
+function LabelChip({ label, onClick, active }: { label: string; onClick?: () => void; active?: boolean }) {
+  return (
+    <span
+      className={`label-chip${onClick ? " clickable" : ""}${active ? " active" : ""}`}
+      style={labelColor(label)}
+      title={label}
+      onClick={onClick}
+    >
+      {label}
+    </span>
+  );
+}
+
+function LabelEditor({ initial, onSave, onCancel }: { initial: string[]; onSave: (labels: string[]) => Promise<void>; onCancel: () => void }) {
+  const [text, setText] = useState(initial.join(", "));
   const [err, setErr] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    setErr(null);
+    try {
+      await onSave(text.split(",").map((s) => s.trim()).filter(Boolean));
+    } catch (e) {
+      setErr((e as Error).message);
+      setSaving(false);
+    }
+  };
+  return (
+    <span className="label-editor">
+      <input
+        autoFocus
+        value={text}
+        disabled={saving}
+        placeholder="comma-separated labels"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void save();
+          else if (e.key === "Escape") onCancel();
+        }}
+      />
+      {err && <span className="err-line small">{err}</span>}
+    </span>
+  );
+}
+
+function WorkerRow({
+  projectId,
+  w,
+  canManage,
+  onChanged,
+  onFilter,
+  activeLabel,
+}: {
+  projectId: string;
+  w: Worker;
+  canManage: boolean;
+  onChanged: () => void;
+  onFilter?: (label: string) => void;
+  activeLabel?: string | null;
+}) {
+  const [err, setErr] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
   const act = async (fn: () => Promise<unknown>, confirmText: string) => {
     if (!confirm(confirmText)) return;
     setErr(null);
@@ -187,6 +259,20 @@ function WorkerRow({ projectId, w, canManage, onChanged }: { projectId: string; 
       <div className="worker-top">
         <span className={`worker-dot ${w.busy ? "busy" : w.session_id ? "mem" : "fresh"}`} />
         <span className="strong mono">{w.name}</span>
+        {(w.labels ?? []).map((l) => (
+          <LabelChip key={l} label={l} onClick={onFilter ? () => onFilter(l) : undefined} active={activeLabel?.toLowerCase() === l.toLowerCase()} />
+        ))}
+        {editing && (
+          <LabelEditor
+            initial={w.labels ?? []}
+            onCancel={() => setEditing(false)}
+            onSave={async (labels) => {
+              await api.setWorkerLabels(projectId, w.name, labels);
+              setEditing(false);
+              onChanged();
+            }}
+          />
+        )}
         {w.model && <span className="muted small">{w.model}</span>}
         <span className={`tag ${w.session_id ? "tag-mem" : ""}`} title={w.session_id ? `session ${w.session_id}` : "no session yet"}>
           {w.busy ? "working" : w.session_id ? "has memory" : "fresh"}
@@ -194,6 +280,11 @@ function WorkerRow({ projectId, w, canManage, onChanged }: { projectId: string; 
         <div className="spacer" />
         {canManage && (
           <>
+            {!editing && (
+              <button className="link small" onClick={() => setEditing(true)}>
+                edit labels
+              </button>
+            )}
             {w.session_id && (
               <button
                 className="link small"
@@ -385,7 +476,14 @@ function ProjectDetails({
   const [pipeline, setPipeline] = useState<string | null>(null);
   const p = detail.project;
   const status = chat ?? detail.chat;
-  const workers = Object.values(p.workers);
+  const [labelFilter, setLabelFilter] = useState<string | null>(null);
+  const allWorkers = Object.values(p.workers);
+  const allLabels = [...new Map(allWorkers.flatMap((w) => w.labels ?? []).map((l) => [l.toLowerCase(), l])).values()].sort((a, b) =>
+    a.toLowerCase().localeCompare(b.toLowerCase()),
+  );
+  const filter = labelFilter && allLabels.some((l) => l.toLowerCase() === labelFilter.toLowerCase()) ? labelFilter : null;
+  const workers = filter ? allWorkers.filter((w) => (w.labels ?? []).some((l) => l.toLowerCase() === filter.toLowerCase())) : allWorkers;
+  const toggleFilter = (l: string) => setLabelFilter(filter?.toLowerCase() === l.toLowerCase() ? null : l);
   const anyRunning = detail.runs.some((r) => r.status === "running");
   const now = useNow(true, anyRunning ? 1000 : 15000);
 
@@ -432,11 +530,18 @@ function ProjectDetails({
 
       <div className="pdetail-section">
         <div className="pdetail-h">
-          Workers <span className="muted">{workers.length}</span>
+          Workers <span className="muted">{filter ? `${workers.length} of ${allWorkers.length}` : allWorkers.length}</span>
         </div>
-        {workers.length === 0 && <div className="muted small">None yet. Prime defines permanent workers (e.g. coder, reviewer) when a workflow needs them.</div>}
+        {allWorkers.length > 6 && allLabels.length > 0 && (
+          <div className="label-filter">
+            {allLabels.map((l) => (
+              <LabelChip key={l} label={l} onClick={() => toggleFilter(l)} active={filter?.toLowerCase() === l.toLowerCase()} />
+            ))}
+          </div>
+        )}
+        {allWorkers.length === 0 && <div className="muted small">None yet. Prime defines permanent workers (e.g. coder, reviewer) when a workflow needs them.</div>}
         {workers.map((w) => (
-          <WorkerRow key={w.name} projectId={p.id} w={w} canManage={canManage} onChanged={onChanged} />
+          <WorkerRow key={w.name} projectId={p.id} w={w} canManage={canManage} onChanged={onChanged} onFilter={allWorkers.length > 6 ? toggleFilter : undefined} activeLabel={filter} />
         ))}
       </div>
 

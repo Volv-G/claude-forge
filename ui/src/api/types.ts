@@ -405,6 +405,8 @@ export interface Worker {
   permission_mode?: string;
   allowed_tools: string[];
   disallowed_tools: string[];
+  /** Short tags saying what the worker is dedicated to. */
+  labels?: string[];
   /** Set once the worker has run: it "has memory". */
   session_id?: string;
   cwd?: string;

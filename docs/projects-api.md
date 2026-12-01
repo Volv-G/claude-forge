@@ -20,6 +20,7 @@ interface Worker {
   permission_mode?: string;
   allowed_tools: string[];
   disallowed_tools: string[];
+  labels?: string[];            // short tags: what the worker is dedicated to (omitted when empty)
   session_id?: string;          // set once the worker has run: it "has memory"
   cwd?: string;                 // fixed on first use (sessions are per-directory)
   created_at: string;
@@ -113,7 +114,16 @@ POST   /api/projects/{id}/prime/session      body: a session transcript (.jsonl,
                                              -> { ok, session_id }   (prime_role; 409 if busy/archived)
 GET    /api/projects/{id}/pipelines/{name}   -> PipelineDetail  (project-owned pipeline)
 POST   /api/projects/{id}/workers/{name}/reset -> Worker   (forget session)   (prime_role)
+PATCH  /api/projects/{id}/workers/{name} {labels: string[]} -> Worker      (prime_role; 404 unknown worker,
+          400 invalid labels). Replaces the labels ([] clears them) and emits a "workers" project change.
+          Labels are normalised: trimmed, empties dropped, duplicates removed case-insensitively (first
+          spelling kept); at most 12, each 1-40 characters, no control characters.
 DELETE /api/projects/{id}/workers/{name}     -> {ok}                         (prime_role)
+
+MCP (Prime): `define_worker` takes an optional `labels: string[]` (omitted: the worker's labels are kept when
+it is redefined; `[]` clears them); `label_worker {name, labels}` sets the labels of an existing worker without
+touching its role; `list_workers` returns each worker's `labels`. Prime's context lists them as
+`coder-b [team-b, steering] (has memory): …`.
 
 GET    /api/projects/{id}/chat               -> { seq, entries: LogEntry[], status: ChatStatus }
 GET    /api/projects/{id}/chat/events        SSE:

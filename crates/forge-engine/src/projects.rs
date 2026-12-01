@@ -28,6 +28,9 @@ pub struct Worker {
     pub allowed_tools: Vec<String>,
     #[serde(default)]
     pub disallowed_tools: Vec<String>,
+    /// Short tags saying what the worker is dedicated to (see [normalize_labels]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
     /// Claude Code session to resume; `None` until the worker first ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -98,6 +101,30 @@ pub struct WorkerDefaults {
     pub permission_mode: Option<String>,
     pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
+    /// None: keep the worker's labels (none for a new worker); Some(vec![]) clears them.
+    pub labels: Option<Vec<String>>,
+}
+
+pub const MAX_LABELS: usize = 12;
+pub const MAX_LABEL_CHARS: usize = 40;
+
+/// Trim, drop empties, dedupe case-insensitively (the first spelling wins) and
+/// validate: at most 12 labels of 1-40 characters without control characters.
+pub fn normalize_labels(labels: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for l in labels {
+        let l = l.trim();
+        if l.is_empty() {
+            continue;
+        }
+        anyhow::ensure!(!l.chars().any(char::is_control), "labels can't contain control characters");
+        anyhow::ensure!(l.chars().count() <= MAX_LABEL_CHARS, "label '{l}' is longer than {MAX_LABEL_CHARS} characters");
+        if !out.iter().any(|o| o.to_lowercase() == l.to_lowercase()) {
+            out.push(l.to_string());
+        }
+    }
+    anyhow::ensure!(out.len() <= MAX_LABELS, "at most {MAX_LABELS} labels per worker");
+    Ok(out)
 }
 
 pub struct ProjectStore {
@@ -305,6 +332,7 @@ impl ProjectStore {
     /// Get a worker, creating it from `defaults` if it doesn't exist yet.
     pub fn ensure_worker(&self, project: &str, name: &str, defaults: WorkerDefaults) -> Result<Worker> {
         anyhow::ensure!(valid_name(name), "worker name must be lowercase letters, digits, `-` or `_`");
+        let labels = normalize_labels(&defaults.labels.unwrap_or_default())?;
         let p = self.update(project, |p| {
             p.workers.entry(name.to_string()).or_insert_with(|| Worker {
                 name: name.to_string(),
@@ -313,6 +341,7 @@ impl ProjectStore {
                 permission_mode: defaults.permission_mode,
                 allowed_tools: defaults.allowed_tools,
                 disallowed_tools: defaults.disallowed_tools,
+                labels,
                 session_id: None,
                 cwd: None,
                 created_at: Utc::now(),
@@ -326,6 +355,7 @@ impl ProjectStore {
     /// Create or redefine a worker. Its memory (session) is kept.
     pub fn define_worker(&self, project: &str, def: WorkerDefaults, name: &str) -> Result<Worker> {
         anyhow::ensure!(valid_name(name), "worker name must be lowercase letters, digits, `-` or `_`");
+        let labels = def.labels.as_deref().map(normalize_labels).transpose()?;
         let p = self.update(project, |p| {
             let w = p.workers.entry(name.to_string()).or_insert_with(|| Worker {
                 name: name.to_string(),
@@ -334,6 +364,7 @@ impl ProjectStore {
                 permission_mode: None,
                 allowed_tools: vec![],
                 disallowed_tools: vec![],
+                labels: vec![],
                 session_id: None,
                 cwd: None,
                 created_at: Utc::now(),
@@ -345,8 +376,17 @@ impl ProjectStore {
             w.permission_mode = def.permission_mode;
             w.allowed_tools = def.allowed_tools;
             w.disallowed_tools = def.disallowed_tools;
+            if let Some(l) = labels {
+                w.labels = l;
+            }
         })?;
         Ok(p.workers[name].clone())
+    }
+
+    /// Replace a worker's labels (normalised; errors if invalid or the worker is unknown).
+    pub fn set_worker_labels(&self, project: &str, name: &str, labels: &[String]) -> Result<Worker> {
+        let labels = normalize_labels(labels)?;
+        self.update_worker(project, name, |w| w.labels = labels)
     }
 
     pub fn update_worker(&self, project: &str, name: &str, f: impl FnOnce(&mut Worker)) -> Result<Worker> {
@@ -431,6 +471,44 @@ mod tests {
         assert!(store.save_pipeline("demo", "../evil", "x").is_err());
         store.delete("demo-2").unwrap();
         assert!(store.get("demo-2").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn label_normalisation() {
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            normalize_labels(&v(&["  UI ", "", "ui", "Team-B", "team-b", "reviewer for graph work"])).unwrap(),
+            v(&["UI", "Team-B", "reviewer for graph work"])
+        );
+        assert!(normalize_labels(&v(&["a\nb"])).is_err());
+        assert!(normalize_labels(&["x".repeat(41)]).is_err());
+        assert!(normalize_labels(&["x".repeat(40)]).is_ok());
+        let many: Vec<String> = (0..13).map(|i| format!("l{i}")).collect();
+        assert!(normalize_labels(&many).is_err());
+        assert!(normalize_labels(&many[..12]).is_ok());
+    }
+
+    #[test]
+    fn labels_survive_redefinition_and_clear_explicitly() {
+        let dir = std::env::temp_dir().join(format!("forge-proj-test-{}", rand::random::<u32>()));
+        let store = ProjectStore::open(&dir).unwrap();
+        store.create("Demo", None, &dir, None).unwrap();
+        let def = |labels: Option<Vec<String>>| WorkerDefaults { role: "r".into(), labels, ..Default::default() };
+        let w = store.define_worker("demo", def(Some(vec![" a ".into(), "A".into(), "b".into()])), "coder").unwrap();
+        assert_eq!(w.labels, ["a", "b"]);
+        // No labels given: kept.
+        assert_eq!(store.define_worker("demo", def(None), "coder").unwrap().labels, ["a", "b"]);
+        // Invalid labels leave the worker untouched.
+        assert!(store.define_worker("demo", def(Some(vec!["x".repeat(41)])), "coder").is_err());
+        assert_eq!(store.get("demo").unwrap().workers["coder"].labels, ["a", "b"]);
+        // set_worker_labels, unknown worker, then explicit clear.
+        assert_eq!(store.set_worker_labels("demo", "coder", &["c".to_string()]).unwrap().labels, ["c"]);
+        assert!(store.set_worker_labels("demo", "nobody", &[]).is_err());
+        assert!(store.define_worker("demo", def(Some(vec![])), "coder").unwrap().labels.is_empty());
+        // Empty labels aren't written (old project.json files stay valid both ways).
+        let json = serde_json::to_value(&store.get("demo").unwrap().workers["coder"]).unwrap();
+        assert!(json.get("labels").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
