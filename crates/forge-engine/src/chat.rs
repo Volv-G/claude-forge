@@ -11,9 +11,9 @@
 //! finishes Prime receives a `[forge]` message so it can report the outcome.
 
 use crate::engine::{Engine, GlobalEvent};
-use crate::model::{AgentInfo, ExecKind, ExecStatus, Execution, LogBody, LogEntry, RunStatus, RunSummary};
+use crate::model::{AgentInfo, ChatImage, ExecKind, ExecStatus, Execution, LogBody, LogEntry, RunStatus, RunSummary};
 use crate::projects::{Project, ProjectStore};
-use crate::runtime::{AgentError, AgentIo, AgentRequest, AgentSink};
+use crate::runtime::{AgentError, AgentIo, AgentRequest, AgentSink, PromptImage};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -73,8 +73,46 @@ pub enum ChatEvent {
 }
 
 enum Pending {
-    User { text: String, author: String },
+    User { text: String, author: String, images: Vec<ChatImage> },
     Forge { text: String },
+}
+
+/// Largest image accepted for a chat message (Claude's own limit is ~5 MB).
+pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+
+/// The media type of an image, from its leading bytes (uploads aren't trusted
+/// to label themselves). Returns the media type and the file extension.
+pub fn sniff_image(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(("image/png", "png"))
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(("image/jpeg", "jpg"))
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(("image/gif", "gif"))
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(("image/webp", "webp"))
+    } else {
+        None
+    }
+}
+
+/// `<uuid>.<png|jpg|gif|webp>` (the only file names served or attached).
+pub fn valid_image_file(name: &str) -> Option<&'static str> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    let media = match ext {
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    uuid::Uuid::parse_str(stem).ok().filter(|u| u.hyphenated().to_string() == stem)?;
+    Some(media)
+}
+
+/// `image-<n>` with n >= 1.
+pub fn valid_image_label(label: &str) -> bool {
+    label.strip_prefix("image-").is_some_and(|n| !n.is_empty() && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0'))
 }
 
 #[derive(Default)]
@@ -244,18 +282,27 @@ impl ChatManager {
     }
 
     /// A user message for Prime. Returns `true` if it was queued behind a running turn.
-    pub fn send_user(self: &Arc<Self>, project: &str, text: &str, author: &str) -> Result<bool> {
+    pub fn send_user(self: &Arc<Self>, project: &str, text: &str, author: &str, images: Vec<ChatImage>) -> Result<bool> {
         let text = text.trim();
-        anyhow::ensure!(!text.is_empty(), "message is empty");
+        anyhow::ensure!(!text.is_empty() || !images.is_empty(), "message is empty");
         anyhow::ensure!(
             self.projects().get(project).is_none_or(|p| p.archived_at.is_none()),
             "the project is archived; restore it to chat with Prime"
         );
+        anyhow::ensure!(images.len() <= 20, "at most 20 images per message");
+        let mut labels = HashSet::new();
+        for img in &images {
+            anyhow::ensure!(valid_image_label(&img.label), "invalid image label `{}`", img.label);
+            anyhow::ensure!(labels.insert(img.label.clone()), "duplicate image label `{}`", img.label);
+            let media = valid_image_file(&img.file).with_context(|| format!("invalid image file `{}`", img.file))?;
+            anyhow::ensure!(media == img.media_type, "media type of `{}` doesn't match", img.file);
+            anyhow::ensure!(self.image_path(project, &img.file).is_file(), "image `{}` not found (upload it first)", img.file);
+        }
         let chat = self.chat(project)?;
-        chat.append(LogBody::UserMessage { text: text.to_string(), author: Some(author.to_string()) });
+        chat.append(LogBody::UserMessage { text: text.to_string(), author: Some(author.to_string()), images: images.clone() });
         let queued = {
             let mut st = chat.state.lock().unwrap();
-            st.queue.push_back(Pending::User { text: text.to_string(), author: author.to_string() });
+            st.queue.push_back(Pending::User { text: text.to_string(), author: author.to_string(), images });
             st.busy
         };
         self.kick(&chat);
@@ -315,6 +362,27 @@ impl ChatManager {
         Ok(())
     }
 
+    /// Where a chat image is stored: `<project>/images/<file>`.
+    pub fn image_path(&self, project: &str, file: &str) -> PathBuf {
+        self.projects().dir(project).join("images").join(file)
+    }
+
+    /// Store an uploaded image for the project's chat. The type comes from the
+    /// bytes, not from what the client claimed. Returns (file, media type).
+    pub fn save_image(&self, project: &str, bytes: &[u8]) -> Result<(String, String)> {
+        anyhow::ensure!(self.projects().get(project).is_some(), "project `{project}` not found");
+        anyhow::ensure!(!bytes.is_empty(), "the image is empty");
+        anyhow::ensure!(bytes.len() <= MAX_IMAGE_BYTES, "the image is larger than {} MB", MAX_IMAGE_BYTES / (1024 * 1024));
+        let (media, ext) = sniff_image(bytes).context("not a PNG, JPEG, GIF or WebP image")?;
+        let file = format!("{}.{ext}", uuid::Uuid::new_v4());
+        let path = self.image_path(project, &file);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, bytes)?;
+        Ok((file, media.to_string()))
+    }
+
     /// Forget a project's chat (the project is being deleted).
     pub fn close(&self, project: &str) {
         self.chats.lock().unwrap().remove(project);
@@ -367,17 +435,42 @@ impl ChatManager {
                 st.queue.drain(..).collect()
             };
             self.emit_status(&chat);
+            let mut images = Vec::new();
             let prompt = batch
                 .into_iter()
                 .map(|p| match p {
-                    Pending::User { text, author } => format!("[{author}] {text}"),
+                    Pending::User { text, author, images: imgs } => {
+                        images.extend(imgs);
+                        format!("[{author}] {text}")
+                    }
                     Pending::Forge { text } => text,
                 })
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            self.run_turn(&chat, prompt).await;
+            let images = self.load_images(&chat, images);
+            self.run_turn(&chat, prompt, images).await;
         }
         self.emit_status(&chat);
+    }
+
+    /// Read the images of a turn's messages for Prime (base64). A missing file
+    /// is reported in the chat and left out rather than failing the turn.
+    fn load_images(&self, chat: &ProjectChat, images: Vec<ChatImage>) -> Vec<PromptImage> {
+        use base64::Engine as _;
+        images
+            .into_iter()
+            .filter_map(|img| match std::fs::read(self.image_path(&chat.project_id, &img.file)) {
+                Ok(bytes) => Some(PromptImage {
+                    label: img.label,
+                    media_type: img.media_type,
+                    data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                }),
+                Err(e) => {
+                    chat.notice(format!("Couldn't attach [{}] for Prime: {e}", img.label), "warning", None);
+                    None
+                }
+            })
+            .collect()
     }
 
     fn system_prompt(&self, project: &Project) -> String {
@@ -432,7 +525,7 @@ impl ChatManager {
         Ok(path)
     }
 
-    async fn run_turn(&self, chat: &Arc<ProjectChat>, prompt: String) {
+    async fn run_turn(&self, chat: &Arc<ProjectChat>, prompt: String, images: Vec<PromptImage>) {
         let id = chat.project_id.clone();
         let Some(project) = self.projects().get(&id) else { return };
         let Some(runtime) = self.engine.agent_runtime("claude-code") else {
@@ -464,6 +557,7 @@ impl ChatManager {
             let (allowed_tools, permission_mode) = prime_access(project.prime.can_edit);
             let req = AgentRequest {
                 prompt: prompt.clone(),
+                images: images.clone(),
                 system_prompt: Some(self.system_prompt(&project)),
                 model: project.prime.model.clone(),
                 allowed_tools,
@@ -726,4 +820,48 @@ mod tests {
         assert_eq!(first_line("\n  hello\nworld", 100), "hello");
         assert!(is_missing_session("Error: No conversation found with session ID: x"));
     }
+
+    #[test]
+    fn sniffs_images_from_their_bytes() {
+        assert_eq!(sniff_image(b"\x89PNG\r\n\x1a\nrest"), Some(("image/png", "png")));
+        assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0, 0]), Some(("image/jpeg", "jpg")));
+        assert_eq!(sniff_image(b"GIF89a...."), Some(("image/gif", "gif")));
+        assert_eq!(sniff_image(b"GIF87a...."), Some(("image/gif", "gif")));
+        assert_eq!(sniff_image(b"RIFF\x10\0\0\0WEBPVP8 "), Some(("image/webp", "webp")));
+        assert_eq!(sniff_image(b"RIFF\x10\0\0\0WAVEfmt "), None);
+        assert_eq!(sniff_image(b"<svg xmlns='http://www.w3.org/2000/svg'/>"), None);
+        assert_eq!(sniff_image(b"<html>"), None);
+        assert_eq!(sniff_image(b""), None);
+    }
+
+    #[test]
+    fn image_file_and_label_names_are_strict() {
+        let u = "1111aaaa-2222-4333-8444-5555bbbb5555";
+        assert_eq!(valid_image_file(&format!("{u}.png")), Some("image/png"));
+        assert_eq!(valid_image_file(&format!("{u}.jpg")), Some("image/jpeg"));
+        assert_eq!(valid_image_file(&format!("{u}.gif")), Some("image/gif"));
+        assert_eq!(valid_image_file(&format!("{u}.webp")), Some("image/webp"));
+        for bad in [
+            format!("{u}.exe"),
+            format!("{u}.PNG"),
+            format!("../{u}.png"),
+            format!("..\\{u}.png"),
+            format!("{u}.png/../x"),
+            format!("{}.png", u.to_uppercase()),
+            format!("{}.png", u.replace('-', "")),
+            "image.png".to_string(),
+            ".png".to_string(),
+            "project.json".to_string(),
+            String::new(),
+        ] {
+            assert_eq!(valid_image_file(&bad), None, "{bad}");
+        }
+        for ok in ["image-1", "image-12", "image-9999"] {
+            assert!(valid_image_label(ok), "{ok}");
+        }
+        for bad in ["image-0", "image-01", "image-", "image", "Image-1", "image-1a", "image--1", "image-12345", "../image-1", ""] {
+            assert!(!valid_image_label(bad), "{bad}");
+        }
+    }
+
 }

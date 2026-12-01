@@ -2070,6 +2070,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
             extra_args: a.extra_args.clone(),
             output_schema: output_schema(declared),
             session_name: Some(format!("forge {} {}", ctx.run.id, exec_id)),
+            images: vec![],
         })
     })();
     let mut req = match req {

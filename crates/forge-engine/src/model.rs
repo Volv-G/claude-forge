@@ -278,6 +278,16 @@ pub struct LogEntry {
     pub body: LogBody,
 }
 
+/// An image attached to a chat message. Stored as
+/// `<project>/images/<file>`; `file` is `<uuid>.<png|jpg|gif|webp>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatImage {
+    /// `image-1`, `image-2`, ...: how the message text refers to it (`[image-1]`).
+    pub label: String,
+    pub file: String,
+    pub media_type: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LogBody {
@@ -301,6 +311,9 @@ pub enum LogBody {
         /// Who wrote it (chat), when known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         author: Option<String>,
+        /// Images pasted into a chat message; the text refers to them as `[label]`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ChatImage>,
     },
     /// Forge's own progress/status line (project chats).
     Notice {

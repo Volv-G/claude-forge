@@ -18,6 +18,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 futures.workspace = true
 tracing.workspace = true
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

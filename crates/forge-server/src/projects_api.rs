@@ -343,8 +343,63 @@ pub(crate) async fn get_chat(State(s): State<AppState>, Path(id): Path<String>) 
 }
 
 #[derive(Deserialize)]
+pub(crate) struct ChatImageRef {
+    label: String,
+    file: String,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct ChatBody {
+    #[serde(default)]
     text: String,
+    /// Images uploaded with `POST .../chat/images`; the text refers to them as `[label]`.
+    #[serde(default)]
+    images: Vec<ChatImageRef>,
+}
+
+/// Uploads are capped a little above the image limit so the handler can give a clear error.
+pub(crate) const MAX_IMAGE_UPLOAD: usize = 6 * 1024 * 1024;
+
+/// Upload a chat image (the raw bytes). The type is sniffed from the bytes.
+pub(crate) async fn upload_chat_image(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    let project = s.engine.projects().get(&id).ok_or_else(|| not_found(&id))?;
+    if project.archived_at.is_some() {
+        return Err(err(StatusCode::CONFLICT, "the project is archived"));
+    }
+    if body.len() > forge_engine::chat::MAX_IMAGE_BYTES {
+        return Err(err(StatusCode::PAYLOAD_TOO_LARGE, format!("the image is larger than {} MB", forge_engine::chat::MAX_IMAGE_BYTES / (1024 * 1024))));
+    }
+    let (file, media_type) = s.chat.save_image(&id, &body).map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let url = format!("api/projects/{id}/chat/images/{file}");
+    Ok(Json(json!({"file": file, "media_type": media_type, "url": url})))
+}
+
+/// Serve a chat image (viewer access, like the chat itself).
+pub(crate) async fn get_chat_image(State(s): State<AppState>, Path((id, file)): Path<(String, String)>) -> ApiResult<axum::response::Response> {
+    use axum::http::header;
+    use axum::response::IntoResponse;
+    // Strict names only (`<uuid>.<ext>`): nothing else can reach the filesystem.
+    let media = forge_engine::chat::valid_image_file(&file).ok_or_else(|| err(StatusCode::NOT_FOUND, "image not found"))?;
+    if s.engine.projects().get(&id).is_none() {
+        return Err(not_found(&id));
+    }
+    let bytes = std::fs::read(s.chat.image_path(&id, &file)).map_err(|_| err(StatusCode::NOT_FOUND, "image not found"))?;
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, media),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, "private, max-age=31536000, immutable"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 pub(crate) async fn post_chat(
@@ -357,7 +412,12 @@ pub(crate) async fn post_chat(
     if s.engine.projects().get(&id).is_none() {
         return Err(not_found(&id));
     }
-    let queued = s.chat.send_user(&id, &b.text, &p.username).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
+    let mut images = Vec::new();
+    for i in b.images {
+        let media = forge_engine::chat::valid_image_file(&i.file).ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("invalid image file `{}`", i.file)))?;
+        images.push(forge_engine::ChatImage { label: i.label, file: i.file, media_type: media.to_string() });
+    }
+    let queued = s.chat.send_user(&id, &b.text, &p.username, images).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
     Ok(Json(json!({"ok": true, "queued": queued})))
 }
 

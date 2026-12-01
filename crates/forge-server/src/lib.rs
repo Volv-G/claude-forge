@@ -165,6 +165,11 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/projects/{id}/workers/{name}/reset", post(pa::reset_worker))
         .route("/projects/{id}/chat", get(pa::get_chat).post(pa::post_chat))
         .route("/projects/{id}/chat/events", get(pa::chat_events))
+        .route(
+            "/projects/{id}/chat/images",
+            post(pa::upload_chat_image).layer(axum::extract::DefaultBodyLimit::max(pa::MAX_IMAGE_UPLOAD)),
+        )
+        .route("/projects/{id}/chat/images/{file}", get(pa::get_chat_image))
         .route("/projects/{id}/chat/stop", post(pa::stop_chat))
         .route("/projects/{id}/chat/reset", post(pa::reset_chat))
         .route(

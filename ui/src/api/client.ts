@@ -56,9 +56,10 @@ export function setUnauthorizedHandler(fn: (() => void) | null) {
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   if (MOCK) return (await mock()).mockRequest<T>(method, path, body);
   const headers: Record<string, string> = { "X-Forge-Request": "1" };
-  // Files (e.g. a session transcript) are sent as they are; anything else as JSON.
+  // Files (a session transcript, a pasted image) are sent as they are, with their own
+  // type; anything else as JSON.
   const raw = body instanceof Blob;
-  if (body !== undefined) headers["content-type"] = raw ? "application/x-ndjson" : "application/json";
+  if (body !== undefined) headers["content-type"] = raw ? body.type || "application/x-ndjson" : "application/json";
   const res = await fetch(path, {
     method,
     headers,
@@ -132,8 +133,11 @@ export const api = {
   deleteWorker: (id: string, name: string) =>
     request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}/workers/${enc(name)}`),
   chat: (id: string) => request<{ seq: number; entries: LogEntry[]; status: ChatStatus }>("GET", `api/projects/${enc(id)}/chat`),
-  sendChat: (id: string, text: string) =>
-    request<{ ok: boolean; queued: boolean }>("POST", `api/projects/${enc(id)}/chat`, { text }),
+  sendChat: (id: string, text: string, images?: Array<{ label: string; file: string }>) =>
+    request<{ ok: boolean; queued: boolean }>("POST", `api/projects/${enc(id)}/chat`, images?.length ? { text, images } : { text }),
+  /** Upload an image for the chat (raw bytes); `url` is relative (`api/...`). */
+  uploadChatImage: (id: string, image: Blob) =>
+    request<{ file: string; media_type: string; url: string }>("POST", `api/projects/${enc(id)}/chat/images`, image),
   stopChat: (id: string) => request<{ ok: boolean }>("POST", `api/projects/${enc(id)}/chat/stop`),
   resetChat: (id: string) => request<{ ok: boolean }>("POST", `api/projects/${enc(id)}/chat/reset`),
 };

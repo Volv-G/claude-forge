@@ -204,6 +204,11 @@ runs; graphs open on their own pages as before.
   false, …`) without spending tokens; when the run ends
   Prime gets a `[forge]` message and reports the outcome.
 * Messages sent while Prime is working are queued and delivered together.
+* **Images**: paste (or drop) an image into the message box. It is uploaded at once
+  (big screenshots are downscaled to 2000px first), shown as a thumbnail above the box,
+  and `[image-1]` is inserted at the cursor. Prime sees the images; in the chat the marker
+  is replaced by the image (click to open it full size). Stored under
+  `projects/<id>/images/`.
 * **Continue a Claude Code session**: a new project can start from an existing
   Claude Code conversation (session id, or upload the session's `.jsonl` from
   `%USERPROFILE%\.claude\projects\<folder>\`; *attach session…* does the same

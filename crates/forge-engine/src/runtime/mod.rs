@@ -38,6 +38,18 @@ pub struct AgentRequest {
     pub output_schema: Option<Value>,
     /// Human-readable session name.
     pub session_name: Option<String>,
+    /// Images sent with the prompt (each preceded by its label in the message).
+    pub images: Vec<PromptImage>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PromptImage {
+    /// How the prompt text refers to the image, e.g. `image-1`.
+    pub label: String,
+    /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+    pub media_type: String,
+    /// Base64 of the image bytes.
+    pub data: String,
 }
 
 #[derive(Debug, Clone, Default)]

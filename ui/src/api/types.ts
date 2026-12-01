@@ -283,7 +283,7 @@ export type LogBody =
   | { kind: "agent_thinking"; text: string }
   | { kind: "tool_use"; id: string; name: string; input: JsonValue }
   | { kind: "tool_result"; tool_use_id: string; content: string; is_error: boolean }
-  | { kind: "user_message"; text: string; author?: string }
+  | { kind: "user_message"; text: string; author?: string; images?: ChatImage[] }
   | { kind: "notice"; text: string; level: NoticeLevel; run_id?: string }
   | { kind: "run_started"; run_id: string; pipeline: string; label?: string }
   | {
@@ -382,6 +382,13 @@ export interface StartRunRequest {
   label?: string;
   /** Project id: project pipelines resolve first, workspace defaults to the project's. */
   project?: string;
+}
+
+/** An image attached to a chat message; the text refers to it as `[label]`. */
+export interface ChatImage {
+  label: string;
+  file: string;
+  media_type: string;
 }
 
 export interface Snapshot {

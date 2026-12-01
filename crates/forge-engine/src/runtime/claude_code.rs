@@ -8,7 +8,7 @@
 //! * Declared outputs are requested through `--json-schema`; the validated
 //!   object arrives as `structured_output` on the `result` event.
 
-use super::{AgentError, AgentIo, AgentRequest, AgentResult, AgentRuntime};
+use super::{AgentError, AgentIo, AgentRequest, AgentResult, AgentRuntime, PromptImage};
 use crate::model::LogBody;
 use crate::process;
 use futures::future::BoxFuture;
@@ -138,7 +138,21 @@ impl ClaudeCodeRuntime {
 }
 
 fn user_message(text: &str) -> String {
-    json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()
+    user_message_with_images(text, &[])
+}
+
+/// A stream-json user message; with images, the content is the text followed
+/// by each image, introduced by its label so the text's `[image-1]` resolves.
+fn user_message_with_images(text: &str, images: &[PromptImage]) -> String {
+    if images.is_empty() {
+        return json!({"type": "user", "message": {"role": "user", "content": text}}).to_string();
+    }
+    let mut content = vec![json!({"type": "text", "text": text})];
+    for img in images {
+        content.push(json!({"type": "text", "text": format!("[{}]:", img.label)}));
+        content.push(json!({"type": "image", "source": {"type": "base64", "media_type": img.media_type, "data": img.data}}));
+    }
+    json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -259,13 +273,13 @@ impl AgentRuntime for ClaudeCodeRuntime {
             };
 
             if let Some(w) = stdin.as_mut() {
-                let line = user_message(&req.prompt) + "\n";
+                let line = user_message_with_images(&req.prompt, &req.images) + "\n";
                 if let Err(e) = w.write_all(line.as_bytes()).await {
                     group.kill().await;
                     return Err(AgentError::Failed(format!("failed to send prompt: {e}")));
                 }
                 let _ = w.flush().await;
-                sink.log(LogBody::UserMessage { text: req.prompt.clone(), author: None });
+                sink.log(LogBody::UserMessage { text: req.prompt.clone(), author: None, images: vec![] });
             }
 
             let mut reader = BufReader::new(stdout);
@@ -293,7 +307,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     let line = user_message(&text) + "\n";
                                     if w.write_all(line.as_bytes()).await.is_ok() {
                                         let _ = w.flush().await;
-                                        sink.log(LogBody::UserMessage { text, author: None });
+                                        sink.log(LogBody::UserMessage { text, author: None, images: vec![] });
                                     } else {
                                         sink.log(LogBody::System { text: "could not deliver message: session input is closed".into() });
                                     }
@@ -479,4 +493,32 @@ mod tests {
         let a = ClaudeCodeRuntime::build_args(&req, None);
         assert!(a.windows(3).any(|w| w == ["--resume", "s1", "--fork-session"]));
     }
+
+    #[test]
+    fn user_message_json_shape() {
+        // Plain text keeps the simple string content.
+        let v: Value = serde_json::from_str(&user_message_with_images("hello", &[])).unwrap();
+        assert_eq!(v["type"], "user");
+        assert_eq!(v["message"], json!({"role": "user", "content": "hello"}));
+        // With images: the text, then each image introduced by its label.
+        let imgs = vec![
+            PromptImage { label: "image-1".into(), media_type: "image/png".into(), data: "AAAA".into() },
+            PromptImage { label: "image-2".into(), media_type: "image/jpeg".into(), data: "BBBB".into() },
+        ];
+        let v: Value = serde_json::from_str(&user_message_with_images("see [image-1] and [image-2]", &imgs)).unwrap();
+        assert_eq!(v["message"]["role"], "user");
+        assert_eq!(
+            v["message"]["content"],
+            json!([
+                {"type": "text", "text": "see [image-1] and [image-2]"},
+                {"type": "text", "text": "[image-1]:"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}},
+                {"type": "text", "text": "[image-2]:"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "BBBB"}},
+            ])
+        );
+        // One line (stream-json is newline-delimited).
+        assert!(!user_message_with_images("a\nb", &imgs).contains('\n'));
+    }
+
 }

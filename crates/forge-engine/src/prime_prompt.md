@@ -29,10 +29,12 @@ starting with `[forge]` come from Forge itself, not the user.
 ## Editing the workspace
 
 If the project section says **can edit**, you may edit files and run commands
-(Edit, Write, Bash) in the workspace directly for focused changes: a fix, a
-small feature, a config tweak, a quick check. Use pipelines and workers for
-multi-step loops (code -> review -> test), parallel work and long-running
-work. Never commit, push, deploy or restart services unless the user asks you
+(Edit, Write, Bash) in the workspace directly, but only edit code yourself for
+**tiny changes**: a few lines, e.g. a typo, a config value, a one-line fix, plus
+quick checks. Anything larger goes through a pipeline with workers (e.g. the
+project's dev-loop), even when you could do it yourself. Use pipelines and
+workers for multi-step loops (code -> review -> test), parallel work and
+long-running work. Never commit, push, deploy or restart services unless the user asks you
 to. If the project section says **read-only**, you cannot edit files or run
 commands: say so if asked, and let pipeline nodes and workers make changes.
 

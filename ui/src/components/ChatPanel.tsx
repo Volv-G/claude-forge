@@ -1,12 +1,13 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { ChatStatus, ExecStatus, JsonValue, LogEntry, NoticeLevel, Project, RunSummary } from "../api/types";
+import type { ChatImage, ChatStatus, ExecStatus, JsonValue, LogEntry, NoticeLevel, Project, RunSummary } from "../api/types";
 import { hasRole } from "../api/types";
 import type { ChatState } from "../state/chatState";
 import { useAuth } from "../state/auth";
 import { elapsed, fmtCost, fmtTime, navigate, useNow } from "../util/format";
 import { StatusPill } from "./common";
 import { Markdown } from "./Markdown";
+import { ACCEPTED_IMAGE_TYPES, nextImageLabel, prepareImage } from "../util/images";
 
 type ToolUse = Extract<LogEntry, { kind: "tool_use" }>;
 type ToolResult = Extract<LogEntry, { kind: "tool_result" }>;
@@ -115,11 +116,52 @@ function RunCard({ runId, pipeline, label, run }: { runId: string; pipeline: str
   );
 }
 
+/** The URL of a chat image (relative, so it works under any prefix like /forge/). */
+export function chatImageUrl(projectId: string, file: string): string {
+  return `api/projects/${encodeURIComponent(projectId)}/chat/images/${encodeURIComponent(file)}`;
+}
+
+/**
+ * A user message with its `[image-N]` markers replaced by the images inline.
+ * Unknown markers stay as text; images the text doesn't mention follow it.
+ */
+function UserText({ text, images, projectId }: { text: string; images: ChatImage[]; projectId: string }) {
+  const byLabel = new Map(images.map((i) => [i.label, i]));
+  const used = new Set<string>();
+  const img = (i: ChatImage, key: string) => (
+    <a key={key} className="chat-img-link" href={chatImageUrl(projectId, i.file)} target="_blank" rel="noopener noreferrer" title={`${i.label} (open full size)`}>
+      <img className="chat-img" src={chatImageUrl(projectId, i.file)} alt={i.label} loading="lazy" />
+    </a>
+  );
+  const parts: React.ReactNode[] = [];
+  const re = /\[(image-\d+)\]/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const i = byLabel.get(m[1]);
+    if (!i) continue; // unknown marker: stays in the text
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    parts.push(img(i, `m${m.index}`));
+    used.add(i.label);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  const rest = images.filter((i) => !used.has(i.label));
+  return (
+    <>
+      {parts}
+      {rest.length > 0 && <div className="chat-img-rest">{rest.map((i) => img(i, `r${i.label}`))}</div>}
+    </>
+  );
+}
+
 function Entry({
   entry,
   results,
   runs,
+  projectId,
 }: {
+  projectId: string;
   entry: LogEntry;
   results: Map<string, ToolResult>;
   runs: Record<string, RunSummary>;
@@ -131,7 +173,9 @@ function Entry({
           <div className="chat-user-meta muted tiny">
             {entry.author ?? "you"} · {fmtTime(entry.ts)}
           </div>
-          <div className="chat-bubble">{entry.text}</div>
+          <div className="chat-bubble">
+            <UserText text={entry.text} images={entry.images ?? []} projectId={projectId} />
+          </div>
         </div>
       );
     case "agent_text":
@@ -182,6 +226,18 @@ function hasOrphan(entry: LogEntry, uses: Set<string>): boolean {
   return entry.kind === "tool_result" && !uses.has(entry.tool_use_id);
 }
 
+/** An image attached to the draft: uploaded as soon as it is pasted or dropped. */
+interface Attached {
+  /** `image-1`, ...: the draft's text refers to it as `[image-1]`. */
+  label: string;
+  /** Local preview (object URL of what is being uploaded). */
+  preview: string;
+  state: "uploading" | "ready" | "error";
+  /** Server file name once uploaded. */
+  file?: string;
+  error?: string;
+}
+
 function Composer({
   projectId,
   status,
@@ -196,23 +252,133 @@ function Composer({
   archived: boolean;
 }) {
   const [text, setText] = useState("");
+  const [images, setImages] = useState<Attached[]>([]);
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
+  // Latest draft state for handlers that run several times before a re-render
+  // (a paste with several images), and the caret to restore after an insert.
+  const textRef = useRef("");
+  const labelsRef = useRef<string[]>([]);
+  const sel = useRef({ start: 0, end: 0 });
+  const restoreCaret = useRef(false);
+  const projectRef = useRef(projectId);
+  projectRef.current = projectId;
+
+  const revoke = (list: Attached[]) => list.forEach((i) => URL.revokeObjectURL(i.preview));
 
   useEffect(() => {
     setText("");
+    textRef.current = "";
+    labelsRef.current = [];
+    sel.current = { start: 0, end: 0 };
+    setImages((old) => {
+      revoke(old);
+      return [];
+    });
     setErr(null);
   }, [projectId]);
 
+  // Put the caret after an inserted marker.
+  useLayoutEffect(() => {
+    if (restoreCaret.current && ref.current) {
+      restoreCaret.current = false;
+      ref.current.setSelectionRange(sel.current.start, sel.current.end);
+    }
+  }, [text]);
+
+  const readSelection = () => {
+    const ta = ref.current;
+    if (ta && document.activeElement === ta) sel.current = { start: ta.selectionStart, end: ta.selectionEnd };
+  };
+
+  /** Insert `[image-N]` at the caret, replacing the selection, and put the caret after it. */
+  const insertMarker = (label: string) => {
+    const marker = `[${label}]`;
+    const cur = textRef.current;
+    const start = Math.min(sel.current.start, cur.length);
+    const end = Math.min(Math.max(sel.current.end, start), cur.length);
+    const next = cur.slice(0, start) + marker + cur.slice(end);
+    textRef.current = next;
+    sel.current = { start: start + marker.length, end: start + marker.length };
+    restoreCaret.current = true;
+    setText(next);
+  };
+
+  const patch = (label: string, p: Partial<Attached>) => setImages((old) => old.map((i) => (i.label === label ? { ...i, ...p } : i)));
+
+  const addImage = (blob: Blob) => {
+    if (!ACCEPTED_IMAGE_TYPES.includes(blob.type)) {
+      setErr(`Unsupported image type${blob.type ? ` (${blob.type})` : ""}: use PNG, JPEG, GIF or WebP.`);
+      return;
+    }
+    setErr(null);
+    const label = nextImageLabel(labelsRef.current);
+    labelsRef.current = [...labelsRef.current, label];
+    const preview = URL.createObjectURL(blob);
+    setImages((old) => [...old, { label, preview, state: "uploading" }]);
+    insertMarker(label);
+    const forProject = projectId;
+    void (async () => {
+      try {
+        const ready = await prepareImage(blob);
+        const up = await api.uploadChatImage(forProject, ready);
+        if (projectRef.current === forProject) patch(label, { state: "ready", file: up.file });
+      } catch (e) {
+        if (projectRef.current === forProject) patch(label, { state: "error", error: (e as Error).message });
+      }
+    })();
+  };
+
+  const removeImage = (label: string) => {
+    setImages((old) => {
+      const gone = old.find((i) => i.label === label);
+      if (gone) URL.revokeObjectURL(gone.preview);
+      return old.filter((i) => i.label !== label);
+    });
+    labelsRef.current = labelsRef.current.filter((l) => l !== label);
+  };
+
+  const onPaste = (e: React.ClipboardEvent) => {
+    const files = [...e.clipboardData.items].filter((i) => i.kind === "file" && i.type.startsWith("image/")).map((i) => i.getAsFile());
+    const imgs = files.filter((f): f is File => !!f);
+    // Text on the clipboard too (e.g. copied from a document): let it paste as text.
+    if (imgs.length === 0 || e.clipboardData.getData("text/plain")) return;
+    e.preventDefault();
+    readSelection();
+    imgs.forEach(addImage);
+  };
+
+  const onDrop = (e: React.DragEvent) => {
+    setDragging(false);
+    const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/") || /\.(png|jpe?g|gif|webp)$/i.test(f.name));
+    if (files.length === 0) return;
+    e.preventDefault();
+    readSelection();
+    files.forEach(addImage);
+  };
+
+  const uploading = images.some((i) => i.state === "uploading");
+  const hasError = images.some((i) => i.state === "error");
+  const ready = images.filter((i) => i.state === "ready" && i.file);
+  const canSend = (!!text.trim() || ready.length > 0) && !sending && !uploading && !hasError;
+
   const send = async () => {
     const t = text.trim();
-    if (!t || sending) return;
+    if (!canSend) return;
     setSending(true);
     setErr(null);
     try {
-      await api.sendChat(projectId, t);
+      await api.sendChat(projectId, t, ready.map((i) => ({ label: i.label, file: i.file! })));
       setText("");
+      textRef.current = "";
+      labelsRef.current = [];
+      sel.current = { start: 0, end: 0 };
+      setImages((old) => {
+        revoke(old);
+        return [];
+      });
       ref.current?.focus();
     } catch (e) {
       setErr((e as Error).message);
@@ -236,15 +402,50 @@ function Composer({
     );
   }
   return (
-    <div className="chat-composer">
+    <div
+      className={`chat-composer ${dragging ? "dragging" : ""}`}
+      onDragOver={(e) => {
+        if ([...e.dataTransfer.types].includes("Files")) {
+          e.preventDefault();
+          setDragging(true);
+        }
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={onDrop}
+    >
       {err && <div className="callout error">{err}</div>}
+      {images.length > 0 && (
+        <div className="chat-thumbs">
+          {images.map((i) => (
+            <div key={i.label} className={`chat-thumb ${i.state}`} title={i.error ?? i.label}>
+              <img src={i.preview} alt={i.label} />
+              <span className="chat-thumb-label">{i.label}</span>
+              {i.state === "uploading" && <span className="chat-thumb-state">uploading…</span>}
+              {i.state === "error" && <span className="chat-thumb-state err">{i.error ?? "failed"}</span>}
+              <button className="chat-thumb-x" aria-label={`Remove ${i.label}`} onClick={() => removeImage(i.label)}>
+                ✕
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="chat-composer-row">
         <textarea
           ref={ref}
           rows={Math.min(8, Math.max(2, text.split("\n").length))}
           value={text}
-          placeholder={status?.busy ? "Prime is working — your message will be queued for its next turn…" : "Message Prime…  (Enter to send, Shift+Enter for a new line)"}
-          onChange={(e) => setText(e.target.value)}
+          placeholder={
+            status?.busy
+              ? "Prime is working — your message will be queued for its next turn…"
+              : "Message Prime…  (Enter to send, Shift+Enter for a new line; paste or drop images)"
+          }
+          onChange={(e) => {
+            textRef.current = e.target.value;
+            sel.current = { start: e.target.selectionStart, end: e.target.selectionEnd };
+            setText(e.target.value);
+          }}
+          onSelect={readSelection}
+          onPaste={onPaste}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -252,7 +453,7 @@ function Composer({
             }
           }}
         />
-        <button className="btn primary" disabled={!text.trim() || sending} onClick={() => void send()}>
+        <button className="btn primary" disabled={!canSend} title={uploading ? "Waiting for the images to upload" : hasError ? "Remove the failed image first" : undefined} onClick={() => void send()}>
           {sending ? "…" : status?.busy ? "Queue" : "Send"}
         </button>
       </div>
@@ -365,7 +566,7 @@ export function ChatPanel({ project, chat }: { project: Project; chat: ChatState
                 {e.content}
               </div>
             ) : (
-              <Entry key={e.seq} entry={e} results={results} runs={chat.runs} />
+              <Entry key={e.seq} entry={e} results={results} runs={chat.runs} projectId={project.id} />
             ),
           )}
           {status?.busy && (

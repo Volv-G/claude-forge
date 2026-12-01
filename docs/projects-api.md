@@ -68,7 +68,12 @@ Chat entries are `LogEntry` (`{seq, ts, kind, ...}` — discriminator `kind`, sa
 these changes/additions to the body union:
 
 * `user_message` gets optional `author` (username; absent for Forge's own
-  notifications to Prime, which are shown as `notice` instead).
+  notifications to Prime, which are shown as `notice` instead) and optional
+  `images: ChatImage[]` — images pasted into the message:
+  `ChatImage = { label: "image-1", file: "<uuid>.<png|jpg|gif|webp>", media_type }`. The text
+  refers to them as `[image-1]` (clients render the image inline there; unknown markers stay text;
+  images the text doesn't mention follow it). Prime receives each image as an image content block
+  introduced by a text block `[image-1]:`.
 * `{ kind: "notice", text, level: "info" | "success" | "warning" | "error", run_id?: string }`
   — Forge progress lines: node/iteration finished, run finished, errors.
   These are the *intermediate results* the user sees without Prime spending tokens.
@@ -113,7 +118,16 @@ GET    /api/projects/{id}/chat/events        SSE:
           event "event":    { type: "entry",  entry: LogEntry }
                           | { type: "status", status: ChatStatus }
                           | { type: "run",    run: RunSummary }      (any run of this project changed)
-POST   /api/projects/{id}/chat {text}        -> { ok, queued }   (prime_role)  queued=true if Prime was busy
+POST   /api/projects/{id}/chat {text, images?: [{label, file}]} -> { ok, queued }   (prime_role)
+          queued=true if Prime was busy. `text` may be empty if there are images. Labels are
+          `image-<n>` (unique), files come from the upload below (409 for unknown/invalid ones).
+POST   /api/projects/{id}/chat/images       body: the raw image bytes -> { file, media_type, url }   (prime_role)
+          PNG/JPEG/GIF/WebP, type sniffed from the bytes (the Content-Type header is not trusted);
+          400 for anything else, 413 above 5 MB, 409 if the project is archived. `url` is relative
+          (`api/projects/{id}/chat/images/{file}`).
+GET    /api/projects/{id}/chat/images/{file} -> the image (viewer)  `file` must be `<uuid>.<png|jpg|gif|webp>`
+          (anything else is 404); Content-Type from the name, `X-Content-Type-Options: nosniff`,
+          `Cache-Control: private, max-age=31536000, immutable`.
 POST   /api/projects/{id}/chat/stop          -> { ok }           (prime_role)  stop the current turn
 POST   /api/projects/{id}/chat/reset         -> { ok }           (prime_role)  start a new Prime conversation
 
