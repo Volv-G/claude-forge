@@ -50,23 +50,13 @@
   pointer-events: none;
 }
 
-/* if: a diamond below a caption */
+/* if: the same card, marked as a condition */
 .gnode.shape-if {
-  background: transparent;
-  border: none;
-  box-shadow: none;
+  background: color-mix(in srgb, var(--k) 9%, var(--bg-2));
+  border-left: 3px double var(--k);
+  border-right: 3px double var(--k);
 }
-.gnode.shape-if.selected { box-shadow: none; }
-.gnode.shape-if.st-running::after { display: none; }
-.gnode .diamond { position: absolute; left: 0; overflow: visible; pointer-events: none; }
-.gnode .diamond polygon {
-  fill: color-mix(in srgb, var(--k) 8%, var(--bg-2));
-  stroke: var(--st, var(--k));
-  stroke-width: 1.5;
-}
-.gnode.shape-if:not([class*="st-"]) .diamond polygon { stroke: var(--k); }
-.gnode.shape-if.selected .diamond polygon { stroke: var(--accent); stroke-width: 2.5; }
-.gnode.shape-if.st-running .diamond polygon { stroke: var(--c-running); stroke-dasharray: 6 4; animation: dash 0.8s linear infinite; }
+.gnode.shape-if .gnode-icon { font-size: 14px; }
 
 .gnode-head {
   display: flex;
@@ -109,7 +99,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.gnode-sub.if-sub { left: 0; right: 0; text-align: center; top: auto; }
+.gnode-sub.muted { font-style: italic; opacity: 0.75; }
 
 .port {
   position: absolute;
@@ -129,14 +119,21 @@
 .port.unwired { color: var(--c-failed); }
 .port.primary { color: var(--c-succeeded); font-weight: 700; }
 .port.negative { color: #e0823d; font-weight: 700; }
-.port-enabled {
+.gnode-more {
   position: absolute;
-  font-size: 8.5px;
-  line-height: 10px;
+  right: 8px;
+  bottom: 2px;
+  height: 14px;
+  line-height: 12px;
+  padding: 0 6px;
+  font-size: 9.5px;
   color: var(--muted);
-  letter-spacing: 0.04em;
-  pointer-events: none;
+  background: var(--bg-3);
+  border: 1px solid var(--border-2);
+  border-radius: 7px;
+  cursor: pointer;
 }
+.gnode-more:hover { color: var(--text); border-color: var(--text-2); }
 
 .gnode .h {
   width: 7px;
@@ -147,7 +144,8 @@
   background: var(--text-2);
   border-radius: 50%;
 }
-.gnode .h-special { width: 6px; height: 6px; background: var(--border-2); border-radius: 2px; }
+.gnode .h-special { width: 7px; height: 7px; background: var(--muted); border-radius: 2px; opacity: 0.8; }
+.gnode .h-special:hover { opacity: 1; background: var(--text); }
 .gnode .h-negative { background: #e0823d; }
 
 /* wires */
@@ -163,7 +161,6 @@
 .wire.back.out-negative .react-flow__edge-path { stroke: #e0823d; }
 .wire.v-pending .react-flow__edge-path { opacity: 0.55; }
 .wire.v-skipped .react-flow__edge-path { opacity: 0.18; }
-.wire.v-skipped .wire-label { opacity: 0.35; }
 .wire.v-value .react-flow__edge-path { stroke-width: 1.8; }
 .wire.hl .react-flow__edge-path { stroke-width: 2.4; opacity: 1; }
 .wire.active .react-flow__edge-path { stroke-dasharray: 5 4; animation: dash 0.6s linear infinite; stroke: var(--c-running); }
@@ -175,7 +172,13 @@
   stroke: var(--bg);
   stroke-width: 3px;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s;
 }
+.wire-label.always,
+.wire:hover .wire-label,
+.wire.hl .wire-label { opacity: 1; }
+.wire.v-skipped .wire-label.always { opacity: 0.4; }
 @keyframes dash { to { stroke-dashoffset: -9; } }
 
 /* graph + inspector layout (project graph modal) */
@@ -211,3 +214,5 @@
 .act-tab.st-cancelled { border-left: 3px solid var(--c-cancelled); }
 .act-tab.st-superseded { border-left: 3px solid var(--c-superseded); opacity: 0.8; }
 .legacy-note { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 5; font-size: 11px; }
+
+.flow-fill { position: absolute; inset: 0; }

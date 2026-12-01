@@ -6,6 +6,7 @@ import {
   getBezierPath,
   Handle,
   MarkerType,
+  Position,
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
@@ -18,9 +19,10 @@ import "@xyflow/react/dist/style.css";
 import "./graph.css";
 import type { ExecStatus } from "../api/types";
 import { STATUS_ICON, elapsed } from "../util/format";
-import { DIAMOND_TOP, ROW, type Layout, type PNode, type PPort, type PWire } from "./layout";
+import { ROW, type Layout, type PNode, type PPort, type PWire } from "./layout";
 
-const FIT_VIEW = { padding: 0.12, maxZoom: 1 };
+const noop = () => {};
+const FIT_VIEW = { padding: 48, maxZoom: 1 };
 
 /** Run-time state of one node (all its activations). */
 export interface NodeState {
@@ -31,8 +33,10 @@ export interface NodeState {
   ended_at?: string;
   attempt?: number;
   maxAttempts?: number;
-  /** Extra short text (worker, exit code...). */
+  /** Extra short text (exit code...). */
   note?: string;
+  /** The worker this node's latest activation actually ran as. */
+  worker?: string;
 }
 
 /** What the latest value on a wire is. */
@@ -56,6 +60,8 @@ const KIND_ICON: Record<string, string> = {
 
 /** The ticking clock goes through context, not node data, so node objects only change with their state. */
 const NowContext = createContext(0);
+/** Show/hide a node's unwired built-in outputs. */
+const ToggleContext = createContext<(id: string) => void>(() => {});
 
 type GData = { pn: PNode; state?: NodeState; selected: boolean };
 type GNode = Node<GData, "g">;
@@ -73,7 +79,8 @@ function PortLabel({ p, x, y, side, node }: { p: PPort; x: number; y: number; si
 const GraphNodeView = memo(function GraphNodeView({ data }: NodeProps<GNode>) {
   const { pn, state, selected } = data;
   const now = useContext(NowContext);
-  const dim = state?.status === "skipped";
+  const toggle = useContext(ToggleContext);
+  const dim = state?.status === "skipped" || state?.status === "superseded";
   const never = state !== undefined && state.count === 0;
   const st = state?.status ?? undefined;
   const cls = `gnode shape-${pn.shape} kind-${pn.shape} ${st ? `st-${st}` : ""} ${selected ? "selected" : ""} ${dim ? "dim" : ""} ${never ? "never" : ""}`;
@@ -91,13 +98,14 @@ const GraphNodeView = memo(function GraphNodeView({ data }: NodeProps<GNode>) {
         isConnectable={false}
         className={`h ${special ? "h-special" : ""} ${name === "negative" ? "h-negative" : ""}`}
         style={style}
+        title={special ? (isIn ? "enabled (input): falsy skips the node" : "enabled (output): true if it ran") : undefined}
       />
     );
   });
   const ins = pn.inputs.filter((p) => !p.special);
   const outs = pn.outputs.filter((p) => !p.special);
   const head = (
-    <div className="gnode-head" style={pn.shape === "if" ? { height: DIAMOND_TOP } : undefined}>
+    <div className="gnode-head">
       <span className="gnode-icon">{KIND_ICON[pn.shape]}</span>
       <span className="gnode-title" title={pn.title}>
         {pn.title}
@@ -116,25 +124,23 @@ const GraphNodeView = memo(function GraphNodeView({ data }: NodeProps<GNode>) {
       )}
     </div>
   );
-  const sub = [pn.sub, state?.note, state?.started_at ? elapsed(state.started_at, state.ended_at, now) : undefined, state && state.attempt && state.attempt > 1 ? `try ${state.attempt}/${state.maxAttempts}` : undefined]
+  // Run view: the worker the activation really used; static view: the spec's (maybe resolved) one.
+  let subText = pn.sub;
+  let subMuted = pn.subMuted;
+  if (state?.worker && pn.shape === "agent") {
+    const model = (pn.node?.config as { model?: string } | undefined)?.model;
+    subText = [`⚇ ${state.worker}`, model].filter(Boolean).join(" · ");
+    subMuted = false;
+  }
+  const sub = [subText, state?.note, state?.started_at ? elapsed(state.started_at, state.ended_at, now) : undefined, state && state.attempt && state.attempt > 1 ? `try ${state.attempt}/${state.maxAttempts}` : undefined]
     .filter(Boolean)
     .join(" · ");
-  const diamond = pn.shape === "if" && (
-    <svg className="diamond" width={pn.w} height={pn.h - DIAMOND_TOP} style={{ top: DIAMOND_TOP }}>
-      <polygon points={`${pn.w / 2},1 ${pn.w - 1},${(pn.h - DIAMOND_TOP) / 2} ${pn.w / 2},${pn.h - DIAMOND_TOP - 1} 1,${(pn.h - DIAMOND_TOP) / 2}`} />
-    </svg>
-  );
+  const hiddenNames = pn.node ? pn.node.outputs.filter((o) => !o.special && !pn.outputs.some((p) => p.name === o.name)).map((o) => o.name) : [];
   return (
     <div className={cls} style={{ width: pn.w, height: pn.h }}>
       {handles}
-      {diamond}
       {head}
-      {pn.shape !== "if" && sub && <div className="gnode-sub">{sub}</div>}
-      {pn.shape === "if" && sub && (
-        <div className="gnode-sub if-sub" style={{ top: pn.h - 16 }}>
-          {sub}
-        </div>
-      )}
+      {sub && <div className={`gnode-sub ${subMuted ? "muted" : ""}`}>{sub}</div>}
       {pn.shape !== "legacy" &&
         ins.map((p) => {
           const pos = pn.ports.get(`in:${p.name}`);
@@ -145,8 +151,18 @@ const GraphNodeView = memo(function GraphNodeView({ data }: NodeProps<GNode>) {
           const pos = pn.ports.get(`out:${p.name}`);
           return pos && <PortLabel key={`o${p.name}`} p={p} x={pos.x} y={pos.y} side="out" node={pn} />;
         })}
-      {pn.inputs.some((p) => p.special) && pn.shape !== "legacy" && <span className="port-enabled in" style={{ left: (pn.ports.get("in:enabled")?.x ?? 22) + 7, top: pn.shape === "if" ? DIAMOND_TOP - 2 : -1 }}>enabled</span>}
-      {pn.outputs.some((p) => p.special) && pn.shape !== "legacy" && <span className="port-enabled out" style={{ left: (pn.ports.get("out:enabled")?.x ?? pn.w - 22) + 7, top: pn.h - 11 }}>enabled</span>}
+      {(pn.hidden > 0 || pn.expanded) && (
+        <button
+          className="gnode-more nodrag"
+          title={pn.expanded ? "Hide the unwired built-in outputs" : `Built-in outputs not shown: ${hiddenNames.join(", ")}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggle(pn.id);
+          }}
+        >
+          {pn.expanded ? "− built-ins" : `+${pn.hidden}`}
+        </button>
+      )}
     </div>
   );
 });
@@ -188,22 +204,29 @@ function WireEdgeView({ sourceX, sourceY, targetX, targetY, sourcePosition, targ
     const a: [number, number] = [sourceX + so[0], sourceY + so[1]];
     const b: [number, number] = [targetX + to[0], targetY + to[1]];
     path = roundedPath([[sourceX, sourceY], a, [a[0], lane], [b[0], lane], b, [targetX, targetY]], 12);
-    lx = (a[0] + b[0]) / 2;
-    ly = lane - 4;
+    // Labels sit at the source end, next to the port they come from.
+    lx = sourceX + 8;
+    ly = sourceY - 5;
+  } else if (w.via && w.via.length > 0 && sourcePosition === Position.Right && targetPosition === Position.Left) {
+    // A long edge: through dagre's waypoints (between the nodes), with short horizontal stubs.
+    path = roundedPath([[sourceX, sourceY], [sourceX + 24, sourceY], ...w.via, [targetX - 24, targetY], [targetX, targetY]], 60);
+    lx = sourceX + 8;
+    ly = sourceY - 5;
   } else {
-    const [p, x, y] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
+    const [p] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
     path = p;
-    lx = x;
-    ly = y - 4;
+    lx = sourceX + 8;
+    ly = sourceY - 5;
   }
   const kind = st?.kind ?? "pending";
+  const hasPath = w.label.length > w.fromPort.length; // a JSON path is in use: always show it
   const cls = `wire ${w.back ? "back" : ""} out-${w.output === "enabled" ? "enabled" : w.output === "negative" ? "negative" : "data"} v-${kind} ${st?.active ? "active" : ""} ${hl ? "hl" : ""} ${w.required ? "" : "optional"}`;
   const tip = [`${w.from}.${w.label} → ${w.to}.${w.toPort}`, kind === "skipped" ? "skipped" : kind === "value" ? st?.text : undefined].filter(Boolean).join("\n");
   return (
     <g className={cls}>
       <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={16} />
       {w.label && (
-        <text x={lx} y={ly} className="wire-label" textAnchor="middle">
+        <text x={lx} y={ly} className={`wire-label ${hasPath ? "always" : ""}`} textAnchor="start">
           {w.label}
         </text>
       )}
@@ -229,13 +252,15 @@ export interface FlowGraphProps {
   selectedId: string | null;
   now?: number;
   onSelect: (id: string | null) => void;
+  /** Show/hide a node's unwired built-in outputs. */
+  onToggleExpand?: (id: string) => void;
 }
 
 function stateSig(s?: NodeState): string {
-  return s ? `${s.count}|${s.status}|${s.started_at}|${s.ended_at}|${s.attempt}|${s.note}` : "";
+  return s ? `${s.count}|${s.status}|${s.started_at}|${s.ended_at}|${s.attempt}|${s.note}|${s.worker}` : "";
 }
 
-function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect }: FlowGraphProps) {
+function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, onToggleExpand }: FlowGraphProps) {
   // Reuse each node object until its state, selection or position changes: React Flow
   // re-adopts every node whose object changed, and doing that needlessly made it
   // intermittently treat nodes as unmeasured (hidden nodes, missing edges). Nodes have
@@ -296,8 +321,28 @@ function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect }: 
     return () => clearTimeout(t);
   }, [layout.key, fitView]);
 
+  // Refit when the canvas changes size (the side panel appearing, the window resizing),
+  // so the graph never ends up off-centre or cut off.
+  const wrapRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const domNode = wrapRef.current;
+    if (!domNode) return;
+    let t: ReturnType<typeof setTimeout>;
+    const ro = new ResizeObserver(() => {
+      clearTimeout(t);
+      t = setTimeout(() => void fitView({ ...FIT_VIEW, duration: 0 }), 120);
+    });
+    ro.observe(domNode);
+    return () => {
+      ro.disconnect();
+      clearTimeout(t);
+    };
+  }, [fitView]);
+
   return (
     <NowContext.Provider value={now}>
+      <ToggleContext.Provider value={onToggleExpand ?? noop}>
+      <div ref={wrapRef} className="flow-fill">
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -317,6 +362,8 @@ function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect }: 
         <Background gap={18} size={1} />
         <Controls showInteractive={false} />
       </ReactFlow>
+      </div>
+      </ToggleContext.Provider>
     </NowContext.Provider>
   );
 }

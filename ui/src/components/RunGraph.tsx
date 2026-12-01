@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { Execution, Run } from "../api/types";
 import { FlowGraph, type NodeState, type WireState } from "../graph/FlowGraph";
 import { PIPELINE_ID, buildLayout, layoutKey, legacyLayout, type Layout } from "../graph/layout";
@@ -18,7 +18,7 @@ function nodeStateOf(list: Execution[] | undefined): NodeState {
   const last = list?.[list.length - 1];
   if (!last) return { count: 0, status: null };
   const note = last.task?.exit_code !== undefined && last.task.exit_code !== null ? `exit ${last.task.exit_code}` : undefined;
-  return { count: list.length, status: last.status, started_at: last.started_at, ended_at: last.ended_at, attempt: last.attempt, maxAttempts: last.max_attempts, note };
+  return { count: list.length, status: last.status, started_at: last.started_at, ended_at: last.ended_at, attempt: last.attempt, maxAttempts: last.max_attempts, note, worker: last.agent?.worker };
 }
 
 /** The latest value on each wire, derived from the latest finished activation of its source. */
@@ -60,8 +60,20 @@ export function RunGraph({ run, selectedId, now, onSelect }: Props) {
   const legacy = !run.graph;
   const topCount = legacy ? Object.values(run.executions).filter((e) => e.parent === "root").length : 0;
   const graphKey = run.graph ? layoutKey(run.graph) : `legacy:${run.id}:${topCount}`;
+  // Nodes whose built-in outputs the user opened (the card grows, so the layout is rebuilt).
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const toggle = useCallback(
+    (id: string) =>
+      setExpanded((old) => {
+        const n = new Set(old);
+        if (!n.delete(id)) n.add(id);
+        return n;
+      }),
+    [],
+  );
+  const expandedKey = [...expanded].sort().join(",");
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const layout = useMemo(() => (run.graph ? buildLayout(run.graph) : legacyLayout(run)), [graphKey]);
+  const layout = useMemo(() => (run.graph ? buildLayout(run.graph, expanded) : legacyLayout(run)), [graphKey, expandedKey]);
   const groups = useMemo(() => nodeExecutions(run), [run.executions, run.graph]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const nodeState = useMemo(() => {
@@ -77,7 +89,7 @@ export function RunGraph({ run, selectedId, now, onSelect }: Props) {
   return (
     <>
       {legacy && <div className="callout muted small legacy-note">Recorded with the old graph model — limited view (no ports, loops or activations).</div>}
-      <FlowGraph layout={layout} nodeState={nodeState} wireState={wireState} selectedId={selectedId} now={now} onSelect={onSelect} />
+      <FlowGraph layout={layout} nodeState={nodeState} wireState={wireState} selectedId={selectedId} now={now} onSelect={onSelect} onToggleExpand={toggle} />
     </>
   );
 }

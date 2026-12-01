@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { GraphNode, GraphPort, GraphView, JsonValue } from "../api/types";
 import { FlowGraph } from "./FlowGraph";
 import { OUTPUTS_ID, PIPELINE_ID, buildLayout, layoutKey } from "./layout";
@@ -111,14 +111,25 @@ export function NodeInspector({ node, view, id }: { node?: GraphNode; view: Grap
 /** A pipeline's graph (no run state) with a node inspector beside it. */
 export function PipelineGraphView({ graph, height }: { graph: GraphView; height?: number | string }) {
   const key = layoutKey(graph);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const toggle = useCallback(
+    (id: string) =>
+      setExpanded((old) => {
+        const n = new Set(old);
+        if (!n.delete(id)) n.add(id);
+        return n;
+      }),
+    [],
+  );
+  const expandedKey = [...expanded].sort().join(",");
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const layout = useMemo(() => buildLayout(graph), [key]);
+  const layout = useMemo(() => buildLayout(graph, expanded), [key, expandedKey]);
   const [sel, setSel] = useState<string | null>(null);
   const node = graph.nodes.find((n) => n.id === sel);
   return (
     <div className="gview" style={height ? { height } : undefined}>
       <div className="gview-canvas">
-        <FlowGraph layout={layout} selectedId={sel} onSelect={setSel} />
+        <FlowGraph layout={layout} selectedId={sel} onSelect={setSel} onToggleExpand={toggle} />
       </div>
       <div className="gview-side">
         {sel ? <NodeInspector node={node} view={graph} id={sel} /> : <span className="muted">Click a node to see its config, inputs (with their wires) and outputs.</span>}

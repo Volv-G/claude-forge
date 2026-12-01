@@ -20,6 +20,8 @@ export interface PPort {
   required: boolean;
   from?: string;
   literal?: boolean;
+  /** An output every node of the kind has without declaring it (hidden on the card unless wired). */
+  builtin?: boolean;
 }
 
 export interface PortPos {
@@ -33,6 +35,12 @@ export interface PNode {
   shape: NodeShape;
   title: string;
   sub?: string;
+  /** `sub` is an unresolved template. */
+  subMuted?: boolean;
+  /** Unwired built-in outputs not shown on the card. */
+  hidden: number;
+  /** The card shows its built-in outputs. */
+  expanded: boolean;
   inputs: PPort[];
   outputs: PPort[];
   w: number;
@@ -59,6 +67,8 @@ export interface PWire {
   output: string;
   /** The source wire (absent for pipeline-output wires). */
   wire?: GraphWire;
+  /** Waypoints (from dagre) that carry a long forward edge around the nodes in between. */
+  via?: Array<[number, number]>;
 }
 
 export interface Layout {
@@ -70,84 +80,82 @@ export interface Layout {
   key: string;
 }
 
-function toPort(p: GraphPort, role?: "primary" | "negative"): PPort {
-  return { name: p.name, special: !!p.special, role, required: p.required !== false, from: p.from, literal: p.literal !== undefined };
+function toPort(p: GraphPort, role?: "primary" | "negative", builtin = false): PPort {
+  return { name: p.name, special: !!p.special, role, required: p.required !== false, from: p.from, literal: p.literal !== undefined, builtin };
 }
 
-/** Port positions for a standard (rectangular) node. */
-function boxPorts(inputs: PPort[], outputs: PPort[], w: number): Map<string, PortPos> {
-  const ports = new Map<string, PortPos>();
-  let i = 0;
-  for (const p of inputs.filter((x) => !x.special)) ports.set(`in:${p.name}`, { x: 0, y: HEAD + i++ * ROW + ROW / 2, side: Position.Left });
-  i = 0;
-  for (const p of outputs.filter((x) => !x.special)) ports.set(`out:${p.name}`, { x: w, y: HEAD + i++ * ROW + ROW / 2, side: Position.Right });
-  for (const p of inputs.filter((x) => x.special)) ports.set(`in:${p.name}`, { x: 22, y: 0, side: Position.Top });
-  return finishSpecialOutputs(ports, outputs, w, 0);
-}
+/** Outputs every node of a kind has without declaring them (hidden unless wired). */
+const BUILTIN_OUTPUTS: Record<string, string[]> = {
+  task: ["stdout", "stderr", "exit_code"],
+  agent: ["result", "session_id", "cost_usd"],
+  if: ["stdout", "stderr", "exit_code"],
+};
 
-function finishSpecialOutputs(ports: Map<string, PortPos>, outputs: PPort[], w: number, h: number): Map<string, PortPos> {
-  for (const p of outputs.filter((x) => x.special)) ports.set(`out:${p.name}`, { x: w - 22, y: h, side: Position.Bottom });
-  return ports;
-}
+/** Height of the "+N built-in outputs" toggle row. */
+const MORE_H = 16;
 
-export const DIAMOND_TOP = 24;
-
-function sizeOf(shape: NodeShape, inputs: PPort[], outputs: PPort[]): { w: number; h: number } {
+function sizeOf(shape: NodeShape, inputs: PPort[], outputs: PPort[], hidden: number): { w: number; h: number } {
   const rows = Math.max(inputs.filter((p) => !p.special).length, outputs.filter((p) => !p.special).length, 1);
+  const more = hidden > 0 ? MORE_H : 0;
+  const body = HEAD + rows * ROW + PAD + more;
   switch (shape) {
     case "pipeline":
     case "outputs":
-      return { w: 170, h: HEAD + rows * ROW + PAD };
+      return { w: 170, h: body };
     case "any":
-      return { w: 150, h: HEAD + rows * ROW + PAD };
-    case "if":
-      return { w: 290, h: DIAMOND_TOP + Math.max(120, rows * ROW + 70) };
+      return { w: 150, h: body };
     case "legacy":
       return { w: 200, h: 58 };
     default:
-      return { w: 240, h: HEAD + rows * ROW + PAD };
+      return { w: 250, h: body };
   }
 }
 
-function buildNode(id: string, shape: NodeShape, title: string, inputs: PPort[], outputs: PPort[], sub?: string, node?: GraphNode): PNode {
-  const { w, h } = sizeOf(shape, inputs, outputs);
-  let ports: Map<string, PortPos>;
-  if (shape === "if") {
-    // Ports sit on the slanted sides of the diamond below the caption.
-    ports = new Map();
-    const dh = h - DIAMOND_TOP;
-    const place = (list: PPort[], side: "in" | "out") => {
-      const items = list.filter((p) => !p.special);
-      items.forEach((p, i) => {
-        const y = DIAMOND_TOP + dh / 2 + (i - (items.length - 1) / 2) * ROW;
-        const dx = (Math.abs(y - DIAMOND_TOP - dh / 2) / (dh / 2)) * (w / 2);
-        ports.set(`${side}:${p.name}`, { x: side === "in" ? dx : w - dx, y, side: side === "in" ? Position.Left : Position.Right });
-      });
-    };
-    place(inputs, "in");
-    place(outputs, "out");
-    for (const p of inputs.filter((x) => x.special)) ports.set(`in:${p.name}`, { x: w / 2 - 30, y: DIAMOND_TOP, side: Position.Top });
-    finishSpecialOutputs(ports, outputs, w, h);
-    for (const p of outputs.filter((x) => x.special)) ports.set(`out:${p.name}`, { x: w / 2 + 30, y: h, side: Position.Bottom });
-  } else if (shape === "legacy") {
-    ports = new Map([
-      ["in:in", { x: 0, y: h / 2, side: Position.Left }],
-      ["out:out", { x: w, y: h / 2, side: Position.Right }],
-    ]);
+function buildNode(id: string, shape: NodeShape, title: string, inputs: PPort[], outputs: PPort[], sub?: string, node?: GraphNode, hidden = 0, subMuted = false, expanded = false): PNode {
+  const { w, h } = sizeOf(shape, inputs, outputs, hidden);
+  const ports = new Map<string, PortPos>();
+  if (shape === "legacy") {
+    ports.set("in:in", { x: 0, y: h / 2, side: Position.Left });
+    ports.set("out:out", { x: w, y: h / 2, side: Position.Right });
   } else {
-    ports = boxPorts(inputs, outputs, w);
-    finishSpecialOutputs(ports, outputs, w, h);
+    inputs.filter((p) => !p.special).forEach((p, i) => ports.set(`in:${p.name}`, { x: 0, y: HEAD + i * ROW + ROW / 2, side: Position.Left }));
+    outputs.filter((p) => !p.special).forEach((p, i) => ports.set(`out:${p.name}`, { x: w, y: HEAD + i * ROW + ROW / 2, side: Position.Right }));
+    // `enabled`: a small dot on the top / bottom border, centred; no label.
+    for (const p of inputs.filter((x) => x.special)) ports.set(`in:${p.name}`, { x: w / 2, y: 0, side: Position.Top });
+    for (const p of outputs.filter((x) => x.special)) ports.set(`out:${p.name}`, { x: w / 2, y: h, side: Position.Bottom });
   }
-  return { id, shape, title, sub, inputs, outputs, w, h, ports, node };
+  return { id, shape, title, sub, subMuted, inputs, outputs, w, h, ports, node, hidden, expanded };
 }
 
-function nodeSub(n: GraphNode): string | undefined {
-  if (n.kind === "any") return `max ${n.max_activations ?? "?"} activations`;
+/** The line under a node's title, and whether it is a muted (unresolved) value. */
+function nodeSub(n: GraphNode, view: GraphView): { text?: string; muted?: boolean } {
+  if (n.kind === "any") return { text: `max ${n.max_activations ?? "?"} activations` };
   if (n.kind === "agent") {
     const c = n.config as { worker?: string; model?: string };
-    return [c.worker ? `⚇ ${c.worker}` : null, c.model].filter(Boolean).join(" · ") || undefined;
+    let worker: string | undefined;
+    let muted = false;
+    if (c.worker) {
+      const m = /^\s*\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}\s*$/.exec(c.worker);
+      if (!m) worker = c.worker;
+      else {
+        // A templated worker: resolve it when its input is a literal or a pipeline input with a default.
+        const port = n.inputs.find((p) => p.name === m[1]);
+        const pin = port?.from ? /^pipeline\.([A-Za-z0-9_-]+)$/.exec(port.from) : null;
+        if (port?.literal !== undefined && typeof port.literal === "string") worker = port.literal;
+        else if (pin) {
+          const def = view.pipeline_inputs.find((i) => i.name === pin[1])?.default;
+          if (typeof def === "string") worker = `${def} (pipeline.${pin[1]})`;
+        }
+        if (!worker) {
+          worker = c.worker;
+          muted = true;
+        }
+      }
+    }
+    const text = [worker ? `⚇ ${worker}` : null, c.model].filter(Boolean).join(" · ");
+    return { text: text || undefined, muted };
   }
-  return n.component ? `component ${n.component}` : undefined;
+  return { text: n.component ? `component ${n.component}` : undefined };
 }
 
 /** Edges that close a cycle (found by DFS from the sources). */
@@ -174,9 +182,9 @@ export function findBackEdges(ids: string[], edges: Array<{ id: string; from: st
   return back;
 }
 
-function place(nodes: PNode[], wires: PWire[]): { positions: Map<string, { x: number; y: number }>; bottom: number } {
+function place(nodes: PNode[], wires: PWire[]): { positions: Map<string, { x: number; y: number }>; bottom: number; routes: Map<string, Array<{ x: number; y: number }>> } {
   const g = new dagre.graphlib.Graph();
-  g.setGraph({ rankdir: "LR", nodesep: 36, ranksep: 90, marginx: 24, marginy: 24 });
+  g.setGraph({ rankdir: "LR", nodesep: 56, ranksep: 115, marginx: 24, marginy: 24 });
   g.setDefaultEdgeLabel(() => ({}));
   for (const n of nodes) g.setNode(n.id, { width: n.w, height: n.h });
   const seen = new Set<string>();
@@ -196,7 +204,14 @@ function place(nodes: PNode[], wires: PWire[]): { positions: Map<string, { x: nu
     positions.set(n.id, pos);
     bottom = Math.max(bottom, pos.y + n.h);
   }
-  return { positions, bottom };
+  // Edges that span several ranks get dagre's waypoints, so they pass between nodes, not behind them.
+  const routes = new Map<string, Array<{ x: number; y: number }>>();
+  for (const k of seen) {
+    const [a, b] = k.split(">");
+    const e = g.edge(a, b) as { points?: Array<{ x: number; y: number }> } | undefined;
+    if (e?.points && e.points.length > 3) routes.set(k, e.points);
+  }
+  return { positions, bottom, routes };
 }
 
 function assignLanes(wires: PWire[], positions: Map<string, { x: number; y: number }>): void {
@@ -207,7 +222,7 @@ function assignLanes(wires: PWire[], positions: Map<string, { x: number; y: numb
 }
 
 /** Lay out a resolved graph (v2): nodes with ports, port-to-port wires, back edges apart. */
-export function buildLayout(view: GraphView): Layout {
+export function buildLayout(view: GraphView, expanded: ReadonlySet<string> = new Set()): Layout {
   const nodes: PNode[] = [];
   if (view.pipeline_inputs.length > 0 || view.wires.some((w) => w.from_node === PIPELINE_ID)) {
     nodes.push(
@@ -220,12 +235,23 @@ export function buildLayout(view: GraphView): Layout {
       ),
     );
   }
+  // Outputs something reads: shown on the card even when they are built-ins.
+  const wired = new Set<string>();
+  for (const w of view.wires) wired.add(`${w.from_node}.${w.from_output}`);
+  for (const o of view.outputs) if (o.from_node) wired.add(`${o.from_node}.${o.from_output}`);
   for (const n of view.nodes) {
-    const outs = n.outputs.map((p, i) => {
+    const builtins = new Set(BUILTIN_OUTPUTS[n.kind] ?? []);
+    const open = expanded.has(n.id);
+    const all = n.outputs.map((p, i) => {
       const firstDeclared = n.kind === "if" && i === 0 && !p.special;
-      return toPort(p, firstDeclared ? "primary" : n.kind === "if" && p.name === "negative" ? "negative" : undefined);
+      return toPort(p, firstDeclared ? "primary" : n.kind === "if" && p.name === "negative" ? "negative" : undefined, builtins.has(p.name) && !p.special);
     });
-    nodes.push(buildNode(n.id, n.kind, n.name, n.inputs.map((p) => toPort(p)), outs, nodeSub(n), n));
+    const shown = all.filter((p) => !p.builtin || open || wired.has(`${n.id}.${p.name}`));
+    const hidden = all.filter((p) => p.builtin && !shown.includes(p)).length;
+    // Collapsed with nothing hidden = no toggle; expanded keeps it so it can be closed again.
+    const toggleable = all.filter((p) => p.builtin && !wired.has(`${n.id}.${p.name}`)).length;
+    const sub = nodeSub(n, view);
+    nodes.push(buildNode(n.id, n.kind, n.name, n.inputs.map((p) => toPort(p)), shown, sub.text, n, open ? toggleable : hidden, sub.muted, open));
   }
   const wires: PWire[] = view.wires.map((w) => ({
     id: w.id,
@@ -271,18 +297,24 @@ export function buildLayout(view: GraphView): Layout {
   const valid = wires.filter((w) => byId.get(w.from)?.ports.has(`out:${w.fromPort}`) && byId.get(w.to)?.ports.has(`in:${w.toPort}`));
   const back = findBackEdges(nodes.map((n) => n.id), valid);
   for (const w of valid) w.back = back.has(w.id);
-  const { positions, bottom } = place(nodes, valid);
+  const { positions, bottom, routes } = place(nodes, valid);
   assignLanes(valid, positions);
-  return { nodes, wires: valid, positions, bottom, key: layoutKey(view) };
+  for (const w of valid) {
+    const pts = w.back ? undefined : routes.get(`${w.from}>${w.to}`);
+    if (pts) w.via = pts.slice(1, -1).map((p) => [p.x, p.y] as [number, number]);
+  }
+  return { nodes, wires: valid, positions, bottom, key: layoutKey(view, expanded) };
 }
 
-export function layoutKey(view: GraphView): string {
+export function layoutKey(view: GraphView, expanded: ReadonlySet<string> = new Set()): string {
   return (
     view.nodes.map((n) => `${n.id}:${n.kind}:${n.inputs.length}:${n.outputs.length}`).join("|") +
     "#" +
     view.wires.map((w) => w.id).join("|") +
     "#" +
-    view.outputs.map((o) => `${o.name}=${o.from_node}.${o.from_output}`).join("|")
+    view.outputs.map((o) => `${o.name}=${o.from_node}.${o.from_output}`).join("|") +
+    "#" +
+    [...expanded].sort().join(",")
   );
 }
 
