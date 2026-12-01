@@ -8,6 +8,8 @@ import { elapsed, fmtCost, fmtTime, navigate, useNow } from "../util/format";
 import { StatusPill } from "./common";
 import { Markdown } from "./Markdown";
 import { ACCEPTED_IMAGE_TYPES, nextImageLabel, prepareImage } from "../util/images";
+import { insertQuote, removeImageMarker } from "../util/selection";
+import { SelectionMenu } from "./SelectionMenu";
 
 type ToolUse = Extract<LogEntry, { kind: "tool_use" }>;
 type ToolResult = Extract<LogEntry, { kind: "tool_result" }>;
@@ -128,31 +130,16 @@ export function chatImageUrl(projectId: string, file: string): string {
 function UserText({ text, images, projectId }: { text: string; images: ChatImage[]; projectId: string }) {
   const byLabel = new Map(images.map((i) => [i.label, i]));
   const used = new Set<string>();
-  const img = (i: ChatImage, key: string) => (
-    <a key={key} className="chat-img-link" href={chatImageUrl(projectId, i.file)} target="_blank" rel="noopener noreferrer" title={`${i.label} (open full size)`}>
-      <img className="chat-img" src={chatImageUrl(projectId, i.file)} alt={i.label} loading="lazy" />
-    </a>
-  );
-  const parts: React.ReactNode[] = [];
-  const re = /\[(image-\d+)\]/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    const i = byLabel.get(m[1]);
-    if (!i) continue; // unknown marker: stays in the text
-    if (m.index > last) parts.push(text.slice(last, m.index));
-    parts.push(img(i, `m${m.index}`));
-    used.add(i.label);
-    last = m.index + m[0].length;
-  }
-  if (last < text.length) parts.push(text.slice(last));
+  // Known markers become markdown images; unknown ones stay text.
+  const md = text.replace(/\[(image-\d+)\]/g, (whole, label: string) => {
+    const i = byLabel.get(label);
+    if (!i) return whole;
+    used.add(label);
+    return `![${label}](${chatImageUrl(projectId, i.file)})`;
+  });
   const rest = images.filter((i) => !used.has(i.label));
-  return (
-    <>
-      {parts}
-      {rest.length > 0 && <div className="chat-img-rest">{rest.map((i) => img(i, `r${i.label}`))}</div>}
-    </>
-  );
+  const tail = rest.map((i) => `![${i.label}](${chatImageUrl(projectId, i.file)})`).join("\n\n");
+  return <Markdown className="md-user" text={tail ? `${md}\n\n${tail}` : md} />;
 }
 
 function Entry({
@@ -175,18 +162,15 @@ function Entry({
             {entry.steer && (
               <span className="chat-steer-tag" title="Delivered into the turn Prime was already working on"> · steered</span>
             )}
-            {entry.steer && (
-              <span className="chat-steer-tag" title="Delivered into the turn Prime was already working on"> · steered</span>
-            )}
           </div>
-          <div className="chat-bubble">
+          <div className="chat-bubble" data-msg={entry.seq}>
             <UserText text={entry.text} images={entry.images ?? []} projectId={projectId} />
           </div>
         </div>
       );
     case "agent_text":
       return (
-        <div className="chat-prime">
+        <div className="chat-prime" data-msg={entry.seq}>
           <Markdown text={entry.text} />
         </div>
       );
@@ -250,12 +234,15 @@ function Composer({
   canChat,
   roleNeeded,
   archived,
+  quoteRef,
 }: {
   projectId: string;
   status: ChatStatus | null;
   canChat: boolean;
   roleNeeded: string;
   archived: boolean;
+  /** Filled with a function that quotes markdown into the draft (null while the composer is unavailable). */
+  quoteRef: React.RefObject<((md: string) => void) | null>;
 }) {
   const [text, setText] = useState("");
   const [images, setImages] = useState<Attached[]>([]);
@@ -269,6 +256,7 @@ function Composer({
   const labelsRef = useRef<string[]>([]);
   const sel = useRef({ start: 0, end: 0 });
   const restoreCaret = useRef(false);
+  const caretKnown = useRef(false);
   const projectRef = useRef(projectId);
   projectRef.current = projectId;
 
@@ -278,6 +266,7 @@ function Composer({
     setText("");
     textRef.current = "";
     labelsRef.current = [];
+    caretKnown.current = false;
     sel.current = { start: 0, end: 0 };
     setImages((old) => {
       revoke(old);
@@ -296,7 +285,10 @@ function Composer({
 
   const readSelection = () => {
     const ta = ref.current;
-    if (ta && document.activeElement === ta) sel.current = { start: ta.selectionStart, end: ta.selectionEnd };
+    if (ta && document.activeElement === ta) {
+      sel.current = { start: ta.selectionStart, end: ta.selectionEnd };
+      caretKnown.current = true;
+    }
   };
 
   /** Insert `[image-N]` at the caret, replacing the selection, and put the caret after it. */
@@ -309,6 +301,7 @@ function Composer({
     textRef.current = next;
     sel.current = { start: start + marker.length, end: start + marker.length };
     restoreCaret.current = true;
+    caretKnown.current = true;
     setText(next);
   };
 
@@ -337,6 +330,25 @@ function Composer({
     })();
   };
 
+  /** Insert a blockquote at the caret, put the caret after it and focus the composer. */
+  const quote = (md: string) => {
+    const ta = ref.current;
+    if (!ta) return;
+    const cur = textRef.current;
+    // The caret last seen in the textarea (it keeps no reliable one once the user selected text elsewhere);
+    // a draft the user never put the caret in gets the quote at its end.
+    const at = caretKnown.current ? sel.current : { start: cur.length, end: cur.length };
+    const r = insertQuote(cur, at.start, at.end, md);
+    textRef.current = r.value;
+    sel.current = { start: r.caret, end: r.caret };
+    restoreCaret.current = true;
+    caretKnown.current = true;
+    setText(r.value);
+    ta.focus();
+  };
+  quoteRef.current = canChat && !archived ? quote : null;
+  useEffect(() => () => void (quoteRef.current = null), [quoteRef]);
+
   const removeImage = (label: string) => {
     setImages((old) => {
       const gone = old.find((i) => i.label === label);
@@ -344,6 +356,14 @@ function Composer({
       return old.filter((i) => i.label !== label);
     });
     labelsRef.current = labelsRef.current.filter((l) => l !== label);
+    // Its marker goes too (the text no longer refers to an image that is not sent).
+    const cur = textRef.current;
+    const next = removeImageMarker(cur, label);
+    if (next !== cur) {
+      textRef.current = next;
+      sel.current = { start: Math.min(sel.current.start, next.length), end: Math.min(sel.current.end, next.length) };
+      setText(next);
+    }
   };
 
   const onPaste = (e: React.ClipboardEvent) => {
@@ -380,6 +400,7 @@ function Composer({
       setText("");
       textRef.current = "";
       labelsRef.current = [];
+      caretKnown.current = false;
       sel.current = { start: 0, end: 0 };
       setImages((old) => {
         revoke(old);
@@ -448,6 +469,7 @@ function Composer({
           onChange={(e) => {
             textRef.current = e.target.value;
             sel.current = { start: e.target.selectionStart, end: e.target.selectionEnd };
+            caretKnown.current = true;
             setText(e.target.value);
           }}
           onSelect={readSelection}
@@ -476,6 +498,14 @@ export function ChatPanel({ project, chat }: { project: Project; chat: ChatState
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const [actionErr, setActionErr] = useState<string | null>(null);
+  const quoteRef = useRef<((md: string) => void) | null>(null);
+  const entriesRef = useRef(chat.entries);
+  entriesRef.current = chat.entries;
+  /** The markdown source of the message with this seq (user and Prime messages). */
+  const sourceOf = (seq: number) => {
+    const e = entriesRef.current.find((x) => x.seq === seq);
+    return e && (e.kind === "user_message" || e.kind === "agent_text") ? e.text : undefined;
+  };
 
   const { results, uses } = useMemo(() => {
     const results = new Map<string, ToolResult>();
@@ -589,7 +619,8 @@ export function ChatPanel({ project, chat }: { project: Project; chat: ChatState
           {!status?.busy && status && status.queued > 0 && <div className="chat-working muted">{status.queued} message(s) queued</div>}
         </div>
       </div>
-      <Composer projectId={project.id} status={status} canChat={canChat} roleNeeded={roleNeeded} archived={archived} />
+      <Composer projectId={project.id} status={status} canChat={canChat} roleNeeded={roleNeeded} archived={archived} quoteRef={quoteRef} />
+      <SelectionMenu sourceOf={sourceOf} onQuote={(md) => quoteRef.current?.(md)} canQuote={canChat && !archived} />
     </div>
   );
 }

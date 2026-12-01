@@ -7,8 +7,90 @@ import { NewProjectModal, ProjectPanel } from "../components/ProjectPanel";
 import { useAuth } from "../state/auth";
 import { useChatStream } from "../state/chatState";
 import { navigate } from "../util/format";
+import { clampPanelWidth, defaultPanelWidth, panelBounds } from "../util/selection";
 
 const LAST_PROJECT_KEY = "forge.lastProject";
+const PANEL_WIDTH_KEY = "forge.projectPanelWidth";
+
+function loadPanelWidth(): number | null {
+  const n = Number(localStorage.getItem(PANEL_WIDTH_KEY));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/**
+ * The draggable border between the chat and the projects panel. While dragging
+ * it only writes a CSS variable on the page (no React re-render of the chat);
+ * the width is committed on release.
+ */
+function PanelResizer({ page, width, onCommit }: { page: React.RefObject<HTMLDivElement | null>; width: number | null; onCommit: (w: number | null) => void }) {
+  const [dragging, setDragging] = useState(false);
+  const pageW = () => page.current?.clientWidth ?? window.innerWidth;
+  const current = () => width ?? defaultPanelWidth(pageW());
+  const [shown, setShown] = useState(() => clampPanelWidth(current(), pageW()));
+  useEffect(() => {
+    const sync = () => setShown(clampPanelWidth(current(), pageW()));
+    sync();
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, [width]); // eslint-disable-line react-hooks/exhaustive-deps
+  const bounds = panelBounds(pageW());
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.focus();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragging(true);
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragging || !page.current) return;
+    const r = page.current.getBoundingClientRect();
+    const w = clampPanelWidth(r.right - e.clientX, r.width);
+    page.current.style.setProperty("--pp-w", `${w}px`);
+    setShown(w);
+  };
+  const end = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragging) return;
+    setDragging(false);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    onCommit(shown);
+  };
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 64 : 16;
+    let w: number | null = null;
+    if (e.key === "ArrowLeft") w = shown + step;
+    else if (e.key === "ArrowRight") w = shown - step;
+    else if (e.key === "Home") w = bounds.min;
+    else if (e.key === "End") w = bounds.max;
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      onCommit(null);
+      return;
+    }
+    if (w === null) return;
+    e.preventDefault();
+    onCommit(clampPanelWidth(w, pageW()));
+  };
+  return (
+    <div
+      className={`pp-resizer${dragging ? " dragging" : ""}`}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize the projects panel (double-click or Enter to reset)"
+      aria-valuemin={bounds.min}
+      aria-valuemax={bounds.max}
+      aria-valuenow={shown}
+      tabIndex={0}
+      title="Drag to resize · double-click to reset"
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onDoubleClick={() => onCommit(null)}
+      onKeyDown={onKeyDown}
+    />
+  );
+}
 
 function goProject(id: string, replace = false) {
   const target = `#/projects/${encodeURIComponent(id)}`;
@@ -27,6 +109,15 @@ export function ProjectsPage({ projectId }: { projectId: string | null }) {
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const page = useRef<HTMLDivElement>(null);
+  const [panelWidth, setPanelWidth] = useState<number | null>(loadPanelWidth);
+  const commitWidth = useCallback((w: number | null) => {
+    if (w === null) {
+      localStorage.removeItem(PANEL_WIDTH_KEY);
+      page.current?.style.removeProperty("--pp-w");
+    } else localStorage.setItem(PANEL_WIDTH_KEY, String(w));
+    setPanelWidth(w);
+  }, []);
 
   const loadProjects = useCallback(async () => {
     try {
@@ -89,7 +180,7 @@ export function ProjectsPage({ projectId }: { projectId: string | null }) {
   const known = !projectId || !projects || projects.some((p) => p.id === projectId);
 
   return (
-    <div className="projects-page">
+    <div className="projects-page" ref={page} style={panelWidth ? ({ "--pp-w": `${panelWidth}px` } as React.CSSProperties) : undefined}>
       <div className="chat-pane">
         {projects?.length === 0 ? (
           <div className="chat-empty center">
@@ -120,6 +211,7 @@ export function ProjectsPage({ projectId }: { projectId: string | null }) {
           <div className="muted pad">Loading…</div>
         )}
       </div>
+      <PanelResizer page={page} width={panelWidth} onCommit={commitWidth} />
       <ProjectPanel
         projects={projects}
         selectedId={projectId}

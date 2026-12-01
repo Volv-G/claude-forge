@@ -272,6 +272,8 @@ function RowMenu({ label, items }: { label: string; items: MenuItem[] }) {
               disabled={it.disabled}
               onClick={() => {
                 setOpen(false);
+                // The menu unmounts with the focused item: hand focus back to the button.
+                box.current?.querySelector<HTMLButtonElement>(".row-menu-btn")?.focus();
                 it.onSelect();
               }}
             >
