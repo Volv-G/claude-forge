@@ -271,9 +271,88 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-running) 30%, transparent);
 }
 .worker-role {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.worker-top {
+  align-items: flex-start;
+}
+.worker-head {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+}
+.worker-dot {
+  margin-right: 0;
+}
+.worker-name {
   white-space: nowrap;
+}
+.worker-labels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.row-menu {
+  position: relative;
+  margin-top: -2px;
+  flex: none;
+}
+.row-menu-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: inherit;
+  border-radius: var(--radius);
+  padding: 0 6px;
+  line-height: 18px;
+  font-size: 16px;
+  cursor: pointer;
+}
+.row-menu-btn:hover,
+.row-menu-btn[aria-expanded="true"] {
+  background: var(--bg-hover);
+  border-color: var(--border-2);
+}
+.row-menu-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 2px);
+  z-index: 20;
+  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  padding: 3px;
+  background: var(--bg-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+.row-menu-item {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  text-align: left;
+  white-space: nowrap;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.row-menu-item:hover:not(:disabled),
+.row-menu-item:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+.row-menu-item.danger {
+  color: var(--c-failed);
+}
+.row-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 .prun {
   display: flex;
@@ -812,10 +891,8 @@
   border-radius: 9px;
   font-size: 11px;
   line-height: 16px;
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .label-chip.clickable {
   cursor: pointer;

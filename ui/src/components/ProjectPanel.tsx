@@ -228,6 +228,62 @@ function LabelEditor({ initial, onSave, onCancel }: { initial: string[]; onSave:
   );
 }
 
+type MenuItem = { key: string; text: string; onSelect: () => void; danger?: boolean; disabled?: boolean };
+
+/** Compact "⋯" button with a dropdown of actions; closes on outside click, Esc and after choosing. */
+function RowMenu({ label, items }: { label: string; items: MenuItem[] }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const enabledItems = () => Array.from(box.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    enabledItems()[0]?.focus();
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape" && open) {
+      setOpen(false);
+      box.current?.querySelector<HTMLButtonElement>(".row-menu-btn")?.focus();
+      e.stopPropagation();
+    } else if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      const els = enabledItems();
+      if (els.length === 0) return;
+      const i = els.indexOf(document.activeElement as HTMLButtonElement);
+      els[(i + (e.key === "ArrowDown" ? 1 : els.length - 1)) % els.length].focus();
+      e.preventDefault();
+    } else if (e.key === "Tab") setOpen(false);
+  };
+  return (
+    <div className="row-menu" ref={box} onKeyDown={onKey}>
+      <button className="row-menu-btn" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        ⋯
+      </button>
+      {open && (
+        <div className="row-menu-pop" role="menu" aria-label={label}>
+          {items.map((it) => (
+            <button
+              key={it.key}
+              role="menuitem"
+              className={`row-menu-item${it.danger ? " danger" : ""}`}
+              disabled={it.disabled}
+              onClick={() => {
+                setOpen(false);
+                it.onSelect();
+              }}
+            >
+              {it.text}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function WorkerRow({
   projectId,
   w,
@@ -247,6 +303,7 @@ function WorkerRow({
 }) {
   const [err, setErr] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [showRole, setShowRole] = useState(false);
   const hasMemory = workerHasMemory(w);
   const lastUsed = workerLastUsed(w);
   const newWorktree = async () => {
@@ -275,61 +332,61 @@ function WorkerRow({
   return (
     <div className="worker-row">
       <div className="worker-top">
-        <span className={`worker-dot ${w.busy ? "busy" : hasMemory ? "mem" : "fresh"}`} />
-        <span className="strong mono">{w.name}</span>
-        {(w.labels ?? []).map((l) => (
-          <LabelChip key={l} label={l} onClick={onFilter ? () => onFilter(l) : undefined} active={activeLabel?.toLowerCase() === l.toLowerCase()} />
-        ))}
-        {editing && (
-          <LabelEditor
-            initial={w.labels ?? []}
-            onCancel={() => setEditing(false)}
-            onSave={async (labels) => {
-              await api.setWorkerLabels(projectId, w.name, labels);
-              setEditing(false);
-              onChanged();
-            }}
+        <div className="worker-head">
+          <span className={`worker-dot ${w.busy ? "busy" : hasMemory ? "mem" : "fresh"}`} />
+          <span className="strong mono worker-name" title={w.role ? `${w.name}\n\n${w.role}` : w.name}>
+            {w.name}
+          </span>
+          {w.model && <span className="muted small">{w.model}</span>}
+          <span className={`tag ${hasMemory ? "tag-mem" : ""}`} title={hasMemory ? "has a session in at least one place (see below)" : "no session yet"}>
+            {w.busy ? "working" : hasMemory ? "has memory" : "fresh"}
+          </span>
+        </div>
+        {(canManage || w.role) && (
+          <RowMenu
+            label={`Actions for ${w.name}`}
+            items={[
+              ...(w.role ? [{ key: "role", text: showRole ? "hide role" : "show role", onSelect: () => setShowRole((v) => !v) }] : []),
+              ...(canManage
+                ? [
+                    ...(!editing ? [{ key: "labels", text: "edit labels", onSelect: () => setEditing(true) }] : []),
+                    { key: "wt", text: "new worktree", onSelect: () => void newWorktree() },
+                    ...(hasMemory
+                      ? [
+                          {
+                            key: "reset",
+                            text: "reset all memory",
+                            disabled: w.busy,
+                            onSelect: () => void act(() => api.resetWorker(projectId, w.name), `Reset ${w.name}'s memory everywhere (main workspace and worktrees)? Its next task starts a fresh session.`),
+                          },
+                        ]
+                      : []),
+                    { key: "del", text: "delete", danger: true, disabled: w.busy, onSelect: () => void act(() => api.deleteWorker(projectId, w.name), `Delete worker ${w.name}?`) },
+                  ]
+                : []),
+            ]}
           />
         )}
-        {w.model && <span className="muted small">{w.model}</span>}
-        <span className={`tag ${hasMemory ? "tag-mem" : ""}`} title={hasMemory ? "has a session in at least one place (see below)" : "no session yet"}>
-          {w.busy ? "working" : hasMemory ? "has memory" : "fresh"}
-        </span>
-        <div className="spacer" />
-        {canManage && (
-          <>
-            {!editing && (
-              <button className="link small" onClick={() => setEditing(true)}>
-                edit labels
-              </button>
-            )}
-            <button className="link small" onClick={() => void newWorktree()} title="A git worktree of the project workspace this worker owns">
-              new worktree
-            </button>
-            {hasMemory && (
-              <button
-                className="link small"
-                disabled={w.busy}
-                onClick={() => act(() => api.resetWorker(projectId, w.name), `Reset ${w.name}'s memory everywhere (main workspace and worktrees)? Its next task starts a fresh session.`)}
-              >
-                reset all memory
-              </button>
-            )}
-            <button
-              className="link small danger-link"
-              disabled={w.busy}
-              onClick={() => act(() => api.deleteWorker(projectId, w.name), `Delete worker ${w.name}?`)}
-            >
-              delete
-            </button>
-          </>
-        )}
       </div>
-      {w.role && (
-        <div className="worker-role muted small" title={w.role}>
-          {w.role}
+      {((w.labels ?? []).length > 0 || editing) && (
+        <div className="worker-labels">
+          {(w.labels ?? []).map((l) => (
+            <LabelChip key={l} label={l} onClick={onFilter ? () => onFilter(l) : undefined} active={activeLabel?.toLowerCase() === l.toLowerCase()} />
+          ))}
+          {editing && (
+            <LabelEditor
+              initial={w.labels ?? []}
+              onCancel={() => setEditing(false)}
+              onSave={async (labels) => {
+                await api.setWorkerLabels(projectId, w.name, labels);
+                setEditing(false);
+                onChanged();
+              }}
+            />
+          )}
         </div>
       )}
+      {w.role && showRole && <div className="worker-role muted small">{w.role}</div>}
       <div className="muted tiny">
         {w.permission_mode && <span>{w.permission_mode} · </span>}
         {w.allowed_tools.length > 0 && <span>{w.allowed_tools.join(", ")} · </span>}
