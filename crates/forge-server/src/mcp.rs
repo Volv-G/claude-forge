@@ -290,8 +290,12 @@ impl Ctx {
             }
             Some(_) => return Err("`worktree_env` must be an object of strings (replaces the whole map; {} clears it)".into()),
         };
-        if model.is_none() && description.is_none() && env.is_none() {
-            return Err("give at least one of prime_model, worktree_env, description".into());
+        let git_identity = match a.get("git_identity") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(forge_engine::projects::GitIdentity::from_json(v)?),
+        };
+        if model.is_none() && description.is_none() && env.is_none() && git_identity.is_none() {
+            return Err("give at least one of prime_model, worktree_env, description, git_identity".into());
         }
         let project = self
             .s
@@ -307,10 +311,13 @@ impl Ctx {
                 if let Some(e) = env {
                     p.worktree_env = e;
                 }
+                if let Some(g) = git_identity {
+                    p.git_identity = g;
+                }
             })
             .map_err(|e| format!("{e:#}"))?;
         self.s.chat.notice(&self.project, "Prime updated the project settings", "info", None);
-        Ok(json!({"prime_model": project.prime.model, "description": project.description, "worktree_env": project.worktree_env}))
+        Ok(json!({"prime_model": project.prime.model, "description": project.description, "worktree_env": project.worktree_env, "git_identity": project.git_identity}))
     }
 
     /// Build the requested ref in a clean checkout, stage it and trigger the privileged
@@ -778,6 +785,7 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
             json!({
                 "prime_model": s("model for Prime (e.g. opus, sonnet); empty string = default; applies from its next session"),
                 "worktree_env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "env var templates for runs in a worktree (values may use {{ worktree.id|name|worker|slug|path }}); REPLACES the whole map, {} clears it"},
+                "git_identity": {"type": "object", "properties": {"name": {"type": "string"}, "email": {"type": "string"}}, "description": "committer identity {name, email} for commits Forge makes (rebase in merge_worktree); {} clears it. Default: the repo's git config, then the branch tip author, then Claude Forge <forge@localhost>"},
                 "description": s("project description (empty clears it)"),
             }),
             &[],

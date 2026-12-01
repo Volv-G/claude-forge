@@ -50,8 +50,16 @@ REST: see `docs/projects-api.md`.
   changes, or if the base branch is checked out in the project workspace with
   uncommitted changes to files the merge touches. Then the branch is rebased
   onto the base and the base is fast-forwarded (in the workspace checkout if the
-  base is checked out there). On **rebase conflicts** the rebase is aborted,
-  nothing changes and the conflicting files are reported. On success the
+  base is checked out there). The rebase needs a committer identity (the service
+  account usually has none), passed per command and never written to a git
+  config: the project's `git_identity`, else the repo's own `user.name`/`user.email`,
+  else the author of the branch tip, else `Claude Forge <forge@localhost>`;
+  each commit keeps its original author. `list_worktrees` shows the one that
+  would be used (`merge_identity`) and the merge reply the one used (`identity`).
+  On **rebase conflicts** the rebase is aborted, nothing changes and the
+  conflicting files are reported (`conflicts in: ...`); any other rebase
+  failure is reported as `rebase failed: <git's message>` (also aborted, nothing
+  changed). On success the
   worktree folder, its branch and the workers' sessions there are removed
   (`keep: true` opts out); the reply says what was removed.
 * **remove / abandon**: deletes folder, branch and sessions. Needs `force: true`

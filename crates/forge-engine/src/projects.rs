@@ -182,6 +182,52 @@ pub struct Project {
     /// `{{ worktree.id|name|worker|slug|path }}`.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub worktree_env: IndexMap<String, String>,
+    /// Committer identity for commits Forge makes (rebases in merge_worktree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_identity: Option<GitIdentity>,
+}
+
+/// A git identity (`Name <email>`), passed per command, never written to a git config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitIdentity {
+    pub name: String,
+    pub email: String,
+}
+
+impl GitIdentity {
+    /// Validate and trim: non-empty, no newlines or angle brackets, email contains `@`.
+    pub fn new(name: &str, email: &str) -> std::result::Result<GitIdentity, String> {
+        let (name, email) = (name.trim(), email.trim());
+        for (what, v) in [("name", name), ("email", email)] {
+            if v.is_empty() {
+                return Err(format!("git_identity.{what} can't be empty"));
+            }
+            if v.contains(['\n', '\r', '<', '>', '\0']) {
+                return Err(format!("git_identity.{what} can't contain newlines or angle brackets"));
+            }
+        }
+        if !email.contains('@') {
+            return Err("git_identity.email must contain `@`".into());
+        }
+        Ok(GitIdentity { name: name.to_string(), email: email.to_string() })
+    }
+
+    /// From a JSON value: `{name, email}` sets, `{}` clears (`Ok(None)`).
+    pub fn from_json(v: &serde_json::Value) -> std::result::Result<Option<GitIdentity>, String> {
+        let o = v.as_object().ok_or("git_identity must be an object {name, email} ({} clears it)")?;
+        if o.is_empty() {
+            return Ok(None);
+        }
+        if let Some(k) = o.keys().find(|k| *k != "name" && *k != "email") {
+            return Err(format!("git_identity: unknown field `{k}`"));
+        }
+        let get = |k: &str| match o.get(k) {
+            Some(serde_json::Value::String(s)) => Ok(s.as_str()),
+            None => Ok(""),
+            Some(_) => Err(format!("git_identity.{k} must be a string")),
+        };
+        Self::new(get("name")?, get("email")?).map(Some)
+    }
 }
 
 /// Defaults for a worker created implicitly by the first node that uses it.
@@ -375,6 +421,7 @@ impl ProjectStore {
             archived_at: None,
             worktrees: IndexMap::new(),
             worktree_env: IndexMap::new(),
+            git_identity: None,
         };
         self.save(&p)?;
         projects.insert(id, p.clone());

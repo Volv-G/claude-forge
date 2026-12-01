@@ -111,6 +111,17 @@ async fn worktree_endpoints() {
     assert_eq!(st, StatusCode::OK, "{p}");
     assert_eq!(p["worktree_env"]["CARGO_TARGET_DIR"], "C:/t-{{ worktree.slug }}");
 
+    // git_identity validation.
+    for bad in [json!({"name": "", "email": "a@b"}), json!({"name": "A", "email": "nope"}), json!({"name": "A<x>", "email": "a@b"}), json!("str")] {
+        let (st, _) = call(&app, "PATCH", "/api/projects/demo", Some(json!({"git_identity": bad}))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+    let (st, p) = call(&app, "PATCH", "/api/projects/demo", Some(json!({"git_identity": {"name": "Bot", "email": "bot@x.io"}}))).await;
+    assert_eq!(st, StatusCode::OK, "{p}");
+    assert_eq!(p["git_identity"], json!({"name": "Bot", "email": "bot@x.io"}));
+    let (_, p) = call(&app, "PATCH", "/api/projects/demo", Some(json!({"git_identity": {}}))).await;
+    assert!(p.get("git_identity").is_none());
+
     // Nothing to merge yet; commit, then merge cleans up.
     let (st, _) = call(&app, "POST", "/api/projects/demo/worktrees/coder/feat/merge", Some(json!({}))).await;
     assert_eq!(st, StatusCode::CONFLICT);

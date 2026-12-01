@@ -66,6 +66,7 @@ interface Project {
   workers: Record<string, Worker>;
   worktrees?: Record<string, Worktree>;
   worktree_env?: Record<string, string>;  // env for runs in a worktree; templates over {{ worktree.id|name|worker|slug|path }}
+  git_identity?: { name: string; email: string };  // committer for commits Forge makes (merge_worktree rebase); unset = repo config, branch tip author, then Claude Forge <forge@localhost>
   archived_at?: string;         // archived = read-only: chat and new runs are refused (409)
 }
 
@@ -158,6 +159,8 @@ GET    /api/projects/{id}  also returns `worktrees: WorktreeInfo[]`.
 PATCH  /api/projects/{id}  also accepts `worktree_env: {KEY: template}` (replaces the map; 400 for invalid
           names, FORGE_* names or templates that don't render). Project changes of kind `worktrees` are
           emitted on the chat stream when worktrees are added or removed.
+          Also `git_identity: {name, email}` (`{}` clears; 400 unless both non-empty, no newlines or
+          angle brackets, email containing `@`); the MCP `update_project` tool takes the same field.
 PATCH  /api/projects/{id}/workers/{name} {labels: string[]} -> Worker      (prime_role; 404 unknown worker,
           400 invalid labels). Replaces the labels ([] clears them) and emits a "workers" project change.
           Labels are normalised: trimmed, empties dropped, duplicates removed case-insensitively (first

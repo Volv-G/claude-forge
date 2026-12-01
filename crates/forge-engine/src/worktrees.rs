@@ -48,6 +48,8 @@ pub struct WorktreeInfo {
     pub dirty: Option<usize>,
     /// Ids of running runs in this worktree.
     pub active_runs: Vec<String>,
+    /// Committer identity merge_worktree would use for the rebase (and where it comes from).
+    pub merge_identity: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -61,6 +63,8 @@ pub struct MergeReport {
     /// Cleanup done after the merge (empty with `keep`).
     pub removed: Removed,
     pub kept: bool,
+    /// Committer identity used for the rebase.
+    pub identity: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -94,6 +98,7 @@ struct Status {
     ahead: Option<usize>,
     behind: Option<usize>,
     dirty: Option<usize>,
+    identity: String,
 }
 
 fn cache() -> &'static Mutex<HashMap<String, (Instant, Status)>> {
@@ -104,6 +109,59 @@ const CACHE_TTL: Duration = Duration::from_secs(3);
 
 fn invalidate(path: &str) {
     cache().lock().unwrap().remove(path);
+}
+
+/// Committer identity for commits Forge makes, and where it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommitIdentity {
+    pub name: String,
+    pub email: String,
+    /// `project setting`, `repository config`, `branch tip author` or `fallback`.
+    pub source: &'static str,
+}
+
+impl CommitIdentity {
+    pub fn describe(&self) -> String {
+        format!("{} <{}> ({})", self.name, self.email, self.source)
+    }
+    /// Committer env vars (never written to a git config).
+    fn env(&self) -> Vec<(String, String)> {
+        vec![("GIT_COMMITTER_NAME".into(), self.name.clone()), ("GIT_COMMITTER_EMAIL".into(), self.email.clone())]
+    }
+    /// Run `git -c user.name=.. -c user.email=.. <args>` in `dir` with the committer env.
+    fn run(&self, dir: &Path, args: &[&str], timeout: Duration) -> anyhow::Result<git::GitOut> {
+        let (n, e) = (format!("user.name={}", self.name), format!("user.email={}", self.email));
+        let mut full = vec!["-c", n.as_str(), "-c", e.as_str()];
+        full.extend_from_slice(args);
+        git::run_env(dir, &full, timeout, &self.env())
+    }
+}
+
+pub const FALLBACK_IDENTITY: (&str, &str) = ("Claude Forge", "forge@localhost");
+
+/// Identity for commits in `project`: project setting, then the repository's own
+/// `user.name`/`user.email`, then the branch tip's author, then `Claude Forge`.
+pub fn resolve_identity(project: &Project, repo: &Path, branch: &str) -> CommitIdentity {
+    if let Some(g) = &project.git_identity {
+        return CommitIdentity { name: g.name.clone(), email: g.email.clone(), source: "project setting" };
+    }
+    if let (Some(name), Some(email)) = (git::config_get(repo, "user.name"), git::config_get(repo, "user.email")) {
+        return CommitIdentity { name, email, source: "repository config" };
+    }
+    if let Some((name, email)) = git::tip_author(repo, branch) {
+        return CommitIdentity { name, email, source: "branch tip author" };
+    }
+    CommitIdentity { name: FALLBACK_IDENTITY.0.into(), email: FALLBACK_IDENTITY.1.into(), source: "fallback" }
+}
+
+/// First lines of git's message, bounded.
+fn trim_message(m: &str) -> String {
+    let s = m.lines().map(str::trim).filter(|l| !l.is_empty()).take(5).collect::<Vec<_>>().join(" | ");
+    if s.chars().count() > 500 {
+        format!("{}…", s.chars().take(500).collect::<String>())
+    } else {
+        s
+    }
 }
 
 fn clean_path(p: &Path) -> PathBuf {
@@ -163,7 +221,8 @@ impl Engine {
             .collect()
     }
 
-    fn wt_status(&self, workspace: &Path, wt: &Worktree) -> Status {
+    fn wt_status(&self, project: &Project, wt: &Worktree) -> Status {
+        let workspace = Path::new(&project.workspace);
         if let Some((at, s)) = cache().lock().unwrap().get(&wt.path) {
             if at.elapsed() < CACHE_TTL {
                 return s.clone();
@@ -173,16 +232,16 @@ impl Engine {
         let st = if exists {
             let (ahead, behind) = git::ahead_behind(workspace, &wt.base, &wt.branch).map_or((None, None), |(a, b)| (Some(a), Some(b)));
             let dirty = git::dirty_paths(Path::new(&wt.path)).ok().map(|d| d.len());
-            Status { exists, ahead, behind, dirty }
+            Status { exists, ahead, behind, dirty, identity: resolve_identity(project, workspace, &wt.branch).describe() }
         } else {
-            Status { exists, ahead: None, behind: None, dirty: None }
+            Status { exists, ahead: None, behind: None, dirty: None, identity: String::new() }
         };
         cache().lock().unwrap().insert(wt.path.clone(), (Instant::now(), st.clone()));
         st
     }
 
     fn wt_info(&self, project: &Project, wt: &Worktree) -> WorktreeInfo {
-        let st = self.wt_status(Path::new(&project.workspace), wt);
+        let st = self.wt_status(project, wt);
         WorktreeInfo {
             id: wt.id(),
             worker: wt.worker.clone(),
@@ -196,6 +255,7 @@ impl Engine {
             behind: st.behind,
             dirty: st.dirty,
             active_runs: self.wt_active_runs(&project.id, &wt.id()),
+            merge_identity: st.identity,
         }
     }
 
@@ -311,15 +371,25 @@ impl Engine {
                 )));
             }
         }
-        let o = git::run(wtp, &["rebase", &wt.base], git::SLOW).map_err(internal)?;
+        let who = resolve_identity(&p, &root, &wt.branch);
+        let o = who.run(wtp, &["rebase", &wt.base], git::SLOW).map_err(internal)?;
         if !o.ok {
+            // Real conflicts show as unmerged paths; anything else is a plain failure.
             let conflicts = git::run(wtp, &["diff", "--name-only", "--diff-filter=U"], git::QUICK).map(|c| c.lines()).unwrap_or_default();
-            let _ = git::run(wtp, &["rebase", "--abort"], git::SLOW);
+            let _ = who.run(wtp, &["rebase", "--abort"], git::SLOW);
             invalidate(&wt.path);
-            let files = if conflicts.is_empty() { o.message() } else { conflicts.join(", ") };
+            if conflicts.is_empty() {
+                return Err(invalid(format!(
+                    "rebase failed: {}. The rebase was aborted; nothing was changed.",
+                    trim_message(&o.message())
+                )));
+            }
             return Err(conflict(format!(
-                "rebasing `{}` onto `{}` hit conflicts in: {files}. The rebase was aborted; nothing was changed. Have the worker rebase/merge `{}` in its worktree and resolve them, then merge again.",
-                wt.branch, wt.base, wt.base
+                "rebasing `{}` onto `{}` hit conflicts in: {}. The rebase was aborted; nothing was changed. Have the worker rebase/merge `{}` in its worktree and resolve them, then merge again.",
+                wt.branch,
+                wt.base,
+                conflicts.join(", "),
+                wt.base
             )));
         }
         invalidate(&wt.path);
@@ -340,7 +410,7 @@ impl Engine {
             // Fully merged: nothing can be lost.
             removed = self.wt_cleanup(project, &p, &wt, true, true, 0)?;
         }
-        Ok(MergeReport { id: id.to_string(), base: wt.base, branch: wt.branch, commits, workspace_updated: checked_out_here, removed, kept: keep })
+        Ok(MergeReport { id: id.to_string(), base: wt.base, branch: wt.branch, commits, workspace_updated: checked_out_here, removed, kept: keep, identity: who.describe() })
     }
 
     /// Abandon (or clean up) a worktree: delete its directory, its branch

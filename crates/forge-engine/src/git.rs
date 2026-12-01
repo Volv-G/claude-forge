@@ -33,8 +33,14 @@ impl GitOut {
 /// Run `git -C <dir> <args>`; `Err` only if git can't run or times out
 /// (a non-zero exit is reported in `GitOut::ok`).
 pub fn run(dir: &Path, args: &[&str], timeout: Duration) -> Result<GitOut> {
+    run_env(dir, args, timeout, &[])
+}
+
+/// [`run`] with extra environment variables for the git process.
+pub fn run_env(dir: &Path, args: &[&str], timeout: Duration, envs: &[(String, String)]) -> Result<GitOut> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir).args(args);
+    cmd.envs(envs.iter().map(|(k, v)| (k, v)));
     cmd.env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
@@ -130,4 +136,20 @@ pub fn dirty_paths(dir: &Path) -> Result<Vec<String>> {
         }
     }
     Ok(paths)
+}
+
+/// `git config <key>` as seen from `dir` (repo-local, then global/system); `None` if unset.
+pub fn config_get(dir: &Path, key: &str) -> Option<String> {
+    let o = run(dir, &["config", "--get", key], QUICK).ok()?;
+    Some(o.stdout.trim().to_string()).filter(|_| o.ok).filter(|v| !v.is_empty())
+}
+
+/// `(name, email)` of the author of the tip commit of `rev`.
+pub fn tip_author(dir: &Path, rev: &str) -> Option<(String, String)> {
+    let o = run(dir, &["log", "-1", "--format=%an%x00%ae", rev], QUICK).ok()?;
+    if !o.ok {
+        return None;
+    }
+    let (n, e) = o.stdout.trim_end().split_once('\0')?;
+    (!n.trim().is_empty() && !e.trim().is_empty()).then(|| (n.trim().to_string(), e.trim().to_string()))
 }

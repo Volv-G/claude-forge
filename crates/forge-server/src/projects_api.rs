@@ -203,6 +203,9 @@ pub(crate) struct ProjectPatch {
     /// Env var templates for runs in a worktree (replaces the whole map).
     #[serde(default)]
     worktree_env: Option<indexmap::IndexMap<String, String>>,
+    /// Committer identity `{name, email}` for commits Forge makes; `{}` clears it.
+    #[serde(default)]
+    git_identity: Option<Value>,
 }
 
 pub(crate) async fn update_project(
@@ -225,6 +228,10 @@ pub(crate) async fn update_project(
     if let Some(env) = &b.worktree_env {
         forge_engine::worktrees::validate_worktree_env(env).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     }
+    let git_identity = match &b.git_identity {
+        Some(v) => Some(forge_engine::projects::GitIdentity::from_json(v).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
+        None => None,
+    };
     let edit_change = b.prime_can_edit.filter(|e| *e != current.prime.can_edit);
     if b.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
         return Err(err(StatusCode::BAD_REQUEST, "name can't be empty"));
@@ -250,6 +257,9 @@ pub(crate) async fn update_project(
             }
             if let Some(env) = b.worktree_env {
                 proj.worktree_env = env;
+            }
+            if let Some(g) = git_identity {
+                proj.git_identity = g;
             }
         })
         .map_err(internal)?;
