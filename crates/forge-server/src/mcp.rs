@@ -389,9 +389,6 @@ fn run_report(run: &Run) -> Value {
             if let Some(w) = e.agent.as_ref().and_then(|a| a.worker.clone()) {
                 n["worker"] = json!(w);
             }
-            if let Some(l) = &e.loop_info {
-                n["loop"] = json!({"iteration": l.iteration, "max_iterations": l.max_iterations, "converged": l.converged});
-            }
             n
         })
         .collect();

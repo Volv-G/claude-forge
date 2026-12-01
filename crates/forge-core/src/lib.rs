@@ -2,8 +2,10 @@
 //! language, condition expressions, and static validation.
 
 pub mod expr;
+pub mod graph;
 pub mod spec;
 pub mod template;
 pub mod validate;
+pub mod wire;
 
 pub use spec::*;

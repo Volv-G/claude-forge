@@ -6,7 +6,7 @@
 //! arrive while a turn is running are queued and delivered together in the next
 //! turn. The transcript is appended to `<project>/chat.jsonl` as [`LogEntry`]s.
 //!
-//! Runs that Prime starts are followed: node/iteration completions become
+//! Runs that Prime starts are followed: node completions become
 //! `notice` entries (intermediate results, no tokens spent), and when the run
 //! finishes Prime receives a `[forge]` message so it can report the outcome.
 
@@ -549,7 +549,7 @@ impl ChatManager {
                     return;
                 }
                 let e = &execution;
-                let reportable = matches!(e.kind, ExecKind::Task | ExecKind::Agent | ExecKind::Iteration)
+                let reportable = matches!(e.kind, ExecKind::Task | ExecKind::Agent | ExecKind::If)
                     && matches!(e.status, ExecStatus::Succeeded | ExecStatus::Failed);
                 if !reportable || !self.first_report(format!("{run_id}/{}#{}", e.id, e.attempt)) {
                     return;
@@ -667,19 +667,15 @@ fn fmt_duration(secs: i64) -> String {
     }
 }
 
-/// `develop › iteration 2 › review succeeded — approved: false, comments: "…"`
+/// `review #2 succeeded — approved: false, comments: "…"` (the number is the activation).
 fn progress_line(e: &Execution) -> String {
-    let path = e
-        .id
-        .split('/')
-        .map(|seg| if seg.chars().all(|c| c.is_ascii_digit()) { format!("iteration {seg}") } else { seg.to_string() })
-        .collect::<Vec<_>>()
-        .join(" › ");
+    let path = match e.id.split_once('#') {
+        Some((node, n)) if n != "1" => format!("{node} #{n}"),
+        Some((node, _)) => node.to_string(),
+        None => e.id.clone(),
+    };
     let status = if e.status == ExecStatus::Succeeded { "succeeded" } else { "failed" };
     let mut line = format!("{path} {status}");
-    if e.kind == ExecKind::Iteration {
-        line = format!("{path} finished");
-    }
     let detail = match (&e.status, &e.kind) {
         (ExecStatus::Failed, _) => e.error.as_deref().map(|err| first_line(err, 200)),
         (_, ExecKind::Agent) => {
@@ -688,7 +684,7 @@ fn progress_line(e: &Execution) -> String {
                 .as_object()
                 .into_iter()
                 .flatten()
-                .filter(|(k, _)| !matches!(k.as_str(), "result" | "session_id" | "cost_usd"))
+                .filter(|(k, _)| !matches!(k.as_str(), "result" | "session_id" | "cost_usd" | "enabled"))
                 .map(|(k, v)| match v {
                     Value::String(s) => format!("{k}: \"{}\"", first_line(s, 100)),
                     other => format!("{k}: {}", truncate(&other.to_string(), 100)),
@@ -696,7 +692,7 @@ fn progress_line(e: &Execution) -> String {
                 .collect();
             (!fields.is_empty()).then(|| truncate(&fields.join(", "), 240))
         }
-        (_, ExecKind::Task) => e.task.as_ref().and_then(|t| t.exit_code).map(|c| format!("exit {c}")),
+        (_, ExecKind::Task | ExecKind::If) => e.task.as_ref().and_then(|t| t.exit_code).map(|c| format!("exit {c}")),
         _ => None,
     };
     if let Some(d) = detail {

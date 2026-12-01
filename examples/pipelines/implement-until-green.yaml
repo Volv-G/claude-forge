@@ -1,9 +1,10 @@
 name: implement-until-green
 description: >
-  The classic agentic loop. A planning agent writes a plan; an implementing
-  agent then iterates against a deterministic test command — continuing the
-  same Claude Code session each round and seeing the last test output — until
-  the tests pass; an independent agent reviews the result.
+  The classic agentic loop, as a cycle. A planning agent writes a plan; an
+  implementing agent then works against a deterministic test command. While the
+  tests fail, their output goes back to the implementer (through the `work`
+  `any` node, whose `count` is the round number); when they pass an independent
+  agent reviews the result.
 inputs:
   - name: task
     type: string
@@ -28,6 +29,10 @@ nodes:
         Tests are run with: `{{ inputs.test_command }}`
 
         Explore the code as needed and produce a concise, concrete plan.
+    inputs:
+      task: pipeline.task
+      test_command: pipeline.test_command
+      model: pipeline.model
     outputs:
       - name: plan
         type: string
@@ -36,49 +41,74 @@ nodes:
         type: array
         description: Paths of the files you expect to change
 
-  build:
-    arguments:
-      plan: "{{ nodes.plan.outputs.plan }}"
-    loop:
-      max_iterations: 5
-      until: nodes.test.outputs.exit_code == 0
-      nodes:
-        implement:
-          agent:
-            model: "{{ inputs.model }}"
-            permission_mode: acceptEdits
-            allowed_tools: [Read, Edit, Write, Glob, Grep, Bash]
-            # Continue the previous iteration's session (empty on iteration 1 → new session).
-            resume: "{{ loop.previous.nodes.implement.outputs.session_id }}"
-            prompt: |
-              Iteration {{ loop.iteration }} of {{ loop.max_iterations }}.
+  # Fires once with the plan, then every time failing tests send feedback back.
+  work:
+    any: { max_activations: 5 }
+    inputs:
+      start: plan.enabled
+      again: feedback.stdout
 
-              Task: {{ inputs.task }}
+  implement:
+    agent:
+      model: "{{ inputs.model }}"
+      permission_mode: acceptEdits
+      allowed_tools: [Read, Edit, Write, Glob, Grep, Bash]
+      prompt: |
+        Round {{ inputs.round }} of 5.
 
-              Plan:
-              {{ inputs.plan }}
+        Task: {{ inputs.task }}
 
-              Output of the last `{{ inputs.test_command }}` run (empty on the first iteration):
-              {{ tail(loop.previous.nodes.test.outputs.stdout, 60) }}
-              {{ tail(loop.previous.nodes.test.outputs.stderr, 60) }}
+        Plan:
+        {{ inputs.plan }}
 
-              Implement the plan (or fix what the tests report). Run the tests yourself
-              before finishing, then summarise what you changed.
-          outputs:
-            - name: summary
-              type: string
+        Output of the last `{{ inputs.test_command }}` run (nothing on the first round):
+        {{ inputs.round == 1 && '(none yet)' || tail(inputs.feedback, 60) }}
 
-        test:
-          depends_on: [implement]
-          timeout_secs: 900
-          task:
-            shell: bash
-            allow_failure: true
-            script: "{{ inputs.test_command }}"
-      output_values:
-        summary: "{{ nodes.implement.outputs.summary }}"
-        session_id: "{{ nodes.implement.outputs.session_id }}"
+        Implement the plan (or fix what the tests report). Run the tests yourself
+        before finishing, then summarise what you changed.
+    inputs:
+      task: pipeline.task
+      test_command: pipeline.test_command
+      model: pipeline.model
+      plan: plan.plan
+      round: work.count
+      feedback: work.value
+    outputs:
+      - name: summary
+        type: string
 
+  test:
+    timeout_secs: 900
+    task:
+      shell: bash
+      allow_failure: true
+      script: "{{ inputs.command }}"
+    inputs:
+      command: pipeline.test_command
+      enabled: implement.enabled
+
+  green:
+    if:
+      shell: bash
+      script: |
+        if [ "{{ inputs.code }}" = "0" ]; then echo true; else echo false; fi > "$FORGE_OUTPUT_PRIMARY"
+    inputs:
+      code: test.exit_code
+    outputs:
+      - name: primary
+        type: boolean
+
+  # Only when the tests failed: hand their output back to the implementer.
+  feedback:
+    task:
+      shell: bash
+      script: printf '%s\n%s\n' "$FORGE_INPUT_OUT" "$FORGE_INPUT_ERR"
+    inputs:
+      enabled: green.negative
+      out: test.stdout
+      err: test.stderr
+
+  # Only when the tests passed.
   review:
     agent:
       model: "{{ inputs.model }}"
@@ -87,9 +117,14 @@ nodes:
         Review the uncommitted changes in this repository (inspect them with git) against the task.
 
         Task: {{ inputs.task }}
-        Implementer's summary: {{ nodes.build.outputs.summary }}
+        Implementer's summary: {{ inputs.summary }}
 
         Approve only if the change is correct, complete and reasonably clean.
+    inputs:
+      enabled: green.primary
+      task: pipeline.task
+      model: pipeline.model
+      summary: implement.summary
     outputs:
       - name: approved
         type: boolean
@@ -97,6 +132,6 @@ nodes:
         type: string
 
 output_values:
-  approved: "{{ nodes.review.outputs.approved }}"
-  comments: "{{ nodes.review.outputs.comments }}"
-  iterations: "{{ nodes.build.outputs.iterations }}"
+  approved: review.approved
+  comments: review.comments
+  rounds: work.count

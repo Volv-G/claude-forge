@@ -55,30 +55,24 @@ export interface AgentImpl {
   extra_args?: string[];
 }
 
-export interface GraphImpl {
-  nodes: Record<string, NodeSpec>;
-  output_values?: Record<string, JsonValue>;
+/** `any` node config (graph model v2, docs/graph-model.md). */
+export interface AnyImpl {
+  max_activations: number;
 }
 
-export type OnExhausted = "fail" | "succeed";
+/** An input binding: a wire string (`node.output.path`), a literal, or the long form. */
+export type InputWire = JsonValue | { from?: string; value?: JsonValue; required?: boolean; default?: JsonValue };
 
-export interface LoopImpl {
-  nodes: Record<string, NodeSpec>;
-  until?: string;
-  max_iterations: number;
-  on_exhausted: OnExhausted;
-  output_values?: Record<string, JsonValue>;
-}
-
-/** `#[serde(flatten)]`-ed into ComponentSpec and NodeSpec. */
+/** `#[serde(flatten)]`-ed into ComponentSpec. */
 export interface ComponentBody {
   inputs?: InputSpec[];
   outputs?: OutputSpec[];
   task?: TaskImpl;
   agent?: AgentImpl;
-  graph?: GraphImpl;
-  loop?: LoopImpl;
+  if?: TaskImpl;
+  any?: AnyImpl;
   nodes?: Record<string, NodeSpec>;
+  /** Pipeline outputs: name -> wire (`node.output.path`). */
   output_values?: Record<string, JsonValue>;
 }
 
@@ -87,18 +81,23 @@ export interface ComponentSpec extends ComponentBody {
   description?: string;
 }
 
-export interface NodeSpec extends ComponentBody {
+export interface NodeSpec {
   component?: string;
-  arguments?: Record<string, JsonValue>;
-  when?: string;
-  depends_on?: string[];
+  task?: TaskImpl;
+  agent?: AgentImpl;
+  if?: TaskImpl;
+  any?: AnyImpl;
+  /** Input name -> wire (or literal). `enabled` is the special skip input. */
+  inputs?: Record<string, InputWire>;
+  arguments?: Record<string, InputWire>;
+  outputs?: OutputSpec[];
   retries?: number;
   timeout_secs?: number;
   display_name?: string;
   description?: string;
 }
 
-export type NodeKind = "task" | "agent" | "graph" | "loop";
+export type NodeKind = "task" | "agent" | "if" | "any";
 
 // ------------------------------------------------------------ validate.rs
 
@@ -116,7 +115,9 @@ export type RunStatus = "running" | "succeeded" | "failed" | "cancelled";
 
 export type ExecStatus = "pending" | "running" | "succeeded" | "failed" | "skipped" | "cancelled";
 
-export type ExecKind = "pipeline" | "task" | "agent" | "graph" | "loop" | "iteration";
+/** "graph" | "loop" | "iteration" | "legacy" only occur in runs recorded before graph model v2;
+ *  the UI still renders them until the port-based UI lands. */
+export type ExecKind = "pipeline" | "task" | "agent" | "if" | "any" | "graph" | "loop" | "iteration" | "legacy";
 
 export interface AgentInfo {
   runtime: string;
@@ -139,6 +140,7 @@ export interface TaskInfo {
   pid?: number;
 }
 
+/** Pre-v2 runs only. */
 export interface LoopInfo {
   iteration: number;
   max_iterations: number;
@@ -150,6 +152,8 @@ export interface Execution {
   id: string;
   parent?: string;
   node_id: string;
+  /** Which activation of the node this is (from 1); execution ids are `<node>#<n>`. */
+  activation?: number;
   name: string;
   kind: ExecKind;
   component?: string;
@@ -160,6 +164,7 @@ export interface Execution {
   outputs: JsonValue;
   error?: string;
   skip_reason?: string;
+  /** Pre-v2 runs only. */
   when?: string;
   attempt: number;
   max_attempts: number;
@@ -167,6 +172,7 @@ export interface Execution {
   ended_at?: string;
   agent?: AgentInfo;
   task?: TaskInfo;
+  /** Pre-v2 runs only. */
   loop?: LoopInfo;
 }
 

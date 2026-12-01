@@ -47,7 +47,12 @@ instructions, model, permission mode, tools); a node may still add a
 `system_prompt` and its prompt is the message sent to the worker. Workers keep
 their memory until `reset_worker`. A worker runs in one node at a time.
 
-## Pipeline YAML
+## Pipeline YAML (graph model v2)
+
+A pipeline is a graph of **nodes** joined by **wires**. Every node has named
+inputs and outputs; data moves only along wires. Loops are cycles that rejoin
+through an `any` node. There are no `depends_on`, `when`, `loop` containers or
+`{{ nodes.x.outputs.y }}` templates.
 
 ```yaml
 name: my-pipeline            # lowercase, digits, - or _
@@ -60,59 +65,76 @@ nodes:
     agent:
       prompt: "Plan: {{ inputs.task }}"
       permission_mode: plan
-    outputs:                  # agent outputs = structured output (JSON schema enforced)
+    inputs:
+      task: pipeline.task      # wire: pipeline.<input> or <node>.<output>
+    outputs:                   # agent outputs = structured output (JSON schema enforced)
       - { name: steps, type: array }
   build:
-    depends_on: [plan]        # edges are also implied by {{ nodes.X... }} references
     task:
       shell: bash             # bash|sh|powershell|pwsh|cmd|python|node
       script: |
-        echo "{{ nodes.plan.outputs.steps }}"
+        echo "{{ inputs.steps }}"
         echo 42 > "$FORGE_OUTPUT_ANSWER"     # declared task outputs are files
-      allow_failure: true     # non-zero exit doesn't fail the node (use inside loops)
+      allow_failure: true     # non-zero exit doesn't fail the node
+    inputs:
+      steps: plan.steps       # JSON paths work: plan.steps[0], x.out.field, x.out["key with spaces"]
     outputs:
       - { name: answer, type: integer }
-output_values:
-  answer: "{{ nodes.build.outputs.answer }}"
+output_values:                # pipeline outputs are wires too
+  answer: build.answer
 ```
 
-Node kinds: `task` (outputs: declared files plus `stdout`, `stderr`,
-`exit_code`), `agent` (outputs: declared structured fields plus `result`,
-`session_id`, `cost_usd`), `graph`/`nodes:` (sub-graph, `output_values`),
-`loop`.
+**Wires.** `<node>.<output>` (plus an optional JSON path) or `pipeline.<input>`.
+Long form: `{ from: x.y, required: false, default: "" }`. Inputs are required
+by default; optional ones get `default` (or null) when the source is skipped or
+missing. A literal is a non-string value, or `{ value: "text" }`.
+**Templates** (`{{ }}` in prompts, scripts, `cwd`, `env`, ...) can only use the
+node's own inputs: `{{ inputs.x }}`, `{{ inputs.x.items[0] }}`. Ordering comes
+only from wires; a pure ordering edge is `enabled: <node>.enabled`.
 
-Agent options: `prompt`, `worker`, `system_prompt`, `model` (e.g. `sonnet`,
-`opus`, `haiku`), `effort`, `permission_mode` (`default`, `acceptEdits`,
-`plan`, `bypassPermissions`), `allowed_tools` (e.g. `[Read, Edit, Write, Glob,
-Grep, Bash]`), `disallowed_tools`, `cwd`, `max_turns`, `max_budget_usd`.
-Headless sessions deny anything that would need an interactive permission
-prompt, so grant what a node needs: an agent that edits files and runs
-commands needs `permission_mode: acceptEdits` and `allowed_tools` including
-`Edit`, `Write` and `Bash`.
+**Skipping.** Every node has an input `enabled` (true if unwired; falsy skips the
+node) and an output `enabled`. A node is skipped when a *required* input is wired
+to a skipped output; a skipped node's outputs are all skipped except
+`enabled = false`.
 
-Node wiring: `depends_on`, `when` (skip unless truthy), `retries`,
-`timeout_secs`, `display_name`, `arguments` (inputs for library components:
-`component: <name>`).
+**Node kinds**
+* `task`: outputs = declared file outputs plus `stdout`, `stderr`, `exit_code`.
+* `agent`: outputs = declared structured outputs plus `result`, `session_id`,
+  `cost_usd`. Options: `prompt`, `worker`, `system_prompt`, `model` (`sonnet`,
+  `opus`, `haiku`), `effort`, `permission_mode` (`default`, `acceptEdits`,
+  `plan`, `bypassPermissions`), `allowed_tools`, `disallowed_tools`, `cwd`,
+  `resume`, `max_turns`, `max_budget_usd`. Headless sessions deny anything that
+  would need an interactive permission prompt, so an agent that edits files
+  and runs commands needs `permission_mode: acceptEdits` and `allowed_tools`
+  including `Edit`, `Write` and `Bash`.
+* `component`: `component: <name>` + `arguments` (wires or literals) for a
+  library component (a single task/agent/if/any).
+* `if`: a script like a task. Its **first declared output is the primary**; the
+  engine adds an output `negative`. Primary truthy: declared outputs carry
+  values and `negative` is skipped. Primary falsy: declared outputs are skipped
+  and `negative` is `true` (so `enabled: check.negative` runs a node only when
+  the check failed).
+* `any`: `any: { max_activations: N }`. Fires **each time** one of its inputs gets
+  a fresh, non-skipped value. Outputs: `value`, `source` (input name), `count`
+  (1, 2, ...: the round number), `exhausted`. An arrival beyond N fails the run,
+  unless `exhausted` is wired (then it fires `true` instead and the run continues).
 
-Loops: `loop: { max_iterations: 5, until: <expr>, on_exhausted: fail|succeed,
-nodes: {...}, output_values: {...} }`. Inside a loop: `loop.iteration` (from
-1), `loop.previous.nodes.<id>.outputs.*` (null in iteration 1). The loop's
-outputs are its `output_values` plus `iterations` and `converged`.
+Other node options: `retries`, `timeout_secs`, `display_name`. Every cycle must
+pass through an `any` node. A node can run many times; its executions are
+`<node>#1`, `<node>#2`, ... Values stick (each output keeps its latest value),
+and a node only runs when all its inputs belong to the same round of the loop.
+Expressions in templates: `== != < <= > >= && || !`, `contains(a, b)`, `len(x)`,
+`empty(x)`, `default(x, fallback)`, `tail(text, n)`, `trim`, `lower`, `upper`,
+`json`. `a && b || c` returns `b` when `a` is truthy, else `c`.
 
-Templates: `{{ expr }}` in strings (a string that is exactly one template keeps
-the value's type). Scope: `inputs.*`, `nodes.<id>.outputs.*`,
-`nodes.<id>.status`, `loop.*`, `run.id`, `run.workspace`. Expressions:
-`== != < <= > >= && || !`, `contains(a, b)`, `len(x)`, `empty(x)`,
-`default(x, fallback)`, `tail(text, n)`, `trim`, `lower`, `upper`, `json`.
-Missing paths are null. A node whose dependency did not succeed is skipped.
-
-## Example: code → review → test until green
+## Example: code → review → test until done
 
 Define the workers first (once per project):
 `define_worker(coder, role: "You implement changes in this repository...",
 permission_mode: acceptEdits, allowed_tools: [Read, Edit, Write, Glob, Grep, Bash])`,
 `define_worker(reviewer, role: "You review the latest changes strictly...",
-allowed_tools: [Read, Glob, Grep, Bash])`, and `tester` similarly.
+allowed_tools: [Read, Glob, Grep, Bash])`, and `tester` similarly. Workers resume
+their session on every activation, so they remember earlier rounds.
 
 ```yaml
 name: code-review-test
@@ -120,45 +142,74 @@ inputs:
   - { name: task, type: string }
   - { name: test_command, type: string, default: cargo test }
 nodes:
-  develop:
-    loop:
-      max_iterations: 6
-      until: nodes.review.outputs.approved == true && nodes.test.outputs.passed == true
-      nodes:
-        code:
-          agent:
-            worker: coder
-            prompt: |
-              {{ loop.iteration == 1 && 'Implement: ' || 'Address the feedback for: ' }}{{ inputs.task }}
-              Review feedback: {{ default(loop.previous.nodes.review.outputs.comments, 'none yet') }}
-              Test report: {{ default(loop.previous.nodes.test.outputs.report, 'not run yet') }}
-        review:
-          depends_on: [code]
-          agent:
-            worker: reviewer
-            prompt: Review the current changes for "{{ inputs.task }}". Approve only if they are correct and complete.
-          outputs:
-            - { name: approved, type: boolean }
-            - { name: comments, type: string }
-        test:
-          depends_on: [code]
-          agent:
-            worker: tester
-            prompt: Run `{{ inputs.test_command }}` and report. passed = all tests pass.
-          outputs:
-            - { name: passed, type: boolean }
-            - { name: report, type: string }
-      output_values:
-        review: "{{ nodes.review.outputs.comments }}"
-        tests: "{{ nodes.test.outputs.report }}"
+  work:                               # the loop: arms come back here, count = round number
+    any: { max_activations: 6 }
+    inputs:
+      start: pipeline.task
+      from_review: fix_review.result
+      from_tests: fix_tests.result
+  code:
+    agent:
+      worker: coder
+      prompt: |
+        Round {{ inputs.round }}. Task: {{ inputs.task }}
+        {{ inputs.round == 1 && 'Implement it.' || 'Address the feedback below.' }}
+        {{ inputs.feedback }}
+    inputs: { task: pipeline.task, round: work.count, feedback: work.value }
+  review:
+    agent:
+      worker: reviewer
+      prompt: "Review the current changes for: {{ inputs.task }}. Approve only if correct and complete."
+    inputs: { task: pipeline.task, enabled: code.enabled }
+    outputs:
+      - { name: approved, type: boolean }
+      - { name: comments, type: string }
+  test:
+    agent:
+      worker: tester
+      prompt: "Run `{{ inputs.cmd }}` and report. passed = all tests pass."
+    inputs: { cmd: pipeline.test_command, enabled: code.enabled }
+    outputs:
+      - { name: passed, type: boolean }
+      - { name: report, type: string }
+  approved:
+    if:
+      shell: bash
+      script: 'echo "{{ inputs.ok }}" > "$FORGE_OUTPUT_PRIMARY"'
+    inputs: { ok: review.approved }
+    outputs: [{ name: primary, type: boolean }]
+  green:
+    if:
+      shell: bash
+      script: 'echo "{{ inputs.ok }}" > "$FORGE_OUTPUT_PRIMARY"'
+    inputs: { ok: test.passed }
+    outputs: [{ name: primary, type: boolean }]
+  fix_review:                         # runs only when the review rejected
+    agent:
+      worker: coder
+      prompt: "Address the review: {{ inputs.comments }}"
+    inputs: { enabled: approved.negative, comments: review.comments }
+  fix_tests:                          # runs only when the tests failed
+    agent:
+      worker: coder
+      prompt: "Fix the failing tests: {{ inputs.report }}"
+    inputs: { enabled: green.negative, report: test.report }
+  done:                               # both arms passed in the same round
+    if:
+      shell: bash
+      script: 'echo true > "$FORGE_OUTPUT_PRIMARY"'
+    inputs: { a: approved.primary, b: green.primary }
+    outputs: [{ name: primary, type: boolean }]
 output_values:
-  iterations: "{{ nodes.develop.outputs.iterations }}"
-  converged: "{{ nodes.develop.outputs.converged }}"
+  rounds: work.count
+  comments: review.comments
 ```
 
-(`a && b || c` returns `b` when `a` is truthy, else `c`.) A deterministic test
-step can be a `task` with `allow_failure: true` and `until: ...
-nodes.test.outputs.exit_code == 0` instead.
+`approved.primary`/`green.primary` are skipped when their check failed, so `done`
+(and anything wired to it) only runs when both passed; `fix_review`/`fix_tests`
+run only on failures and feed `work`, which starts the next round. The
+`max_activations` guard stops runaway loops (wire `work.exhausted` to a node to
+handle that case instead of failing the run).
 
 ## Tools (Forge MCP)
 

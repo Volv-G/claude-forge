@@ -5,7 +5,7 @@ session the user chats with). Prime designs pipelines (graphs), runs them and
 reports back. Agent nodes can be **ephemeral** (fresh session per execution) or
 use a project **worker** (`agent.worker: <name>`): a permanent session that is
 resumed every time it is used, so e.g. a `coder` and a `reviewer` keep their
-memory across loop iterations and across runs.
+memory across loop rounds and across runs.
 
 Prime talks to Forge through an MCP server (`/mcp/{project}`, loopback +
 per-project bearer token, not for browsers).

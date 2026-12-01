@@ -1,5 +1,5 @@
-//! Claude Forge engine: executes pipelines made of deterministic tasks, agent
-//! sessions, sub-graphs and loops; persists runs; streams events.
+//! Claude Forge engine: executes pipeline graphs (tasks, agent sessions, `if` and
+//! `any` nodes connected by wires; see docs/graph-model.md); persists runs; streams events.
 
 pub mod chat;
 pub mod engine;

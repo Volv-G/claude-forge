@@ -16,6 +16,8 @@ nodes:
       prompt: |
         In two sentences, explain {{ inputs.topic }} to a new programmer.
         Then rate your confidence in the explanation from 1 to 5.
+    inputs:
+      topic: pipeline.topic
     outputs:
       - name: explanation
         type: string
@@ -26,12 +28,15 @@ nodes:
   count_words:
     task:
       shell: bash
-      stdin: "{{ nodes.explain.outputs.explanation }}"
+      stdin: "{{ inputs.explanation }}"
       script: |
-        echo "confidence: {{ nodes.explain.outputs.confidence }}/5"
+        echo "confidence: {{ inputs.confidence }}/5"
         echo "words: $(wc -w)"
+    inputs:
+      explanation: explain.explanation
+      confidence: explain.confidence
 
 output_values:
-  explanation: "{{ nodes.explain.outputs.explanation }}"
-  confidence: "{{ nodes.explain.outputs.confidence }}"
-  session_id: "{{ nodes.explain.outputs.session_id }}"
+  explanation: explain.explanation
+  confidence: explain.confidence
+  session_id: explain.session_id

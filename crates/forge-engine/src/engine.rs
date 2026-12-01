@@ -9,16 +9,18 @@ use crate::runtime::{AgentError, AgentIo, AgentRequest, AgentRuntime, AgentSink}
 use crate::store::Store;
 use anyhow::{anyhow, Result};
 use chrono::Utc;
-use forge_core::expr::{truthy, Expr};
-use forge_core::template::{render_json, render_str};
-use forge_core::validate::{is_blocking, node_dependencies, topo_order, validate_component, ComponentLibrary, Diagnostic};
-use forge_core::{parse_component, AgentImpl, ComponentBody, ComponentSpec, ImplRef, LoopImpl, NodeSpec, OnExhausted, TaskImpl, ValueType};
+use forge_core::expr::truthy;
+use forge_core::graph::{resolve_node, InputDef, InputSource, NodeImpl, ResolvedNode};
+use forge_core::template::render_str;
+use forge_core::validate::{is_blocking, validate_component, ComponentLibrary, Diagnostic};
+use forge_core::wire::{parse_wire, resolve_path, WireRef, PIPELINE};
+use forge_core::{parse_component, AgentImpl, ComponentSpec, NodeKind, OutputSpec, TaskImpl, ValueType};
 use futures::future::BoxFuture;
 use futures::FutureExt;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -386,7 +388,7 @@ impl Engine {
         if diagnostics.iter().any(is_blocking) {
             return Err(EngineError::Invalid { message: "pipeline is invalid".into(), diagnostics });
         }
-        if project.is_none() && uses_workers(&spec.body, library.as_ref()) {
+        if project.is_none() && uses_workers(&spec, library.as_ref()) {
             return Err(invalid("`worker:` agent nodes only work in a project run (pass `project`)"));
         }
 
@@ -719,37 +721,622 @@ fn set_path(scope: &mut Value, key: &str, v: Value) {
     scope.as_object_mut().unwrap().insert(key.to_string(), v);
 }
 
-/// Wrap a non-graph component as a single-node graph named `main`.
-fn pipeline_graph(spec: &ComponentSpec) -> (IndexMap<String, NodeSpec>, IndexMap<String, Value>) {
-    match spec.body.implementation() {
-        Ok(ImplRef::Graph { nodes, output_values }) => (nodes.clone(), output_values.clone()),
-        _ => {
-            let mut node = NodeSpec { body: spec.body.clone(), ..Default::default() };
-            node.body.inputs.clear();
-            let mut nodes = IndexMap::new();
-            nodes.insert("main".to_string(), node);
-            let outputs = spec
-                .body
-                .effective_outputs()
-                .into_iter()
-                .map(|o| (o.name.clone(), Value::String(format!("{{{{ nodes.main.outputs.{} }}}}", o.name))))
-                .collect();
-            (nodes, outputs)
+
+/// Truthiness for `enabled` inputs and `if` primaries (`"false"`, `"0"`, `"no"`
+/// and empty text are falsy, as outputs often come from shell scripts).
+fn is_truthy(v: Option<&Value>) -> bool {
+    match v {
+        None => false,
+        Some(Value::String(s)) => {
+            let t = s.trim().to_ascii_lowercase();
+            !(t.is_empty() || matches!(t.as_str(), "false" | "0" | "no" | "null"))
         }
+        Some(v) => truthy(v),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Graph scheduler (graph model v2, see docs/graph-model.md)
+// ---------------------------------------------------------------------------
+
+/// Provenance of a value: for every `any` node it descends from, that
+/// activation's `count` (its wave).
+type Stamp = BTreeMap<String, u32>;
+
+fn merge_stamp(into: &mut Stamp, from: &Stamp) {
+    for (k, c) in from {
+        let e = into.entry(k.clone()).or_insert(0);
+        *e = (*e).max(*c);
+    }
+}
+
+/// The latest value of one output.
+#[derive(Clone)]
+struct Val {
+    /// `None` = skipped.
+    v: Option<Value>,
+    stamp: Stamp,
+    /// Bumped each time the producing node completes (or is skipped).
+    seq: u64,
+}
+
+struct NodeRt {
+    rn: Arc<ResolvedNode>,
+    /// Nodes this node has wires from.
+    upstream: Vec<String>,
+    /// The `exhausted` output of this `any` node is wired somewhere.
+    exhausted_wired: bool,
+    /// Executions created so far (the activation counter).
+    activations: u32,
+    /// Times an `any` node fired (its `count`).
+    firings: u32,
+    /// Per input: the newest value version already consumed.
+    consumed: HashMap<String, u64>,
+    /// Per `any` node: the newest wave already consumed.
+    consumed_stamp: Stamp,
+    running: bool,
+    run_stamp: Stamp,
+    /// An `any` node's current outputs are all skipped.
+    out_skipped: bool,
+}
+
+enum Src {
+    Const(Value),
+    Missing,
+    Skipped(u64, Stamp),
+    Value(Value, u64, Stamp),
+}
+
+enum Step {
+    Idle,
+    /// Ready, but held back because the run is paused.
+    Held,
+    /// Advance the consumed marks only (skipped arrivals at an `any` node).
+    Consume { consumed: HashMap<String, u64> },
+    Skip { reason: String, stamp: Stamp, consumed: HashMap<String, u64> },
+    Run { inputs: Map<String, Value>, stamp: Stamp, consumed: HashMap<String, u64> },
+    Fire { source: String, value: Value, stamp: Stamp, consumed: HashMap<String, u64> },
+    Exhaust { stamp: Stamp, consumed: HashMap<String, u64> },
+}
+
+struct Sched {
+    nodes: IndexMap<String, NodeRt>,
+    vals: HashMap<(String, String), Val>,
+    seq: u64,
+    /// Output values of the pipeline: name -> wire (or literal).
+    output_values: IndexMap<String, Value>,
+}
+
+impl Sched {
+    fn build(ctx: &RunCtx, spec: &ComponentSpec, arguments: &Value) -> Result<Sched, String> {
+        let (nodes, output_values) = spec.as_graph()?;
+        let mut rts: IndexMap<String, NodeRt> = IndexMap::new();
+        for (id, node) in &nodes {
+            let rn = resolve_node(node, ctx.library.as_ref()).map_err(|e| format!("node `{id}`: {e}"))?;
+            let mut upstream: Vec<String> = Vec::new();
+            for i in &rn.inputs {
+                if let InputSource::Wire(w) = &i.source {
+                    if !w.is_pipeline() && !upstream.contains(&w.node) {
+                        upstream.push(w.node.clone());
+                    }
+                }
+            }
+            rts.insert(
+                id.clone(),
+                NodeRt {
+                    rn: Arc::new(rn),
+                    upstream,
+                    exhausted_wired: false,
+                    activations: 0,
+                    firings: 0,
+                    consumed: HashMap::new(),
+                    consumed_stamp: Stamp::new(),
+                    running: false,
+                    run_stamp: Stamp::new(),
+                    out_skipped: false,
+                },
+            );
+        }
+        let mut exhausted: Vec<String> = Vec::new();
+        for n in rts.values() {
+            for i in &n.rn.inputs {
+                if let InputSource::Wire(w) = &i.source {
+                    if w.output == "exhausted" {
+                        exhausted.push(w.node.clone());
+                    }
+                }
+            }
+        }
+        for v in output_values.values() {
+            if let Some(w) = v.as_str().and_then(|s| parse_wire(s).ok()) {
+                if w.output == "exhausted" {
+                    exhausted.push(w.node);
+                }
+            }
+        }
+        for id in exhausted {
+            if let Some(n) = rts.get_mut(&id) {
+                n.exhausted_wired = true;
+            }
+        }
+        let mut vals = HashMap::new();
+        for input in &spec.body.inputs {
+            let v = arguments.get(&input.name).cloned().unwrap_or(Value::Null);
+            vals.insert((PIPELINE.to_string(), input.name.clone()), Val { v: Some(v), stamp: Stamp::new(), seq: 1 });
+        }
+        Ok(Sched { nodes: rts, vals, seq: 1, output_values })
+    }
+
+    fn src(&self, def: &InputDef) -> Src {
+        match &def.source {
+            InputSource::Literal(v) => Src::Const(v.clone()),
+            InputSource::Unwired => Src::Const(if def.name == "enabled" { json!(true) } else { def.default.clone().unwrap_or(Value::Null) }),
+            InputSource::Wire(w) => match self.vals.get(&(w.node.clone(), w.output.clone())) {
+                None => Src::Missing,
+                Some(val) => match &val.v {
+                    None => Src::Skipped(val.seq, val.stamp.clone()),
+                    Some(v) => Src::Value(resolve_path(v, &w.path), val.seq, val.stamp.clone()),
+                },
+            },
+        }
+    }
+
+    /// Decide what (if anything) a node should do now.
+    fn plan(&self, id: &str, paused: bool) -> Step {
+        let n = &self.nodes[id];
+        if n.running {
+            return Step::Idle;
+        }
+        if n.rn.kind == NodeKind::Any {
+            return self.plan_any(id);
+        }
+        let mut inputs = Map::new();
+        let mut consumed = HashMap::new();
+        let mut stamps: Vec<Stamp> = Vec::new();
+        let mut fresh = false;
+        let mut skip: Option<String> = None;
+        for def in &n.rn.inputs {
+            let default = def.default.clone().unwrap_or(Value::Null);
+            match self.src(def) {
+                Src::Const(v) => {
+                    if def.name == "enabled" && !is_truthy(Some(&v)) {
+                        skip.get_or_insert_with(|| "`enabled` is false".into());
+                    }
+                    inputs.insert(def.name.clone(), coerce(v, Some(def.ty)));
+                }
+                Src::Missing => {
+                    if def.required {
+                        return Step::Idle;
+                    }
+                    inputs.insert(def.name.clone(), default);
+                }
+                Src::Skipped(seq, st) => {
+                    fresh |= seq > n.consumed.get(&def.name).copied().unwrap_or(0);
+                    consumed.insert(def.name.clone(), seq);
+                    stamps.push(st);
+                    if def.required {
+                        skip.get_or_insert_with(|| format!("input `{}` is wired to a skipped output", def.name));
+                    } else {
+                        inputs.insert(def.name.clone(), default);
+                    }
+                }
+                Src::Value(v, seq, st) => {
+                    fresh |= seq > n.consumed.get(&def.name).copied().unwrap_or(0);
+                    consumed.insert(def.name.clone(), seq);
+                    stamps.push(st);
+                    if def.name == "enabled" && !is_truthy(Some(&v)) {
+                        skip.get_or_insert_with(|| "`enabled` is false".into());
+                    }
+                    inputs.insert(def.name.clone(), coerce(v, Some(def.ty)));
+                }
+            }
+        }
+        // A node with nothing wired in (only constants) runs once, at the start.
+        if !n.rn.inputs.iter().any(|d| matches!(d.source, InputSource::Wire(_))) {
+            fresh = n.activations == 0;
+        }
+        if !fresh {
+            return Step::Idle;
+        }
+        if n.upstream.iter().any(|u| self.nodes.get(u).is_some_and(|x| x.running)) {
+            return Step::Idle;
+        }
+        // Waves: every input that descends from an `any` node must carry the same
+        // count for it, and never an older one than already consumed.
+        let mut counts: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+        for st in &stamps {
+            for (k, c) in st {
+                counts.entry(k.clone()).or_default().insert(*c);
+            }
+        }
+        let mut stamp = Stamp::new();
+        for (k, set) in &counts {
+            if set.len() > 1 {
+                return Step::Idle;
+            }
+            let c = *set.iter().next().unwrap();
+            if c < n.consumed_stamp.get(k).copied().unwrap_or(0) {
+                return Step::Idle;
+            }
+            stamp.insert(k.clone(), c);
+        }
+        if let Some(reason) = skip {
+            return Step::Skip { reason, stamp, consumed };
+        }
+        if paused {
+            return Step::Held;
+        }
+        Step::Run { inputs, stamp, consumed }
+    }
+
+    fn plan_any(&self, id: &str) -> Step {
+        let n = &self.nodes[id];
+        let max = match &n.rn.imp {
+            NodeImpl::Any(a) => a.max_activations,
+            _ => 0,
+        };
+        let mut skip_enabled: Option<String> = None;
+        let mut consumed: HashMap<String, u64> = HashMap::new();
+        let mut best: Option<(u64, String, Value, Stamp)> = None;
+        let mut skipped_arrival = false;
+        let mut skipped_stamp = Stamp::new();
+        let (mut all_skipped, mut any_wire) = (true, false);
+        for def in &n.rn.inputs {
+            if def.name == "enabled" {
+                match self.src(def) {
+                    Src::Const(v) | Src::Value(v, ..) => {
+                        if !is_truthy(Some(&v)) {
+                            skip_enabled = Some("`enabled` is false".into());
+                        }
+                    }
+                    Src::Skipped(..) => skip_enabled = Some("`enabled` is wired to a skipped output".into()),
+                    Src::Missing => {
+                        if def.required {
+                            return Step::Idle;
+                        }
+                    }
+                }
+                continue;
+            }
+            if !matches!(def.source, InputSource::Wire(_)) {
+                continue;
+            }
+            any_wire = true;
+            let done = n.consumed.get(&def.name).copied().unwrap_or(0);
+            match self.src(def) {
+                Src::Const(_) => {}
+                Src::Missing => all_skipped = false,
+                Src::Skipped(seq, st) => {
+                    if seq > done {
+                        consumed.insert(def.name.clone(), seq);
+                        skipped_arrival = true;
+                        merge_stamp(&mut skipped_stamp, &st);
+                    }
+                }
+                Src::Value(v, seq, st) => {
+                    all_skipped = false;
+                    if seq > done && best.as_ref().is_none_or(|b| seq < b.0) {
+                        best = Some((seq, def.name.clone(), v, st));
+                    }
+                }
+            }
+        }
+        if let Some((seq, name, value, stamp)) = best {
+            consumed.insert(name.clone(), seq);
+            if let Some(reason) = skip_enabled {
+                return Step::Skip { reason, stamp, consumed };
+            }
+            if n.firings >= max {
+                return Step::Exhaust { stamp, consumed };
+            }
+            return Step::Fire { source: name, value, stamp, consumed };
+        }
+        if skipped_arrival {
+            if all_skipped && any_wire && !n.out_skipped {
+                return Step::Skip { reason: "every input was skipped".into(), stamp: skipped_stamp, consumed };
+            }
+            return Step::Consume { consumed };
+        }
+        Step::Idle
+    }
+
+    fn new_exec(&self, id: &str, activation: u32) -> Execution {
+        let n = &self.nodes[id];
+        let mut e = Execution::new(
+            format!("{id}#{activation}"),
+            Some(ROOT_EXECUTION_ID.to_string()),
+            id.to_string(),
+            n.rn.display_name.clone().unwrap_or_else(|| id.to_string()),
+            ExecKind::from(n.rn.kind),
+        );
+        e.activation = activation;
+        e.component = n.rn.component.clone();
+        e.description = n.rn.description.clone();
+        e.depends_on = n.upstream.clone();
+        e.max_attempts = n.rn.retries + 1;
+        if let NodeImpl::Agent(a) = &n.rn.imp {
+            e.agent = Some(AgentInfo { runtime: a.runtime.clone().unwrap_or_else(|| "claude-code".into()), ..Default::default() });
+        }
+        e
+    }
+
+    /// Record the outputs of an activation: `values` maps output name -> value
+    /// (absent = skipped).
+    fn publish(&mut self, id: &str, mut values: HashMap<String, Value>, stamp: &Stamp) {
+        self.seq += 1;
+        let seq = self.seq;
+        let names: Vec<String> = self.nodes[id].rn.outputs.iter().map(|o| o.name.clone()).collect();
+        for name in names {
+            let v = values.remove(&name);
+            self.vals.insert((id.to_string(), name), Val { v, stamp: stamp.clone(), seq });
+        }
+    }
+
+    /// Update only some outputs (the others keep their latest values).
+    fn publish_only(&mut self, id: &str, values: HashMap<String, Value>, stamp: &Stamp) {
+        self.seq += 1;
+        let seq = self.seq;
+        for (name, v) in values {
+            self.vals.insert((id.to_string(), name), Val { v: Some(v), stamp: stamp.clone(), seq });
+        }
+    }
+
+    fn take(&mut self, id: &str, consumed: HashMap<String, u64>, stamp: &Stamp) {
+        let n = self.nodes.get_mut(id).unwrap();
+        n.consumed.extend(consumed);
+        merge_stamp(&mut n.consumed_stamp, stamp);
+    }
+
+    fn skip(&mut self, ctx: &RunCtx, id: &str, reason: Option<String>, stamp: Stamp, consumed: HashMap<String, u64>) {
+        self.take(id, consumed, &stamp);
+        let n = self.nodes.get_mut(id).unwrap();
+        n.activations += 1;
+        n.out_skipped = true;
+        let activation = n.activations;
+        let mut e = self.new_exec(id, activation);
+        e.status = ExecStatus::Skipped;
+        e.skip_reason = reason;
+        e.ended_at = Some(Utc::now());
+        e.outputs = json!({"enabled": false});
+        ctx.run.insert_exec(e);
+        self.publish(id, HashMap::from([("enabled".to_string(), json!(false))]), &stamp);
+    }
+
+    /// An `any` node fires. Returns the error if the activation failed (guard).
+    fn fire(&mut self, ctx: &RunCtx, id: &str, step: Step) -> Option<String> {
+        match step {
+            Step::Fire { source, value, mut stamp, consumed } => {
+                self.take(id, consumed, &stamp);
+                let n = self.nodes.get_mut(id).unwrap();
+                n.activations += 1;
+                n.firings += 1;
+                n.out_skipped = false;
+                let (activation, count) = (n.activations, n.firings);
+                stamp.insert(id.to_string(), count);
+                let outputs = json!({"value": value, "source": source, "count": count, "enabled": true});
+                let mut e = self.new_exec(id, activation);
+                e.status = ExecStatus::Succeeded;
+                e.inputs = json!({ source.clone(): value.clone() });
+                e.outputs = outputs.clone();
+                e.started_at = Some(Utc::now());
+                e.ended_at = Some(Utc::now());
+                ctx.run.insert_exec(e);
+                let values = HashMap::from([
+                    ("value".to_string(), value),
+                    ("source".to_string(), json!(source)),
+                    ("count".to_string(), json!(count)),
+                    ("enabled".to_string(), json!(true)),
+                ]);
+                self.publish(id, values, &stamp);
+                None
+            }
+            Step::Exhaust { stamp, consumed } => {
+                self.take(id, consumed, &stamp);
+                let n = self.nodes.get_mut(id).unwrap();
+                n.activations += 1;
+                n.out_skipped = !n.exhausted_wired;
+                let (activation, wired) = (n.activations, n.exhausted_wired);
+                let max = match &n.rn.imp {
+                    NodeImpl::Any(a) => a.max_activations,
+                    _ => 0,
+                };
+                let mut e = self.new_exec(id, activation);
+                e.started_at = Some(Utc::now());
+                e.ended_at = Some(Utc::now());
+                if wired {
+                    e.status = ExecStatus::Succeeded;
+                    e.outputs = json!({"exhausted": true, "enabled": true});
+                    ctx.run.insert_exec(e);
+                    let values = HashMap::from([("exhausted".to_string(), json!(true)), ("enabled".to_string(), json!(true))]);
+                    self.publish_only(id, values, &stamp);
+                    None
+                } else {
+                    e.status = ExecStatus::Failed;
+                    let error = format!("`{id}` received an input after its {max} allowed activation(s) (max_activations); wire its `exhausted` output to handle this");
+                    e.error = Some(error.clone());
+                    e.outputs = json!({"enabled": false});
+                    let exec_id = e.id.clone();
+                    ctx.run.insert_exec(e);
+                    self.publish(id, HashMap::from([("enabled".to_string(), json!(false))]), &stamp);
+                    Some(format!("{exec_id}: {error}"))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// An activation finished: publish its outputs.
+    fn complete(&mut self, id: &str, outcome: &Outcome) {
+        let stamp = {
+            let n = self.nodes.get_mut(id).unwrap();
+            n.running = false;
+            n.run_stamp.clone()
+        };
+        let mut values: HashMap<String, Value> = HashMap::new();
+        if outcome.status == ExecStatus::Succeeded {
+            let map = outcome.outputs.as_object().cloned().unwrap_or_default();
+            let rn = self.nodes[id].rn.clone();
+            let negative = rn.kind == NodeKind::If && {
+                let primary = rn.declared_outputs.first().map(|o| o.name.as_str()).unwrap_or("");
+                !is_truthy(map.get(primary))
+            };
+            for o in &rn.outputs {
+                let name = o.name.as_str();
+                let declared = rn.declared_outputs.iter().any(|d| d.name == name);
+                match name {
+                    "enabled" => {
+                        values.insert("enabled".into(), json!(true));
+                    }
+                    "negative" if rn.kind == NodeKind::If => {
+                        if negative {
+                            values.insert("negative".into(), json!(true));
+                        }
+                    }
+                    _ if declared && negative => {}
+                    _ => {
+                        values.insert(name.to_string(), map.get(name).cloned().unwrap_or(Value::Null));
+                    }
+                }
+            }
+        } else {
+            values.insert("enabled".into(), json!(false));
+        }
+        self.publish(id, values, &stamp);
+    }
+
+    fn read_wire(&self, w: &WireRef) -> Value {
+        match self.vals.get(&(w.node.clone(), w.output.clone())) {
+            Some(Val { v: Some(v), .. }) => resolve_path(v, &w.path),
+            _ => Value::Null,
+        }
+    }
+
+    fn outputs(&self) -> (Value, Option<String>) {
+        let mut out = Map::new();
+        for (k, v) in &self.output_values {
+            match v {
+                Value::String(s) => match parse_wire(s) {
+                    Ok(w) => {
+                        out.insert(k.clone(), self.read_wire(&w));
+                    }
+                    Err(e) => return (Value::Object(out), Some(format!("output `{k}`: {e}"))),
+                },
+                other => {
+                    out.insert(k.clone(), other.clone());
+                }
+            }
+        }
+        (Value::Object(out), None)
     }
 }
 
 async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: Value) {
-    let (nodes, output_values) = pipeline_graph(&spec);
-    let scope = json!({
-        "inputs": arguments,
-        "run": {"id": ctx.run.id, "workspace": ctx.workspace.display().to_string()},
-        "nodes": {},
-    });
     let cancel = ctx.run.cancel.clone();
-    let (status, final_scope) = exec_graph(ctx.clone(), ROOT_EXECUTION_ID.to_string(), nodes, scope, cancel).await;
-    let (outputs, out_err) = render_outputs(&output_values, &final_scope);
-    let status = if status == ExecStatus::Succeeded && out_err.is_some() { ExecStatus::Failed } else { status };
+    let mut sched = match Sched::build(&ctx, &spec, &arguments) {
+        Ok(s) => s,
+        Err(e) => {
+            ctx.sink(ROOT_EXECUTION_ID).system(format!("invalid graph: {e}"));
+            return finish_run(&ctx, ExecStatus::Failed, Value::Null, Some(e));
+        }
+    };
+    let ids: Vec<String> = sched.nodes.keys().cloned().collect();
+    let mut joinset: JoinSet<(String, Outcome)> = JoinSet::new();
+    let mut paused_rx = ctx.run.paused_tx.subscribe();
+    let (mut failed, mut cancelled) = (false, false);
+    let mut guard_error: Option<String> = None;
+
+    loop {
+        let paused = *paused_rx.borrow_and_update();
+        let mut held = false;
+        let mut progressed = true;
+        while progressed && !cancel.is_cancelled() {
+            progressed = false;
+            held = false;
+            for id in &ids {
+                match sched.plan(id, paused) {
+                    Step::Idle => {}
+                    Step::Held => held = true,
+                    Step::Consume { consumed } => {
+                        sched.nodes.get_mut(id).unwrap().consumed.extend(consumed);
+                        progressed = true;
+                    }
+                    Step::Skip { reason, stamp, consumed } => {
+                        sched.skip(&ctx, id, Some(reason), stamp, consumed);
+                        progressed = true;
+                    }
+                    step @ (Step::Fire { .. } | Step::Exhaust { .. }) => {
+                        if let Some(e) = sched.fire(&ctx, id, step) {
+                            failed = true;
+                            guard_error.get_or_insert(e);
+                        }
+                        progressed = true;
+                    }
+                    Step::Run { inputs, stamp, consumed } => {
+                        sched.take(id, consumed, &stamp);
+                        let n = sched.nodes.get_mut(id).unwrap();
+                        n.activations += 1;
+                        n.running = true;
+                        n.run_stamp = stamp;
+                        let (activation, rn) = (n.activations, n.rn.clone());
+                        let exec = sched.new_exec(id, activation);
+                        let exec_id = exec.id.clone();
+                        ctx.run.insert_exec(exec);
+                        let fut = exec_node(ctx.clone(), exec_id, rn, inputs, cancel.child_token());
+                        let id2 = id.clone();
+                        joinset.spawn(async move {
+                            let out = AssertUnwindSafe(fut)
+                                .catch_unwind()
+                                .await
+                                .unwrap_or_else(|_| Outcome::failed(Value::Null, "internal error: executor panicked"));
+                            (id2, out)
+                        });
+                        progressed = true;
+                    }
+                }
+            }
+        }
+
+        if joinset.is_empty() {
+            if cancel.is_cancelled() || !held {
+                break;
+            }
+            // Paused with work waiting: wait for resume (or cancel).
+            tokio::select! {
+                _ = paused_rx.changed() => {}
+                _ = cancel.cancelled() => {}
+            }
+            continue;
+        }
+
+        tokio::select! {
+            Some(res) = joinset.join_next() => {
+                if let Ok((id, outcome)) = res {
+                    match outcome.status {
+                        ExecStatus::Failed => failed = true,
+                        ExecStatus::Cancelled => cancelled = true,
+                        _ => {}
+                    }
+                    sched.complete(&id, &outcome);
+                }
+            }
+            _ = paused_rx.changed() => {}
+            _ = cancel.cancelled(), if !cancel.is_cancelled() => {}
+        }
+    }
+
+    let (outputs, out_err) = sched.outputs();
+    let status = if failed || out_err.is_some() {
+        ExecStatus::Failed
+    } else if cancelled || cancel.is_cancelled() {
+        ExecStatus::Cancelled
+    } else {
+        ExecStatus::Succeeded
+    };
+    let error = out_err.or(guard_error);
+    finish_run(&ctx, status, outputs, error);
+}
+
+fn finish_run(ctx: &RunCtx, status: ExecStatus, outputs: Value, out_err: Option<String>) {
     let now = Utc::now();
     ctx.run.update_exec(ROOT_EXECUTION_ID, |e| {
         e.status = status;
@@ -771,7 +1358,7 @@ async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: Value) {
                 let failed: Vec<String> = r
                     .executions
                     .values()
-                    .filter(|e| e.status == ExecStatus::Failed && matches!(e.kind, ExecKind::Task | ExecKind::Agent))
+                    .filter(|e| e.status == ExecStatus::Failed && matches!(e.kind, ExecKind::Task | ExecKind::Agent | ExecKind::If | ExecKind::Any))
                     .map(|e| e.id.clone())
                     .collect();
                 Some(if failed.is_empty() { "run failed".into() } else { format!("failed: {}", failed.join(", ")) })
@@ -780,479 +1367,117 @@ async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: Value) {
     });
 }
 
-fn render_outputs(output_values: &IndexMap<String, Value>, scope: &Value) -> (Value, Option<String>) {
-    let mut out = Map::new();
-    for (k, v) in output_values {
-        match render_json(v, scope) {
-            Ok(r) => {
-                out.insert(k.clone(), r);
-            }
-            Err(e) => return (Value::Object(out), Some(format!("output `{k}`: {e}"))),
-        }
-    }
-    (Value::Object(out), None)
-}
-
-fn exec_id_for(container: &str, node_id: &str) -> String {
-    if container == ROOT_EXECUTION_ID {
-        node_id.to_string()
-    } else {
-        format!("{container}/{node_id}")
-    }
-}
-
-fn status_str(s: ExecStatus) -> &'static str {
-    match s {
-        ExecStatus::Pending => "pending",
-        ExecStatus::Running => "running",
-        ExecStatus::Succeeded => "succeeded",
-        ExecStatus::Failed => "failed",
-        ExecStatus::Skipped => "skipped",
-        ExecStatus::Cancelled => "cancelled",
-    }
-}
-
-/// Resolve a node to its component body (inline or from the library).
-fn resolve_body(ctx: &RunCtx, node: &NodeSpec) -> Result<ComponentBody, String> {
-    match &node.component {
-        Some(name) => ctx
-            .library
-            .get(name)
-            .map(|c| c.body)
-            .ok_or_else(|| format!("unknown component `{name}`")),
-        None => Ok(node.body.clone()),
-    }
-}
-
-/// Execute one graph level. Returns the aggregate status and the graph scope
-/// (with `nodes.<id>.outputs` filled in) for evaluating output values.
-fn exec_graph(
-    ctx: Arc<RunCtx>,
-    container: String,
-    nodes: IndexMap<String, NodeSpec>,
-    mut scope: Value,
-    cancel: CancellationToken,
-) -> BoxFuture<'static, (ExecStatus, Value)> {
-    async move {
-        set_path(&mut scope, "nodes", json!({}));
-        let order = match topo_order(&nodes) {
-            Ok(o) => o,
-            Err(e) => {
-                ctx.sink(&container).system(format!("invalid graph: {e}"));
-                return (ExecStatus::Failed, scope);
-            }
-        };
-
-        // Create every node of this level up front so observers see the whole graph.
-        let mut deps_of: HashMap<String, Vec<String>> = HashMap::new();
-        for id in &order {
-            let node = &nodes[id];
-            let deps: Vec<String> = node_dependencies(node).unwrap_or_default().into_iter().collect();
-            let body = resolve_body(&ctx, node);
-            let kind = body
-                .as_ref()
-                .ok()
-                .and_then(|b| b.implementation().ok().map(|i| ExecKind::from(i.kind())))
-                .unwrap_or(ExecKind::Task);
-            let mut e = Execution::new(
-                exec_id_for(&container, id),
-                Some(container.clone()),
-                id.clone(),
-                node.display_name.clone().unwrap_or_else(|| id.clone()),
-                kind,
-            );
-            e.component = node.component.clone();
-            e.description = node.description.clone();
-            e.depends_on = deps.iter().map(|d| exec_id_for(&container, d)).collect();
-            e.when = node.when.clone();
-            e.max_attempts = node.retries + 1;
-            if let (Ok(b), true) = (&body, kind == ExecKind::Loop) {
-                if let Some(l) = &b.loop_ {
-                    e.loop_info = Some(LoopInfo { iteration: 0, max_iterations: l.max_iterations, until: l.until.clone(), converged: false });
-                }
-            }
-            if kind == ExecKind::Agent {
-                let rt = body.as_ref().ok().and_then(|b| b.agent.as_ref()).and_then(|a| a.runtime.clone());
-                e.agent = Some(AgentInfo { runtime: rt.unwrap_or_else(|| "claude-code".into()), ..Default::default() });
-            }
-            ctx.run.insert_exec(e);
-            deps_of.insert(id.clone(), deps);
-        }
-
-        let mut status: HashMap<String, ExecStatus> = order.iter().map(|id| (id.clone(), ExecStatus::Pending)).collect();
-        let mut running: std::collections::HashSet<String> = Default::default();
-        let mut joinset: JoinSet<(String, Outcome)> = JoinSet::new();
-        let mut paused_rx = ctx.run.paused_tx.subscribe();
-
-        let mark = |ctx: &RunCtx, scope: &mut Value, status: &mut HashMap<String, ExecStatus>, id: &str, st: ExecStatus, reason: Option<String>| {
-            status.insert(id.to_string(), st);
-            if let Some(nodes) = scope.get_mut("nodes").and_then(Value::as_object_mut) {
-                nodes.insert(id.to_string(), json!({"status": status_str(st), "outputs": {}}));
-            }
-            let now = Utc::now();
-            ctx.run.update_exec(&exec_id_for(&container, id), |e| {
-                e.status = st;
-                e.ended_at = Some(now);
-                if st == ExecStatus::Skipped {
-                    e.skip_reason = reason;
-                }
-            });
-        };
-
-        loop {
-            // Start (or skip) everything whose dependencies have settled.
-            let mut progressed = true;
-            while progressed {
-                progressed = false;
-                for id in &order {
-                    if status[id] != ExecStatus::Pending || running.contains(id) {
-                        continue;
-                    }
-                    let deps = &deps_of[id];
-                    if !deps.iter().all(|d| status[d].is_terminal()) {
-                        continue;
-                    }
-                    if cancel.is_cancelled() {
-                        mark(&ctx, &mut scope, &mut status, id, ExecStatus::Cancelled, None);
-                        progressed = true;
-                        continue;
-                    }
-                    if let Some(bad) = deps.iter().find(|d| status[*d] != ExecStatus::Succeeded) {
-                        let reason = format!("upstream `{bad}` {}", status_str(status[bad]));
-                        mark(&ctx, &mut scope, &mut status, id, ExecStatus::Skipped, Some(reason));
-                        progressed = true;
-                        continue;
-                    }
-                    if *paused_rx.borrow_and_update() {
-                        continue;
-                    }
-                    let node = nodes[id].clone();
-                    if let Some(w) = &node.when {
-                        match Expr::parse(w) {
-                            Ok(expr) if !truthy(&expr.eval(&scope)) => {
-                                mark(&ctx, &mut scope, &mut status, id, ExecStatus::Skipped, Some(format!("condition `{w}` is false")));
-                                progressed = true;
-                                continue;
-                            }
-                            Ok(_) => {}
-                            Err(e) => {
-                                ctx.run.update_exec(&exec_id_for(&container, id), |ex| ex.error = Some(e.to_string()));
-                                mark(&ctx, &mut scope, &mut status, id, ExecStatus::Failed, None);
-                                progressed = true;
-                                continue;
-                            }
-                        }
-                    }
-                    running.insert(id.clone());
-                    let exec_id = exec_id_for(&container, id);
-                    let fut = exec_node(ctx.clone(), exec_id, node, scope.clone(), cancel.child_token());
-                    let id2 = id.clone();
-                    joinset.spawn(async move {
-                        let out = AssertUnwindSafe(fut)
-                            .catch_unwind()
-                            .await
-                            .unwrap_or_else(|_| Outcome::failed(Value::Null, "internal error: executor panicked"));
-                        (id2, out)
-                    });
-                }
-            }
-
-            if order.iter().all(|id| status[id].is_terminal()) {
-                break;
-            }
-
-            if joinset.is_empty() {
-                // Nothing running: we're paused (or about to observe a cancel).
-                tokio::select! {
-                    _ = paused_rx.changed() => {}
-                    _ = cancel.cancelled() => {}
-                }
-                continue;
-            }
-
-            tokio::select! {
-                Some(res) = joinset.join_next() => {
-                    if let Ok((id, outcome)) = res {
-                        running.remove(&id);
-                        status.insert(id.clone(), outcome.status);
-                        if let Some(nodes_scope) = scope.get_mut("nodes").and_then(Value::as_object_mut) {
-                            nodes_scope.insert(id.clone(), json!({"status": status_str(outcome.status), "outputs": outcome.outputs}));
-                        }
-                    }
-                }
-                _ = paused_rx.changed() => {}
-                _ = cancel.cancelled(), if !cancel.is_cancelled() => {}
-            }
-        }
-
-        let agg = if status.values().any(|s| *s == ExecStatus::Failed) {
-            ExecStatus::Failed
-        } else if status.values().any(|s| *s == ExecStatus::Cancelled) {
-            ExecStatus::Cancelled
-        } else {
-            ExecStatus::Succeeded
-        };
-        (agg, scope)
-    }
-    .boxed()
-}
-
-/// Execute one node (with retries and timeout) and record its result.
-fn exec_node(ctx: Arc<RunCtx>, exec_id: String, node: NodeSpec, graph_scope: Value, cancel: CancellationToken) -> BoxFuture<'static, Outcome> {
-    async move {
-        let sink = ctx.sink(&exec_id);
-        let finish = |outcome: Outcome| {
-            let now = Utc::now();
-            ctx.run.update_exec(&exec_id, |e| {
-                e.status = outcome.status;
-                if !outcome.outputs.is_null() {
-                    e.outputs = outcome.outputs.clone();
-                }
-                e.error = outcome.error.clone();
-                e.ended_at = Some(now);
-            });
-            outcome
-        };
-
-        let body = match resolve_body(&ctx, &node) {
-            Ok(b) => b,
-            Err(e) => return finish(Outcome::failed(Value::Null, e)),
-        };
-        let inline = node.component.is_none();
-
-        // Inputs: inline nodes inherit the enclosing scope's inputs.
-        let mut inputs = Map::new();
-        if inline {
-            if let Some(parent_inputs) = graph_scope.get("inputs").and_then(Value::as_object) {
-                inputs.extend(parent_inputs.clone());
-            }
-        }
-        for input in &body.inputs {
-            if let Some(d) = &input.default {
-                inputs.entry(input.name.clone()).or_insert_with(|| d.clone());
-            }
-        }
-        for (k, v) in &node.arguments {
-            match render_json(v, &graph_scope) {
-                Ok(val) => {
-                    let ty = body.inputs.iter().find(|i| &i.name == k).map(|i| i.ty);
-                    inputs.insert(k.clone(), coerce(val, ty));
-                }
-                Err(e) => return finish(Outcome::failed(Value::Null, format!("argument `{k}`: {e}"))),
-            }
-        }
-        for input in &body.inputs {
-            if !input.optional && !inputs.contains_key(&input.name) {
-                return finish(Outcome::failed(Value::Null, format!("missing required input `{}`", input.name)));
-            }
-        }
-
-        // Scope for the node body.
-        let mut scope = if inline {
-            graph_scope.clone()
-        } else {
-            json!({"run": graph_scope.get("run").cloned().unwrap_or(Value::Null), "loop": graph_scope.get("loop").cloned().unwrap_or(Value::Null)})
-        };
-        set_path(&mut scope, "inputs", Value::Object(inputs.clone()));
-        set_path(&mut scope, "node", json!({"id": exec_id, "name": node.display_name.clone().unwrap_or_else(|| exec_id.clone())}));
-
-        // Only the node's declared inputs (or the arguments) are shown as its inputs.
-        let shown_inputs: Map<String, Value> = inputs
-            .iter()
-            .filter(|(k, _)| body.inputs.iter().any(|i| &i.name == *k) || node.arguments.contains_key(*k))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        let started = Utc::now();
-        ctx.run.update_exec(&exec_id, |e| {
-            e.status = ExecStatus::Running;
-            e.started_at = Some(started);
-            e.inputs = Value::Object(shown_inputs);
-        });
-
-        let attempts = node.retries + 1;
-        let mut outcome = Outcome::cancelled();
-        for attempt in 1..=attempts {
-            if cancel.is_cancelled() {
-                outcome = Outcome::cancelled();
-                break;
-            }
-            ctx.run.update_exec(&exec_id, |e| {
-                e.attempt = attempt;
-                e.status = ExecStatus::Running;
-                e.error = None;
-            });
-            let attempt_token = cancel.child_token();
-            {
-                let mut controls = ctx.run.controls.lock().unwrap();
-                controls.insert(exec_id.clone(), ExecControl { cancel: attempt_token.clone(), input: None });
-            }
-            let fut = run_impl(ctx.clone(), exec_id.clone(), body.clone(), scope.clone(), attempt_token.clone());
-            outcome = match node.timeout_secs {
-                Some(secs) => {
-                    let mut fut = fut;
-                    tokio::select! {
-                        r = &mut fut => r,
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(secs)) => {
-                            attempt_token.cancel();
-                            let _ = fut.await;
-                            Outcome::failed(Value::Null, format!("timed out after {secs}s"))
-                        }
-                    }
-                }
-                None => fut.await,
-            };
-            ctx.run.controls.lock().unwrap().remove(&exec_id);
-
-            // An individually cancelled node (not the whole run) counts as failed
-            // so downstream nodes are skipped but the run reports why.
-            if outcome.status == ExecStatus::Cancelled && !cancel.is_cancelled() {
-                outcome.error.get_or_insert_with(|| "cancelled by user".into());
-            }
-            if outcome.status == ExecStatus::Succeeded {
-                let missing: Vec<&str> = body
-                    .outputs
-                    .iter()
-                    .filter(|o| !o.optional && outcome.outputs.get(&o.name).is_none_or(Value::is_null))
-                    .map(|o| o.name.as_str())
-                    .collect();
-                if !missing.is_empty() {
-                    outcome = Outcome::failed(outcome.outputs, format!("missing output(s): {}", missing.join(", ")));
-                }
-            }
-            if outcome.status != ExecStatus::Failed || attempt == attempts || cancel.is_cancelled() {
-                break;
-            }
-            sink.system(format!(
-                "attempt {attempt}/{attempts} failed: {}; retrying",
-                outcome.error.clone().unwrap_or_default()
-            ));
-        }
-        finish(outcome)
-    }
-    .boxed()
-}
-
-fn run_impl(ctx: Arc<RunCtx>, exec_id: String, body: ComponentBody, scope: Value, cancel: CancellationToken) -> BoxFuture<'static, Outcome> {
-    async move {
-        let imp = match body.implementation() {
-            Ok(i) => i,
-            Err(e) => return Outcome::failed(Value::Null, e),
-        };
-        match imp {
-            ImplRef::Task(t) => run_task(&ctx, &exec_id, t, &body, scope, cancel).await,
-            ImplRef::Agent(a) => run_agent(&ctx, &exec_id, a, &body, scope, cancel).await,
-            ImplRef::Graph { nodes, output_values } => {
-                let child_scope = json!({
-                    "inputs": scope.get("inputs").cloned().unwrap_or(json!({})),
-                    "run": scope.get("run").cloned().unwrap_or(Value::Null),
-                    "loop": scope.get("loop").cloned().unwrap_or(Value::Null),
-                });
-                let (status, final_scope) = exec_graph(ctx.clone(), exec_id.clone(), nodes.clone(), child_scope, cancel).await;
-                let (outputs, err) = render_outputs(output_values, &final_scope);
-                match (status, err) {
-                    (ExecStatus::Succeeded, None) => Outcome::ok(outputs),
-                    (ExecStatus::Succeeded, Some(e)) => Outcome::failed(outputs, e),
-                    (ExecStatus::Cancelled, _) => Outcome { status: ExecStatus::Cancelled, outputs, error: None },
-                    (_, _) => Outcome::failed(outputs, "a node in the sub-graph failed"),
-                }
-            }
-            ImplRef::Loop(l) => exec_loop(ctx.clone(), exec_id.clone(), l.clone(), scope, cancel).await,
-        }
-    }
-    .boxed()
-}
-
-async fn exec_loop(ctx: Arc<RunCtx>, exec_id: String, l: LoopImpl, scope: Value, cancel: CancellationToken) -> Outcome {
-    let until = match l.until.as_deref().map(Expr::parse).transpose() {
-        Ok(u) => u,
-        Err(e) => return Outcome::failed(Value::Null, format!("invalid `until`: {e}")),
-    };
-    let base = json!({
-        "inputs": scope.get("inputs").cloned().unwrap_or(json!({})),
-        "run": scope.get("run").cloned().unwrap_or(Value::Null),
-    });
-    let mut previous = Value::Null;
-    let mut last_scope = base.clone();
-    let mut converged = false;
-    let mut iterations = 0;
-    let mut paused_rx = ctx.run.paused_tx.subscribe();
-
-    for i in 1..=l.max_iterations {
-        // Respect pause between iterations.
-        while *paused_rx.borrow_and_update() && !cancel.is_cancelled() {
-            tokio::select! {
-                _ = paused_rx.changed() => {}
-                _ = cancel.cancelled() => {}
-            }
-        }
-        if cancel.is_cancelled() {
-            return Outcome::cancelled();
-        }
-        let iter_id = format!("{exec_id}/{i}");
-        let mut it = Execution::new(iter_id.clone(), Some(exec_id.clone()), i.to_string(), format!("iteration {i}"), ExecKind::Iteration);
-        it.status = ExecStatus::Running;
-        it.started_at = Some(Utc::now());
-        ctx.run.insert_exec(it);
-        ctx.run.update_exec(&exec_id, |e| {
-            if let Some(li) = e.loop_info.as_mut() {
-                li.iteration = i;
-            }
-        });
-
-        let mut iter_scope = base.clone();
-        set_path(&mut iter_scope, "loop", json!({"iteration": i, "max_iterations": l.max_iterations, "previous": previous}));
-        let (status, result_scope) = exec_graph(ctx.clone(), iter_id.clone(), l.nodes.clone(), iter_scope, cancel.child_token()).await;
+/// Execute one activation of a node (with retries and timeout) and record its result.
+async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<ResolvedNode>, inputs: Map<String, Value>, cancel: CancellationToken) -> Outcome {
+    let sink = ctx.sink(&exec_id);
+    let finish = |outcome: Outcome| {
         let now = Utc::now();
-        ctx.run.update_exec(&iter_id, |e| {
-            e.status = status;
+        ctx.run.update_exec(&exec_id, |e| {
+            e.status = outcome.status;
+            if !outcome.outputs.is_null() {
+                let mut outs = outcome.outputs.clone();
+                if let (Some(m), true) = (outs.as_object_mut(), outcome.status == ExecStatus::Succeeded) {
+                    m.insert("enabled".into(), json!(true));
+                    // An `if` node whose primary output is falsy: declared outputs are
+                    // skipped and `negative` carries true.
+                    if rn.kind == NodeKind::If {
+                        let primary = rn.declared_outputs.first().map(|o| o.name.clone()).unwrap_or_default();
+                        if !is_truthy(m.get(&primary)) {
+                            for o in &rn.declared_outputs {
+                                m.remove(&o.name);
+                            }
+                            m.insert("negative".into(), json!(true));
+                        }
+                    }
+                }
+                e.outputs = outs;
+            }
+            e.error = outcome.error.clone();
             e.ended_at = Some(now);
         });
-        iterations = i;
-        last_scope = result_scope;
+        outcome
+    };
 
-        if status != ExecStatus::Succeeded {
-            let (outputs, _) = loop_outputs(&l, &last_scope, iterations, false);
-            return if status == ExecStatus::Cancelled {
-                Outcome { status, outputs, error: None }
-            } else {
-                Outcome::failed(outputs, format!("iteration {i} {}", status_str(status)))
-            };
+    // Template scope: the node's own inputs only.
+    let mut scope = json!({
+        "run": {"id": ctx.run.id, "workspace": ctx.workspace.display().to_string()},
+    });
+    set_path(&mut scope, "inputs", Value::Object(inputs.clone()));
+    set_path(&mut scope, "node", json!({"id": exec_id, "name": rn.display_name.clone().unwrap_or_else(|| exec_id.clone())}));
+
+    let started = Utc::now();
+    ctx.run.update_exec(&exec_id, |e| {
+        e.status = ExecStatus::Running;
+        e.started_at = Some(started);
+        e.inputs = Value::Object(inputs);
+    });
+
+    let attempts = rn.retries + 1;
+    let mut outcome = Outcome::cancelled();
+    for attempt in 1..=attempts {
+        if cancel.is_cancelled() {
+            outcome = Outcome::cancelled();
+            break;
         }
-        if let Some(u) = &until {
-            if truthy(&u.eval(&last_scope)) {
-                converged = true;
-                break;
+        ctx.run.update_exec(&exec_id, |e| {
+            e.attempt = attempt;
+            e.status = ExecStatus::Running;
+            e.error = None;
+        });
+        let attempt_token = cancel.child_token();
+        {
+            let mut controls = ctx.run.controls.lock().unwrap();
+            controls.insert(exec_id.clone(), ExecControl { cancel: attempt_token.clone(), input: None });
+        }
+        let fut = run_impl(ctx.clone(), exec_id.clone(), rn.clone(), scope.clone(), attempt_token.clone());
+        outcome = match rn.timeout_secs {
+            Some(secs) => {
+                let mut fut = fut;
+                tokio::select! {
+                    r = &mut fut => r,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(secs)) => {
+                        attempt_token.cancel();
+                        let _ = fut.await;
+                        Outcome::failed(Value::Null, format!("timed out after {secs}s"))
+                    }
+                }
+            }
+            None => fut.await,
+        };
+        ctx.run.controls.lock().unwrap().remove(&exec_id);
+
+        // An individually cancelled node (not the whole run) carries a reason.
+        if outcome.status == ExecStatus::Cancelled && !cancel.is_cancelled() {
+            outcome.error.get_or_insert_with(|| "cancelled by user".into());
+        }
+        if outcome.status == ExecStatus::Succeeded {
+            let missing: Vec<&str> = rn
+                .declared_outputs
+                .iter()
+                .filter(|o| !o.optional && outcome.outputs.get(&o.name).is_none_or(Value::is_null))
+                .map(|o| o.name.as_str())
+                .collect();
+            if !missing.is_empty() {
+                outcome = Outcome::failed(outcome.outputs, format!("missing output(s): {}", missing.join(", ")));
             }
         }
-        // Keep only one level of history.
-        previous = last_scope.clone();
-        if let Some(lp) = previous.get_mut("loop").and_then(Value::as_object_mut) {
-            lp.insert("previous".into(), Value::Null);
+        if outcome.status != ExecStatus::Failed || attempt == attempts || cancel.is_cancelled() {
+            break;
         }
+        sink.system(format!("attempt {attempt}/{attempts} failed: {}; retrying", outcome.error.clone().unwrap_or_default()));
     }
-
-    ctx.run.update_exec(&exec_id, |e| {
-        if let Some(li) = e.loop_info.as_mut() {
-            li.converged = converged;
-        }
-    });
-    let (outputs, err) = loop_outputs(&l, &last_scope, iterations, converged);
-    if let Some(e) = err {
-        return Outcome::failed(outputs, e);
-    }
-    if until.is_some() && !converged && l.on_exhausted == OnExhausted::Fail {
-        return Outcome::failed(outputs, format!("loop did not converge after {iterations} iteration(s)"));
-    }
-    Outcome::ok(outputs)
+    finish(outcome)
 }
 
-fn loop_outputs(l: &LoopImpl, scope: &Value, iterations: u32, converged: bool) -> (Value, Option<String>) {
-    let (mut outputs, err) = render_outputs(&l.output_values, scope);
-    if let Some(m) = outputs.as_object_mut() {
-        m.insert("iterations".into(), json!(iterations));
-        m.insert("converged".into(), json!(converged));
+fn run_impl(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<ResolvedNode>, scope: Value, cancel: CancellationToken) -> BoxFuture<'static, Outcome> {
+    async move {
+        match &rn.imp {
+            NodeImpl::Task(t) | NodeImpl::If(t) => run_task(&ctx, &exec_id, t, &rn.declared_outputs, scope, cancel).await,
+            NodeImpl::Agent(a) => run_agent(&ctx, &exec_id, a, &rn.declared_outputs, scope, cancel).await,
+            NodeImpl::Any(_) => Outcome::failed(Value::Null, "an `any` node has nothing to run"),
+        }
     }
-    (outputs, err)
+    .boxed()
 }
 
 // ---------------------------------------------------------------------------
@@ -1310,15 +1535,14 @@ fn resolve_dir(base: &Path, rendered: Option<String>) -> PathBuf {
     }
 }
 
-async fn run_task(ctx: &RunCtx, exec_id: &str, t: &TaskImpl, body: &ComponentBody, mut scope: Value, cancel: CancellationToken) -> Outcome {
+async fn run_task(ctx: &RunCtx, exec_id: &str, t: &TaskImpl, declared: &[OutputSpec], mut scope: Value, cancel: CancellationToken) -> Outcome {
     let sink = ctx.sink(exec_id);
     let work = ctx.inner.store.work_dir(&ctx.run.id, exec_id);
     let outputs_dir = work.join("outputs");
     if let Err(e) = std::fs::create_dir_all(&outputs_dir) {
         return Outcome::failed(Value::Null, format!("cannot create work dir: {e}"));
     }
-    let output_paths: Map<String, Value> = body
-        .outputs
+    let output_paths: Map<String, Value> = declared
         .iter()
         .map(|o| (o.name.clone(), Value::String(outputs_dir.join(&o.name).display().to_string())))
         .collect();
@@ -1436,7 +1660,7 @@ async fn run_task(ctx: &RunCtx, exec_id: &str, t: &TaskImpl, body: &ComponentBod
     outputs.insert("stderr".into(), Value::String(stderr.trim_end().to_string()));
     outputs.insert("exit_code".into(), json!(code));
     let mut missing = Vec::new();
-    for o in &body.outputs {
+    for o in declared {
         if matches!(o.name.as_str(), "stdout" | "stderr" | "exit_code") {
             continue;
         }
@@ -1475,13 +1699,13 @@ async fn acquire(sem: &Arc<Semaphore>, sink: &ExecSink, what: &str) -> tokio::sy
 // Agent nodes
 // ---------------------------------------------------------------------------
 
-fn output_schema(body: &ComponentBody) -> Option<Value> {
-    if body.outputs.is_empty() {
+fn output_schema(declared: &[OutputSpec]) -> Option<Value> {
+    if declared.is_empty() {
         return None;
     }
     let mut props = Map::new();
     let mut required = Vec::new();
-    for o in &body.outputs {
+    for o in declared {
         let mut s = o.ty.json_schema();
         if let (Some(d), Some(m)) = (&o.description, s.as_object_mut()) {
             m.insert("description".into(), Value::String(d.clone()));
@@ -1494,33 +1718,13 @@ fn output_schema(body: &ComponentBody) -> Option<Value> {
     Some(json!({"type": "object", "properties": props, "required": required, "additionalProperties": false}))
 }
 
-/// True if any agent node (inline, nested, or in a referenced component) uses `worker:`.
-fn uses_workers(body: &ComponentBody, library: &FileLibrary) -> bool {
-    fn walk(body: &ComponentBody, library: &FileLibrary, depth: usize) -> bool {
-        if depth > 16 {
-            return false;
-        }
-        if body.agent.as_ref().is_some_and(|a| a.worker.is_some()) {
-            return true;
-        }
-        let nested = body
-            .nodes
-            .values()
-            .chain(body.graph.iter().flat_map(|g| g.nodes.values()))
-            .chain(body.loop_.iter().flat_map(|l| l.nodes.values()));
-        for n in nested {
-            if walk(&n.body, library, depth + 1) {
-                return true;
-            }
-            if let Some(c) = n.component.as_deref().and_then(|name| library.get(name)) {
-                if walk(&c.body, library, depth + 1) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-    walk(body, library, 0)
+/// True if any agent node (inline or in a referenced component) uses `worker:`.
+fn uses_workers(spec: &ComponentSpec, library: &FileLibrary) -> bool {
+    let Ok((nodes, _)) = spec.as_graph() else { return false };
+    nodes.values().any(|n| match &n.component {
+        Some(c) => library.get(c).is_some_and(|c| c.body.agent.as_ref().is_some_and(|a| a.worker.is_some())),
+        None => n.agent.as_ref().is_some_and(|a| a.worker.is_some()),
+    })
 }
 
 /// Text that marks a resumed session that no longer exists.
@@ -1529,7 +1733,7 @@ fn is_missing_session_error(msg: &str) -> bool {
     m.contains("no conversation found") || m.contains("session not found")
 }
 
-async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, body: &ComponentBody, scope: Value, cancel: CancellationToken) -> Outcome {
+async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[OutputSpec], scope: Value, cancel: CancellationToken) -> Outcome {
     let sink = ctx.sink(exec_id);
     let runtime_name = a.runtime.clone().unwrap_or_else(|| "claude-code".into());
     let Some(runtime) = ctx.inner.runtimes.get(&runtime_name).cloned() else {
@@ -1561,7 +1765,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, body: &ComponentB
             max_budget_usd: a.max_budget_usd,
             env,
             extra_args: a.extra_args.clone(),
-            output_schema: output_schema(body),
+            output_schema: output_schema(declared),
             session_name: Some(format!("forge {} {}", ctx.run.id, exec_id)),
         })
     })();
@@ -1707,7 +1911,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, body: &ComponentB
                 has_schema.then(|| r.result.as_deref().and_then(|t| serde_json::from_str::<Value>(t.trim()).ok())).flatten()
             });
             if let Some(Value::Object(m)) = &structured {
-                for o in &body.outputs {
+                for o in declared {
                     if let Some(v) = m.get(&o.name) {
                         outputs.insert(o.name.clone(), v.clone());
                     }
@@ -1723,12 +1927,6 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, body: &ComponentB
             Outcome::ok(outputs)
         }
     }
-}
-
-#[allow(dead_code)]
-fn _assert_send() {
-    fn is_send<T: Send>(_: T) {}
-    let _ = |ctx: Arc<RunCtx>| is_send(exec_graph(ctx, String::new(), IndexMap::new(), Value::Null, CancellationToken::new()));
 }
 
 pub fn anyhow_not_found(what: &str) -> anyhow::Error {

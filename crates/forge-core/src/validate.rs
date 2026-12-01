@@ -1,8 +1,10 @@
-//! Static validation of pipelines and dependency extraction.
+//! Static validation of pipelines (graph model v2).
 
-use crate::expr::{Expr, PathSeg};
-use crate::spec::{is_valid_node_id, ComponentBody, ComponentSpec, ImplRef, NodeSpec};
-use crate::template::{json_paths, Template};
+use crate::expr::PathSeg;
+use crate::graph::{resolve_node, InputSource, NodeImpl, ResolvedNode};
+use crate::spec::{is_valid_node_id, ComponentSpec, ImplRef, InputSpec, NodeKind};
+use crate::template::Template;
+use crate::wire::{parse_wire, PIPELINE};
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::Value;
@@ -29,151 +31,117 @@ impl ComponentLibrary for HashMap<String, ComponentSpec> {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Diagnostic {
-    /// Slash-separated location, e.g. `nodes/fix_loop/nodes/test`.
+    /// Slash-separated location, e.g. `nodes/review`.
     pub path: String,
     pub message: String,
 }
 
-/// Node ids referenced as `nodes.<id>` by a set of paths.
-fn referenced_nodes(paths: &[Vec<PathSeg>]) -> BTreeSet<String> {
-    paths
-        .iter()
-        .filter_map(|p| match (p.first(), p.get(1)) {
-            (Some(PathSeg::Key(root)), Some(PathSeg::Key(id))) if root == "nodes" => Some(id.clone()),
-            _ => None,
-        })
-        .collect()
+fn push(diags: &mut Vec<Diagnostic>, path: &str, message: impl Into<String>) {
+    diags.push(Diagnostic { path: if path.is_empty() { "/".into() } else { path.to_string() }, message: message.into() });
 }
 
-/// Template strings in an inline task/agent body that are evaluated against
-/// the enclosing graph's scope.
-fn inline_body_templates(body: &ComponentBody) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(t) = &body.task {
-        out.extend(t.command.iter().flatten().cloned());
-        out.extend(t.script.clone());
-        out.extend(t.cwd.clone());
-        out.extend(t.stdin.clone());
-        out.extend(t.env.values().cloned());
-    }
-    if let Some(a) = &body.agent {
-        out.push(a.prompt.clone());
-        out.extend(a.system_prompt.clone());
-        out.extend(a.cwd.clone());
-        out.extend(a.resume.clone());
-        out.extend(a.model.clone());
-        out.extend(a.env.values().cloned());
-    }
-    out
-}
-
-/// Upstream node ids a node depends on (within its own graph).
-pub fn node_dependencies(node: &NodeSpec) -> Result<BTreeSet<String>, String> {
-    let mut paths: Vec<Vec<PathSeg>> = Vec::new();
-    for v in node.arguments.values() {
-        paths.extend(json_paths(v).map_err(|e| e.to_string())?);
-    }
-    if let Some(w) = &node.when {
-        paths.extend(Expr::parse(w).map_err(|e| e.to_string())?.paths());
-    }
-    if node.component.is_none() {
-        for t in inline_body_templates(&node.body) {
-            paths.extend(Template::parse(&t).map_err(|e| e.to_string())?.paths());
-        }
-    }
-    let mut deps = referenced_nodes(&paths);
-    deps.extend(node.depends_on.iter().cloned());
-    Ok(deps)
-}
-
-/// Topological order of a graph's nodes; errors on unknown references or cycles.
-pub fn topo_order(nodes: &IndexMap<String, NodeSpec>) -> Result<Vec<String>, String> {
-    let mut deps: IndexMap<&str, BTreeSet<String>> = IndexMap::new();
-    for (id, n) in nodes {
-        let d = node_dependencies(n).map_err(|e| format!("node `{id}`: {e}"))?;
-        for dep in &d {
-            if !nodes.contains_key(dep) {
-                return Err(format!("node `{id}` references unknown node `{dep}`"));
-            }
-            if dep == id {
-                return Err(format!("node `{id}` references itself"));
-            }
-        }
-        deps.insert(id.as_str(), d);
-    }
-    let mut order = Vec::new();
-    let mut done: BTreeSet<String> = BTreeSet::new();
-    while order.len() < nodes.len() {
-        let before = order.len();
-        for (id, d) in &deps {
-            if !done.contains(*id) && d.iter().all(|x| done.contains(x)) {
-                order.push(id.to_string());
-            }
-        }
-        for id in &order[before..] {
-            done.insert(id.clone());
-        }
-        if order.len() == before {
-            let stuck: Vec<&str> = deps.keys().filter(|k| !done.contains(**k)).copied().collect();
-            return Err(format!("dependency cycle among nodes: {}", stuck.join(", ")));
-        }
-    }
-    Ok(order)
+/// All diagnostics block running.
+pub fn is_blocking(_: &Diagnostic) -> bool {
+    true
 }
 
 pub fn validate_component(spec: &ComponentSpec, lib: &dyn ComponentLibrary) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    validate_body(&spec.body, "", lib, &mut diags, 0);
+    let mut seen = BTreeSet::new();
+    for i in &spec.body.inputs {
+        if !seen.insert(&i.name) {
+            push(&mut diags, "", format!("duplicate input `{}`", i.name));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for o in &spec.body.outputs {
+        if !seen.insert(&o.name) {
+            push(&mut diags, "", format!("duplicate output `{}`", o.name));
+        }
+    }
+    match spec.body.implementation() {
+        Err(e) => push(&mut diags, "", e),
+        Ok(ImplRef::Graph { nodes, output_values }) => validate_graph(nodes, output_values, &spec.body.inputs, lib, &mut diags),
+        Ok(_) => match spec.as_graph() {
+            Ok((nodes, output_values)) => validate_graph(&nodes, &output_values, &spec.body.inputs, lib, &mut diags),
+            Err(e) => push(&mut diags, "", e),
+        },
+    }
     diags
 }
 
-fn push(diags: &mut Vec<Diagnostic>, path: &str, message: impl Into<String>) {
-    diags.push(Diagnostic {
-        path: if path.is_empty() { "/".into() } else { path.to_string() },
-        message: message.into(),
-    });
-}
-
-fn check_template(diags: &mut Vec<Diagnostic>, path: &str, src: &str) {
-    if let Err(e) = Template::parse(src) {
-        push(diags, path, e.to_string());
-    }
-}
-
-fn validate_body(body: &ComponentBody, path: &str, lib: &dyn ComponentLibrary, diags: &mut Vec<Diagnostic>, depth: usize) {
-    if depth > 32 {
-        push(diags, path, "component nesting is too deep (recursive component reference?)");
-        return;
-    }
-    let imp = match body.implementation() {
-        Ok(i) => i,
-        Err(e) => return push(diags, path, e),
-    };
-    let mut seen = BTreeSet::new();
-    for i in &body.inputs {
-        if !seen.insert(&i.name) {
-            push(diags, path, format!("duplicate input `{}`", i.name));
-        }
-    }
-    let mut seen = BTreeSet::new();
-    for o in &body.outputs {
-        if !seen.insert(&o.name) {
-            push(diags, path, format!("duplicate output `{}`", o.name));
-        }
-    }
+/// Template strings of a node implementation, with a label for diagnostics.
+fn impl_templates(imp: &NodeImpl) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
     match imp {
-        ImplRef::Task(t) => {
-            match (&t.command, &t.script) {
-                (None, None) => push(diags, path, "task needs `command` or `script`"),
-                (Some(_), Some(_)) => push(diags, path, "task takes `command` or `script`, not both"),
-                (Some(c), None) if c.is_empty() => push(diags, path, "task `command` is empty"),
-                _ => {}
+        NodeImpl::Task(t) | NodeImpl::If(t) => {
+            for (i, c) in t.command.iter().flatten().enumerate() {
+                out.push((if i == 0 { "command" } else { "command argument" }, c.clone()));
             }
-            for s in t.command.iter().flatten().chain(t.script.iter()).chain(t.cwd.iter()).chain(t.env.values()) {
-                check_template(diags, path, s);
+            out.extend(t.script.clone().map(|s| ("script", s)));
+            out.extend(t.cwd.clone().map(|s| ("cwd", s)));
+            out.extend(t.stdin.clone().map(|s| ("stdin", s)));
+            out.extend(t.env.values().cloned().map(|s| ("env", s)));
+        }
+        NodeImpl::Agent(a) => {
+            out.push(("prompt", a.prompt.clone()));
+            out.extend(a.system_prompt.clone().map(|s| ("system_prompt", s)));
+            out.extend(a.cwd.clone().map(|s| ("cwd", s)));
+            out.extend(a.resume.clone().map(|s| ("resume", s)));
+            out.extend(a.model.clone().map(|s| ("model", s)));
+            out.extend(a.worker.clone().map(|s| ("worker", s)));
+            out.extend(a.env.values().cloned().map(|s| ("env", s)));
+        }
+        NodeImpl::Any(_) => {}
+    }
+    out
+}
+
+fn check_path(diags: &mut Vec<Diagnostic>, path: &str, what: &str, p: &[PathSeg], inputs: &[String], allow_outputs: bool) {
+    let Some(PathSeg::Key(root)) = p.first() else { return };
+    match root.as_str() {
+        "inputs" => {
+            if let Some(PathSeg::Key(name)) = p.get(1) {
+                if !inputs.contains(name) {
+                    push(diags, path, format!("{what}: unknown input `{name}` (this node has: {})", if inputs.is_empty() { "none".into() } else { inputs.join(", ") }));
+                }
             }
         }
-        ImplRef::Agent(a) => {
+        "run" | "node" => {}
+        "outputs" if allow_outputs => {}
+        "nodes" => push(
+            diags,
+            path,
+            format!("{what}: templates can only reference this node's own inputs; `nodes.*` is gone. Wire the value into an input (`inputs: {{ x: <node>.<output> }}`) and use `{{{{ inputs.x }}}}`"),
+        ),
+        "loop" => push(diags, path, format!("{what}: `loop.*` is gone; loops are cycles through an `any` node (use its `count` output as the iteration number)")),
+        other => push(diags, path, format!("{what}: unknown template variable `{other}`; templates can only use `inputs.<name>` (and `run`, `node`, `outputs` for tasks)")),
+    }
+}
+
+fn check_templates(diags: &mut Vec<Diagnostic>, path: &str, rn: &ResolvedNode, input_names: &[String]) {
+    let allow_outputs = matches!(rn.kind, NodeKind::Task | NodeKind::If);
+    for (what, src) in impl_templates(&rn.imp) {
+        match Template::parse(&src) {
+            Err(e) => push(diags, path, format!("{what}: {e}")),
+            Ok(t) => {
+                for p in t.paths() {
+                    check_path(diags, path, what, &p, input_names, allow_outputs);
+                }
+            }
+        }
+    }
+}
+
+fn check_impl(diags: &mut Vec<Diagnostic>, path: &str, rn: &ResolvedNode) {
+    match &rn.imp {
+        NodeImpl::Task(t) | NodeImpl::If(t) => match (&t.command, &t.script) {
+            (None, None) => push(diags, path, "task needs `command` or `script`"),
+            (Some(_), Some(_)) => push(diags, path, "task takes `command` or `script`, not both"),
+            (Some(c), None) if c.is_empty() => push(diags, path, "task `command` is empty"),
+            _ => {}
+        },
+        NodeImpl::Agent(a) => {
             if a.prompt.trim().is_empty() {
                 push(diags, path, "agent `prompt` is empty");
             }
@@ -182,106 +150,163 @@ fn validate_body(body: &ComponentBody, path: &str, lib: &dyn ComponentLibrary, d
                     push(diags, path, format!("unknown agent runtime `{rt}` (supported: claude-code)"));
                 }
             }
-            for s in std::iter::once(&a.prompt).chain(a.system_prompt.iter()).chain(a.resume.iter()).chain(a.cwd.iter()) {
-                check_template(diags, path, s);
-            }
-            for o in &body.outputs {
-                if matches!(o.name.as_str(), "result" | "session_id" | "cost_usd") {
-                    push(diags, path, format!("output `{}` is reserved for agents", o.name));
-                }
-            }
         }
-        ImplRef::Graph { nodes, output_values } => {
-            validate_graph(nodes, output_values, path, lib, diags, depth);
-        }
-        ImplRef::Loop(l) => {
-            if l.max_iterations == 0 {
-                push(diags, path, "loop `max_iterations` must be at least 1");
+        NodeImpl::Any(a) => {
+            if a.max_activations == 0 {
+                push(diags, path, "`max_activations` must be at least 1");
             }
-            if let Some(u) = &l.until {
-                if let Err(e) = Expr::parse(u) {
-                    push(diags, &format!("{path}/until"), e.to_string());
-                }
-            } else {
-                push(diags, path, "loop has no `until`; it will always run `max_iterations` times");
-            }
-            validate_graph(&l.nodes, &l.output_values, path, lib, diags, depth);
         }
     }
 }
 
 fn validate_graph(
-    nodes: &IndexMap<String, NodeSpec>,
+    nodes: &IndexMap<String, crate::spec::NodeSpec>,
     output_values: &IndexMap<String, Value>,
-    path: &str,
+    pipeline_inputs: &[InputSpec],
     lib: &dyn ComponentLibrary,
     diags: &mut Vec<Diagnostic>,
-    depth: usize,
 ) {
     if nodes.is_empty() {
-        push(diags, path, "graph has no nodes");
+        push(diags, "", "graph has no nodes");
     }
+    let mut resolved: IndexMap<&str, ResolvedNode> = IndexMap::new();
     for (id, node) in nodes {
-        let npath = format!("{path}/nodes/{id}");
+        let npath = format!("nodes/{id}");
         if !is_valid_node_id(id) {
             push(diags, &npath, "node ids must start with a letter and contain only letters, digits, `_` and `-`");
         }
-        for (k, v) in &node.arguments {
-            if let Err(e) = json_paths(v) {
-                push(diags, &format!("{npath}/arguments/{k}"), e.to_string());
-            }
+        if id == PIPELINE {
+            push(diags, &npath, "`pipeline` is reserved (it names the pipeline inputs in wires)");
         }
-        if let Some(w) = &node.when {
-            if let Err(e) = Expr::parse(w) {
-                push(diags, &format!("{npath}/when"), e.to_string());
-            }
-        }
-        match &node.component {
-            Some(name) => {
-                if node.body.implementation().is_ok() {
-                    push(diags, &npath, "a node takes either `component` or an inline implementation, not both");
-                }
-                match lib.get(name) {
-                    None => push(diags, &npath, format!("unknown component `{name}`")),
-                    Some(c) => {
-                        for input in &c.body.inputs {
-                            if input.default.is_none() && !input.optional && !node.arguments.contains_key(&input.name) {
-                                push(diags, &npath, format!("missing argument for required input `{}`", input.name));
-                            }
+        match resolve_node(node, lib) {
+            Err(e) => push(diags, &npath, e),
+            Ok(rn) => {
+                check_impl(diags, &npath, &rn);
+                match &node.component {
+                    // Component bodies are checked against the component's own inputs.
+                    Some(name) => {
+                        if let Some(c) = lib.get(name) {
+                            let names: Vec<String> = c.body.inputs.iter().map(|i| i.name.clone()).chain(std::iter::once("enabled".to_string())).collect();
+                            check_templates(diags, &format!("{npath}<{name}>"), &rn, &names);
                         }
-                        for arg in node.arguments.keys() {
-                            if !c.body.inputs.iter().any(|i| &i.name == arg) {
-                                push(diags, &npath, format!("component `{name}` has no input `{arg}`"));
-                            }
-                        }
-                        validate_body(&c.body, &format!("{npath}<{name}>"), lib, diags, depth + 1);
                     }
+                    None => check_templates(diags, &npath, &rn, &rn.input_names()),
+                }
+                resolved.insert(id.as_str(), rn);
+            }
+        }
+    }
+
+    // Wires: source nodes, outputs, JSON paths.
+    let mut edges: IndexMap<String, BTreeSet<String>> = IndexMap::new(); // consumer -> producers
+    for (id, rn) in &resolved {
+        let npath = format!("nodes/{id}");
+        for input in &rn.inputs {
+            let InputSource::Wire(w) = &input.source else { continue };
+            let ipath = format!("{npath}/inputs/{}", input.name);
+            if w.is_pipeline() {
+                if !pipeline_inputs.iter().any(|i| i.name == w.output) {
+                    push(diags, &ipath, format!("unknown pipeline input `{}` (pipeline inputs: {})", w.output, names_or_none(pipeline_inputs.iter().map(|i| i.name.as_str()))));
+                }
+                continue;
+            }
+            match resolved.get(w.node.as_str()) {
+                None if nodes.contains_key(&w.node) => {} // that node is itself broken; reported there
+                None => push(diags, &ipath, format!("unknown node `{}` in wire `{}.{}`", w.node, w.node, w.output)),
+                Some(src) => {
+                    if !src.has_output(&w.output) {
+                        let outs: Vec<&str> = src.outputs.iter().map(|o| o.name.as_str()).collect();
+                        push(diags, &ipath, format!("node `{}` has no output `{}` (outputs: {})", w.node, w.output, outs.join(", ")));
+                    }
+                    edges.entry(id.to_string()).or_default().insert(w.node.clone());
                 }
             }
-            None => validate_body(&node.body, &npath, lib, diags, depth + 1),
         }
     }
-    for v in output_values.values() {
-        if let Err(e) = json_paths(v) {
-            push(diags, &format!("{path}/output_values"), e.to_string());
-        }
-    }
-    if let Err(e) = topo_order(nodes) {
-        push(diags, path, e);
-    }
-    if let Ok(paths) = output_values.values().map(json_paths).collect::<Result<Vec<_>, _>>() {
-        let flat: Vec<Vec<PathSeg>> = paths.into_iter().flatten().collect();
-        for id in referenced_nodes(&flat) {
-            if !nodes.contains_key(&id) {
-                push(diags, &format!("{path}/output_values"), format!("references unknown node `{id}`"));
+    for (name, v) in output_values {
+        let path = format!("output_values/{name}");
+        let Value::String(s) = v else { continue };
+        match parse_wire(s) {
+            Err(e) => push(diags, &path, e),
+            Ok(w) if w.is_pipeline() => {
+                if !pipeline_inputs.iter().any(|i| i.name == w.output) {
+                    push(diags, &path, format!("unknown pipeline input `{}`", w.output));
+                }
             }
+            Ok(w) => match resolved.get(w.node.as_str()) {
+                None if nodes.contains_key(&w.node) => {}
+                None => push(diags, &path, format!("unknown node `{}`", w.node)),
+                Some(src) if !src.has_output(&w.output) => {
+                    push(diags, &path, format!("node `{}` has no output `{}`", w.node, w.output));
+                }
+                _ => {}
+            },
         }
+    }
+
+    // Every cycle must pass through an `any` node: the non-`any` nodes alone
+    // must be acyclic.
+    let plain: Vec<String> = resolved.iter().filter(|(_, rn)| rn.kind != NodeKind::Any).map(|(id, _)| id.to_string()).collect();
+    if let Some(cycle) = find_cycle(&plain, &edges) {
+        push(
+            diags,
+            "",
+            format!("cycle without an `any` node: {} (a loop must rejoin through an `any` node; see docs/graph-model.md)", cycle.join(" -> ")),
+        );
     }
 }
 
-/// True when all diagnostics are warnings that don't block running.
-pub fn is_blocking(d: &Diagnostic) -> bool {
-    !d.message.starts_with("loop has no `until`")
+fn names_or_none<'a>(it: impl Iterator<Item = &'a str>) -> String {
+    let v: Vec<&str> = it.collect();
+    if v.is_empty() {
+        "none".into()
+    } else {
+        v.join(", ")
+    }
+}
+
+/// A cycle among `plain` nodes (edges from consumer to producers), if any.
+fn find_cycle(plain: &[String], edges: &IndexMap<String, BTreeSet<String>>) -> Option<Vec<String>> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        Unseen,
+        Open,
+        Done,
+    }
+    fn visit(id: &str, edges: &IndexMap<String, BTreeSet<String>>, marks: &mut HashMap<String, Mark>, stack: &mut Vec<String>) -> Option<Vec<String>> {
+        marks.insert(id.to_string(), Mark::Open);
+        stack.push(id.to_string());
+        for next in edges.get(id).into_iter().flatten() {
+            match marks.get(next).copied() {
+                None => {} // an `any` node: the cycle is allowed
+                Some(Mark::Open) => {
+                    let start = stack.iter().position(|s| s == next).unwrap_or(0);
+                    let mut cycle: Vec<String> = stack[start..].to_vec();
+                    cycle.push(next.clone());
+                    return Some(cycle);
+                }
+                Some(Mark::Unseen) => {
+                    if let Some(c) = visit(next, edges, marks, stack) {
+                        return Some(c);
+                    }
+                }
+                Some(Mark::Done) => {}
+            }
+        }
+        stack.pop();
+        marks.insert(id.to_string(), Mark::Done);
+        None
+    }
+    let mut marks: HashMap<String, Mark> = plain.iter().map(|id| (id.clone(), Mark::Unseen)).collect();
+    for id in plain {
+        if marks[id] == Mark::Unseen {
+            let mut stack = Vec::new();
+            if let Some(c) = visit(id, edges, &mut marks, &mut stack) {
+                return Some(c);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -289,55 +314,111 @@ mod tests {
     use super::*;
     use crate::spec::parse_component;
 
-    const PIPE: &str = r#"
+    fn diags(src: &str) -> Vec<String> {
+        let spec = parse_component(src).unwrap();
+        validate_component(&spec, &EmptyLibrary).into_iter().map(|d| format!("{}: {}", d.path, d.message)).collect()
+    }
+
+    const OK: &str = r#"
 name: demo
 inputs:
-  - name: feature
+  - { name: task, type: string }
 nodes:
-  plan:
-    agent:
-      prompt: "Plan {{ inputs.feature }}"
+  work:
+    any: { max_activations: 3 }
+    inputs:
+      first: pipeline.task
+      again: fix.result
+  fix:
+    agent: { prompt: "Fix {{ inputs.what }}" }
+    inputs:
+      what: work.value
+  check:
+    if: { shell: bash, script: "echo {{ inputs.n }} > \"$FORGE_OUTPUT_OK\"" }
+    inputs:
+      n: work.count
     outputs:
-      - name: steps
-        type: array
-  build:
-    loop:
-      max_iterations: 3
-      until: "nodes.test.outputs.exit_code == 0"
-      nodes:
-        fix:
-          agent:
-            prompt: "Fix: {{ loop.previous.nodes.test.outputs.stderr }}"
-        test:
-          task:
-            command: ["cargo", "test"]
-            allow_failure: true
-          depends_on: [fix]
-    arguments:
-      steps: "{{ nodes.plan.outputs.steps }}"
+      - { name: ok, type: boolean }
+output_values:
+  last: check.ok
 "#;
 
     #[test]
-    fn parses_and_validates() {
-        let spec = parse_component(PIPE).unwrap();
-        let diags = validate_component(&spec, &EmptyLibrary);
-        assert!(diags.is_empty(), "{diags:?}");
-        let order = topo_order(&spec.body.nodes).unwrap();
-        assert_eq!(order, vec!["plan", "build"]);
+    fn valid_cycle_through_any() {
+        assert!(diags(OK).is_empty(), "{:?}", diags(OK));
     }
 
     #[test]
-    fn detects_cycles_and_unknown_refs() {
-        let spec = parse_component(
+    fn cycle_without_any_is_an_error() {
+        let d = diags(
             r#"
 nodes:
-  a: { task: { command: ["echo", "{{ nodes.b.outputs.stdout }}"] } }
-  b: { task: { command: ["echo", "{{ nodes.a.outputs.stdout }}"] } }
-  c: { task: { command: ["echo"] }, depends_on: [zzz] }
+  a: { task: { script: x }, inputs: { v: b.stdout } }
+  b: { task: { script: x }, inputs: { v: a.stdout } }
 "#,
-        )
-        .unwrap();
-        let diags = validate_component(&spec, &EmptyLibrary);
-        assert!(diags.iter().any(|d| d.message.contains("unknown node `zzz`")), "{diags:?}");
+        );
+        assert!(d.iter().any(|m| m.contains("cycle without an `any` node")), "{d:?}");
+    }
+
+    #[test]
+    fn unknown_node_output_and_pipeline_input() {
+        let d = diags(
+            r#"
+inputs: [{ name: x }]
+nodes:
+  a: { task: { script: x }, inputs: { v: zzz.out, w: pipeline.nope } }
+  b: { task: { script: x }, inputs: { v: a.nothing } }
+output_values: { o: a.stdout, p: q.r }
+"#,
+        );
+        assert!(d.iter().any(|m| m.contains("unknown node `zzz`")), "{d:?}");
+        assert!(d.iter().any(|m| m.contains("unknown pipeline input `nope`")), "{d:?}");
+        assert!(d.iter().any(|m| m.contains("node `a` has no output `nothing`")), "{d:?}");
+        assert!(d.iter().any(|m| m.contains("unknown node `q`")), "{d:?}");
+    }
+
+    #[test]
+    fn templates_only_see_own_inputs() {
+        let d = diags(
+            r#"
+nodes:
+  a: { task: { script: x } }
+  b: { task: { script: "echo {{ nodes.a.outputs.stdout }} {{ inputs.zip }} {{ loop.iteration }}" }, inputs: { v: a.stdout } }
+"#,
+        );
+        assert!(d.iter().any(|m| m.contains("`nodes.*` is gone")), "{d:?}");
+        assert!(d.iter().any(|m| m.contains("unknown input `zip`")), "{d:?}");
+        assert!(d.iter().any(|m| m.contains("`loop.*` is gone")), "{d:?}");
+    }
+
+    #[test]
+    fn bad_wire_syntax_and_kinds() {
+        let d = diags(
+            r#"
+nodes:
+  a: { task: { script: x }, inputs: { v: "nodot", w: "a.b[" } }
+  c: { any: { max_activations: 0 }, inputs: { x: a.stdout } }
+  d: { if: { script: x } }
+  e: { any: { max_activations: 1 }, inputs: { x: a.stdout }, outputs: [{ name: o }] }
+"#,
+        );
+        assert!(d.iter().any(|m| m.contains("bad wire `nodot`")), "{d:?}");
+        assert!(d.iter().any(|m| m.contains("at least 1")), "{d:?}");
+        assert!(d.iter().any(|m| m.contains("needs at least one declared output")), "{d:?}");
+        assert!(d.iter().any(|m| m.contains("fixed outputs")), "{d:?}");
+    }
+
+    #[test]
+    fn components_check_inputs() {
+        let mut lib: HashMap<String, ComponentSpec> = HashMap::new();
+        lib.insert(
+            "run".into(),
+            parse_component("inputs: [{ name: command }, { name: cwd, optional: true }]\noutputs: [{ name: passed }]\ntask: { script: \"{{ inputs.command }}\" }\n").unwrap(),
+        );
+        let spec = parse_component("nodes:\n  a: { component: run }\n  b: { component: run, arguments: { command: x.y, bogus: 1 } }\n  c: { component: run, arguments: { command: { value: ls } } }\n").unwrap();
+        let d: Vec<String> = validate_component(&spec, &lib).into_iter().map(|d| d.message).collect();
+        assert!(d.iter().any(|m| m.contains("missing required input `command`")), "{d:?}");
+        assert!(d.iter().any(|m| m.contains("no input `bogus`")), "{d:?}");
+        assert!(!d.iter().any(|m| m.contains("nodes/c")), "{d:?}");
     }
 }

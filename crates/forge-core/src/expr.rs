@@ -1,5 +1,5 @@
-//! A small expression language used for `when` conditions, loop `until`
-//! conditions and `{{ ... }}` template segments.
+//! A small expression language used for `{{ ... }}` template segments (over a
+//! node's own inputs).
 //!
 //! Grammar (lowest to highest precedence):
 //!

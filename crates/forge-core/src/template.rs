@@ -1,7 +1,7 @@
 //! `{{ expr }}` string templates.
 //!
 //! A template that consists of exactly one `{{ ... }}` segment evaluates to the
-//! typed value of the expression (so `"{{ nodes.plan.outputs.steps }}"` can pass
+//! typed value of the expression (so `"{{ inputs.steps }}"` can pass
 //! an array through). Otherwise every segment is rendered to text and spliced in.
 //! `{{{{` produces a literal `{{`.
 
@@ -93,43 +93,6 @@ pub fn render_str(src: &str, scope: &Value) -> Result<String, ExprError> {
     Ok(Template::parse(src)?.render_string(scope))
 }
 
-/// Recursively render every string inside a JSON value. Strings that are a
-/// single `{{ }}` segment keep the evaluated type.
-pub fn render_json(v: &Value, scope: &Value) -> Result<Value, ExprError> {
-    Ok(match v {
-        Value::String(s) => Template::parse(s)?.render_value(scope),
-        Value::Array(items) => Value::Array(items.iter().map(|i| render_json(i, scope)).collect::<Result<_, _>>()?),
-        Value::Object(m) => {
-            let mut out = serde_json::Map::new();
-            for (k, val) in m {
-                out.insert(k.clone(), render_json(val, scope)?);
-            }
-            Value::Object(out)
-        }
-        other => other.clone(),
-    })
-}
-
-/// Every path referenced anywhere inside a JSON value's string templates.
-pub fn json_paths(v: &Value) -> Result<Vec<Vec<PathSeg>>, ExprError> {
-    let mut out = Vec::new();
-    match v {
-        Value::String(s) => out.extend(Template::parse(s)?.paths()),
-        Value::Array(items) => {
-            for i in items {
-                out.extend(json_paths(i)?);
-            }
-        }
-        Value::Object(m) => {
-            for val in m.values() {
-                out.extend(json_paths(val)?);
-            }
-        }
-        _ => {}
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,10 +100,11 @@ mod tests {
 
     #[test]
     fn typed_and_interpolated() {
-        let s = json!({"inputs": {"n": 3, "name": "x"}, "nodes": {"a": {"outputs": {"list": [1, 2]}}}});
-        assert_eq!(Template::parse("{{ nodes.a.outputs.list }}").unwrap().render_value(&s), json!([1, 2]));
+        let s = json!({"inputs": {"n": 3, "name": "x", "list": [1, 2]}});
+        assert_eq!(Template::parse("{{ inputs.list }}").unwrap().render_value(&s), json!([1, 2]));
         assert_eq!(Template::parse("n={{inputs.n}} {{ inputs.name }}!").unwrap().render_value(&s), json!("n=3 x!"));
         assert_eq!(Template::parse("lit {{{{ x").unwrap().render_value(&s), json!("lit {{ x"));
+        assert_eq!(Template::parse("{{ inputs.list[1] }}").unwrap().render_value(&s), json!(2));
         assert!(Template::parse("{{ oops").is_err());
     }
 }

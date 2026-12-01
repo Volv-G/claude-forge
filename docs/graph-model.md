@@ -1,0 +1,161 @@
+# Graph model v2
+
+Pipelines are graphs of **nodes** connected by **wires**. Data moves along
+wires from one exact output to one exact input. Loops are **cycles** that
+rejoin through an `any` node. The old model (loop containers, `depends_on`,
+`when`, and `{{ nodes.x.outputs.y }}` templates) no longer exists.
+
+## 1. Ports and wires
+
+* Every node has named **inputs** and named **outputs**.
+* A wire goes from `<node>.<output>` to one input. After the output name it may
+  have a JSON path: `.field`, `[0]`, `["key with spaces"]`
+  (`review.result.items[0].name`). `pipeline.<name>` reads a pipeline input.
+* Short form: `inputs: { task: pipeline.task }`. Long form:
+  `{ from: <wire>, required: bool, default: <value> }`.
+* Inputs are **required** by default. A `required: false` input gets `default`
+  (or `null`) when its source is missing or skipped.
+* A literal value can be given instead of a wire: any non-string YAML value, or
+  `{ value: "text" }` for a string.
+* Pipeline outputs (`output_values`) are wires too: `name: node.output.path`.
+  They read the latest value of the wire (`null` if it was never produced or
+  was skipped).
+* Templates (prompts, scripts, `cwd`, `env`, ...) can only reference the node's
+  **own inputs**: `{{ inputs.x }}`, with a JSON path into them
+  (`{{ inputs.x.items[0] }}`), plus the helper functions (`default`, `tail`,
+  `upper`, `json`, `len`, ...). `{{ outputs.<name> }}` (the file path a task
+  writes an output to), `{{ run.* }}` and `{{ node.* }}` are available too.
+  Templates cannot reference other nodes.
+* Ordering comes **only** from wires. There is no `depends_on`. A pure ordering
+  edge is `enabled: <node>.enabled`.
+
+```yaml
+name: example
+inputs:
+  - { name: task, type: string }
+nodes:
+  review:
+    agent:
+      worker: reviewer
+      prompt: "Review the change for: {{ inputs.task }}"
+    inputs:
+      task: pipeline.task
+    outputs:
+      - { name: approved, type: boolean }
+      - { name: comments, type: string }
+      - { name: extra, type: string, optional: true }
+  approved:
+    if:
+      shell: bash
+      script: |
+        [ "{{ inputs.ok }}" = "true" ] && echo true > "$FORGE_OUTPUT_PRIMARY" || echo false > "$FORGE_OUTPUT_PRIMARY"
+    inputs:
+      ok: review.approved
+    outputs:
+      - { name: primary, type: boolean }
+  fix:
+    agent:
+      worker: coder
+      prompt: "Address: {{ inputs.comments }}"
+    inputs:
+      enabled: approved.negative
+      comments: review.comments
+      notes: { from: review.extra, required: false, default: "" }
+output_values:
+  comments: review.comments
+```
+
+## 2. Enabled and skipping
+
+* Every node has a special input `enabled` (true when unwired). A falsy value
+  means the node is **skipped**.
+* Every node has a special output `enabled`: `true` if it ran, `false` if it
+  was skipped (or failed).
+* **Skip propagation:** a node is skipped if any *required* input (including a
+  wired `enabled`) is wired to a *skipped* output.
+* A skipped node's outputs are all skipped, except `enabled = false`, which is
+  a real value.
+* Optional inputs wired to skipped outputs get their default.
+
+## 3. Node kinds
+
+All kinds share section 1 and 2 (`inputs`, `enabled`, `retries`,
+`timeout_secs`, `display_name`, `description`).
+
+| kind | config | outputs |
+| --- | --- | --- |
+| `task` | `shell`/`script` or `command`, `cwd`, `env`, `stdin`, `allow_failure` | declared (files), `stdout`, `stderr`, `exit_code` |
+| `agent` | `prompt`, `worker`, `model`, `allowed_tools`, `permission_mode`, `cwd`, ... | declared (structured output), `result`, `session_id`, `cost_usd` |
+| `component` | `component: <name>` + `arguments` (wires or literals; `inputs:` is an alias) | the component's outputs |
+| `if` | a `task` body | declared, `negative`, plus the task builtins |
+| `any` | `any: { max_activations: N }` | `value`, `source`, `count`, `exhausted` |
+
+* **component:** a library component with a single `task`, `agent`, `if` or
+  `any` implementation. Its declared inputs are the node's inputs; unwired
+  inputs use the component's default (or fail validation if required).
+* **if** is a script node. Its **first declared output is the primary output**.
+  The engine adds an output `negative`.
+  * Primary value truthy: declared outputs carry their values, `negative` is
+    **skipped**.
+  * Primary value falsy: all declared outputs are **skipped** and `negative`
+    carries `true` (so `enabled: x.negative` works).
+* **any** (`max_activations` required, >= 1) fires **each time** any input
+  receives a fresh, non-skipped value. Outputs: `value` (that value), `source`
+  (the input name), `count` (1, 2, ...: the iteration number for prompts).
+  Skipped arrivals are ignored; if every input is skipped (nothing can arrive
+  any more) the `any` node is skipped. **Guard:** one arrival beyond
+  `max_activations` fails the run, unless the `exhausted` output is wired, in
+  which case `exhausted` fires (value `true`) instead and the run continues.
+* **Validation:** every cycle must pass through at least one `any` node.
+
+## 4. Loops are cycles
+
+```
+pipeline.task -> work(any) -> code -+-> review -> approved?(if) -neg-> fix_review --+
+                  ^   ^             +-> test  -> green?(if)    -neg-> fix_tests -+ |
+                  |   +----------------------------------------------------------+ |
+                  +----------------------------------------------------------------+
+       approved.primary + green.primary -> done?(if: both true) -> output_values
+```
+
+## 5. Execution semantics
+
+1. **Activations.** A node can run many times; each run is an activation
+   numbered from 1. Execution ids are `<node>#<n>` (e.g. `code#3`). Snapshots,
+   events, logs, messages, cancel, pause, retries and timeouts work per
+   activation. Worker nodes resume their worker's session on every activation.
+   A skipped node also gets an execution (status `skipped`).
+2. **Values stick.** Each output keeps its latest value (or "skipped"). Values
+   from outside a cycle (e.g. `pipeline.task`) stay available to every
+   activation without re-firing.
+3. **Waves (provenance).** Every value carries a stamp: for each `any` node it
+   descends from, that activation's `count`. A node's output stamp is the merge
+   of its inputs' stamps.
+4. **Readiness.** A (non-`any`) node is ready when
+   * every required input has a value (a skipped required input skips the node);
+   * at least one input is newer than what the node last consumed;
+   * for every `any` node A, all inputs that carry a stamp for A carry the
+     **same** count (never mixing iterations), and that count is not older than
+     the one the node already consumed;
+   * none of its direct upstream nodes is running.
+5. **Termination.** The run ends when no node is ready or running. Pipeline
+   outputs read the latest values of their wires. The run succeeds unless a
+   node failed (and was not `allow_failure`) or an `any` guard tripped. A
+   failed node's outputs are treated as skipped.
+
+## Components
+
+```yaml
+name: run-command
+inputs:
+  - { name: command, type: string }
+  - { name: cwd, type: string, optional: true }
+outputs:
+  - { name: passed, type: boolean }
+task:
+  shell: bash
+  script: "{{ inputs.command }}"
+```
+
+Used as `lint: { component: run-command, arguments: { command: pipeline.cmd } }`.
+Pipelines (graphs) cannot be used as components.

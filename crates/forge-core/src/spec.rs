@@ -1,18 +1,15 @@
-//! Pipeline and component specifications.
+//! Pipeline and component specifications (graph model v2, see
+//! `docs/graph-model.md`).
 //!
-//! The model follows TangleML/Cloud Pipelines: a *component* declares typed
-//! inputs and outputs plus an implementation; a *graph* wires component
-//! instances (*nodes*) together by referencing upstream outputs. On top of that
-//! Claude Forge adds:
-//!
-//! * `agent` implementations — a node that runs an agent session (Claude Code by
-//!   default) and returns typed outputs via structured output;
-//! * `loop` implementations — a sub-graph that repeats until a condition holds,
-//!   which is what makes "implement → test → fix" style agentic loops possible
-//!   while every individual iteration stays an acyclic graph.
+//! A pipeline is a graph of *nodes*. Every node has named inputs and outputs;
+//! data moves only along *wires* (`<node>.<output>` plus an optional JSON path,
+//! or `pipeline.<input>`). Node kinds: `task`, `agent`, `component`, `if` (a
+//! script with a primary/negative output) and `any` (fires each time one of its
+//! inputs receives a value; the only way to close a cycle, i.e. a loop).
 
 use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +41,7 @@ impl ValueType {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InputSpec {
     pub name: String,
     #[serde(rename = "type", default)]
@@ -57,6 +55,7 @@ pub struct InputSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OutputSpec {
     pub name: String,
     #[serde(rename = "type", default)]
@@ -74,6 +73,7 @@ pub struct OutputSpec {
 /// as `FORGE_OUTPUT_<NAME>`), parsed as JSON when possible. `stdout`, `stderr`
 /// and `exit_code` are always available as outputs.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaskImpl {
     /// argv form: `["cargo", "test", "--", "{{ inputs.filter }}"]`
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,13 +91,14 @@ pub struct TaskImpl {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdin: Option<String>,
     /// When true a non-zero exit code does not fail the node; the code is still
-    /// reported as the `exit_code` output (useful for test steps inside loops).
+    /// reported as the `exit_code` output.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_failure: bool,
 }
 
 /// An agentic node: runs (or resumes) an agent session.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentImpl {
     /// Agent runtime; only `claude-code` exists today.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,9 +120,9 @@ pub struct AgentImpl {
     pub disallowed_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// Session to continue (template). Empty/null starts a new session. Use
-    /// e.g. `{{ loop.previous.nodes.fix.outputs.session_id }}` to keep one
-    /// conversation across loop iterations.
+    /// Session to continue (template over the node's inputs). Empty/null starts
+    /// a new session. Wire another agent's `session_id` into an input and use
+    /// `{{ inputs.session }}` here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
     /// With `resume`: branch into a new session instead of appending.
@@ -144,48 +145,97 @@ pub struct AgentImpl {
     pub worker: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct GraphImpl {
-    pub nodes: IndexMap<String, NodeSpec>,
-    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub output_values: IndexMap<String, Value>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OnExhausted {
-    #[default]
-    Fail,
-    Succeed,
-}
-
-/// Repeats `nodes` until `until` is true (evaluated after each iteration) or
-/// `max_iterations` is reached.
-///
-/// Inside the body: `loop.iteration` (1-based), `loop.previous` (the previous
-/// iteration's scope, e.g. `loop.previous.nodes.test.outputs.stderr`; null on
-/// the first iteration). Loop outputs are `output_values` evaluated against the
-/// last iteration, plus `iterations` and `converged`.
+/// Configuration of an `any` node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LoopImpl {
-    pub nodes: IndexMap<String, NodeSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub until: Option<String>,
-    #[serde(default = "default_max_iterations")]
-    pub max_iterations: u32,
-    #[serde(default)]
-    pub on_exhausted: OnExhausted,
-    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub output_values: IndexMap<String, Value>,
+#[serde(deny_unknown_fields)]
+pub struct AnyImpl {
+    /// How many times the node may fire (>= 1).
+    pub max_activations: u32,
 }
 
-fn default_max_iterations() -> u32 {
-    10
+/// An input binding: a wire, a literal, or the long form
+/// `{ from: <wire>, required: bool, default: <value> }` /
+/// `{ value: <literal> }`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputWire {
+    /// `<node>.<output>[path]` or `pipeline.<input>[path]`.
+    pub from: Option<String>,
+    /// A literal value (instead of `from`).
+    pub value: Option<Value>,
+    /// Required inputs skip the node when their source is skipped (default true).
+    pub required: bool,
+    /// Used by optional inputs when the source is missing or skipped.
+    pub default: Option<Value>,
 }
 
-/// Fields shared by library components and inline nodes. Exactly one
-/// implementation must be given: `task`, `agent`, `graph`, `loop`, or the graph
-/// shorthand (`nodes` + `output_values` directly on the body).
+impl InputWire {
+    pub fn wire(from: impl Into<String>) -> Self {
+        InputWire { from: Some(from.into()), value: None, required: true, default: None }
+    }
+}
+
+impl<'de> Deserialize<'de> for InputWire {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        match v {
+            Value::String(s) => Ok(InputWire::wire(s)),
+            Value::Object(m) if m.contains_key("from") || m.contains_key("value") => {
+                if let Some(k) = m.keys().find(|k| !matches!(k.as_str(), "from" | "value" | "required" | "default")) {
+                    return Err(D::Error::custom(format!("unknown field `{k}` in input wire (expected `from`, `value`, `required`, `default`)")));
+                }
+                if m.contains_key("from") && m.contains_key("value") {
+                    return Err(D::Error::custom("an input takes `from` or `value`, not both"));
+                }
+                let from = match m.get("from") {
+                    None => None,
+                    Some(Value::String(s)) => Some(s.clone()),
+                    Some(_) => return Err(D::Error::custom("`from` must be a wire string like `node.output`")),
+                };
+                let required = match m.get("required") {
+                    None => true,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err(D::Error::custom("`required` must be true or false")),
+                };
+                Ok(InputWire { from, value: m.get("value").cloned(), required, default: m.get("default").cloned() })
+            }
+            other => Ok(InputWire { from: None, value: Some(other), required: true, default: None }),
+        }
+    }
+}
+
+impl Serialize for InputWire {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let plain = self.required && self.default.is_none();
+        match (&self.from, &self.value) {
+            (Some(f), _) if plain => s.serialize_str(f),
+            (None, Some(v)) if plain && !v.is_string() && !is_long_form(v) => v.serialize(s),
+            _ => {
+                let mut m = serde_json::Map::new();
+                if let Some(f) = &self.from {
+                    m.insert("from".into(), Value::String(f.clone()));
+                }
+                if let Some(v) = &self.value {
+                    m.insert("value".into(), v.clone());
+                }
+                if !self.required {
+                    m.insert("required".into(), Value::Bool(false));
+                }
+                if let Some(d) = &self.default {
+                    m.insert("default".into(), d.clone());
+                }
+                Value::Object(m).serialize(s)
+            }
+        }
+    }
+}
+
+fn is_long_form(v: &Value) -> bool {
+    v.as_object().is_some_and(|m| m.contains_key("from") || m.contains_key("value"))
+}
+
+/// Fields shared by library components and pipelines. Exactly one
+/// implementation must be given: `task`, `agent`, `if`, `any`, or a graph
+/// (`nodes` + `output_values`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ComponentBody {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -196,12 +246,13 @@ pub struct ComponentBody {
     pub task: Option<TaskImpl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentImpl>,
+    #[serde(rename = "if", default, skip_serializing_if = "Option::is_none")]
+    pub if_: Option<TaskImpl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub graph: Option<GraphImpl>,
-    #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
-    pub loop_: Option<LoopImpl>,
+    pub any: Option<AnyImpl>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub nodes: IndexMap<String, NodeSpec>,
+    /// Pipeline outputs: `name: node.output.path` (wires), or literal values.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub output_values: IndexMap<String, Value>,
 }
@@ -217,24 +268,31 @@ pub struct ComponentSpec {
     pub body: ComponentBody,
 }
 
-/// A node inside a graph: an inline component body or a reference to a library
+/// A node inside a graph: an inline implementation or a reference to a library
 /// component, plus wiring.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NodeSpec {
-    /// Name of a library component. Mutually exclusive with an inline body.
+    /// Name of a library component. Mutually exclusive with an inline implementation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component: Option<String>,
-    #[serde(flatten)]
-    pub body: ComponentBody,
-    /// Input values (templates over the enclosing graph's scope).
-    #[serde(default, alias = "with", skip_serializing_if = "IndexMap::is_empty")]
-    pub arguments: IndexMap<String, Value>,
-    /// Run only when this expression is truthy; otherwise the node is skipped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<String>,
-    /// Extra ordering edges in addition to the ones implied by references.
+    pub task: Option<TaskImpl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentImpl>,
+    #[serde(rename = "if", default, skip_serializing_if = "Option::is_none")]
+    pub if_: Option<TaskImpl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub any: Option<AnyImpl>,
+    /// Input name -> wire (or literal). `enabled` is the special skip input.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub inputs: IndexMap<String, InputWire>,
+    /// Component nodes: the component's inputs (same as `inputs`).
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub arguments: IndexMap<String, InputWire>,
+    /// Declared outputs (task/agent/if nodes).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub depends_on: Vec<String>,
+    pub outputs: Vec<OutputSpec>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub retries: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,34 +303,40 @@ pub struct NodeSpec {
     pub description: Option<String>,
 }
 
-/// The resolved implementation of a component body.
+/// The kind of a node (a component resolves to the kind of its implementation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeKind {
     Task,
     Agent,
-    Graph,
-    Loop,
+    If,
+    Any,
 }
 
 pub enum ImplRef<'a> {
     Task(&'a TaskImpl),
     Agent(&'a AgentImpl),
+    If(&'a TaskImpl),
+    Any(&'a AnyImpl),
     Graph {
         nodes: &'a IndexMap<String, NodeSpec>,
         output_values: &'a IndexMap<String, Value>,
     },
-    Loop(&'a LoopImpl),
 }
 
-impl ImplRef<'_> {
-    pub fn kind(&self) -> NodeKind {
-        match self {
-            ImplRef::Task(_) => NodeKind::Task,
-            ImplRef::Agent(_) => NodeKind::Agent,
-            ImplRef::Graph { .. } => NodeKind::Graph,
-            ImplRef::Loop(_) => NodeKind::Loop,
-        }
+/// Outputs every node of this kind provides besides the declared ones.
+pub fn builtin_outputs(kind: NodeKind) -> &'static [(&'static str, ValueType)] {
+    match kind {
+        NodeKind::Task => &[("stdout", ValueType::String), ("stderr", ValueType::String), ("exit_code", ValueType::Integer), ("enabled", ValueType::Boolean)],
+        NodeKind::Agent => &[("result", ValueType::String), ("session_id", ValueType::String), ("cost_usd", ValueType::Number), ("enabled", ValueType::Boolean)],
+        NodeKind::If => &[
+            ("negative", ValueType::Boolean),
+            ("stdout", ValueType::String),
+            ("stderr", ValueType::String),
+            ("exit_code", ValueType::Integer),
+            ("enabled", ValueType::Boolean),
+        ],
+        NodeKind::Any => &[("value", ValueType::Any), ("source", ValueType::String), ("count", ValueType::Integer), ("exhausted", ValueType::Boolean), ("enabled", ValueType::Boolean)],
     }
 }
 
@@ -285,51 +349,55 @@ impl ComponentBody {
         if let Some(a) = &self.agent {
             found.push(ImplRef::Agent(a));
         }
-        if let Some(g) = &self.graph {
-            found.push(ImplRef::Graph {
-                nodes: &g.nodes,
-                output_values: &g.output_values,
-            });
+        if let Some(t) = &self.if_ {
+            found.push(ImplRef::If(t));
         }
-        if let Some(l) = &self.loop_ {
-            found.push(ImplRef::Loop(l));
+        if let Some(a) = &self.any {
+            found.push(ImplRef::Any(a));
         }
         if !self.nodes.is_empty() {
-            found.push(ImplRef::Graph {
-                nodes: &self.nodes,
-                output_values: &self.output_values,
-            });
+            found.push(ImplRef::Graph { nodes: &self.nodes, output_values: &self.output_values });
         }
         match found.len() {
-            0 => Err("no implementation: give one of `task`, `agent`, `graph`, `loop` or `nodes`".into()),
+            0 => Err("no implementation: give one of `task`, `agent`, `if`, `any` or `nodes`".into()),
             1 => Ok(found.pop().unwrap()),
-            _ => Err("more than one implementation given; use exactly one of `task`, `agent`, `graph`, `loop`, `nodes`".into()),
+            _ => Err("more than one implementation given; use exactly one of `task`, `agent`, `if`, `any`, `nodes`".into()),
+        }
+    }
+
+    pub fn kind(&self) -> Option<NodeKind> {
+        match self.implementation() {
+            Ok(ImplRef::Task(_)) => Some(NodeKind::Task),
+            Ok(ImplRef::Agent(_)) => Some(NodeKind::Agent),
+            Ok(ImplRef::If(_)) => Some(NodeKind::If),
+            Ok(ImplRef::Any(_)) => Some(NodeKind::Any),
+            _ => None,
         }
     }
 
     /// Declared outputs plus the ones every implementation of this kind provides.
+    /// For a graph: its `output_values` names.
     pub fn effective_outputs(&self) -> Vec<OutputSpec> {
         let mut outs = self.outputs.clone();
-        let builtin: &[(&str, ValueType)] = match self.implementation().map(|i| i.kind()) {
-            Ok(NodeKind::Task) => &[("stdout", ValueType::String), ("stderr", ValueType::String), ("exit_code", ValueType::Integer)],
-            Ok(NodeKind::Agent) => &[("result", ValueType::String), ("session_id", ValueType::String), ("cost_usd", ValueType::Number)],
-            Ok(NodeKind::Loop) => &[("iterations", ValueType::Integer), ("converged", ValueType::Boolean)],
-            _ => &[],
-        };
-        let graph_outputs: Vec<String> = match self.implementation() {
-            Ok(ImplRef::Graph { output_values, .. }) => output_values.keys().cloned().collect(),
-            Ok(ImplRef::Loop(l)) => l.output_values.keys().cloned().collect(),
-            _ => vec![],
-        };
-        for name in graph_outputs {
+        let add = |name: &str, ty: ValueType, outs: &mut Vec<OutputSpec>| {
             if !outs.iter().any(|o| o.name == name) {
-                outs.push(OutputSpec { name, ty: ValueType::Any, description: None, optional: false });
+                outs.push(OutputSpec { name: name.to_string(), ty, description: None, optional: false });
             }
-        }
-        for (name, ty) in builtin {
-            if !outs.iter().any(|o| o.name == *name) {
-                outs.push(OutputSpec { name: name.to_string(), ty: *ty, description: None, optional: false });
+        };
+        match self.implementation() {
+            Ok(ImplRef::Graph { output_values, .. }) => {
+                for name in output_values.keys() {
+                    add(name, ValueType::Any, &mut outs);
+                }
             }
+            Ok(_) => {
+                if let Some(kind) = self.kind() {
+                    for (name, ty) in builtin_outputs(kind) {
+                        add(name, *ty, &mut outs);
+                    }
+                }
+            }
+            Err(_) => {}
         }
         outs
     }
@@ -341,6 +409,34 @@ impl ComponentBody {
     }
 }
 
+impl ComponentSpec {
+    /// The pipeline as a graph. A pipeline that is a single task/agent/if/any
+    /// becomes one node `main` with every pipeline input wired in.
+    pub fn as_graph(&self) -> Result<(IndexMap<String, NodeSpec>, IndexMap<String, Value>), String> {
+        match self.body.implementation()? {
+            ImplRef::Graph { nodes, output_values } => Ok((nodes.clone(), output_values.clone())),
+            _ => {
+                let b = &self.body;
+                let node = NodeSpec {
+                    task: b.task.clone(),
+                    agent: b.agent.clone(),
+                    if_: b.if_.clone(),
+                    any: b.any.clone(),
+                    inputs: b.inputs.iter().map(|i| (i.name.clone(), InputWire::wire(format!("pipeline.{}", i.name)))).collect(),
+                    outputs: b.outputs.clone(),
+                    ..Default::default()
+                };
+                let mut nodes = IndexMap::new();
+                nodes.insert("main".to_string(), node);
+                let outputs = b.effective_outputs().into_iter().map(|o| (o.name.clone(), Value::String(format!("main.{}", o.name)))).collect();
+                Ok((nodes, outputs))
+            }
+        }
+    }
+}
+
+const COMPONENT_KEYS: &[&str] = &["name", "description", "inputs", "outputs", "task", "agent", "if", "any", "nodes", "output_values"];
+
 /// Parse a component or pipeline from YAML or JSON text.
 pub fn parse_component(text: &str) -> Result<ComponentSpec, String> {
     // Go through serde_json::Value so YAML and JSON share one deserializer and
@@ -350,7 +446,25 @@ pub fn parse_component(text: &str) -> Result<ComponentSpec, String> {
     } else {
         serde_yaml::from_str(text).map_err(|e| format!("invalid YAML: {e}"))?
     };
+    if let Some(m) = value.as_object() {
+        for k in m.keys() {
+            if !COMPONENT_KEYS.contains(&k.as_str()) {
+                let hint = match k.as_str() {
+                    "loop" | "graph" => " (graph model v2 has no loop/graph containers: loops are cycles through an `any` node, see docs/graph-model.md)",
+                    _ => "",
+                };
+                return Err(format!("invalid component spec: unknown field `{k}`, expected one of {}{hint}", COMPONENT_KEYS.join(", ")));
+            }
+        }
+    }
     serde_json::from_value(value).map_err(|e| format!("invalid component spec: {e}"))
+}
+
+/// Deserialize a `ComponentSpec`, falling back to an empty one (runs recorded
+/// with the old graph model can no longer be parsed but should still load).
+pub fn lenient_spec<'de, D: Deserializer<'de>>(d: D) -> Result<ComponentSpec, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
 }
 
 pub fn is_valid_node_id(id: &str) -> bool {
@@ -364,4 +478,40 @@ fn is_false(b: &bool) -> bool {
 }
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_wire_forms() {
+        let n: NodeSpec = serde_json::from_value(serde_json::json!({
+            "task": {"script": "x"},
+            "inputs": {
+                "a": "x.y",
+                "b": {"from": "x.z", "required": false, "default": ""},
+                "c": 5,
+                "d": {"value": "text"},
+                "e": [1, 2]
+            }
+        }))
+        .unwrap();
+        assert_eq!(n.inputs["a"], InputWire::wire("x.y"));
+        assert!(!n.inputs["b"].required);
+        assert_eq!(n.inputs["c"].value, Some(serde_json::json!(5)));
+        assert_eq!(n.inputs["d"].value, Some(serde_json::json!("text")));
+        assert_eq!(n.inputs["e"].value, Some(serde_json::json!([1, 2])));
+        // Round trip.
+        let again: NodeSpec = serde_json::from_value(serde_json::to_value(&n).unwrap()).unwrap();
+        assert_eq!(again, n);
+    }
+
+    #[test]
+    fn old_syntax_is_rejected() {
+        assert!(parse_component("nodes:\n  a: { task: { script: x }, depends_on: [b] }\n").is_err());
+        assert!(parse_component("nodes:\n  a: { task: { script: x }, when: x }\n").is_err());
+        assert!(parse_component("nodes:\n  a: { loop: { nodes: {} } }\n").is_err());
+        assert!(parse_component("loop: {}\n").unwrap_err().contains("any"));
+    }
 }

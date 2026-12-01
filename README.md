@@ -2,18 +2,18 @@
 
 A general-purpose agentic harness on top of Claude Code. You describe a
 **pipeline** — a graph of deterministic **tasks** and **agent** sessions,
-nested **graphs** and **loops** — and Forge runs it, streams every step to a
+**if** and **any** nodes wired together, with loops as cycles — and Forge runs it, streams every step to a
 live UI, and lets you pause, cancel, and talk to running agents.
 
 The pipeline model follows [TangleML](https://github.com/TangleML/tangle)
-(typed component inputs/outputs, graphs wired by referencing upstream outputs,
+(typed component inputs/outputs, graphs wired port to port,
 conditional execution, retries), extended with agent nodes and loops so that
 "implement → test → fix until green" style agentic loops are first-class.
 
 ```
 crates/
-  forge-core     spec types, {{ }} templates, condition expressions, validation
-  forge-engine   scheduler (graphs, loops, retries, timeouts, pause/cancel),
+  forge-core     spec types, wires, {{ }} templates, graph validation
+  forge-engine   scheduler (wire-driven graphs with cycles, retries, timeouts, pause/cancel),
                  task execution, agent runtimes (claude-code), persistence,
                  projects/workers, Prime chats
   forge-server   HTTP API + SSE event streams, Prime's MCP endpoint, serves the UI
@@ -64,32 +64,54 @@ inputs:
   - { name: task, type: string }
   - { name: test_command, type: string, default: cargo test }
 nodes:
+  work:                          # a loop is a cycle that rejoins through an `any` node
+    any: { max_activations: 5 }
+    inputs: { start: plan.enabled, again: feedback.stdout }
   plan:
     agent:
       permission_mode: plan
       prompt: "Plan this change: {{ inputs.task }}"
+    inputs: { task: pipeline.task }
     outputs:
       - { name: plan, type: string }
-  build:
-    arguments: { plan: "{{ nodes.plan.outputs.plan }}" }
-    loop:
-      max_iterations: 5
-      until: nodes.test.outputs.exit_code == 0
-      nodes:
-        implement:
-          agent:
-            permission_mode: acceptEdits
-            allowed_tools: [Read, Edit, Write, Glob, Grep, Bash]
-            resume: "{{ loop.previous.nodes.implement.outputs.session_id }}"
-            prompt: |
-              Plan: {{ inputs.plan }}
-              Last test output: {{ tail(loop.previous.nodes.test.outputs.stdout, 60) }}
-        test:
-          depends_on: [implement]
-          task: { shell: bash, script: "{{ inputs.test_command }}", allow_failure: true }
+  implement:
+    agent:
+      permission_mode: acceptEdits
+      allowed_tools: [Read, Edit, Write, Glob, Grep, Bash]
+      prompt: "Round {{ inputs.round }}. Plan: {{ inputs.plan }} Last test output: {{ tail(inputs.feedback, 60) }}"
+    inputs: { plan: plan.plan, round: work.count, feedback: work.value }
+  test:
+    task: { shell: bash, script: "{{ inputs.cmd }}", allow_failure: true }
+    inputs: { cmd: pipeline.test_command, enabled: implement.enabled }
+  green:
+    if:                          # first declared output = primary; the engine adds `negative`
+      shell: bash
+      script: '[ "{{ inputs.code }}" = "0" ] && echo true > "$FORGE_OUTPUT_OK" || echo false > "$FORGE_OUTPUT_OK"'
+    inputs: { code: test.exit_code }
+    outputs: [{ name: ok, type: boolean }]
+  feedback:
+    task: { shell: bash, script: 'printf "%s" "$FORGE_INPUT_OUT"' }
+    inputs: { enabled: green.negative, out: test.stdout }
 output_values:
-  iterations: "{{ nodes.build.outputs.iterations }}"
+  rounds: work.count
 ```
+
+The model (full spec: [docs/graph-model.md](docs/graph-model.md)):
+
+* Every node has named inputs and outputs. Data moves only along **wires**
+  `<node>.<output>` (optionally with a JSON path: `.field`, `[0]`,
+  `["key with spaces"]`); `pipeline.<name>` reads a pipeline input. Long form:
+  `{ from: <wire>, required: false, default: <value> }`. Pipeline outputs
+  (`output_values`) are wires too.
+* Ordering comes only from wires (no `depends_on`). Every node has an input
+  `enabled` (falsy = skipped) and an output `enabled`; `enabled: x.enabled` is a
+  pure ordering edge. A node is **skipped** when a *required* input is wired to
+  a skipped output; optional inputs get their default instead.
+* Templates (`{{ }}`) can only use the node's own inputs: `{{ inputs.x }}`.
+* A node can run many times (**activations**): execution ids are
+  `<node>#<n>`. Values stick; a node runs when an input is newer than what it
+  consumed, all its inputs belong to the same loop iteration (wave), and no
+  upstream node is running. The run ends when nothing is ready or running.
 
 ### Node kinds
 
@@ -97,8 +119,13 @@ output_values:
 |---|---|---|
 | `task` | a program: `command: [argv]` or `script:` + `shell:` (`bash`, `sh`, `powershell`, `pwsh`, `cmd`, `python`, `node`, or an argv prefix) | declared outputs read from files written to `{{ outputs.<name> }}` / `$FORGE_OUTPUT_<NAME>` (JSON-parsed when possible), plus `stdout`, `stderr`, `exit_code` |
 | `agent` | a Claude Code session (`claude -p`, stream-json) | declared outputs via structured output (`--json-schema`), plus `result`, `session_id`, `cost_usd` |
-| `graph` (or `nodes:` directly) | a sub-graph | `output_values` |
-| `loop` | the body graph, repeated until `until` holds or `max_iterations` | `output_values` (from the last iteration), `iterations`, `converged` |
+| `component` | a library component (task/agent/if/any) with `arguments` (wires or literals) | the component's outputs |
+| `if` | a script like `task`; its **first declared output** is the primary | declared outputs + `negative`: primary truthy → declared outputs carry values, `negative` skipped; falsy → declared outputs skipped, `negative` = `true` |
+| `any` | nothing: fires **each time** one of its inputs gets a fresh, non-skipped value; `any: { max_activations: N }` | `value`, `source` (input name), `count` (1, 2, … the iteration), `exhausted` |
+
+An arrival beyond `max_activations` fails the run, unless the `exhausted`
+output is wired: then it fires (`true`) instead and the run continues. Every
+cycle must pass through an `any` node.
 
 Task options: `cwd`, `env`, `stdin`, `allow_failure` (non-zero exit doesn't
 fail the node — handy for test steps inside loops).
@@ -106,27 +133,23 @@ fail the node — handy for test steps inside loops).
 Agent options: `prompt`, `system_prompt` (appended), `model`, `effort`,
 `permission_mode`, `allowed_tools`, `disallowed_tools`, `cwd`, `resume`
 (continue a session; empty → new), `fork`, `max_turns`, `max_budget_usd`,
-`env`, `extra_args`. Headless sessions deny anything that would need an
-interactive permission prompt, so grant what the agent needs with
+`env`, `extra_args`, `worker`. Headless sessions deny anything that would need
+an interactive permission prompt, so grant what the agent needs with
 `permission_mode` / `allowed_tools`.
 
-Node wiring: `arguments` (alias `with`), `when` (skip unless truthy),
-`depends_on` (extra edges), `retries`, `timeout_secs`, `display_name`,
-`component: <name>` (use a library component instead of an inline body).
-
-Loop options: `until`, `max_iterations` (default 10), `on_exhausted`
-(`fail` | `succeed`), `output_values`.
+Node options: `inputs`, `outputs` (declared), `retries`, `timeout_secs`,
+`display_name`, `component: <name>` (use a library component instead of an
+inline body; its inputs are given as `arguments`).
 
 ### Templates and expressions
 
 Strings may contain `{{ expr }}`. A string that is exactly one `{{ }}` keeps
 the value's type (arrays, objects, numbers pass through). Scope:
 
-* `inputs.*` — the node's inputs (inline nodes inherit the enclosing graph's inputs)
-* `nodes.<id>.outputs.*`, `nodes.<id>.status` — upstream results (inline nodes only;
-  library components receive data through `arguments`)
-* `loop.iteration`, `loop.max_iterations`, `loop.previous.nodes.<id>.outputs.*`
+* `inputs.*` — the node's own inputs, with JSON paths (`inputs.x.items[0]`)
 * `run.id`, `run.workspace`, `node.id`, `node.workdir`, `outputs.<name>` (task output paths)
+
+Other nodes can't be referenced from templates: wire the value into an input.
 
 Expressions: `== != < <= > >= && || !`, parentheses, literals, and
 `contains(a, b)`, `len(x)`, `empty(x)`, `default(x, fallback)`,
@@ -135,13 +158,11 @@ Comparisons are lenient about `"0" == 0` and `"true" == true`.
 
 ### Semantics
 
-* A node starts when all its dependencies (references + `depends_on`) have
-  finished. If any dependency didn't succeed (failed, skipped, cancelled), the
-  node is skipped. Independent branches keep running after a failure.
-* `when` is evaluated against the graph scope just before the node would start.
-* Pausing a run stops new nodes (and new loop iterations) from starting;
-  running ones finish. Cancelling kills running processes (whole process tree)
-  and cancels everything pending. Cancelling a single node fails just that node.
+* A failed node's outputs are skipped, so its dependents are skipped.
+  Independent branches keep running; the run fails at the end.
+* Pausing a run stops new nodes from starting; running ones finish.
+  Cancelling kills running processes (whole process tree) and stops the run.
+  Cancelling a single node fails just that node.
 * Each agent node can receive follow-up messages while its session is live
   (UI message box or `POST /api/runs/{id}/executions/message`).
 
@@ -149,8 +170,8 @@ Comparisons are lenient about `"0" == 0` and `"true" == true`.
 
 Reusable components live in `--components` directories, one YAML file each
 (`name`, `description`, `inputs`, `outputs`, and one implementation). Use them
-with `component: <name>` + `arguments`. Pipelines can also be used as
-components.
+with `component: <name>` + `arguments`. A component has a single `task`, `agent`, `if` or `any`
+implementation (graphs cannot be used as components).
 
 ## Projects and Prime
 
@@ -174,13 +195,13 @@ runs; graphs open on their own pages as before.
   `acceptEdits`, so editing Prime runs with `bypassPermissions`, limited to
   its fixed tool list. Switch a project to read-only if that is too much trust.
 * **Workers**: an agent node with `worker: <name>` runs as a *permanent*
-  project worker. Its session is resumed every time (across loop iterations
-  and runs), so a `coder` remembers what it built and a `reviewer` what it
+  project worker. Its session is resumed on every activation (across loop
+  rounds and runs), so a `coder` remembers what it built and a `reviewer` what it
   asked for. The worker's role/model/tools are the node's defaults; a worker
   runs in one node at a time. Nodes without `worker:` are ephemeral.
-* **Progress**: while a run Prime started is going, each finished node and
-  iteration is posted to the chat (e.g. `develop › iteration 2 › review
-  succeeded — approved: false, …`) without spending tokens; when the run ends
+* **Progress**: while a run Prime started is going, each finished node
+  activation is posted to the chat (e.g. `review #2 succeeded — approved:
+  false, …`) without spending tokens; when the run ends
   Prime gets a `[forge]` message and reports the outcome.
 * Messages sent while Prime is working are queued and delivered together.
 * **Continue a Claude Code session**: a new project can start from an existing
@@ -199,7 +220,9 @@ runs; graphs open on their own pages as before.
 code:
   agent:
     worker: coder
-    prompt: "Address the review: {{ loop.previous.nodes.review.outputs.comments }}"
+    prompt: "Address the review: {{ inputs.comments }}"
+  inputs:
+    comments: review.comments
 ```
 
 Project data lives in `<data-dir>/projects/<id>/` (`project.json`,

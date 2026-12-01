@@ -50,6 +50,9 @@ export const KIND_LABEL: Record<ExecKind, string> = {
   graph: "GRAPH",
   loop: "LOOP",
   iteration: "ITER",
+  if: "IF",
+  any: "ANY",
+  legacy: "OLD",
 };
 
 export const KIND_ICON: Record<ExecKind, string> = {
@@ -59,6 +62,9 @@ export const KIND_ICON: Record<ExecKind, string> = {
   graph: "▦",
   loop: "⟳",
   iteration: "↻",
+  if: "◇",
+  any: "⤓",
+  legacy: "▦",
 };
 
 export const STATUS_ICON: Record<ExecStatus | RunStatus, string> = {

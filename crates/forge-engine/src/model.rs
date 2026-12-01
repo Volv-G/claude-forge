@@ -44,14 +44,15 @@ impl ExecStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecKind {
-    /// The pipeline's top-level graph.
+    /// The pipeline itself (`root`).
     Pipeline,
     Task,
     Agent,
-    Graph,
-    Loop,
-    /// One pass through a loop body.
-    Iteration,
+    If,
+    Any,
+    /// Executions recorded by the pre-v2 graph model (graph/loop/iteration).
+    #[serde(other)]
+    Legacy,
 }
 
 impl From<forge_core::NodeKind> for ExecKind {
@@ -59,8 +60,8 @@ impl From<forge_core::NodeKind> for ExecKind {
         match k {
             forge_core::NodeKind::Task => ExecKind::Task,
             forge_core::NodeKind::Agent => ExecKind::Agent,
-            forge_core::NodeKind::Graph => ExecKind::Graph,
-            forge_core::NodeKind::Loop => ExecKind::Loop,
+            forge_core::NodeKind::If => ExecKind::If,
+            forge_core::NodeKind::Any => ExecKind::Any,
         }
     }
 }
@@ -101,25 +102,17 @@ pub struct TaskInfo {
     pub pid: Option<u32>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct LoopInfo {
-    pub iteration: u32,
-    pub max_iterations: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub until: Option<String>,
-    #[serde(default)]
-    pub converged: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Execution {
-    /// Path-like id: `plan`, `build`, `build/2`, `build/2/fix`. The pipeline
-    /// itself is `root`.
+    /// `<node>#<activation>` (e.g. `code#3`); the pipeline itself is `root`.
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
-    /// Key of the node in its graph (or the iteration number for iterations).
+    /// Key of the node in the graph.
     pub node_id: String,
+    /// Which activation of the node this is (from 1; 0 for `root`).
+    #[serde(default)]
+    pub activation: u32,
     pub name: String,
     pub kind: ExecKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,7 +120,7 @@ pub struct Execution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub status: ExecStatus,
-    /// Sibling execution ids this one waits for (graph edges).
+    /// Node ids this node has wires from (graph edges).
     #[serde(default)]
     pub depends_on: Vec<String>,
     #[serde(default)]
@@ -138,8 +131,6 @@ pub struct Execution {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<String>,
     #[serde(default)]
     pub attempt: u32,
     #[serde(default)]
@@ -152,9 +143,6 @@ pub struct Execution {
     pub agent: Option<AgentInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskInfo>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(rename = "loop")]
-    pub loop_info: Option<LoopInfo>,
 }
 
 impl Execution {
@@ -163,6 +151,7 @@ impl Execution {
             id,
             parent,
             node_id,
+            activation: 0,
             name,
             kind,
             component: None,
@@ -173,14 +162,12 @@ impl Execution {
             outputs: Value::Null,
             error: None,
             skip_reason: None,
-            when: None,
             attempt: 0,
             max_attempts: 1,
             started_at: None,
             ended_at: None,
             agent: None,
             task: None,
-            loop_info: None,
         }
     }
 }
@@ -199,6 +186,7 @@ pub struct Run {
     /// Who started it: `user` (UI/API/CLI) or `prime` (a project's Prime agent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    #[serde(deserialize_with = "forge_core::lenient_spec")]
     pub spec: ComponentSpec,
     pub arguments: Value,
     pub workspace: String,
@@ -246,7 +234,7 @@ impl Run {
         let mut counts: IndexMap<String, usize> = IndexMap::new();
         let mut cost = 0.0;
         for e in self.executions.values() {
-            if matches!(e.kind, ExecKind::Task | ExecKind::Agent) {
+            if matches!(e.kind, ExecKind::Task | ExecKind::Agent | ExecKind::If) {
                 let key = serde_json::to_value(e.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
                 *counts.entry(key).or_default() += 1;
             }

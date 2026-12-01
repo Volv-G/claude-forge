@@ -1,8 +1,8 @@
 name: hello-tasks
 description: >
-  Deterministic nodes only (no agents, no cost) — file outputs, a library
-  component, conditions, and a loop whose check starts passing on iteration
-  `target`.
+  Deterministic nodes only (no agents, no cost): file outputs, a library
+  component, `if` nodes, a skipped node, and a loop (a cycle through an `any`
+  node) whose check starts passing on iteration `target`.
 inputs:
   - name: name
     type: string
@@ -20,6 +20,8 @@ nodes:
         echo "hello, {{ inputs.name }}"
         # Outputs are files: write to $FORGE_OUTPUT_<NAME> (or the path {{ outputs.info }}).
         printf '%s' '{"words": 2, "shout": "HELLO {{ upper(inputs.name) }}"}' > "$FORGE_OUTPUT_INFO"
+    inputs:
+      name: pipeline.name
     outputs:
       - name: info
         type: object
@@ -27,43 +29,73 @@ nodes:
   lint:
     component: run-command          # from examples/components
     arguments:
-      command: echo "lint ok for {{ nodes.greet.outputs.info.shout }}"
+      command: { value: echo lint ok }
+      enabled: greet.enabled        # a pure ordering edge: run after greet
 
-  converge:
-    depends_on: [lint]
-    loop:
-      max_iterations: 5
-      until: nodes.check.outputs.exit_code == 0
-      nodes:
-        work:
-          task:
-            shell: bash
-            script: |
-              echo "iteration {{ loop.iteration }} of {{ loop.max_iterations }}"
-              echo "previous check said: {{ default(loop.previous.nodes.check.outputs.stdout, '(nothing yet)') }}"
-        check:
-          depends_on: [work]
-          task:
-            shell: bash
-            allow_failure: true       # a failing check feeds the loop instead of failing the run
-            script: |
-              if [ {{ loop.iteration }} -ge {{ inputs.target }} ]; then echo pass; exit 0; fi
-              echo "not yet"; exit 1
-      output_values:
-        last_check: "{{ nodes.check.outputs.stdout }}"
+  # --- the loop: work(any) -> step -> check(if) -neg-> retry -> work -------
+  work:
+    any: { max_activations: 5 }     # fires on every arrival; a 6th arrival would fail the run
+    inputs:
+      start: lint.passed
+      again: retry.stdout
 
-  celebrate:
-    when: nodes.converge.outputs.converged
+  step:
     task:
       shell: bash
-      script: echo "converged after {{ nodes.converge.outputs.iterations }} iterations — {{ nodes.greet.outputs.info.shout }}"
+      script: |
+        echo "iteration {{ inputs.n }}; last time: {{ default(inputs.last, '(nothing yet)') }}"
+    inputs:
+      n: work.count
+      last: { from: work.value, required: false }
+
+  check:
+    if:
+      shell: bash
+      script: |
+        if [ {{ inputs.n }} -ge {{ inputs.target }} ]; then echo true; else echo false; fi > "$FORGE_OUTPUT_PASSED"
+    inputs:
+      enabled: step.enabled
+      n: work.count
+      target: pipeline.target
+    outputs:
+      - name: passed              # the first declared output is the primary one
+        type: boolean
+
+  retry:
+    task:
+      shell: bash
+      script: 'echo "iteration {{ inputs.n }}: not yet"'
+    inputs:
+      enabled: check.negative     # only when the check failed
+      n: work.count
+
+  celebrate:
+    task:
+      shell: bash
+      script: echo "converged after {{ inputs.n }} iterations — {{ inputs.shout }}"
+    inputs:
+      ok: check.passed            # skipped until the check passes
+      n: work.count
+      shout: greet.info.shout
+
+  big:
+    if:
+      shell: bash
+      script: |
+        if [ {{ inputs.words }} -gt 10 ]; then echo true; else echo false; fi > "$FORGE_OUTPUT_YES"
+    inputs:
+      words: greet.info.words
+    outputs:
+      - name: yes
+        type: boolean
 
   never:
-    when: nodes.greet.outputs.info.words > 10
     task:
       shell: bash
       script: echo "this node is skipped"
+    inputs:
+      enabled: big.yes
 
 output_values:
-  iterations: "{{ nodes.converge.outputs.iterations }}"
-  message: "{{ nodes.celebrate.outputs.stdout }}"
+  iterations: work.count
+  message: celebrate.stdout
