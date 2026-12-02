@@ -255,6 +255,16 @@ Project data lives in `<data-dir>/projects/<id>/` (`project.json`,
 `--prime-role` (default `admin`), because Prime can run arbitrary pipelines.
 API: see [docs/projects-api.md](docs/projects-api.md).
 
+### Interactive pages
+
+Agents can create React pages pinned to a project, each with its own secret
+share link ("anyone with the link can open it"). Page elements send events to
+agents (a question, a click, a form) and agents update the page's shared state or
+source **live** in every open viewer. Pages run in a sandboxed iframe (opaque
+origin, no Forge session). See [docs/pages.md](docs/pages.md): source format
+(`useForgeState`, `emit`, `<Ask>`, `<Button>`), security model, tools
+(`create_page`, `patch_page_state`, …) and REST API.
+
 ## Access control
 
 Forge runs commands and agents on the host, so anything reachable from other

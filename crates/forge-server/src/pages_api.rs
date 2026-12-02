@@ -1,0 +1,495 @@
+//! Interactive pages over HTTP and MCP (see docs/pages.md).
+//!
+//! * Public, secret-authorized, outside `/api` and session auth (CORS `null`):
+//!   `GET /p/{project}/{page}/{secret}` (HTML, sandboxed by CSP),
+//!   `…/source`, `…/state`, `…/stream` (SSE), `POST …/events`.
+//! * Forge UI (session auth, `/api/projects/{id}/pages…`): list/get/create/…
+//! * Agent tools (`create_page`, …) for Prime and per-execution MCP endpoints.
+
+use crate::mcp::ToolOut;
+use crate::{err, ApiResult, AppState};
+use axum::extract::{Path, Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use forge_engine::events::{EventSourceKind, ForgeEvent, Target};
+use forge_engine::pages::{self, NoticeKind, PageInfo, PageNotice};
+use futures::Stream;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use tokio::sync::broadcast::{error::RecvError, Receiver};
+
+/// Opaque-origin sandbox for the page document (also when opened top-level).
+/// `unsafe-eval`: the runtime compiles the page's TSX in the browser.
+pub const PAGE_CSP: &str = "sandbox allow-scripts allow-forms allow-popups; default-src 'self' blob: data:; script-src 'self' 'unsafe-eval' blob:; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'";
+
+const PAGE_HTML: &str = include_str!("page.html");
+
+/// Page ids and links are plain data; this is the document the runtime boots in.
+fn render_html(title: &str) -> String {
+    let esc: String = title.chars().flat_map(|c| match c {
+        '&' => "&amp;".chars().collect::<Vec<_>>(),
+        '<' => "&lt;".chars().collect(),
+        '>' => "&gt;".chars().collect(),
+        '"' => "&quot;".chars().collect(),
+        c => vec![c],
+    }).collect();
+    PAGE_HTML.replace("{{title}}", &esc)
+}
+
+// ---------------------------------------------------------------------------
+// Public endpoints
+// ---------------------------------------------------------------------------
+
+/// CORS for the null origin of sandboxed pages (no credentials). Only used by page endpoints.
+fn cors(mut res: Response) -> Response {
+    let h = res.headers_mut();
+    h.insert("access-control-allow-origin", HeaderValue::from_static("null"));
+    h.insert(header::VARY, HeaderValue::from_static("Origin"));
+    res
+}
+
+fn no_store(mut res: Response) -> Response {
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+fn not_found() -> Response {
+    cors((StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response())
+}
+
+fn bad(status: StatusCode, msg: impl Into<String>) -> Response {
+    cors((status, Json(json!({"error": msg.into()}))).into_response())
+}
+
+/// `OPTIONS` preflight of the page endpoints.
+pub(crate) async fn page_options() -> Response {
+    let mut res = cors(StatusCode::NO_CONTENT.into_response());
+    let h = res.headers_mut();
+    h.insert("access-control-allow-methods", HeaderValue::from_static("GET, POST, OPTIONS"));
+    h.insert("access-control-allow-headers", HeaderValue::from_static("content-type"));
+    h.insert("access-control-max-age", HeaderValue::from_static("600"));
+    res
+}
+
+type PageKey = Path<(String, String, String)>;
+
+fn check(s: &AppState, project: &str, page: &str, secret: &str) -> Option<PageInfo> {
+    s.pages.verify(project, page, secret)
+}
+
+/// `GET /p/{project}/{page}/{secret}`: the page document.
+pub(crate) async fn page_html(State(s): State<AppState>, Path((project, page, secret)): PageKey) -> Response {
+    let Some(info) = check(&s, &project, &page, &secret) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    let mut res = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], render_html(&info.title)).into_response();
+    let h = res.headers_mut();
+    h.insert("content-security-policy", HeaderValue::from_static(PAGE_CSP));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+/// `GET …/source`
+pub(crate) async fn page_source(State(s): State<AppState>, Path((project, page, secret)): PageKey) -> Response {
+    let Some(info) = check(&s, &project, &page, &secret) else { return not_found() };
+    match s.pages.source(&project, &page, info.current_version) {
+        Ok(src) => no_store(cors(Json(json!({"id": info.id, "title": info.title, "version": info.current_version, "targets": info.targets, "source": src})).into_response())),
+        Err(e) => bad(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// `GET …/state`
+pub(crate) async fn page_state(State(s): State<AppState>, Path((project, page, secret)): PageKey) -> Response {
+    if check(&s, &project, &page, &secret).is_none() {
+        return not_found();
+    }
+    match s.pages.state(&project, &page) {
+        Ok(st) => no_store(cors(Json(st).into_response())),
+        Err(e) => bad(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct EmitBody {
+    r#type: String,
+    #[serde(default)]
+    data: Value,
+    #[serde(default)]
+    targets: Option<Vec<Target>>,
+}
+
+/// `POST …/events` `{type, data?, targets?}`: a visitor's event.
+pub(crate) async fn page_emit(State(s): State<AppState>, Path((project, page, secret)): PageKey, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let Some(info) = check(&s, &project, &page, &secret) else { return not_found() };
+    let peer = parts.extensions.get::<axum::extract::ConnectInfo<SocketAddr>>().map(|c| c.0);
+    let client = crate::auth::client_ip(&parts.headers, peer).map(|i| i.to_string()).unwrap_or_else(|| "unknown".into());
+    if !s.pages.rate_ok(&project, &page, &client) {
+        return bad(StatusCode::TOO_MANY_REQUESTS, format!("too many events (max {} per minute)", pages::MAX_EVENTS_PER_MINUTE));
+    }
+    // Event data is capped at 16 KB; the envelope gets some slack.
+    let bytes = match axum::body::to_bytes(body, 64 * 1024).await {
+        Ok(b) => b,
+        Err(_) => return bad(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
+    };
+    let b: EmitBody = match serde_json::from_slice(&bytes) {
+        Ok(b) => b,
+        Err(e) => return bad(StatusCode::BAD_REQUEST, format!("invalid body: {e}")),
+    };
+    match s.pages.emit(&info, &project, &b.r#type, b.data, b.targets, pages::guest()) {
+        Ok(ev) => cors((StatusCode::ACCEPTED, Json(json!({"ok": true, "id": ev.id}))).into_response()),
+        Err(e) => bad(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+/// `GET …/stream`: SSE with `state` (full state), `source` (new version) and
+/// `revoked` (the link was regenerated or the page deleted; the stream ends).
+pub(crate) async fn page_stream(State(s): State<AppState>, Path((project, page, secret)): PageKey) -> Response {
+    let Some(info) = check(&s, &project, &page, &secret) else { return not_found() };
+    let first = Event::default().event("hello").data(json!({"version": info.current_version}).to_string());
+    cors(page_sse(s, project, page, false, first).into_response())
+}
+
+struct Sse2 {
+    s: AppState,
+    project: String,
+    page: String,
+    rx: Receiver<PageNotice>,
+    ev: Option<Receiver<ForgeEvent>>,
+    q: VecDeque<Event>,
+    /// Public streams end on revoke; the Forge UI's keeps going.
+    public: bool,
+    done: bool,
+}
+
+async fn recv_event(ev: &mut Option<Receiver<ForgeEvent>>) -> Result<ForgeEvent, RecvError> {
+    match ev {
+        Some(r) => r.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+fn page_sse(s: AppState, project: String, page: String, with_events: bool, first: Event) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let st = Sse2 {
+        rx: s.pages.subscribe(),
+        ev: with_events.then(|| s.pages.events().subscribe()),
+        s,
+        project,
+        page,
+        q: VecDeque::from([first]),
+        public: !with_events,
+        done: false,
+    };
+    let stream = futures::stream::unfold(st, |mut st| async move {
+        loop {
+            if let Some(e) = st.q.pop_front() {
+                return Some((Ok(e), st));
+            }
+            if st.done {
+                return None;
+            }
+            tokio::select! {
+                n = st.rx.recv() => match n {
+                    Ok(n) if n.project == st.project && n.page == st.page => st.on_notice(n.kind),
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => {
+                        st.on_notice(NoticeKind::State);
+                        st.on_notice(NoticeKind::Source);
+                    }
+                    Err(RecvError::Closed) => st.done = true,
+                },
+                e = recv_event(&mut st.ev) => match e {
+                    Ok(e) if e.project == st.project && e.source.kind == EventSourceKind::Page && e.source.id.as_deref() == Some(&st.page) => {
+                        st.q.push_back(Event::default().event("event").data(serde_json::to_string(&e).unwrap_or_default()));
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => st.q.push_back(Event::default().event("events_lagged").data("{}")),
+                    Err(RecvError::Closed) => st.ev = None,
+                },
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+impl Sse2 {
+    fn on_notice(&mut self, kind: NoticeKind) {
+        let ev = |name: &str, data: Value| Event::default().event(name).data(data.to_string());
+        match kind {
+            NoticeKind::State => {
+                if let Ok(state) = self.s.pages.state(&self.project, &self.page) {
+                    self.q.push_back(ev("state", state));
+                }
+            }
+            NoticeKind::Source => {
+                if let Ok(info) = self.s.pages.get(&self.project, &self.page) {
+                    self.q.push_back(ev("source", json!({"version": info.current_version, "title": info.title})));
+                }
+            }
+            NoticeKind::Revoked if self.public => {
+                self.q.push_back(ev("revoked", json!({})));
+                self.done = true;
+            }
+            NoticeKind::Revoked => self.q.push_back(ev("share", json!({}))),
+            NoticeKind::Deleted => {
+                self.q.push_back(ev("revoked", json!({"deleted": true})));
+                self.done = true;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Forge UI API (/api/projects/{id}/pages…)
+// ---------------------------------------------------------------------------
+
+fn page_err(e: anyhow::Error) -> crate::ApiError {
+    let m = format!("{e:#}");
+    let status = if m.contains("not found") { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST };
+    err(status, m)
+}
+
+fn require_project(s: &AppState, id: &str) -> ApiResult<()> {
+    if s.engine.projects().get(id).is_none() {
+        return Err(err(StatusCode::NOT_FOUND, format!("project `{id}` not found")));
+    }
+    Ok(())
+}
+
+fn summary(info: &PageInfo, project: &str, last_event: Option<chrono::DateTime<chrono::Utc>>) -> Value {
+    json!({
+        "id": info.id, "title": info.title, "current_version": info.current_version, "targets": info.targets,
+        "created_by": info.created_by, "created_at": info.created_at, "updated_at": info.updated_at,
+        "share_path": info.share_path(project), "last_event": last_event,
+    })
+}
+
+pub(crate) async fn list_pages(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    require_project(&s, &id)?;
+    let last = s.pages.last_events(&id);
+    let pages: Vec<Value> = s.pages.list(&id).iter().map(|p| summary(p, &id, last.get(&p.id).copied())).collect();
+    Ok(Json(json!({"pages": pages})))
+}
+
+fn full(s: &AppState, project: &str, page: &str) -> ApiResult<Value> {
+    let (info, source) = s.pages.current_source(project, page).map_err(page_err)?;
+    let last = s.pages.last_events(project);
+    let mut v = summary(&info, project, last.get(page).copied());
+    v["source"] = json!(source);
+    v["state"] = s.pages.state(project, page).map_err(page_err)?;
+    v["versions"] = json!(s.pages.versions(project, page).map_err(page_err)?);
+    Ok(v)
+}
+
+pub(crate) async fn get_page(State(s): State<AppState>, Path((id, page)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    require_project(&s, &id)?;
+    Ok(Json(full(&s, &id, &page)?))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct NewPage {
+    id: String,
+    title: String,
+    source: String,
+    #[serde(default)]
+    targets: Option<Vec<Target>>,
+}
+
+pub(crate) async fn create_page(
+    State(s): State<AppState>,
+    axum::Extension(p): axum::Extension<crate::auth::Principal>,
+    Path(id): Path<String>,
+    Json(b): Json<NewPage>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    require_project(&s, &id)?;
+    s.pages.create(&id, &b.id, &b.title, &b.source, b.targets, &p.username).map_err(page_err)?;
+    Ok((StatusCode::CREATED, Json(full(&s, &id, &b.id)?)))
+}
+
+pub(crate) async fn delete_page(State(s): State<AppState>, Path((id, page)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    require_project(&s, &id)?;
+    s.pages.delete(&id, &page).map_err(page_err)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SourceBody {
+    source: String,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+pub(crate) async fn put_source(State(s): State<AppState>, Path((id, page)): Path<(String, String)>, Json(b): Json<SourceBody>) -> ApiResult<Json<Value>> {
+    require_project(&s, &id)?;
+    s.pages.update_source(&id, &page, &b.source, b.title.as_deref()).map_err(page_err)?;
+    Ok(Json(full(&s, &id, &page)?))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RollbackBody {
+    version: u32,
+}
+
+pub(crate) async fn rollback_page(State(s): State<AppState>, Path((id, page)): Path<(String, String)>, Json(b): Json<RollbackBody>) -> ApiResult<Json<Value>> {
+    require_project(&s, &id)?;
+    s.pages.rollback(&id, &page, b.version).map_err(page_err)?;
+    Ok(Json(full(&s, &id, &page)?))
+}
+
+pub(crate) async fn page_version(State(s): State<AppState>, Path((id, page, v)): Path<(String, String, u32)>) -> ApiResult<Json<Value>> {
+    require_project(&s, &id)?;
+    let src = s.pages.source(&id, &page, v).map_err(page_err)?;
+    Ok(Json(json!({"version": v, "source": src})))
+}
+
+pub(crate) async fn regenerate_share(State(s): State<AppState>, Path((id, page)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    require_project(&s, &id)?;
+    s.pages.regenerate_secret(&id, &page).map_err(page_err)?;
+    Ok(Json(full(&s, &id, &page)?))
+}
+
+pub(crate) async fn patch_state_api(State(s): State<AppState>, Path((id, page)): Path<(String, String)>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    require_project(&s, &id)?;
+    let ops = pages::parse_ops(b.get("ops").unwrap_or(&Value::Null)).map_err(page_err)?;
+    let st = s.pages.patch_state(&id, &page, &ops).map_err(page_err)?;
+    Ok(Json(st))
+}
+
+pub(crate) async fn page_events_api(State(s): State<AppState>, Path((id, page)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    require_project(&s, &id)?;
+    s.pages.get(&id, &page).map_err(page_err)?;
+    Ok(Json(json!({"events": s.pages.page_events(&id, &page, 50)})))
+}
+
+/// `GET /api/projects/{id}/pages/{page}/stream`: `state`, `source`, `share`, `event`, `revoked`.
+pub(crate) async fn stream_api(State(s): State<AppState>, Path((id, page)): Path<(String, String)>) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    require_project(&s, &id)?;
+    s.pages.get(&id, &page).map_err(page_err)?;
+    Ok(page_sse(s, id, page, true, Event::default().event("hello").data("{}")))
+}
+
+// ---------------------------------------------------------------------------
+// Agent tools
+// ---------------------------------------------------------------------------
+
+pub(crate) fn tool_defs() -> Vec<Value> {
+    let t = |name: &str, d: &str, props: Value, req: &[&str]| json!({"name": name, "description": d, "inputSchema": {"type": "object", "properties": props, "required": req}});
+    let id = json!({"type": "string", "description": "page id (slug: lowercase letters, digits, - _)"});
+    vec![
+        t(
+            "create_page",
+            "Create an interactive React page pinned to this project, with its own secret share link (anyone with the link can open it). `source` is a TSX module `export default function Page() {…}` that may import only `react` and `forge` (`useForgeState`, `emit`, `Ask`, `Button`). Events from the page are sent to `targets` (default: you). See the Pages section of your instructions / docs/pages.md.",
+            json!({"id": id, "title": {"type": "string"}, "source": {"type": "string", "description": "TSX source (max 256 KB)"}, "targets": {"type": "array", "items": {"type": "string"}, "description": "who may receive the page's events: `prime`, `worker:<name>`, `worker:<name>@<worktree>` (default [`prime`])"}}),
+            &["id", "title", "source"],
+        ),
+        t("update_page_source", "Replace a page's source with a new version. Open viewers hot-reload at once; the shared state is kept.", json!({"id": id, "source": {"type": "string"}, "title": {"type": "string", "description": "optional new title"}}), &["id", "source"]),
+        t(
+            "patch_page_state",
+            "Change a page's shared state live (applied atomically, broadcast to every viewer at once). ops: set (value at path), merge (deep-merge an object), append (push onto an array), remove (delete key/index). Paths are dotted (`answers.q1`, `items.0.done`); empty path = root. E.g. answer a `page.question` {id:\"q1\"} with {op:\"set\", path:\"answers.q1\", value:\"…\"}.",
+            json!({"id": id, "ops": {"type": "array", "items": {"type": "object", "properties": {"op": {"type": "string", "enum": ["set", "merge", "append", "remove"]}, "path": {"type": "string"}, "value": {}}, "required": ["op"]}}}),
+            &["id", "ops"],
+        ),
+        t("get_page", "Get a page: source, version, shared state, targets and share path.", json!({"id": id}), &["id"]),
+        t("list_pages", "List this project's pages (id, title, version, last event time).", json!({}), &[]),
+        t("page_events", "Recent events of a page (clicks, questions, errors reported by the viewer as `page.error`), oldest first.", json!({"id": id, "limit": {"type": "integer", "description": "default 20, max 100"}}), &["id"]),
+        t("rollback_page", "Make an older version the current one (creates a new version copying it).", json!({"id": id, "version": {"type": "integer"}}), &["id", "version"]),
+        t("delete_page", "Delete a page, its versions and state. Open links stop working.", json!({"id": id}), &["id"]),
+        t("share_page", "The page's share link path. `regenerate: true` makes a new secret and revokes every old link.", json!({"id": id, "regenerate": {"type": "boolean"}}), &["id"]),
+    ]
+}
+
+pub(crate) const TOOL_NAMES: &[&str] = &["create_page", "update_page_source", "patch_page_state", "get_page", "list_pages", "page_events", "rollback_page", "delete_page", "share_page"];
+
+fn req<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
+    a.get(k).and_then(Value::as_str).ok_or_else(|| format!("missing string argument `{k}`"))
+}
+
+fn share_note(project: &str, info: &PageInfo) -> Value {
+    json!({
+        "share_path": info.share_path(project),
+        "share_hint": "open it below Forge's base URL, e.g. https://<host>/forge/<share_path> (http://127.0.0.1:<port>/<share_path> locally); it is also shown in the project's Pages panel",
+    })
+}
+
+/// Run a page tool; `None` when `name` is not one. `who` labels the creator (`prime`, `agent`).
+pub(crate) fn call(s: &AppState, project: &str, who: &str, name: &str, a: &Value) -> Option<ToolOut> {
+    if !TOOL_NAMES.contains(&name) {
+        return None;
+    }
+    Some(call_inner(s, project, who, name, a).map_err(|e| format!("{e:#}")))
+}
+
+fn call_inner(s: &AppState, project: &str, who: &str, name: &str, a: &Value) -> anyhow::Result<Value> {
+    let p = &s.pages;
+    let to_err = |e: String| anyhow::anyhow!(e);
+    match name {
+        "create_page" => {
+            let targets = match a.get("targets") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(serde_json::from_value::<Vec<Target>>(v.clone()).map_err(|e| anyhow::anyhow!("invalid `targets`: {e}"))?),
+            };
+            let info = p.create(project, req(a, "id").map_err(to_err)?, req(a, "title").map_err(to_err)?, req(a, "source").map_err(to_err)?, targets, who)?;
+            let mut v = json!({"id": info.id, "version": info.current_version, "targets": info.targets});
+            v.as_object_mut().unwrap().extend(share_note(project, &info).as_object().unwrap().clone());
+            Ok(v)
+        }
+        "update_page_source" => {
+            let id = req(a, "id").map_err(to_err)?;
+            let info = p.update_source(project, id, req(a, "source").map_err(to_err)?, a.get("title").and_then(Value::as_str))?;
+            Ok(json!({"id": id, "version": info.current_version, "note": "viewers reload live; watch for `page.error` events (page_events) if the source fails to compile or crashes"}))
+        }
+        "patch_page_state" => {
+            let id = req(a, "id").map_err(to_err)?;
+            let ops = pages::parse_ops(a.get("ops").unwrap_or(&Value::Null))?;
+            Ok(json!({"id": id, "state": p.patch_state(project, id, &ops)?}))
+        }
+        "get_page" => {
+            let id = req(a, "id").map_err(to_err)?;
+            let (info, source) = p.current_source(project, id)?;
+            let mut v = json!({"id": info.id, "title": info.title, "version": info.current_version, "targets": info.targets, "source": source, "state": p.state(project, id)?, "versions": p.versions(project, id)?.len()});
+            v.as_object_mut().unwrap().extend(share_note(project, &info).as_object().unwrap().clone());
+            Ok(v)
+        }
+        "list_pages" => {
+            let last = p.last_events(project);
+            let list: Vec<Value> = p.list(project).iter().map(|i| json!({"id": i.id, "title": i.title, "version": i.current_version, "targets": i.targets, "updated_at": i.updated_at, "last_event": last.get(&i.id)})).collect();
+            Ok(json!({"pages": list}))
+        }
+        "page_events" => {
+            let id = req(a, "id").map_err(to_err)?;
+            p.get(project, id)?;
+            let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 100) as usize;
+            Ok(json!({"events": p.page_events(project, id, limit)}))
+        }
+        "rollback_page" => {
+            let id = req(a, "id").map_err(to_err)?;
+            let v = a.get("version").and_then(Value::as_u64).ok_or_else(|| anyhow::anyhow!("missing integer argument `version`"))?;
+            let info = p.rollback(project, id, v as u32)?;
+            Ok(json!({"id": id, "version": info.current_version, "restored_from": v}))
+        }
+        "delete_page" => {
+            let id = req(a, "id").map_err(to_err)?;
+            p.delete(project, id)?;
+            Ok(json!({"deleted": id}))
+        }
+        "share_page" => {
+            let id = req(a, "id").map_err(to_err)?;
+            let regen = a.get("regenerate").and_then(Value::as_bool).unwrap_or(false);
+            let info = if regen { p.regenerate_secret(project, id)? } else { p.get(project, id)? };
+            let mut v = json!({"id": id, "regenerated": regen});
+            v.as_object_mut().unwrap().extend(share_note(project, &info).as_object().unwrap().clone());
+            Ok(v)
+        }
+        _ => unreachable!(),
+    }
+}
+
+
+#[cfg(test)]
+#[path = "pages_tests.rs"]
+mod tests;

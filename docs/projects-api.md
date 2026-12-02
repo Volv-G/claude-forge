@@ -243,3 +243,23 @@ GET    /api/runs?project={id}                -> only that project's runs
 ```
 
 PipelineListItem / PipelineDetail are the existing shapes from `/api/pipelines`.
+
+### Interactive pages
+
+See [pages.md](pages.md). Pages of a project (`PageSummary` = `{ id, title, current_version, targets, created_by,
+created_at, updated_at, share_path, last_event }`; `PageDetail` adds `source`, `state`, `versions`):
+
+GET    /api/projects/{id}/pages                          -> { pages: PageSummary[] }
+POST   /api/projects/{id}/pages {id,title,source,targets?}  -> PageDetail   (operator)
+GET    /api/projects/{id}/pages/{page}                   -> PageDetail
+DELETE /api/projects/{id}/pages/{page}                   (operator)
+PUT    /api/projects/{id}/pages/{page}/source {source,title?} -> PageDetail (operator)
+GET    /api/projects/{id}/pages/{page}/versions/{n}      -> { version, source }
+POST   /api/projects/{id}/pages/{page}/rollback {version} -> PageDetail    (operator)
+POST   /api/projects/{id}/pages/{page}/share/regenerate  -> PageDetail    (operator; revokes old links)
+PATCH  /api/projects/{id}/pages/{page}/state {ops:[{op,path,value?}]} -> state (operator)
+GET    /api/projects/{id}/pages/{page}/events            -> { events }
+GET    /api/projects/{id}/pages/{page}/stream            (SSE: state, source, share, event, revoked)
+
+Public, outside `/api` and session auth (authorized by the secret in the URL, CORS `null` origin only):
+`GET /p/{project}/{page}/{secret}` (sandboxed HTML), `…/source`, `…/state`, `…/stream` (SSE), `POST …/events`.

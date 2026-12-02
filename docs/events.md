@@ -46,7 +46,7 @@ Names in use:
 |---|---|---|
 | `run.finished` / `run.failed` / `run.cancelled` | engine, when a run **of a project** ends | `run_id, pipeline, label, status, outputs (≤2 KB, else clipped string), worktree, origin, error` — source `run/<run id>`, actor system |
 | `question.answered` / `question.dismissed` | ask-human store, for questions of a project | `question_id, question, answer (or dismissal explanation), run_id, prime (bool), worker` — source `question/<Q id>`, actor the resolving user |
-| `page.click`, `page.submit` | pages (reserved) | page-defined |
+| `page.*` (`page.question` {id,text}, `page.error` {kind,message,version,stack}, anything the page `emit`s) | interactive pages, see [pages.md](pages.md) — source `page/<page id>`, actor guest `guest`, targets = the page's | event-defined |
 | `webhook.received` | webhooks (reserved) | request summary |
 | `schedule.tick` | schedules (reserved) | schedule-defined |
 | anything valid | Prime via `emit_event` (source `manual`, actor agent `prime`) | free |

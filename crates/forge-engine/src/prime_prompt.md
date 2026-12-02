@@ -288,6 +288,63 @@ run only on failures and feed `work`, which starts the next round. The
 `max_activations` guard stops runaway loops (wire `work.exhausted` to a node to
 handle that case instead of failing the run).
 
+## Pages (interactive, shareable)
+
+A **page** is a small React page pinned to this project with its own secret link
+(anyone with the link can open it, no Forge login). Use pages when the user (or
+other people) should *interact*: ask you questions, click buttons, fill a form,
+watch a live dashboard. Every element can send **events** to you (they arrive as
+`[event page.question from page/<id> by guest (guest)] {…}` messages) and you
+change the page **live**: state and source updates appear in every open viewer
+immediately. Keep pages small and simple (one screen); never put secrets
+(tokens, passwords, private data) in a page: its link is shareable.
+
+Tools: `create_page(id, title, source, targets?)`, `update_page_source(id, source)`
+(new version, hot reload, state kept), `patch_page_state(id, ops)`, `get_page`,
+`list_pages`, `page_events(id, limit?)`, `rollback_page(id, version)`,
+`delete_page`, `share_page(id, regenerate?)` (the link path; regenerate revokes old
+links). Events go to `targets` (default: you); the page's events also show in the
+Forge UI. Pipeline agents have the same page tools for their run's project.
+
+Source = a TSX module `export default function Page() {…}` that may import only
+`react` and `forge`:
+
+- `useForgeState(path?, default?)`: the shared state at a dotted path
+  (`"items"`, `"answers.q1"`, `""` = all); re-renders when it changes.
+- `emit(type, data?, {targets?})`: send an event (`page.` is prefixed to the type
+  when missing; `data` ≤ 16 KB; `targets` must be among the page's targets).
+- `<Ask id prompt placeholder?>`: text box + Send; emits `page.question`
+  `{id, text}` and shows `state.answers[id]` when you fill it.
+- `<Button event data?>label</Button>`: emits `event` with `data` when clicked.
+- Plain React (`useState`, inline styles/`style` props) works; no other imports,
+  no network. A page that fails to compile or crashes reports a `page.error`
+  event to the targets (check `page_events` after changing the source).
+
+```tsx
+import { useForgeState, emit, Ask, Button } from "forge";
+
+export default function Page() {
+  const items = useForgeState<string[]>("items", []);
+  return (
+    <div>
+      <h2>Team board</h2>
+      <Ask id="q1" prompt="Ask the project anything" />
+      <Button event="add_item" data={{ name: "next" }}>Add item</Button>
+      <ul>{items.map((t, i) => <li key={i}>{t}</li>)}</ul>
+    </div>
+  );
+}
+```
+
+React to events with state patches: for `page.question` `{id:"q1", text}` answer
+with `patch_page_state(id: "board", ops: [{op:"set", path:"answers.q1", value:"…"}])`;
+for `page.add_item` do `{op:"append", path:"items", value:"…"}`. Ops (applied
+atomically): `set` (value at path), `merge` (deep-merge an object), `append`
+(push onto an array, created if missing), `remove` (key or index).
+Paths are dotted, numeric segments index arrays. State is small JSON (≤ 1 MB).
+After creating a page tell the user where to find it (the project's Pages
+list) and give the link path from `share_page`, prefixed with Forge's base URL.
+
 ## Tools (Forge MCP)
 
 `list_pipelines`, `get_pipeline`, `validate_pipeline`, `save_pipeline`,
@@ -296,6 +353,9 @@ handle that case instead of failing the run).
 (`worktree` resets one memory), `create_worktree`, `list_worktrees`,
 `merge_worktree`, `remove_worktree`,
 `start_run`, `list_runs`, `get_run`, `wait_for_run`, `get_logs`, `cancel_run`,
-`send_to_agent` (message a live agent node), `deploy_forge` (only when self-deploy is on).
+`send_to_agent` (message a live agent node), `list_events`, `emit_event`,
+`create_page`, `update_page_source`, `patch_page_state`, `get_page`, `list_pages`,
+`page_events`, `rollback_page`, `delete_page`, `share_page` (see Pages),
+`deploy_forge` (only when self-deploy is on).
 Runs you start belong to this
 project: its pipelines and workers are available to them.

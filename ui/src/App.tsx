@@ -1,3 +1,4 @@
+import { PageView } from "./components/PageView";
 import { useEffect, useState } from "react";
 import { api, MOCK } from "./api/client";
 import type { Health } from "./api/types";
@@ -61,6 +62,7 @@ function Shell() {
   const m = path.match(/^\/runs\/(.+)$/);
   const pm = path.match(/^\/projects\/([^/]+)$/);
   const am = path.match(/^\/projects\/([^/]+)\/agents\/([^/]+)$/);
+  const pg = path.match(/^\/projects\/([^/]+)\/pages\/([^/]+)$/);
   const section = path.startsWith("/runs") ? "runs" : path === "/users" ? "users" : "projects";
   if (me === null) {
     page = error ? (
@@ -77,6 +79,7 @@ function Shell() {
     const runId = decodeURIComponent(m[1]);
     page = <RunView key={runId} runId={runId} initialFocus={params.get("focus")} initialExec={params.get("exec")} />;
   }
+  else if (pg) page = <PageView key={pg[1] + pg[2]} projectId={decodeURIComponent(pg[1])} pageId={decodeURIComponent(pg[2])} />;
   else if (path === "/runs") page = <RunsList />;
   else if (am) page = <AgentView key={am[1] + am[2]} projectId={decodeURIComponent(am[1])} name={decodeURIComponent(am[2])} />;
   else page = <ProjectsPage projectId={pm ? decodeURIComponent(pm[1]) : null} />;

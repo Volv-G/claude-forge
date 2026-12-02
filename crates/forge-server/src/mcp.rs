@@ -6,7 +6,7 @@
 //! token, which Forge writes into Prime's MCP config. Every tool is scoped to
 //! the project in the URL.
 
-use crate::AppState;
+use crate::{pages_api, AppState};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -72,7 +72,7 @@ struct Ctx {
 }
 
 /// A tool's result: text for the model, and whether it is an error.
-type ToolOut = Result<Value, String>;
+pub(crate) type ToolOut = Result<Value, String>;
 
 impl Ctx {
     async fn handle(&self, msg: Value) -> Option<Value> {
@@ -143,7 +143,7 @@ impl Ctx {
             "ask_human" => ask_human(&self.s, Asking::Prime(&self.project), a).await,
             "list_events" => self.list_events(a),
             "emit_event" => self.emit_event(a),
-            other => Err(format!("unknown tool `{other}`")),
+            other => pages_api::call(&self.s, &self.project, "prime", other, a).unwrap_or_else(|| Err(format!("unknown tool `{other}`"))),
         }
     }
 
@@ -674,14 +674,27 @@ async fn human_rpc(s: &AppState, run_id: &str, exec_id: &str, msg: Value) -> Opt
             "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_FALLBACK),
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "forge-human", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "Ask the human user a question when you are blocked on a decision only they can make.",
+            "instructions": "Ask the human user a question when you are blocked on a decision only they can make; create and update interactive pages (create_page, patch_page_state, …) of this run's project.",
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": [ask_human_def()]})),
+        "tools/list" => {
+            let mut tools = vec![ask_human_def()];
+            tools.extend(pages_api::tool_defs());
+            Ok(json!({"tools": tools}))
+        }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let out = if name == "ask_human" { ask_human(s, Asking::Exec(run_id, exec_id), &args).await } else { Err(format!("unknown tool `{name}`")) };
+            let out = if name == "ask_human" {
+                ask_human(s, Asking::Exec(run_id, exec_id), &args).await
+            } else {
+                // Page tools are scoped to the project of the run.
+                match s.engine.get_run(run_id).ok().and_then(|r| r.project_id) {
+                    Some(project) => pages_api::call(s, &project, "agent", name, &args).unwrap_or_else(|| Err(format!("unknown tool `{name}`"))),
+                    None if pages_api::TOOL_NAMES.contains(&name) => Err("page tools need a run that belongs to a project".to_string()),
+                    None => Err(format!("unknown tool `{name}`")),
+                }
+            };
             let (text, is_error) = match out {
                 Ok(Value::String(t)) => (t, false),
                 Ok(v) => (v.to_string(), false),
@@ -933,6 +946,7 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
     ];
     tools.push(ask_human_def());
     tools.extend(event_tool_defs());
+    tools.extend(pages_api::tool_defs());
     if self_deploy {
         tools.push(tool(
             "deploy_forge",
@@ -1016,6 +1030,7 @@ mod self_deploy_tests {
         let s = AppState {
             auth: crate::auth::Auth::new(&dir.join("data"), false, false),
             chat: forge_engine::chat::ChatManager::new(engine.clone()),
+            pages: forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone()),
             engine,
             opts: Arc::new(opts),
         };
@@ -1136,3 +1151,8 @@ mod self_deploy_tests {
 #[cfg(test)]
 #[path = "mcp_human_tests.rs"]
 mod ask_human_tests;
+
+#[cfg(test)]
+pub(crate) fn tool_names() -> Vec<String> {
+    tool_list(false).iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()
+}

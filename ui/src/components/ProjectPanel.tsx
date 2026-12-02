@@ -1,3 +1,4 @@
+import { PagesSection } from "./PagesSection";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { ChatStatus, PipelineDetail, Project, ProjectDetail, ProjectSummary, Worker, WorktreeInfo } from "../api/types";
@@ -776,6 +777,8 @@ function ProjectDetails({
           <WorkerRow key={w.name} projectId={p.id} worktrees={(detail.worktrees ?? []).filter((t) => t.worker === w.name)} w={w} canManage={canManage} onChanged={onChanged} onFilter={allWorkers.length > 6 ? toggleFilter : undefined} activeLabel={filter} />
         ))}
       </div>
+
+      <PagesSection projectId={p.id} />
 
       <div className="pdetail-section">
         <div className="pdetail-h">

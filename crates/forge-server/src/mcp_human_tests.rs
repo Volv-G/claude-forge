@@ -39,6 +39,7 @@ async fn env() -> Env {
     let s = AppState {
         auth: crate::auth::Auth::new(&dir.join("data"), false, false),
         chat: chat.clone(),
+        pages: forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone()),
         engine: engine.clone(),
         opts: Arc::new(crate::ServerOptions::default()),
     };
@@ -142,11 +143,13 @@ async fn prime_ask_is_non_blocking_and_announced() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn exec_endpoint_exposes_only_ask_human_and_rejects_other_tokens() {
+async fn exec_endpoint_exposes_only_ask_human_and_page_tools_and_rejects_other_tokens() {
     let e = env().await;
     let v = e.rpc("tools/list", json!({})).await;
     let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    assert_eq!(names, ["ask_human"]);
+    let mut expect = vec!["ask_human"];
+    expect.extend(crate::pages_api::TOOL_NAMES);
+    assert_eq!(names, expect);
     assert_eq!(e.rpc("initialize", json!({})).await["result"]["serverInfo"]["name"], "forge-human");
     // other Forge tools are refused here
     for tool in ["start_run", "list_runs", "delete_worker", "deploy_forge"] {

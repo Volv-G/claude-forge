@@ -1,0 +1,134 @@
+/* Interactive pages: project panel section and the page view. */
+.ppage {
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ppage:hover {
+  background: var(--bg-hover);
+}
+.ppage-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ppage-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.pv-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.pv-head .crumb {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.pv-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.pv-frame {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: #fff;
+}
+.pv-side {
+  width: 360px;
+  flex: none;
+  overflow: auto;
+  border-left: 1px solid var(--border);
+  background: var(--bg-2);
+  padding: 10px 12px;
+}
+.pv-sec {
+  margin-bottom: 16px;
+}
+.pv-link {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 6px 0;
+  padding: 4px 6px;
+  font-size: 11px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.pv-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 4px 0;
+}
+.pv-ver {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+.pv-src pre,
+.pv-ev pre,
+.pv-state {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px;
+  margin: 4px 0 0;
+  overflow: auto;
+  max-height: 220px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.pv-ev {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+.pv-ev.err .strong {
+  color: var(--c-failed);
+}
+.pv-ev-top {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+@media (max-width: 767px) {
+  .pv-side {
+    display: none;
+    width: 100%;
+    border-left: 0;
+  }
+  .pv-body.show-side .pv-side {
+    display: block;
+  }
+  .pv-body.show-side .pv-frame {
+    display: none;
+  }
+}
+
+.pv-mob-toggle {
+  display: none;
+}
+@media (max-width: 767px) {
+  .pv-mob-toggle {
+    display: inline-flex;
+  }
+}

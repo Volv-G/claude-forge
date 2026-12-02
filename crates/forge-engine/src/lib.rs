@@ -8,6 +8,7 @@ pub mod events;
 pub mod git;
 pub mod library;
 pub mod model;
+pub mod pages;
 pub mod process;
 pub mod projects;
 pub mod questions;

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{{title}}</title>
+<style>
+:root { color-scheme: light dark; }
+html, body { margin: 0; }
+body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: Canvas; color: CanvasText; }
+#root { padding: 16px; max-width: 900px; margin: 0 auto; }
+button { font: inherit; cursor: pointer; }
+.forge-btn { padding: 6px 14px; border-radius: 6px; border: 1px solid #8884; background: #4f7cff; color: #fff; }
+.forge-btn:hover { filter: brightness(1.1); }
+.forge-btn:disabled { opacity: .6; cursor: default; }
+.forge-ask { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
+.forge-ask-prompt { font-weight: 600; }
+.forge-ask-row { display: flex; gap: 8px; align-items: flex-start; }
+.forge-ask textarea, .forge-ask input { flex: 1; font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #8886; background: Field; color: FieldText; }
+.forge-answer { padding: 8px 10px; border-radius: 6px; background: #4f7cff22; border-left: 3px solid #4f7cff; white-space: pre-wrap; }
+.forge-pending { opacity: .7; font-style: italic; }
+.forge-banner { position: fixed; left: 8px; right: 8px; bottom: 8px; padding: 8px 12px; border-radius: 6px; background: #c0392b; color: #fff; font-size: 13px; white-space: pre-wrap; z-index: 10; }
+.forge-note { position: fixed; right: 8px; top: 8px; padding: 4px 10px; border-radius: 6px; background: #1e8e5a; color: #fff; font-size: 12px; opacity: .92; z-index: 10; }
+.forge-gone { padding: 40px 16px; text-align: center; opacity: .7; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="../../../pages-runtime.js"></script>
+</body>
+</html>

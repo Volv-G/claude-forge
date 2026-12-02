@@ -17,6 +17,7 @@
 pub mod auth;
 pub mod deploy;
 mod mcp;
+mod pages_api;
 mod projects_api;
 
 use auth::{Auth, Identify, LoginError, Principal, Role, CSRF_HEADER};
@@ -94,6 +95,7 @@ pub(crate) struct AppState {
     auth: Arc<Auth>,
     opts: Arc<ServerOptions>,
     chat: Arc<ChatManager>,
+    pages: Arc<forge_engine::pages::Pages>,
 }
 
 // ---------------------------------------------------------------------------
@@ -152,7 +154,8 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         let e = engine.clone();
         h.spawn_blocking(move || e.worktree_housekeeping_all());
     }
-    let state = AppState { engine, auth, opts: Arc::new(opts.clone()), chat };
+    let pages = forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone());
+    let state = AppState { engine, auth, opts: Arc::new(opts.clone()), chat, pages };
     let api = Router::new()
         .route("/health", get(health))
         .route("/auth/me", get(me))
@@ -189,6 +192,15 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/projects/{id}/chat", get(pa::get_chat).post(pa::post_chat))
         .route("/projects/{id}/chat/events", get(pa::chat_events))
         .route("/projects/{id}/events", get(pa::list_events))
+        .route("/projects/{id}/pages", get(pages_api::list_pages).post(pages_api::create_page))
+        .route("/projects/{id}/pages/{page}", get(pages_api::get_page).delete(pages_api::delete_page))
+        .route("/projects/{id}/pages/{page}/source", axum::routing::put(pages_api::put_source))
+        .route("/projects/{id}/pages/{page}/versions/{v}", get(pages_api::page_version))
+        .route("/projects/{id}/pages/{page}/rollback", post(pages_api::rollback_page))
+        .route("/projects/{id}/pages/{page}/share/regenerate", post(pages_api::regenerate_share))
+        .route("/projects/{id}/pages/{page}/state", patch(pages_api::patch_state_api))
+        .route("/projects/{id}/pages/{page}/events", get(pages_api::page_events_api))
+        .route("/projects/{id}/pages/{page}/stream", get(pages_api::stream_api))
         .route(
             "/projects/{id}/chat/images",
             post(pa::upload_chat_image).layer(axum::extract::DefaultBodyLimit::max(pa::MAX_IMAGE_UPLOAD)),
@@ -209,11 +221,21 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
     // Prime's MCP endpoint: outside /api (own bearer-token auth, loopback only).
     let mcp = Router::new()
         .route("/mcp/{project}", post(mcp::mcp_post).get(mcp::mcp_get))
-        // Per-execution endpoint of pipeline agent nodes: only `ask_human`.
+        // Per-execution endpoint of pipeline agent nodes: `ask_human` and the page tools.
         .route("/mcp-human", post(mcp::mcp_human_post).get(mcp::mcp_get))
-        .with_state(state);
+        .with_state(state.clone());
 
-    let mut app = Router::new().nest("/api", api).merge(mcp);
+    let pages_state = state;
+    // Interactive pages: public, authorized by the secret in the URL (see pages_api).
+    let page_routes = Router::new()
+        .route("/p/{project}/{page}/{secret}", get(pages_api::page_html))
+        .route("/p/{project}/{page}/{secret}/source", get(pages_api::page_source).options(pages_api::page_options))
+        .route("/p/{project}/{page}/{secret}/state", get(pages_api::page_state).options(pages_api::page_options))
+        .route("/p/{project}/{page}/{secret}/stream", get(pages_api::page_stream).options(pages_api::page_options))
+        .route("/p/{project}/{page}/{secret}/events", post(pages_api::page_emit).options(pages_api::page_options))
+        .with_state(pages_state);
+
+    let mut app = Router::new().nest("/api", api).merge(mcp).merge(page_routes);
     if let Some(dir) = opts.ui_dir.filter(|d| d.join("index.html").is_file()) {
         tracing::info!("serving UI from {}", dir.display());
         let index = dir.join("index.html");
@@ -256,6 +278,7 @@ pub async fn serve(engine: Engine, addr: SocketAddr, opts: ServerOptions) -> any
 }
 
 async fn security_headers(req: Request, next: Next) -> Response {
+    let is_page = req.uri().path().starts_with("/p/");
     let ui_cache = ui_cache_control(req.uri().path());
     let mut res = next.run(req).await;
     let h = res.headers_mut();
@@ -265,6 +288,11 @@ async fn security_headers(req: Request, next: Next) -> Response {
         }
     }
     h.insert("x-content-type-options", "nosniff".parse().unwrap());
+    if is_page {
+        // Shared pages: framed by the Forge UI, never leak the secret URL.
+        h.insert("referrer-policy", "no-referrer".parse().unwrap());
+        return res;
+    }
     h.insert("x-frame-options", "DENY".parse().unwrap());
     h.insert("referrer-policy", "same-origin".parse().unwrap());
     res
