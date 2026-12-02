@@ -80,6 +80,9 @@ pub struct StartRunRequest {
     /// `user` (default) or `prime`. Set by the server, never from the body.
     #[serde(skip)]
     pub origin: Option<String>,
+    /// The trigger starting this run. Set by the trigger system, never from the body.
+    #[serde(skip)]
+    pub trigger: Option<crate::events::TriggerCause>,
 }
 
 /// A question plus whether the node that asked it still exists.
@@ -654,6 +657,7 @@ impl Engine {
             project_id: project.as_ref().map(|p| p.id.clone()),
             origin: Some(req.origin.clone().unwrap_or_else(|| "user".into())),
             worktree: worktree.as_ref().map(|(w, _)| w.id()),
+            trigger: req.trigger.clone(),
             spec: spec.clone(),
             graph: forge_core::view::graph_view(&spec, library.as_ref()).ok(),
             arguments: Value::Object(arguments.clone()),

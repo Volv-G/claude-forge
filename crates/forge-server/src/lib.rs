@@ -19,6 +19,7 @@ pub mod deploy;
 mod mcp;
 mod pages_api;
 mod projects_api;
+mod triggers_api;
 
 use auth::{Auth, Identify, LoginError, Principal, Role, CSRF_HEADER};
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
@@ -96,6 +97,7 @@ pub(crate) struct AppState {
     opts: Arc<ServerOptions>,
     chat: Arc<ChatManager>,
     pages: Arc<forge_engine::pages::Pages>,
+    triggers: Arc<forge_engine::triggers::Triggers>,
 }
 
 // ---------------------------------------------------------------------------
@@ -149,13 +151,15 @@ pub fn router(engine: Engine, auth: Arc<Auth>, opts: ServerOptions) -> Router {
 
 fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<ChatManager>) -> Router {
     use projects_api as pa;
+    use triggers_api as ta;
     // Fix stale worktree state left by a previous run (never deletes unmerged work).
     if let Ok(h) = tokio::runtime::Handle::try_current() {
         let e = engine.clone();
         h.spawn_blocking(move || e.worktree_housekeeping_all());
     }
     let pages = forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone());
-    let state = AppState { engine, auth, opts: Arc::new(opts.clone()), chat, pages };
+    let triggers = forge_engine::triggers::Triggers::start(engine.clone(), chat.clone());
+    let state = AppState { engine, auth, opts: Arc::new(opts.clone()), chat, pages, triggers };
     let api = Router::new()
         .route("/health", get(health))
         .route("/auth/me", get(me))
@@ -201,6 +205,11 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/projects/{id}/pages/{page}/state", patch(pages_api::patch_state_api))
         .route("/projects/{id}/pages/{page}/events", get(pages_api::page_events_api))
         .route("/projects/{id}/pages/{page}/stream", get(pages_api::stream_api))
+        .route("/projects/{id}/triggers", get(ta::list).post(ta::create))
+        .route("/projects/{id}/triggers/{tid}", get(ta::get).patch(ta::update).delete(ta::delete))
+        .route("/projects/{id}/triggers/{tid}/fire", post(ta::fire))
+        .route("/projects/{id}/triggers/{tid}/secret", post(ta::regenerate_secret))
+        .route("/projects/{id}/triggers/{tid}/history", get(ta::history))
         .route(
             "/projects/{id}/chat/images",
             post(pa::upload_chat_image).layer(axum::extract::DefaultBodyLimit::max(pa::MAX_IMAGE_UPLOAD)),
@@ -223,6 +232,11 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/mcp/{project}", post(mcp::mcp_post).get(mcp::mcp_get))
         // Per-execution endpoint of pipeline agent nodes: `ask_human` and the page tools.
         .route("/mcp-human", post(mcp::mcp_human_post).get(mcp::mcp_get))
+        // Webhooks: public (the trigger's secret is the credential), 1 MB body limit.
+        .route(
+            "/hooks/{project}/{trigger}",
+            post(ta::webhook).layer(axum::extract::DefaultBodyLimit::max(forge_engine::triggers::MAX_WEBHOOK_BODY)),
+        )
         .with_state(state.clone());
 
     let pages_state = state;

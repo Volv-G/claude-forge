@@ -19,6 +19,12 @@ tokio-util.workspace = true
 futures.workspace = true
 tracing.workspace = true
 base64 = "0.22"
+croner = "5.0.1"
+chrono-tz = "0.10.4"
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2.6.1"
+iana-time-zone = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

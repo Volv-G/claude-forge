@@ -21,6 +21,10 @@ import type {
   Run,
   RunSummary,
   Snapshot,
+  Trigger,
+  TriggerHistoryEntry,
+  TriggerInput,
+  TriggerOutcome,
   Me,
   Role,
   StartRunRequest,
@@ -177,6 +181,15 @@ export const api = {
     request<Worker>("PATCH", `api/projects/${enc(id)}/workers/${enc(name)}`, { labels }),
   deleteWorker: (id: string, name: string) =>
     request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}/workers/${enc(name)}`),
+  triggers: (id: string) => request<{ triggers: Trigger[] }>("GET", `api/projects/${enc(id)}/triggers`),
+  /** The response carries a webhook's secret in full (this once). */
+  createTrigger: (id: string, t: TriggerInput) => request<{ trigger: Trigger }>("POST", `api/projects/${enc(id)}/triggers`, t),
+  updateTrigger: (id: string, tid: string, patch: TriggerInput) => request<{ trigger: Trigger }>("PATCH", `api/projects/${enc(id)}/triggers/${enc(tid)}`, patch),
+  deleteTrigger: (id: string, tid: string) => request<{ deleted: string }>("DELETE", `api/projects/${enc(id)}/triggers/${enc(tid)}`),
+  fireTrigger: (id: string, tid: string, payload?: unknown) =>
+    request<{ outcome: TriggerOutcome }>("POST", `api/projects/${enc(id)}/triggers/${enc(tid)}/fire`, payload === undefined ? {} : { payload }),
+  regenerateTriggerSecret: (id: string, tid: string) => request<{ trigger: Trigger }>("POST", `api/projects/${enc(id)}/triggers/${enc(tid)}/secret`),
+  triggerHistory: (id: string, tid: string) => request<{ history: TriggerHistoryEntry[] }>("GET", `api/projects/${enc(id)}/triggers/${enc(tid)}/history?limit=100`),
   chat: (id: string) => request<{ seq: number; entries: LogEntry[]; status: ChatStatus }>("GET", `api/projects/${enc(id)}/chat`),
   sendChat: (id: string, text: string, images?: Array<{ label: string; file: string }>) =>
     request<{ ok: boolean; queued: boolean; steered: boolean }>("POST", `api/projects/${enc(id)}/chat`, images?.length ? { text, images } : { text }),

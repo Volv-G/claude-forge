@@ -209,6 +209,11 @@ runs; graphs open on their own pages as before.
   question with the `ask_human` tool; a dialog shows it (choices, "Other…", or
   dismiss with an explanation) and the answer goes back to the asker, blocking
   or as a message. See [docs/ask-human.md](docs/ask-human.md).
+* **Triggers**: automation per project: a schedule (cron or `every 15m`), a
+  public webhook protected by a secret (optionally GitHub-signed) or a Forge
+  event (`run.failed`, …) starts a run or messages Prime or a worker. The
+  *Triggers* section of the project panel manages them; Prime can propose and
+  create them (`create_trigger`). See [docs/triggers.md](docs/triggers.md).
 * **Progress**: while a run Prime started is going, each finished node
   activation is posted to the chat (e.g. `review #2 succeeded — approved:
   false, …`) without spending tokens; when the run ends

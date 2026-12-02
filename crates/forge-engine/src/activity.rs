@@ -251,6 +251,7 @@ mod tests {
             created_by: None,
             project_id: Some("p".into()),
             origin: None,
+            trigger: None,
             worktree: worktree.map(String::from),
             spec: Default::default(),
             graph: None,

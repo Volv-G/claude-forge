@@ -852,11 +852,63 @@ impl ChatManager {
         }
     }
 
-    /// Deliver an event to a worker outside a run. Not implemented in the
-    /// event-core step: the trigger system replaces this body (start a worker
-    /// turn in `worktree` or the main workspace, with `from.agent_text(..)`).
-    fn deliver_to_worker(&self, _project: &str, _worker: &str, _worktree: Option<&str>, _message: AgentMessage, _from: &ForgeEvent) -> Result<DeliveryOutcome> {
-        Ok(DeliveryOutcome::Unsupported("worker turns outside runs are added by the trigger system".into()))
+    /// Deliver an event to a worker outside a run: a run of a one-node
+    /// pipeline (see [`ChatManager::start_worker_run`]). `Queued` when the
+    /// worker is busy (the node waits for its lock), else `Started`.
+    fn deliver_to_worker(&self, project: &str, worker: &str, worktree: Option<&str>, message: AgentMessage, from: &ForgeEvent) -> Result<DeliveryOutcome> {
+        let busy = self.engine.projects().is_instance_busy(project, worker, worktree.unwrap_or(""));
+        self.start_worker_run(project, worker, worktree, from.agent_text(&message.text), None, from.cause.clone(), None)?;
+        Ok(if busy { DeliveryOutcome::Queued } else { DeliveryOutcome::Started })
+    }
+
+    /// Run a worker turn outside a pipeline as a RUN of an embedded one-node
+    /// pipeline (an agent node with `worker: <name>` and `prompt` as its message),
+    /// in `worktree` or the main workspace. It shows up in the runs list with
+    /// logs and cost, uses the worker's memory for that place and waits for the
+    /// worker's lock when it is busy. `cause` is the trigger behind it (loop guard).
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_worker_run(
+        &self,
+        project: &str,
+        worker: &str,
+        worktree: Option<&str>,
+        prompt: String,
+        label: Option<String>,
+        cause: Option<crate::events::TriggerCause>,
+        created_by: Option<String>,
+    ) -> Result<crate::model::Run> {
+        let p = self.engine.projects().get(project).with_context(|| format!("project `{project}` not found"))?;
+        anyhow::ensure!(p.workers.contains_key(worker), "worker `{worker}` not found in project `{project}`");
+        if let Some(w) = worktree {
+            anyhow::ensure!(p.worktrees.contains_key(w), "worktree `{w}` not found in project `{project}`");
+        }
+        anyhow::ensure!(crate::projects::valid_name(worker), "invalid worker name `{worker}`");
+        // The message travels as a pipeline input so its text is never parsed as a template.
+        let spec = json!({
+            "name": "worker-turn",
+            "description": format!("One turn of worker `{worker}`"),
+            "inputs": [{"name": "message", "type": "string"}],
+            "nodes": {"turn": {"agent": {"worker": worker, "prompt": "{{ inputs.message }}"}, "inputs": {"message": "pipeline.message"}}},
+        });
+        let mut arguments = serde_json::Map::new();
+        arguments.insert("message".into(), Value::String(prompt));
+        let label = label.unwrap_or_else(|| format!("worker {worker}"));
+        let run = self
+            .engine
+            .start_run(crate::StartRunRequest {
+                yaml: Some(spec.to_string()),
+                arguments,
+                label: Some(label.clone()),
+                project: Some(project.to_string()),
+                worktree: worktree.map(String::from),
+                created_by,
+                origin: Some(if cause.is_some() { "trigger" } else { "event" }.into()),
+                trigger: cause,
+                ..Default::default()
+            })
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        self.log_run_started(project, &run.id, &run.pipeline_name, Some(label));
+        Ok(run)
     }
 
     /// Follow the event bus: show every event on the project's chat stream and
@@ -1397,15 +1449,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn worker_target_is_unsupported() {
-        let (mgr, _engine, id, root) = question_env("worker");
-        let ev = page_event(&id);
+    async fn worker_target_starts_a_worker_turn_run() {
+        use crate::projects::WorkerDefaults;
+        let (mgr, engine, id, root) = question_env("worker");
+        let mut ev = page_event(&id);
+        ev.cause = Some(crate::events::TriggerCause { trigger: "t1".into(), depth: 2 });
         let t = Target::Worker { name: "coder".into(), worktree: None };
-        let out = mgr.deliver(&id, &t, AgentMessage { text: String::new(), images: vec![] }, &ev).unwrap();
-        assert_eq!(out, DeliveryOutcome::Unsupported("worker turns outside runs are added by the trigger system".into()));
+        let msg = |t: &str| AgentMessage { text: t.into(), images: vec![] };
+        // Unknown worker / worktree are errors.
+        assert!(mgr.deliver(&id, &t, msg(""), &ev).unwrap_err().to_string().contains("worker `coder` not found"));
+        engine.projects().define_worker(&id, WorkerDefaults { role: "r".into(), ..Default::default() }, "coder").unwrap();
+        let bad = Target::Worker { name: "coder".into(), worktree: Some("coder/none".into()) };
+        assert!(mgr.deliver(&id, &bad, msg(""), &ev).unwrap_err().to_string().contains("worktree `coder/none` not found"));
+        // Idle worker: a run of a one-node worker pipeline, carrying the trigger cause.
+        assert_eq!(mgr.deliver(&id, &t, msg("please look {{ x }}"), &ev).unwrap(), DeliveryOutcome::Started);
+        let runs = engine.list_runs();
+        assert_eq!(runs.len(), 1);
+        let run = engine.get_run(&runs[0].id).unwrap();
+        assert_eq!(run.project_id.as_deref(), Some(id.as_str()));
+        assert_eq!(run.origin.as_deref(), Some("trigger"));
+        assert_eq!(run.trigger, ev.cause);
+        let prompt = run.arguments["message"].as_str().unwrap();
+        assert!(prompt.starts_with("[event page.click from page/home") && prompt.contains("please look {{ x }}"), "{prompt}");
+        let node = run.spec.as_graph().unwrap().0.get("turn").cloned().unwrap();
+        assert_eq!(node.agent.unwrap().worker.as_deref(), Some("coder"));
+        // A busy worker: the new run queues behind it (the node waits for the worker's lock).
+        engine.projects().set_worker_busy(&id, "coder", "", true);
+        assert_eq!(mgr.deliver(&id, &t, msg("again"), &ev).unwrap(), DeliveryOutcome::Queued);
         let _ = std::fs::remove_dir_all(&root);
     }
-
     #[tokio::test]
     async fn published_events_with_targets_are_delivered_and_streamed() {
         let (mgr, engine, id, root) = question_env("auto");
@@ -1427,7 +1499,7 @@ mod tests {
         }
         assert_eq!(notices.len(), 2, "{notices:?}");
         assert!(notices[0].contains("page.click to prime") && notices[0].contains("queued"), "{notices:?}");
-        assert!(notices[1].contains("worker:coder") && notices[1].contains("not delivered"), "{notices:?}");
+        assert!(notices[1].contains("worker:coder") && notices[1].contains("delivery failed"), "{notices:?}");
         let mut streamed = false;
         while let Ok(e) = rx.try_recv() {
             streamed |= matches!(e, ChatEvent::ForgeEvent { event } if event.id == stored.id);

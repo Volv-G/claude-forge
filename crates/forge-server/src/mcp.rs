@@ -143,7 +143,9 @@ impl Ctx {
             "ask_human" => ask_human(&self.s, Asking::Prime(&self.project), a).await,
             "list_events" => self.list_events(a),
             "emit_event" => self.emit_event(a),
-            other => pages_api::call(&self.s, &self.project, "prime", other, a).unwrap_or_else(|| Err(format!("unknown tool `{other}`"))),
+            other => pages_api::call(&self.s, &self.project, "prime", other, a)
+                .or_else(|| crate::triggers_api::mcp_call(&self.s, &self.project, other, a))
+                .unwrap_or_else(|| Err(format!("unknown tool `{other}`"))),
         }
     }
 
@@ -363,6 +365,7 @@ impl Ctx {
             worktree: None,
             created_by: Some("Prime".into()),
             origin: Some("prime".into()),
+            trigger: self.s.triggers.prime_cause(&self.project),
         };
         let run = self.s.engine.start_run(req).map_err(|e| e.to_string())?;
         self.s.chat.log_run_started(&self.project, &run.id, &run.pipeline_name, run.label.clone());
@@ -439,6 +442,7 @@ impl Ctx {
             worktree: opt_str(a, "worktree").map(String::from),
             created_by: Some("Prime".into()),
             origin: Some("prime".into()),
+            trigger: self.s.triggers.prime_cause(&self.project),
         };
         let run = self.s.engine.start_run(req).map_err(|e| match e {
             forge_engine::EngineError::Invalid { message, diagnostics } if !diagnostics.is_empty() => format!(
@@ -490,6 +494,7 @@ impl Ctx {
         let data = a.get("data").cloned().unwrap_or(Value::Null);
         let ev = ForgeEvent::new(&self.project, EventSource::new(EventSourceKind::Manual, None), ty, data)
             .with_actor(Actor::new(ActorKind::Agent, "prime"))
+            .with_cause(self.s.triggers.prime_cause(&self.project))
             .with_targets(targets);
         let stored = self.s.engine.events().publish(ev).map_err(|e| format!("{e:#}"))?;
         Ok(json!({"event": stored}))
@@ -947,6 +952,7 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
     tools.push(ask_human_def());
     tools.extend(event_tool_defs());
     tools.extend(pages_api::tool_defs());
+    tools.extend(crate::triggers_api::mcp_tool_defs());
     if self_deploy {
         tools.push(tool(
             "deploy_forge",
@@ -1027,9 +1033,11 @@ mod self_deploy_tests {
         .unwrap();
         engine.projects().create("Demo", None, &dir, None).unwrap();
         let opts = crate::ServerOptions { self_deploy, staging_dir: Some(dir.join("staging")), ..Default::default() };
+        let chat = forge_engine::chat::ChatManager::new(engine.clone());
         let s = AppState {
+            triggers: forge_engine::triggers::Triggers::new(engine.clone(), chat.clone()),
             auth: crate::auth::Auth::new(&dir.join("data"), false, false),
-            chat: forge_engine::chat::ChatManager::new(engine.clone()),
+            chat,
             pages: forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone()),
             engine,
             opts: Arc::new(opts),
@@ -1101,6 +1109,41 @@ mod self_deploy_tests {
         assert_eq!(listed["events"].as_array().unwrap().len(), 1);
         assert!(c.call("emit_event", &json!({"type": "Bad"})).await.unwrap_err().contains("invalid event type"));
         assert!(c.call("emit_event", &json!({"type": "a.b", "targets": ["nobody"]})).await.unwrap_err().contains("invalid `targets`"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn trigger_tools_crud() {
+        let (c, dir) = ctx(false);
+        for n in ["create_trigger", "update_trigger", "delete_trigger", "list_triggers", "fire_trigger", "trigger_history"] {
+            assert!(tool_list(false).iter().any(|t| t["name"] == n), "{n}");
+        }
+        let out = c
+            .call("create_trigger", &json!({"name": "Nightly", "source": {"kind": "schedule", "cron": "0 3 * * *", "timezone": "UTC"}, "target": {"kind": "prime", "message": "Nightly check: run the tests"}}))
+            .await
+            .unwrap();
+        assert_eq!(out["trigger"]["id"], "nightly");
+        assert_eq!(out["trigger"]["created_by"], "Prime");
+        let listed = c.call("list_triggers", &json!({})).await.unwrap();
+        assert_eq!(listed["triggers"].as_array().unwrap().len(), 1);
+        assert!(listed["triggers"][0]["next_fire"].is_string(), "{listed}");
+        let hook = c.call("create_trigger", &json!({"name": "Hook", "source": {"kind": "webhook"}, "target": {"kind": "prime", "message": "{{ body.msg }}"}})).await.unwrap();
+        let secret = hook["trigger"]["source"]["secret"].as_str().unwrap();
+        assert!(secret.len() >= 64 && hook["note"].as_str().unwrap().contains("/hooks/demo/hook"));
+        let listed = c.call("list_triggers", &json!({})).await.unwrap();
+        assert!(!listed.to_string().contains(secret), "list masks secrets");
+        let upd = c.call("update_trigger", &json!({"id": "nightly", "enabled": false})).await.unwrap();
+        assert_eq!(upd["trigger"]["enabled"], false);
+        assert!(c.call("update_trigger", &json!({"enabled": false})).await.unwrap_err().contains("missing `id`"));
+        assert!(c.call("create_trigger", &json!({"name": "Bad", "source": {"kind": "schedule", "cron": "x"}, "target": {"kind": "prime", "message": "m"}})).await.unwrap_err().contains("invalid cron"));
+        let fired = c.call("fire_trigger", &json!({"id": "nightly", "payload": {"a": 1}})).await.unwrap();
+        assert_eq!(fired["outcome"]["status"], "delivered");
+        let hist = c.call("trigger_history", &json!({"id": "nightly"})).await.unwrap();
+        assert_eq!(hist["history"].as_array().unwrap().len(), 1);
+        assert_eq!(hist["history"][0]["source"]["kind"], "manual");
+        assert_eq!(c.call("delete_trigger", &json!({"id": "nightly"})).await.unwrap()["deleted"], "nightly");
+        assert!(c.call("delete_trigger", &json!({"id": "nightly"})).await.unwrap_err().contains("not found"));
+        assert!(c.call("no_such_tool", &json!({})).await.unwrap_err().contains("unknown tool"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -306,6 +306,7 @@ async fn run_headless(pipeline: String, args: Vec<String>, verbose: bool, engine
         project: None,
         worktree: None,
         origin: Some("user".into()),
+        trigger: None,
         created_by: std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok().map(|u| format!("{u} (terminal)")),
     };
     let run = match engine.start_run(req) {

@@ -25,4 +25,5 @@ base64 = "0.22"
 subtle = "2"
 
 [dev-dependencies]
+hmac = "0.12"
 tower = { version = "0.5", features = ["util"] }

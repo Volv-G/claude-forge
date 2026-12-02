@@ -177,6 +177,28 @@ it is redefined; `[]` clears them); `label_worker {name, labels}` sets the label
 touching its role; `list_workers` returns each worker's `labels`. Prime's context lists them as
 `coder-b [team-b, steering] (has memory): …`.
 
+Triggers (see [triggers.md](triggers.md)): viewer reads, `prime_role` changes and fires.
+
+```
+GET    /api/projects/{id}/triggers                  -> { triggers: Trigger[] }   secrets masked ("…a1b2"); schedules carry next_fire
+POST   /api/projects/{id}/triggers {name, source, target, overlap?, caps?, enabled?, id?}
+                                                    -> 201 { trigger }  (webhook secret in full, this once)   (prime_role)
+GET    /api/projects/{id}/triggers/{tid}            -> { trigger }
+PATCH  /api/projects/{id}/triggers/{tid} {…fields}  -> { trigger }  (source/target replaced as a whole; the webhook secret is kept)   (prime_role)
+DELETE /api/projects/{id}/triggers/{tid}            -> { deleted }                                (prime_role)
+POST   /api/projects/{id}/triggers/{tid}/fire {payload?} -> { outcome }  (works on paused triggers)   (prime_role)
+POST   /api/projects/{id}/triggers/{tid}/secret     -> { trigger }  (new secret in full)          (prime_role)
+GET    /api/projects/{id}/triggers/{tid}/history?limit= -> { history: [{at, source, outcome}] } newest first
+
+POST   /hooks/{project}/{trigger}                   public webhook (outside /api and the session auth)
+          secret: X-Forge-Secret | Authorization: Bearer | ?secret=, or X-Hub-Signature-256 when github_secret is set
+          -> 202 {outcome, run_id?, reason?} | 400 | 401 | 404 | 409 (paused) | 413 (> 1 MB) | 429 (60/min)
+```
+
+Errors: 400 with the precise message (bad cron, unknown pipeline/worker/worktree, bad template), 404 unknown
+project/trigger, 409 duplicate id. MCP (Prime): `list_triggers`, `create_trigger`, `update_trigger`,
+`delete_trigger`, `fire_trigger`, `trigger_history`.
+
 GET    /api/projects/{id}/chat               -> { seq, entries: LogEntry[], status: ChatStatus }
 GET    /api/projects/{id}/chat/events        SSE:
           event "snapshot": { seq, entries: LogEntry[], status: ChatStatus, runs: RunSummary[], questions: Question[] }

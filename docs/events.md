@@ -30,6 +30,9 @@ this contract; neither needs changes to the types below.
   guest label, agent name (`prime`, a worker) or `forge`.
 * `targets`: direct recipients; empty/absent = the event only reaches bus
   subscribers (triggers, UIs). Omitted from JSON when empty.
+* `cause` (optional `{"trigger": "<id>", "depth": n}`): set on events produced by runs/turns a trigger
+  started (`run.*`, `trigger.fired`, Prime's `emit_event` during a trigger-started turn). The loop guard of the
+  trigger system uses it, see [triggers.md](triggers.md#loop-guard).
 * Rust: `forge_engine::events::{ForgeEvent, EventSource, EventSourceKind, Actor,
   ActorKind, Target}`. `ForgeEvent::new(project, source, type, data)` assigns id
   and ts; `.with_actor(..)`, `.with_targets(..)`. When deserializing, `id` may be
@@ -47,6 +50,7 @@ Names in use:
 | `run.finished` / `run.failed` / `run.cancelled` | engine, when a run **of a project** ends | `run_id, pipeline, label, status, outputs (≤2 KB, else clipped string), worktree, origin, error` — source `run/<run id>`, actor system |
 | `question.answered` / `question.dismissed` | ask-human store, for questions of a project | `question_id, question, answer (or dismissal explanation), run_id, prime (bool), worker` — source `question/<Q id>`, actor the resolving user |
 | `page.*` (`page.question` {id,text}, `page.error` {kind,message,version,stack}, anything the page `emit`s) | interactive pages, see [pages.md](pages.md) — source `page/<page id>`, actor guest `guest`, targets = the page's | event-defined |
+| `trigger.fired` | the trigger system, on every firing | `trigger, name, source, outcome, run_id, reason` - source `system/<trigger id>`, carries `cause` |
 | `webhook.received` | webhooks (reserved) | request summary |
 | `schedule.tick` | schedules (reserved) | schedule-defined |
 | anything valid | Prime via `emit_event` (source `manual`, actor agent `prime`) | free |
@@ -97,8 +101,7 @@ existing runtime type; `text` is extra text, to which the event is added:
   running turn (`Steered`); busy otherwise → queued for the next turn
   (`Queued`). Images ride along (if a steered message is lost when its turn
   ends, it is re-queued as text only). Archived projects are refused (`Err`).
-* **Target::Worker** — `Unsupported("worker turns outside runs are added by the
-  trigger system")` for now.
+* **Target::Worker** — a worker turn outside a pipeline, as a run of an embedded one-node pipeline (see [triggers.md](triggers.md#worker-turns-outside-runs)): `Started`, or `Queued` when the worker is busy; `Err` for an unknown worker/worktree.
 
 **Automatic delivery**: `ChatManager` subscribes to the bus. For each event
 with non-empty `targets` it calls `deliver` once per target (message text = the

@@ -1,0 +1,214 @@
+/* Triggers section (project panel) and its dialogs */
+.trigger-row {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.trigger-row.paused .trigger-name,
+.trigger-row.paused .trigger-icon {
+  opacity: 0.55;
+}
+.trigger-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.trigger-icon {
+  width: 16px;
+  text-align: center;
+  flex: none;
+}
+.trigger-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trigger-state,
+.trigger-target {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* enabled toggle */
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 28px;
+  height: 16px;
+  flex: none;
+  cursor: pointer;
+}
+.switch input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: inherit;
+}
+.switch-knob {
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  background: var(--border-2);
+  transition: background 0.12s;
+  pointer-events: none;
+}
+.switch-knob::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text);
+  transition: transform 0.12s;
+}
+.switch input:checked + .switch-knob {
+  background: var(--c-succeeded);
+}
+.switch input:checked + .switch-knob::after {
+  transform: translateX(12px);
+}
+.switch input:focus-visible + .switch-knob {
+  outline: 2px solid var(--c-running);
+  outline-offset: 2px;
+}
+.switch input:disabled + .switch-knob {
+  opacity: 0.5;
+}
+
+/* editor */
+.trg-editor,
+.trg-history-modal {
+  width: min(560px, 94vw);
+  max-height: 84vh;
+  display: flex;
+  flex-direction: column;
+}
+.trg-editor .modal-body,
+.trg-history-modal .modal-body {
+  overflow-y: auto;
+  min-height: 0;
+}
+.trg-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.trg-group-h {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-2);
+}
+.trg-seg {
+  display: flex;
+  gap: 6px;
+}
+.trg-row2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.trg-where {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  margin: 3px 0;
+}
+.trg-editor textarea.mono,
+.trg-editor input.mono {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px;
+}
+.trg-example {
+  display: block;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 11px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.trg-secret .copyable {
+  word-break: break-all;
+}
+
+/* history */
+.trg-history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.trg-hrow {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr) auto;
+  grid-template-areas: "time src out" ". detail run";
+  gap: 2px 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+  align-items: baseline;
+}
+.trg-htime {
+  grid-area: time;
+}
+.trg-hsrc {
+  grid-area: src;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.trg-hout {
+  grid-area: out;
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.trg-hrow .link {
+  grid-area: run;
+  justify-self: end;
+}
+
+@media (max-width: 767px) {
+  .trg-editor,
+  .trg-history-modal {
+    width: 100vw;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+  .trg-row2 {
+    grid-template-columns: 1fr;
+  }
+  .trg-hrow {
+    grid-template-columns: 56px minmax(0, 1fr);
+    grid-template-areas: "time src" ". out" ". run";
+  }
+  .trg-hout {
+    text-align: left;
+  }
+  .switch {
+    width: 36px;
+    height: 20px;
+  }
+  .switch-knob::after {
+    width: 16px;
+    height: 16px;
+  }
+  .switch input:checked + .switch-knob::after {
+    transform: translateX(16px);
+  }
+}

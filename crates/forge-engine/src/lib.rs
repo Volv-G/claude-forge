@@ -15,6 +15,7 @@ pub mod questions;
 pub mod sessions;
 pub mod runtime;
 pub mod store;
+pub mod triggers;
 pub mod worktrees;
 
 pub use engine::{Engine, EngineConfig, EngineError, ExecSink, GlobalEvent, StartRunRequest, ValidationResult};

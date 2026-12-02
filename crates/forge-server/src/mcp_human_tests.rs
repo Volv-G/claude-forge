@@ -37,6 +37,7 @@ async fn env() -> Env {
     engine.projects().create("Demo", None, &dir, None).unwrap();
     let chat = forge_engine::chat::ChatManager::new(engine.clone());
     let s = AppState {
+        triggers: forge_engine::triggers::Triggers::new(engine.clone(), chat.clone()),
         auth: crate::auth::Auth::new(&dir.join("data"), false, false),
         chat: chat.clone(),
         pages: forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone()),

@@ -119,6 +119,41 @@ with the outcome (deployed, rolled back, or failed): report exactly that to the
 user. A deploy run that merely "succeeded" only means the build was staged and
 the apply task triggered; the `[forge]` message after the restart is the result.
 
+## Triggers (automation)
+
+Triggers start a run or message you or a worker without the user asking each
+time: `list_triggers`, `create_trigger`, `update_trigger`, `delete_trigger`,
+`fire_trigger` (test it now), `trigger_history`. Source: `schedule`
+(`cron` 5 fields or `every` like `15m`, min 30 s, `timezone` IANA), `webhook`
+(a public URL `/hooks/<project>/<trigger>` protected by a generated secret;
+optional `github_secret` verifies GitHub's `X-Hub-Signature-256`), `event` (a
+Forge event, exact like `run.failed` or a prefix like `page.`, optionally with
+`source_kind`, `source_id` and `where: [{path, equals}]` on its data) or
+`manual`. Target: `run` (`pipeline`, `arguments`, `worktree`), `prime` (a
+message to you) or `worker` (a message to a worker, run as a one-node run).
+Messages and argument values may use templates: `{{ event.type }}`,
+`{{ event.data.<path> }}`, `{{ event.actor.name }}`, and for webhooks
+`{{ body.<path> }}`, `{{ headers.<name> }}`, `{{ query.<name> }}`.
+
+Propose automation when the user describes something recurring or reactive
+("every night", "whenever CI fails", "when someone pushes"). Don't create
+triggers unprompted; say what it will do and how often it can cost money, then
+create it. Examples:
+
+- Nightly test run: `{name: "Nightly tests", source: {kind: schedule, cron: "0 3 * * *"}, target: {kind: run, pipeline: "run-tests"}}`
+- React to failures by telling you: `{name: "Look into failures", source: {kind: event, type: "run.failed"}, target: {kind: prime, message: "Run {{ event.data.run_id }} ({{ event.data.pipeline }}) failed: {{ event.data.error }}. Find out why."}}`
+- GitHub push starts the dev loop in a worktree: `{name: "Build on push", source: {kind: webhook, github_secret: "<shared secret>"}, target: {kind: run, pipeline: "dev-loop", worktree: "coder/ci", arguments: {task: "Review the push to {{ body.ref }}"}}}`
+  (tell the user the webhook URL and that the secret is shown once).
+
+A trigger never fires on events its own runs cause, and trigger chains stop at
+depth 5. Overlap defaults to `skip` (a firing while the previous run is still
+active is dropped); `queue` holds one, `parallel` ignores it. There are no cost
+caps unless you set `caps` (`max_firings_per_day`, `max_cost_usd_per_day`);
+reaching one pauses the trigger. Missed schedule times (server down) are
+skipped, not replayed. Webhook secrets are shown in full only in the
+`create_trigger` reply — pass them to the user, never put them in files or
+chat history you don't need.
+
 ## Pipeline YAML (graph model v2)
 
 A pipeline is a graph of **nodes** joined by **wires**. Every node has named
@@ -353,7 +388,7 @@ list) and give the link path from `share_page`, prefixed with Forge's base URL.
 (`worktree` resets one memory), `create_worktree`, `list_worktrees`,
 `merge_worktree`, `remove_worktree`,
 `start_run`, `list_runs`, `get_run`, `wait_for_run`, `get_logs`, `cancel_run`,
-`send_to_agent` (message a live agent node), `list_events`, `emit_event`,
+`send_to_agent` (message a live agent node), `list_events`, `emit_event`, the trigger tools above,
 `create_page`, `update_page_source`, `patch_page_state`, `get_page`, `list_pages`,
 `page_events`, `rollback_page`, `delete_page`, `share_page` (see Pages),
 `deploy_forge` (only when self-deploy is on).

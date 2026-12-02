@@ -37,6 +37,7 @@ fn run(id: &str, project: &str, worktree: Option<&str>, execs: Vec<Execution>) -
         project_id: Some(project.into()),
         origin: None,
         worktree: worktree.map(String::from),
+        trigger: None,
         spec: Default::default(),
         graph: None,
         arguments: Value::Null,

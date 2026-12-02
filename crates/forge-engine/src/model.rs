@@ -196,6 +196,9 @@ pub struct Run {
     /// Worktree (`<worker>/<name>`) the run works in; its path is the run's workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
+    /// The trigger that started this run (loop guard; see docs/triggers.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<crate::events::TriggerCause>,
     #[serde(deserialize_with = "forge_core::lenient_spec")]
     pub spec: ComponentSpec,
     /// The resolved graph (nodes with ports, wires) for rendering; absent for

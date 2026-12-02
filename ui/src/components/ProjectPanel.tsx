@@ -10,6 +10,7 @@ import { PRIME_AGENT, agentHref, workerStatusLine } from "../util/agents";
 import { Copyable, Diagnostics, StatusPill } from "./common";
 import { PipelineGraphView } from "../graph/PipelineGraphView";
 import { Modal } from "./Modal";
+import { TriggersSection } from "./TriggersSection";
 
 export function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: string) => void }) {
   const { me } = useAuth();
@@ -237,10 +238,10 @@ function LabelEditor({ initial, onSave, onCancel }: { initial: string[]; onSave:
   );
 }
 
-type MenuItem = { key: string; text: string; onSelect: () => void; danger?: boolean; disabled?: boolean };
+export type MenuItem = { key: string; text: string; onSelect: () => void; danger?: boolean; disabled?: boolean };
 
 /** Compact "⋯" button with a dropdown of actions; closes on outside click, Esc and after choosing. */
-function RowMenu({ label, items }: { label: string; items: MenuItem[] }) {
+export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const enabledItems = () => Array.from(box.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
@@ -795,6 +796,13 @@ function ProjectDetails({
           </div>
         ))}
       </div>
+
+      <TriggersSection
+        projectId={p.id}
+        canManage={canManage}
+        archived={!!p.archived_at}
+        choices={{ pipelines: detail.pipelines.map((pl) => pl.name), workers: allWorkers.map((w) => w.name), worktrees: (detail.worktrees ?? []).map((w) => w.id) }}
+      />
 
       <div className="pdetail-section">
         <div className="pdetail-h">

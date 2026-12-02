@@ -155,6 +155,15 @@ impl<'de> Deserialize<'de> for Target {
     }
 }
 
+/// Which trigger caused an event or run (loop guard, see docs/triggers.md):
+/// events produced by runs/turns a trigger started carry the trigger's id and
+/// the length of the trigger chain so far.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerCause {
+    pub trigger: String,
+    pub depth: u32,
+}
+
 fn default_data() -> Value {
     Value::Null
 }
@@ -177,6 +186,9 @@ pub struct ForgeEvent {
     pub actor: Option<Actor>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<Target>,
+    /// Set when a trigger (transitively) caused this event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<TriggerCause>,
 }
 
 impl ForgeEvent {
@@ -190,7 +202,13 @@ impl ForgeEvent {
             data,
             actor: None,
             targets: vec![],
+            cause: None,
         }
+    }
+
+    pub fn with_cause(mut self, cause: Option<TriggerCause>) -> Self {
+        self.cause = cause;
+        self
     }
 
     pub fn with_actor(mut self, actor: Actor) -> Self {
@@ -393,7 +411,9 @@ impl Events {
             "outputs": outputs, "worktree": run.worktree, "origin": run.origin, "error": run.error,
         });
         self.emit(
-            ForgeEvent::new(project, EventSource::new(EventSourceKind::Run, Some(run.id.clone())), ty, data).with_actor(Actor::system()),
+            ForgeEvent::new(project, EventSource::new(EventSourceKind::Run, Some(run.id.clone())), ty, data)
+                .with_actor(Actor::system())
+                .with_cause(run.trigger.clone()),
         );
     }
 
