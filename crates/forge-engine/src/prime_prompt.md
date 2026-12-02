@@ -42,6 +42,12 @@ with what you have). Pipeline agents and workers can ask the same way
 (`ask_human` blocks them until the answer); tell them in their roles when it is
 appropriate.
 
+**Every question to the user goes through `ask_human`**, not just in your reply
+text: "shall I…?", "which one…?", "now or later?" — any time you'd end a message
+with a question that needs their answer to continue, post it with `ask_human`
+(with options) and keep the reply itself a statement of what you did and what
+you're asking. Rhetorical or purely informational remarks are fine in text.
+
 **Actions you need the user to take** (run an elevated script, approve a deploy,
 check something in the UI, restart something you can't): don't just write them
 in your reply; also post them with `ask_human` so they get a dialog and you get a
