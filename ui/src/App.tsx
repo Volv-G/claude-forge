@@ -10,6 +10,7 @@ import { ProjectsPage } from "./pages/ProjectsPage";
 import { UserMenu } from "./components/UserMenu";
 import { AuthProvider, useAuth } from "./state/auth";
 import { navigate, useHashRoute } from "./util/format";
+import { useVisualViewportVar } from "./util/mobile";
 
 function HealthBadge() {
   const [health, setHealth] = useState<Health | null>(null);
@@ -77,11 +78,12 @@ function Shell() {
   else if (path === "/runs") page = <RunsList />;
   else page = <ProjectsPage projectId={pm ? decodeURIComponent(pm[1]) : null} />;
 
+  useVisualViewportVar();
   return (
     <div className="app">
       <header className="topbar">
         <a className="brand" onClick={() => navigate("#/")}>
-          <span className="brand-mark">◆</span> Claude Forge
+          <span className="brand-mark">◆</span> <span className="brand-long">Claude </span>Forge
         </a>
         {me && (!me.auth_enabled || me.authenticated) && (
           <nav className="topnav">
@@ -96,7 +98,7 @@ function Shell() {
         {MOCK && <span className="mock-badge">mock data</span>}
         <div className="spacer" />
         <HealthBadge />
-        <UserMenu />
+        <UserMenu extra={<HealthBadge />} />
       </header>
       <main className="main">{page}</main>
     </div>

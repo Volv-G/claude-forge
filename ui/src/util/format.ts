@@ -30,6 +30,15 @@ export function fmtTime(iso?: string): string {
   return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+/** Compact time for phones: "16:14" today, "Dec 1 16:14" otherwise (the full date goes in a tooltip). */
+export function fmtShortTime(iso?: string, now: Date = new Date()): string {
+  if (!iso) return "–";
+  const d = new Date(iso);
+  const t = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return t;
+  return `${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${t}`;
+}
+
 export function fmtRelative(iso?: string, now: number = Date.now()): string {
   if (!iso) return "–";
   const diff = now - Date.parse(iso);

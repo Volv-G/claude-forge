@@ -828,12 +828,15 @@ export function ProjectPanel({
   detail,
   detailError,
   chat,
+  switcher,
   onSelect,
   onNew,
   onChanged,
   onDeleted,
   loadError,
 }: {
+  /** Phone-only Chat | Project switch. */
+  switcher?: React.ReactNode;
   projects: ProjectSummary[] | null;
   selectedId: string | null;
   detail: ProjectDetail | null;
@@ -852,7 +855,7 @@ export function ProjectPanel({
   const item = (p: ProjectSummary) => (
     <div key={p.id} className={`pp-item ${p.id === selectedId ? "active" : ""} ${p.archived_at ? "archived" : ""}`} onClick={() => onSelect(p.id)}>
       <div className="pp-item-top">
-        <span className="strong">{p.name}</span>
+        <span className="strong pp-item-name">{p.name}</span>
         {p.prime_busy && (
           <span className="st-running small" title="Prime is working">
             ◐
@@ -872,6 +875,7 @@ export function ProjectPanel({
       <div className="pp-head">
         <span className="pp-title">Projects</span>
         <div className="spacer" />
+        {switcher}
         {onNew && (
           <button className="btn small primary" onClick={onNew}>
             + New

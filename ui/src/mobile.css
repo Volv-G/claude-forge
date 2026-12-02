@@ -1,0 +1,444 @@
+/* Phones (below 768px). Desktop styles are untouched: everything phone-specific is in the media block.
+   Keep the breakpoint in sync with util/mobile.ts. */
+
+/* Elements that exist only for one form factor. */
+.mob-only {
+  display: none;
+}
+
+/* ---- notice groups (a run's consecutive progress notices) ---- */
+.chat-notice-group {
+  border-left: 3px solid var(--c-running);
+  background: color-mix(in srgb, var(--bg-3) 60%, transparent);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+.chat-notice-group.lvl-success {
+  border-left-color: var(--c-succeeded);
+}
+.chat-notice-group.lvl-warning {
+  border-left-color: var(--c-cancelled);
+}
+.chat-notice-group.lvl-error {
+  border-left-color: var(--c-failed);
+}
+.chat-notice-group .chat-notice {
+  border-left: 0;
+  background: none;
+}
+.chat-group-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.chat-group-toggle .chat-notice-icon {
+  flex: none;
+}
+.chat-group-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.chat-group-latest {
+  padding: 0 10px 6px 28px;
+  font-size: 12px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-group-latest.lvl-error,
+.chat-group-latest.lvl-warning {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.chat-group-latest.lvl-error {
+  color: var(--c-failed);
+}
+.chat-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 4px;
+}
+
+/* ---- segmented Chat | Project control ---- */
+.view-switch {
+  flex: none;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+}
+.view-switch button {
+  min-height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.view-switch button.active {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.head-menu {
+  position: relative;
+  flex: none;
+}
+.head-menu-btn {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.menu-info {
+  padding: 8px 10px;
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+  .desk-only {
+    display: none !important;
+  }
+  .view-switch {
+    display: inline-flex;
+  }
+  .head-menu {
+    display: block;
+  }
+  .user-chip.mob-only {
+    display: inline-block;
+  }
+  .menu.mob-only,
+  .menu-info.mob-only {
+    display: block;
+  }
+
+  /* The app is exactly the visible viewport: dvh, and --vvh follows the on-screen keyboard. */
+  html,
+  body {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  .app {
+    height: 100dvh;
+    height: var(--vvh, 100dvh);
+  }
+  /* Form fields at 16px so iOS does not zoom in on focus. */
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+  .btn,
+  .link {
+    white-space: nowrap;
+  }
+  .btn {
+    min-height: 36px;
+  }
+  .btn.small {
+    min-height: 32px;
+  }
+
+  /* ---- top bar: one line ---- */
+  .topbar {
+    height: 48px;
+    gap: 6px;
+    padding: env(safe-area-inset-top) max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+    box-sizing: content-box;
+  }
+  .brand,
+  .topbar > * {
+    white-space: nowrap;
+  }
+  .brand-long,
+  .topbar > .health,
+  .mock-badge {
+    display: none;
+  }
+  .topnav {
+    margin-left: 2px;
+    gap: 0;
+  }
+  .topnav-item {
+    padding: 8px 9px;
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .user-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 34px;
+    padding: 0 10px;
+    max-width: 120px;
+    white-space: nowrap;
+  }
+  .user-chip .role-badge {
+    display: none;
+  }
+  .user-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .menu {
+    min-width: 200px;
+    max-width: calc(100vw - 20px);
+  }
+  .menu .health {
+    display: inline-block;
+    white-space: normal;
+    word-break: break-word;
+  }
+  .menu-item {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+  }
+
+  /* ---- Chat | Project: two full-height views ---- */
+  .projects-page {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .pp-resizer {
+    display: none;
+  }
+  .chat-pane {
+    border-right: 0;
+    border-bottom: 0;
+  }
+  .projects-page.mv-chat .projects-panel,
+  .projects-page.mv-project .chat-pane {
+    display: none;
+  }
+
+  .chat-head,
+  .pp-head {
+    gap: 8px;
+    padding: 6px 10px;
+    min-height: 48px;
+    flex-wrap: nowrap;
+  }
+  .chat-title,
+  .pp-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chat-head > .spacer,
+  .pp-head > .spacer {
+    display: none;
+  }
+  .chat-head > *,
+  .pp-head > * {
+    flex-shrink: 0;
+  }
+  .chat-head > .chat-title,
+  .pp-head > .pp-title {
+    flex-shrink: 1;
+  }
+  .chat-head .tag {
+    display: none;
+  }
+  .chat-stop {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+  .chat-callout {
+    margin: 6px 10px 0;
+  }
+
+  .chat-log {
+    padding: 12px 10px 8px;
+    gap: 6px;
+  }
+  .chat-composer {
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+  }
+  .chat-composer-row {
+    gap: 6px;
+  }
+  .chat-composer textarea {
+    min-height: 40px;
+    max-height: 30dvh;
+  }
+  .chat-composer .attach-btn,
+  .chat-composer-row .btn.primary {
+    min-height: 40px;
+  }
+
+  /* ---- notices: one line each, tap the text for the rest ---- */
+  .chat-notice {
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    min-height: 36px;
+  }
+  .chat-notice-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .chat-notice.expanded .chat-notice-text {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .chat-notice.lvl-error .chat-notice-text,
+  .chat-notice.lvl-warning .chat-notice-text {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+  }
+  .chat-notice-open,
+  .chat-notice-time,
+  .chat-notice-icon {
+    flex: none;
+    white-space: nowrap;
+  }
+  .chat-notice-open {
+    min-height: 32px;
+    padding: 0 4px;
+  }
+  .chat-user-meta {
+    white-space: nowrap;
+  }
+
+  /* ---- projects panel ---- */
+  .pp-item {
+    padding: 12px 12px;
+  }
+  .pp-item-top {
+    min-width: 0;
+  }
+  .pp-item-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pp-item .tag,
+  .pp-item-top .small {
+    flex: none;
+    white-space: nowrap;
+  }
+  .pp-item > .muted.tiny,
+  .worker-name,
+  .prun-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .prun {
+    min-height: 40px;
+  }
+  .tag,
+  .st-running.tag,
+  .pactions .link,
+  .pdetail-h {
+    white-space: nowrap;
+  }
+  .pactions {
+    flex-wrap: wrap;
+    gap: 4px 14px;
+  }
+  .pactions .link,
+  .pdetail .link.small {
+    min-height: 32px;
+  }
+
+  /* ---- question dialog: a bottom sheet ---- */
+  .q-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .q-dialog {
+    width: 100%;
+    max-height: 88dvh;
+    border-radius: 14px 14px 0 0;
+    border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .q-head {
+    padding: 10px 12px;
+    min-height: 48px;
+  }
+  .q-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .q-body {
+    padding: 12px;
+  }
+  .q-choice {
+    padding: 10px;
+    min-height: 44px;
+    align-items: center;
+  }
+  .q-actions {
+    flex-wrap: wrap;
+  }
+  .q-hint {
+    display: none;
+  }
+  .q-pill {
+    right: 12px;
+    bottom: calc(76px + env(safe-area-inset-bottom));
+  }
+
+  /* ---- run view and other pages ---- */
+  .page {
+    padding: 12px 10px;
+  }
+  .run-header {
+    gap: 6px 10px;
+    padding: 6px 10px;
+  }
+  .run-title,
+  .run-stat {
+    min-width: 0;
+  }
+  .run-name,
+  .run-stat {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .run-body {
+    grid-template-rows: minmax(0, 55%) minmax(0, 45%);
+  }
+}

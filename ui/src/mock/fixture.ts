@@ -11,7 +11,7 @@ import type {
   RunSummary,
   Snapshot,
 } from "../api/types";
-import type { ChatStatus, ProjectDetail, ProjectSummary, Worker } from "../api/types";
+import type { ChatStatus, ProjectDetail, ProjectSummary, Question, Worker } from "../api/types";
 import type { ChatStreamHandlers, StreamHandlers } from "../api/client";
 
 const t0 = Date.now() - 95_000;
@@ -191,6 +191,7 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
     const id = decodeURIComponent(path.split("execution_id=")[1] ?? "");
     return out({ entries: logs[id] ?? [] });
   }
+  if (p.endsWith("/questions")) return out({ questions: [] });
   if (p.endsWith("/pause")) return out(((run = { ...run, paused: true }), summary()));
   if (p.endsWith("/resume")) return out(((run = { ...run, paused: false }), summary()));
   if (p.endsWith("/cancel")) return out(((run = { ...run, status: "cancelled", ended_at: new Date().toISOString() }), summary()));
@@ -355,9 +356,28 @@ export function mockSubscribeChat(_projectId: string, h: ChatStreamHandlers): ()
     entry({ kind: "run_started", run_id: run.id, pipeline: "code-review-test", label: "--json flag" }),
     entry({ kind: "agent_result", subtype: "success", is_error: false, num_turns: 4, cost_usd: 0.031, result: null, structured_output: null }),
     entry({ kind: "notice", level: "warning", text: "build · iteration 1: review requested changes, tests failed", run_id: run.id }),
+    ...["needs_fix", "tests", "tests_red", "done"].map((n) => entry({ kind: "notice", level: "info", text: `${n} succeeded — exit 0`, run_id: run.id })),
   ];
+  // `?mock&question` opens a question dialog (for layout checks).
+  const questions: Question[] = new URLSearchParams(window.location.search).has("question")
+    ? [
+        {
+          id: "Q1",
+          project: "demo",
+          asker: { kind: "prime" },
+          question: "Deploy the new build to production now, or wait until the nightly window?",
+          options: ["Deploy now", "Wait for the nightly window", "Deploy to staging first"],
+          multiple: false,
+          allow_free_text: true,
+          context: "All 12 tests pass and the reviewer approved after two iterations.",
+          wait: true,
+          status: "open",
+          created_at: new Date().toISOString(),
+        },
+      ]
+    : [];
   h.onConnection(true);
-  h.onSnapshot({ seq: cseq, entries, status: chatStatus, runs: [{ ...summary(), project_id: "demo", origin: "prime" }] });
+  h.onSnapshot({ seq: cseq, entries, status: chatStatus, runs: [{ ...summary(), project_id: "demo", origin: "prime" }], questions });
   let step = 0;
   const timer = setInterval(() => {
     step += 1;

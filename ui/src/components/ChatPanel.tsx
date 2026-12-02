@@ -4,7 +4,10 @@ import type { ChatImage, ChatStatus, ExecStatus, JsonValue, LogEntry, NoticeLeve
 import { hasRole } from "../api/types";
 import type { ChatState } from "../state/chatState";
 import { useAuth } from "../state/auth";
-import { elapsed, fmtCost, fmtTime, navigate, useNow } from "../util/format";
+import { elapsed, fmtCost, fmtShortTime, fmtTime, navigate, useNow } from "../util/format";
+import { useIsMobile } from "../util/mobile";
+import { groupNotices, worstLevel } from "../util/notices";
+import type { ChatItem, NoticeEntry } from "../util/notices";
 import { StatusPill } from "./common";
 import { Markdown } from "./Markdown";
 import { QuestionDialog } from "./QuestionDialog";
@@ -144,6 +147,74 @@ function UserText({ text, images, projectId }: { text: string; images: ChatImage
   return <Markdown className="md-user" text={tail ? `${md}\n\n${tail}` : md} />;
 }
 
+/** Compact time on phones (full date in the tooltip), the full stamp on desktop. */
+function Time({ ts, className }: { ts: string; className?: string }) {
+  const mobile = useIsMobile();
+  return (
+    <span className={className} title={fmtTime(ts)}>
+      {mobile ? fmtShortTime(ts) : fmtTime(ts)}
+    </span>
+  );
+}
+
+function Notice({ entry }: { entry: NoticeEntry }) {
+  // One line on phones; tap the text for the rest (errors and warnings always show up to 3 lines).
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`chat-notice lvl-${entry.level}${open ? " expanded" : ""}`}>
+      <span className="chat-notice-icon">{NOTICE_ICON[entry.level] ?? "ℹ"}</span>
+      <span className="chat-notice-text" onClick={() => setOpen((o) => !o)}>
+        {entry.text}
+      </span>
+      {entry.run_id && (
+        <button className="link small chat-notice-open" onClick={() => openRun(entry.run_id!)}>
+          open run
+        </button>
+      )}
+      <Time ts={entry.ts} className="muted tiny chat-notice-time" />
+    </div>
+  );
+}
+
+/** Consecutive progress notices of one run as one expandable row: the latest status stays visible. */
+function NoticeGroup({ runId, notices, runs }: { runId: string; notices: NoticeEntry[]; runs: Record<string, RunSummary> }) {
+  const [open, setOpen] = useState(false);
+  const latest = notices[notices.length - 1];
+  const level = worstLevel(notices);
+  const problems = notices.filter((n) => n.level === "error" || n.level === "warning").length;
+  const run = runs[runId];
+  const name = run?.label || run?.pipeline_name || runId;
+  return (
+    <div className={`chat-notice-group lvl-${level}`}>
+      <div className={`chat-notice lvl-${level} group-head`}>
+        <button className="chat-group-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          <span className="chat-notice-icon">{NOTICE_ICON[level]}</span>
+          <span className="chat-group-title">
+            Run {name}: {notices.length} updates{problems > 0 ? ` · ${level === "error" ? "✕" : "⚠"}${problems}` : ""}
+          </span>
+          <span className="caret">{open ? "▾" : "▸"}</span>
+        </button>
+        <button className="link small chat-notice-open" onClick={() => openRun(runId)}>
+          open run
+        </button>
+        <Time ts={latest.ts} className="muted tiny chat-notice-time" />
+      </div>
+      {!open && (
+        <div className={`chat-group-latest lvl-${latest.level}`} title={latest.text}>
+          {latest.text}
+        </div>
+      )}
+      {open && (
+        <div className="chat-group-body">
+          {notices.map((n) => (
+            <Notice key={n.seq} entry={n} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Entry({
   entry,
   results,
@@ -160,7 +231,7 @@ function Entry({
       return (
         <div className="chat-user">
           <div className="chat-user-meta muted tiny">
-            {entry.author ?? "you"} · {fmtTime(entry.ts)}
+            {entry.author ?? "you"} · <Time ts={entry.ts} />
             {entry.steer && (
               <span className="chat-steer-tag" title="Delivered into the turn Prime was already working on"> · steered</span>
             )}
@@ -184,18 +255,7 @@ function Entry({
       // Shown with its tool_use; an orphan result (use not loaded) still renders.
       return null;
     case "notice":
-      return (
-        <div className={`chat-notice lvl-${entry.level}`}>
-          <span className="chat-notice-icon">{NOTICE_ICON[entry.level] ?? "ℹ"}</span>
-          <span className="chat-notice-text">{entry.text}</span>
-          {entry.run_id && (
-            <button className="link small" onClick={() => openRun(entry.run_id!)}>
-              open run
-            </button>
-          )}
-          <span className="muted tiny chat-notice-time">{fmtTime(entry.ts)}</span>
-        </div>
-      );
+      return <Notice entry={entry} />;
     case "question":
       return <QuestionEntry entry={entry} />;
     case "run_started":
@@ -253,6 +313,7 @@ function Composer({
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const mobile = useIsMobile();
   const ref = useRef<HTMLTextAreaElement>(null);
   // Latest draft state for handlers that run several times before a re-render
   // (a paste with several images), and the caret to restore after an insert.
@@ -481,12 +542,16 @@ function Composer({
       <div className="chat-composer-row">
         <textarea
           ref={ref}
-          rows={Math.min(8, Math.max(2, text.split("\n").length))}
+          rows={Math.min(8, Math.max(mobile ? 1 : 2, text.split("\n").length))}
           value={text}
           placeholder={
-            status?.busy
-              ? "Prime is working — your message will be delivered into the current turn…"
-              : "Message Prime…  (Enter to send, Shift+Enter for a new line; paste or drop images)"
+            mobile
+              ? status?.busy
+                ? "Steer Prime…"
+                : "Message Prime…"
+              : status?.busy
+                ? "Prime is working — your message will be delivered into the current turn…"
+                : "Message Prime…  (Enter to send, Shift+Enter for a new line; paste or drop images)"
           }
           onChange={(e) => {
             textRef.current = e.target.value;
@@ -517,8 +582,19 @@ function Composer({
   );
 }
 
-export function ChatPanel({ project, chat }: { project: Project; chat: ChatState }) {
+export function ChatPanel({ project, chat, switcher }: { project: Project; chat: ChatState; switcher?: React.ReactNode }) {
   const { me } = useAuth();
+  const mobile = useIsMobile();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (e: Event) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [menuOpen]);
   const roleNeeded = me?.policy?.prime_role ?? "admin";
   const canChat = !me?.auth_enabled || hasRole(me?.user?.role, roleNeeded);
   const status = chat.status;
@@ -564,38 +640,77 @@ export function ChatPanel({ project, chat }: { project: Project; chat: ChatState
     }
   };
 
+  const resetChat = () =>
+    act(() => api.resetChat(project.id), "Start a new conversation with Prime? It will forget this conversation (workers keep their memory).");
+  const cost = status && status.total_cost_usd > 0 ? fmtCost(status.total_cost_usd) : null;
+  const items = mobile ? groupNotices(chat.entries) : chat.entries.map((entry): ChatItem => ({ type: "entry", entry }));
+
+  const renderEntry = (e: LogEntry) =>
+    hasOrphan(e, uses) && e.kind === "tool_result" ? (
+      <div key={e.seq} className={`chat-sys mono ${e.is_error ? "stderr" : ""}`}>
+        {e.content}
+      </div>
+    ) : (
+      <Entry key={e.seq} entry={e} results={results} runs={chat.runs} projectId={project.id} />
+    );
+
   return (
     <div className="chat">
       <div className="chat-head">
         <span className="chat-title">
-          <span className="prime-mark">✦</span> Prime
-          <span className="muted"> · {project.name}</span>
+          <span className="prime-mark">✦</span> <span className="desk-only">Prime</span>
+          <span className="muted desk-only"> · </span>
+          <span className="muted chat-title-name">{project.name}</span>
         </span>
         {archived && <span className="tag">archived</span>}
         <span className={`conn ${chat.connected ? "on" : "off"}`} title={chat.connected ? "Live" : "Disconnected — retrying"}>
           ●
         </span>
-        {status && status.total_cost_usd > 0 && (
-          <span className="muted small" title="Prime's own cost (all turns)">
-            {fmtCost(status.total_cost_usd)}
+        {cost && (
+          <span className="muted small desk-only" title="Prime's own cost (all turns)">
+            {cost}
           </span>
         )}
         <div className="spacer" />
         {canChat && status?.busy && (
-          <button className="btn danger small" onClick={() => act(() => api.stopChat(project.id))}>
-            ■ Stop
+          <button className="btn danger small chat-stop" aria-label="Stop" onClick={() => act(() => api.stopChat(project.id))}>
+            ■<span className="desk-only"> Stop</span>
           </button>
         )}
         {canChat && !archived && (
           <button
-            className="btn ghost small"
+            className="btn ghost small desk-only"
             disabled={!!status?.busy}
             title={status?.busy ? "Stop Prime first" : "Start a new Prime conversation (history stays visible)"}
-            onClick={() => act(() => api.resetChat(project.id), "Start a new conversation with Prime? It will forget this conversation (workers keep their memory).")}
+            onClick={() => void resetChat()}
           >
             New conversation
           </button>
         )}
+        {switcher}
+        <div className="head-menu mob-only" ref={menuRef}>
+          <button className="head-menu-btn" aria-label="More" aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
+            ⋯
+          </button>
+          {menuOpen && (
+            <div className="menu">
+              <div className="menu-info">Prime cost: {cost ?? "$0.00"}</div>
+              {canChat && !archived && (
+                <button
+                  className="menu-item"
+                  disabled={!!status?.busy}
+                  title={status?.busy ? "Stop Prime first" : undefined}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void resetChat();
+                  }}
+                >
+                  New conversation
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
       {actionErr && <div className="callout error chat-callout">{actionErr}</div>}
       {status?.last_error && !status.busy && <div className="callout error chat-callout">{status.last_error}</div>}
@@ -624,13 +739,11 @@ export function ChatPanel({ project, chat }: { project: Project; chat: ChatState
               </ul>
             </div>
           )}
-          {chat.entries.map((e) =>
-            hasOrphan(e, uses) && e.kind === "tool_result" ? (
-              <div key={e.seq} className={`chat-sys mono ${e.is_error ? "stderr" : ""}`}>
-                {e.content}
-              </div>
+          {items.map((it) =>
+            it.type === "group" ? (
+              <NoticeGroup key={`g${it.notices[0].seq}`} runId={it.runId} notices={it.notices} runs={chat.runs} />
             ) : (
-              <Entry key={e.seq} entry={e} results={results} runs={chat.runs} projectId={project.id} />
+              renderEntry(it.entry)
             ),
           )}
           {status?.busy && (

@@ -62,7 +62,7 @@ function ChangePassword({ onClose }: { onClose: () => void }) {
 }
 
 /** Current user, role, and the account menu (password, users, sign out). */
-export function UserMenu() {
+export function UserMenu({ extra }: { extra?: React.ReactNode }) {
   const { me, logout, can } = useAuth();
   const [open, setOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
@@ -77,21 +77,36 @@ export function UserMenu() {
     return () => document.removeEventListener("mousedown", close);
   }, [open]);
 
+  const authOff = !!me && !me.auth_enabled;
   if (!me?.auth_enabled || !me.user) {
-    return me && !me.auth_enabled ? (
-      <span className="user-chip muted" title="No users are configured on the server; local access is unauthenticated.">
-        auth off
-      </span>
-    ) : null;
+    if (!authOff) return null;
+    // Phones: "auth off" collapses into a ⋯ button that opens the menu with the server badge.
+    return (
+      <div className="user-menu" ref={ref}>
+        <span className="user-chip muted desk-only" title="No users are configured on the server; local access is unauthenticated.">
+          auth off
+        </span>
+        <button className="user-chip mob-only" aria-label="Menu" onClick={() => setOpen((o) => !o)}>
+          ⋯
+        </button>
+        {open && (
+          <div className="menu mob-only">
+            <div className="menu-info">auth off</div>
+            {extra && <div className="menu-info">{extra}</div>}
+          </div>
+        )}
+      </div>
+    );
   }
   const { username, role } = me.user;
   return (
     <div className="user-menu" ref={ref}>
       <button className="user-chip" onClick={() => setOpen((o) => !o)}>
-        {username} <span className={`role-badge role-${role}`}>{role}</span> ▾
+        <span className="user-name">{username}</span> <span className={`role-badge role-${role}`}>{role}</span> ▾
       </button>
       {open && (
         <div className="menu">
+          {extra && <div className="menu-info mob-only">{extra}</div>}
           {can("admin") && (
             <button
               className="menu-item"

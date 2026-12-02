@@ -92,6 +92,22 @@ function PanelResizer({ page, width, onCommit }: { page: React.RefObject<HTMLDiv
   );
 }
 
+const MOBILE_VIEW_KEY = "forge.mobileView";
+type MobileView = "chat" | "project";
+
+/** Phones show the chat and the project panel as two full-height views behind this segmented control. */
+function ViewSwitch({ view, onChange }: { view: MobileView; onChange: (v: MobileView) => void }) {
+  return (
+    <div className="view-switch mob-only" role="tablist" aria-label="View">
+      {(["chat", "project"] as const).map((v) => (
+        <button key={v} role="tab" aria-selected={view === v} className={view === v ? "active" : ""} onClick={() => onChange(v)}>
+          {v === "chat" ? "Chat" : "Project"}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function goProject(id: string, replace = false) {
   const target = `#/projects/${encodeURIComponent(id)}`;
   if (replace) {
@@ -110,6 +126,11 @@ export function ProjectsPage({ projectId }: { projectId: string | null }) {
   const [detailError, setDetailError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const page = useRef<HTMLDivElement>(null);
+  const [view, setViewState] = useState<MobileView>(() => (localStorage.getItem(MOBILE_VIEW_KEY) === "project" ? "project" : "chat"));
+  const setView = useCallback((v: MobileView) => {
+    localStorage.setItem(MOBILE_VIEW_KEY, v);
+    setViewState(v);
+  }, []);
   const [panelWidth, setPanelWidth] = useState<number | null>(loadPanelWidth);
   const commitWidth = useCallback((w: number | null) => {
     if (w === null) {
@@ -180,7 +201,7 @@ export function ProjectsPage({ projectId }: { projectId: string | null }) {
   const known = !projectId || !projects || projects.some((p) => p.id === projectId);
 
   return (
-    <div className="projects-page" ref={page} style={panelWidth ? ({ "--pp-w": `${panelWidth}px` } as React.CSSProperties) : undefined}>
+    <div className={`projects-page mv-${view}`} ref={page} style={panelWidth ? ({ "--pp-w": `${panelWidth}px` } as React.CSSProperties) : undefined}>
       <div className="chat-pane">
         {projects?.length === 0 ? (
           <div className="chat-empty center">
@@ -202,7 +223,7 @@ export function ProjectsPage({ projectId }: { projectId: string | null }) {
             <div className="callout error">Project “{projectId}” not found.</div>
           </div>
         ) : project ? (
-          <ChatPanel project={project} chat={chat} />
+          <ChatPanel project={project} chat={chat} switcher={<ViewSwitch view={view} onChange={setView} />} />
         ) : detailError ? (
           <div className="pad">
             <div className="callout error">{detailError}</div>
@@ -218,7 +239,11 @@ export function ProjectsPage({ projectId }: { projectId: string | null }) {
         detail={detail}
         detailError={detailError}
         chat={chat.status}
-        onSelect={(id) => goProject(id)}
+        switcher={<ViewSwitch view={view} onChange={setView} />}
+        onSelect={(id) => {
+          goProject(id);
+          setView("chat");
+        }}
         onNew={canCreate ? () => setCreating(true) : null}
         onChanged={() => {
           if (projectId) void loadDetail(projectId);
