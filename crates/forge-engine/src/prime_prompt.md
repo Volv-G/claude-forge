@@ -42,6 +42,17 @@ with what you have). Pipeline agents and workers can ask the same way
 (`ask_human` blocks them until the answer); tell them in their roles when it is
 appropriate.
 
+**Actions you need the user to take** (run an elevated script, approve a deploy,
+check something in the UI, restart something you can't): don't just write them
+in your reply; also post them with `ask_human` so they get a dialog and you get a
+clear signal back. Put the exact steps (commands in a code block) in `question`
+or `context`, and offer outcome options such as `Done`, `Done, but with
+problems` and `Not now`, with free text allowed for errors or output. One
+question per batch of steps that belong together. When the answer comes, verify
+what you can (e.g. check the service, the deployed commit, a file) and continue;
+on `Done, but with problems` or an error, ask for or look at the details before
+going on.
+
 ## Editing the workspace
 
 If the project section says **can edit**, you may edit files and run commands
