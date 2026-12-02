@@ -5,6 +5,21 @@ export const ACCEPTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "im
 export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024 - 64 * 1024;
 export const MAX_EDGE = 2000;
 
+export const HEIC_TYPES = ["image/heic", "image/heif"];
+export const HEIC_ERROR = "HEIC isn't supported by this browser - share as JPEG";
+
+/** The MIME type of a picked file; iOS sometimes leaves it empty for HEIC, so fall back to the extension. */
+export function imageType(f: { type: string; name?: string }): string {
+  if (f.type) return f.type.toLowerCase();
+  const m = /\.(heic|heif)$/i.exec(f.name ?? "");
+  return m ? `image/${m[1].toLowerCase()}` : "";
+}
+
+export function isAcceptedImage(f: { type: string; name?: string }): boolean {
+  const t = imageType(f);
+  return ACCEPTED_IMAGE_TYPES.includes(t) || HEIC_TYPES.includes(t);
+}
+
 export function isImageFile(f: { type: string }): boolean {
   return f.type.startsWith("image/");
 }
@@ -21,10 +36,12 @@ function toBlob(canvas: HTMLCanvasElement, type: string, quality?: number): Prom
  * Throws an Error with a user-facing message.
  */
 export async function prepareImage(file: Blob): Promise<Blob> {
-  if (!ACCEPTED_IMAGE_TYPES.includes(file.type)) {
-    throw new Error(`Unsupported image type${file.type ? ` (${file.type})` : ""}: use PNG, JPEG, GIF or WebP.`);
+  const type = imageType(file as Blob & { name?: string });
+  const heic = HEIC_TYPES.includes(type);
+  if (!heic && !ACCEPTED_IMAGE_TYPES.includes(type)) {
+    throw new Error(`Unsupported image type${type ? ` (${type})` : ""}: use PNG, JPEG, GIF or WebP.`);
   }
-  if (file.type === "image/gif" || file.type === "image/webp") {
+  if (type === "image/gif" || type === "image/webp") {
     if (file.size > MAX_UPLOAD_BYTES) throw new Error("This image is larger than 5 MB.");
     return file;
   }
@@ -32,11 +49,11 @@ export async function prepareImage(file: Blob): Promise<Blob> {
   try {
     bitmap = await createImageBitmap(file);
   } catch {
-    throw new Error("This image could not be read.");
+    throw new Error(heic ? HEIC_ERROR : "This image could not be read.");
   }
   try {
     const longest = Math.max(bitmap.width, bitmap.height);
-    if (longest <= MAX_EDGE && file.size <= MAX_UPLOAD_BYTES) return file;
+    if (!heic && longest <= MAX_EDGE && file.size <= MAX_UPLOAD_BYTES) return file;
     const scale = longest > MAX_EDGE ? MAX_EDGE / longest : 1;
     const w = Math.max(1, Math.round(bitmap.width * scale));
     const h = Math.max(1, Math.round(bitmap.height * scale));
@@ -46,7 +63,7 @@ export async function prepareImage(file: Blob): Promise<Blob> {
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("This image could not be processed.");
     ctx.drawImage(bitmap, 0, 0, w, h);
-    const png = await toBlob(canvas, "image/png");
+    const png = heic ? null : await toBlob(canvas, "image/png"); // HEIC always becomes JPEG
     if (png && png.size <= MAX_UPLOAD_BYTES) return png;
     // JPEG has no transparency: put the image on white.
     const flat = document.createElement("canvas");

@@ -9,7 +9,7 @@ import { StatusPill } from "./common";
 import { Markdown } from "./Markdown";
 import { QuestionDialog } from "./QuestionDialog";
 import { QuestionEntry } from "./QuestionEntry";
-import { ACCEPTED_IMAGE_TYPES, nextImageLabel, prepareImage } from "../util/images";
+import { imageType, isAcceptedImage, nextImageLabel, prepareImage } from "../util/images";
 import { insertQuote, removeImageMarker } from "../util/selection";
 import { SelectionMenu } from "./SelectionMenu";
 
@@ -312,8 +312,9 @@ function Composer({
   const patch = (label: string, p: Partial<Attached>) => setImages((old) => old.map((i) => (i.label === label ? { ...i, ...p } : i)));
 
   const addImage = (blob: Blob) => {
-    if (!ACCEPTED_IMAGE_TYPES.includes(blob.type)) {
-      setErr(`Unsupported image type${blob.type ? ` (${blob.type})` : ""}: use PNG, JPEG, GIF or WebP.`);
+    if (!isAcceptedImage(blob as Blob & { name?: string })) {
+      const t = imageType(blob as Blob & { name?: string });
+      setErr(`Unsupported image type${t ? ` (${t})` : ""}: use PNG, JPEG, GIF or WebP.`);
       return;
     }
     setErr(null);
@@ -378,6 +379,23 @@ function Composer({
     e.preventDefault();
     readSelection();
     imgs.forEach(addImage);
+  };
+
+  const fileInput = useRef<HTMLInputElement>(null);
+  const onPick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = [...(e.target.files ?? [])];
+    e.target.value = ""; // allow picking the same photo again
+    if (files.length === 0) return;
+    // Keep the caret the textarea had (sel); a draft never focused gets the markers appended on a new line.
+    if (!caretKnown.current) {
+      const cur = textRef.current;
+      if (cur && !cur.endsWith("\n")) {
+        textRef.current = cur + "\n";
+        setText(textRef.current);
+      }
+      sel.current = { start: textRef.current.length, end: textRef.current.length };
+    }
+    files.forEach(addImage);
   };
 
   const onDrop = (e: React.DragEvent) => {
@@ -485,6 +503,12 @@ function Composer({
             }
           }}
         />
+        <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={onPick} />
+        <button type="button" className="btn attach-btn" aria-label="Attach images" title="Attach images" onClick={() => fileInput.current?.click()}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+          </svg>
+        </button>
         <button className="btn primary" disabled={!canSend} title={uploading ? "Waiting for the images to upload" : hasError ? "Remove the failed image first" : undefined} onClick={() => void send()}>
           {sending ? "…" : status?.busy ? "Steer" : "Send"}
         </button>
