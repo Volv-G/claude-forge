@@ -242,6 +242,7 @@ export interface Run {
   pipeline_name: string;
   label?: string;
   created_by?: string;
+  project_id?: string;
   spec: ComponentSpec;
   /** Resolved graph for rendering; absent for runs recorded before graph model v2. */
   graph?: GraphView;

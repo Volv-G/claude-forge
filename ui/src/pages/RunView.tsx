@@ -4,6 +4,7 @@ import { ROOT_EXECUTION_ID, type Execution, type Run } from "../api/types";
 import { RunGraph } from "../components/RunGraph";
 import { ExecutionPanel } from "../components/ExecutionPanel";
 import { StatusPill } from "../components/common";
+import { RunCrumb } from "../components/RunCrumb";
 import { nodeExecutions } from "../graph/values";
 import { useRunStream } from "../state/runState";
 import { useRunQuestions } from "../state/runQuestions";
@@ -82,15 +83,26 @@ export function RunView({
   return (
     <div className="runview">
       <div className="run-header">
-        <button className="btn ghost" onClick={() => navigate("#/runs")}>
-          ← Runs
-        </button>
+        {run.project_id ? (
+          <div className="run-crumb-row">
+            <RunCrumb projectId={run.project_id} last={run.label || run.pipeline_name} />
+            {run.worktree && (
+              <span className="tag tag-worktree" title={`Runs in worktree ${run.worktree}`}>
+                ⎇ {run.worktree}
+              </span>
+            )}
+          </div>
+        ) : (
+          <button className="btn ghost" onClick={() => navigate("#/runs")}>
+            ← Runs
+          </button>
+        )}
         <div className="run-title">
           <span className="run-name">{run.label || run.pipeline_name}</span>
           {run.label && <span className="muted">{run.pipeline_name}</span>}
           <span className="mono muted small">{run.id}</span>
           {run.created_by && <span className="muted small">by {run.created_by}</span>}
-          {run.worktree && (
+          {run.worktree && !run.project_id && (
             <span className="tag tag-worktree" title={`Runs in worktree ${run.worktree}`}>
               ⎇ {run.worktree}
             </span>

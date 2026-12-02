@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { Diagnostic, GraphView, InputSpec, JsonObject, JsonValue, PipelineListItem, Project, WorktreeInfo } from "../api/types";
 import { Diagnostics } from "../components/common";
+import { RunCrumb } from "../components/RunCrumb";
 import { PipelineGraphView } from "../graph/PipelineGraphView";
 import { useAuth } from "../state/auth";
 import { hasRole } from "../api/types";
@@ -247,11 +248,14 @@ export function NewRun({ initialPipeline, projectId }: { initialPipeline?: strin
   return (
     <div className="page">
       <div className="page-head">
-        <button className="btn ghost" onClick={() => navigate(projectId ? `#/projects/${encodeURIComponent(projectId)}` : "#/runs")}>
-          ← {projectId ? "Project" : "Runs"}
-        </button>
+        {projectId ? (
+          <RunCrumb projectId={projectId} last="New run" />
+        ) : (
+          <button className="btn ghost" onClick={() => navigate("#/runs")}>
+            ← Runs
+          </button>
+        )}
         <h1>New run</h1>
-        {projectId && <span className="tag tag-project">{project?.name ?? projectId}</span>}
         <div className="tabs">
           <button className={`tab ${mode === "pipeline" ? "active" : ""}`} onClick={() => setMode("pipeline")}>
             Pipeline

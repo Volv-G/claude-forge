@@ -571,6 +571,59 @@ textarea {
   flex: none;
   flex-wrap: wrap;
 }
+.run-crumb-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.crumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.crumb a {
+  color: var(--accent, inherit);
+  text-decoration: none;
+}
+.crumb-sep {
+  color: var(--text-2);
+  flex: none;
+}
+.crumb-project {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 6px 0;
+}
+.crumb-mid {
+  flex: none;
+}
+.crumb-last {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+}
+@media (max-width: 700px) {
+  .crumb-mid,
+  .crumb-last {
+    flex: 0 100 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .crumb-project {
+    flex-shrink: 0;
+    max-width: 45vw;
+  }
+}
 .run-title {
   display: flex;
   align-items: baseline;
