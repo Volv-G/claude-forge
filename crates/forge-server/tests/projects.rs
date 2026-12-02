@@ -279,24 +279,51 @@ async fn worker_labels() {
     let mut changes = projects.subscribe_changes();
 
     let url = format!("/api/projects/{id}/workers/coder");
+    // No worktree given: the main workspace's instance (no session needed).
     let (st, w) = json_call(&app, "PATCH", &url, Some(json!({"labels": [" team-b ", "Steering", "steering", ""]}))).await;
     assert_eq!(st, StatusCode::OK, "{w}");
-    assert_eq!(w["labels"], json!(["team-b", "Steering"]));
+    assert_eq!(w["instances"][""]["labels"], json!(["team-b", "Steering"]));
+    assert!(w.get("labels").is_none());
     assert_eq!(changes.try_recv().unwrap().project, id, "open UIs are told about the change");
     // Visible in the project detail.
     let (_, detail) = json_call(&app, "GET", &format!("/api/projects/{id}"), None).await;
-    assert_eq!(detail["project"]["workers"]["coder"]["labels"], json!(["team-b", "Steering"]));
+    assert_eq!(detail["project"]["workers"]["coder"]["instances"][""]["labels"], json!(["team-b", "Steering"]));
+    // "main" means the same.
+    let (st, w) = json_call(&app, "PATCH", &url, Some(json!({"labels": ["m"], "worktree": "main"}))).await;
+    assert_eq!(st, StatusCode::OK, "{w}");
+    assert_eq!(w["instances"][""]["labels"], json!(["m"]));
 
-    // Unknown worker; invalid labels (nothing changes); clearing.
+    // A worktree instance.
+    projects
+        .add_worktree(
+            &id,
+            forge_engine::projects::Worktree {
+                worker: "coder".into(),
+                name: "feat".into(),
+                branch: "coder/feat".into(),
+                base: "main".into(),
+                path: "/nowhere".into(),
+                created_at: chrono::Utc::now(),
+            },
+        )
+        .unwrap();
+    let (st, w) = json_call(&app, "PATCH", &url, Some(json!({"labels": ["trigger system"], "worktree": "coder/feat"}))).await;
+    assert_eq!(st, StatusCode::OK, "{w}");
+    assert_eq!(w["instances"]["coder/feat"]["labels"], json!(["trigger system"]));
+    assert_eq!(w["instances"][""]["labels"], json!(["m"]));
+
+    // Unknown worker / worktree; invalid labels (nothing changes); clearing.
     assert_eq!(json_call(&app, "PATCH", &format!("/api/projects/{id}/workers/nobody"), Some(json!({"labels": []}))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(json_call(&app, "PATCH", &url, Some(json!({"labels": [], "worktree": "coder/nope"}))).await.0, StatusCode::NOT_FOUND);
     let (st, e) = json_call(&app, "PATCH", &url, Some(json!({"labels": ["x".repeat(41)]}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{e}");
     let (st, _) = json_call(&app, "PATCH", &url, Some(json!({"labels": (0..13).map(|i| format!("l{i}")).collect::<Vec<_>>()}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert_eq!(projects.get(&id).unwrap().workers["coder"].labels, ["team-b", "Steering"]);
+    assert_eq!(projects.get(&id).unwrap().workers["coder"].instances[""].labels, ["m"]);
     let (st, w) = json_call(&app, "PATCH", &url, Some(json!({"labels": []}))).await;
     assert_eq!(st, StatusCode::OK);
-    assert!(w.get("labels").is_none() || w["labels"] == json!([]));
+    assert!(w["instances"].get("").is_none());
+    assert_eq!(w["instances"]["coder/feat"]["labels"], json!(["trigger system"]));
 
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -28,9 +28,6 @@ pub struct Worker {
     pub allowed_tools: Vec<String>,
     #[serde(default)]
     pub disallowed_tools: Vec<String>,
-    /// Short tags saying what the worker is dedicated to (see [normalize_labels]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub labels: Vec<String>,
     /// One session ("memory") per place the worker works, keyed by worktree id
     /// (`<worker>/<name>`) or `""` for the main workspace.
     #[serde(default)]
@@ -60,6 +57,9 @@ pub struct WorkerInstance {
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<DateTime<Utc>>,
+    /// Short tags saying what this instance is dedicated to (see [normalize_labels]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
     /// Runtime only: running in some node right now.
     #[serde(default, skip_deserializing)]
     pub busy: bool,
@@ -78,7 +78,6 @@ impl Worker {
             permission_mode: None,
             allowed_tools: vec![],
             disallowed_tools: vec![],
-            labels: vec![],
             instances: IndexMap::new(),
             created_at: Utc::now(),
             busy: false,
@@ -238,8 +237,6 @@ pub struct WorkerDefaults {
     pub permission_mode: Option<String>,
     pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
-    /// None: keep the worker's labels (none for a new worker); Some(vec![]) clears them.
-    pub labels: Option<Vec<String>>,
 }
 
 pub const MAX_LABELS: usize = 12;
@@ -260,7 +257,7 @@ pub fn normalize_labels(labels: &[String]) -> Result<Vec<String>> {
             out.push(l.to_string());
         }
     }
-    anyhow::ensure!(out.len() <= MAX_LABELS, "at most {MAX_LABELS} labels per worker");
+    anyhow::ensure!(out.len() <= MAX_LABELS, "at most {MAX_LABELS} labels per instance");
     Ok(out)
 }
 
@@ -497,7 +494,6 @@ impl ProjectStore {
     /// Get a worker, creating it from `defaults` if it doesn't exist yet.
     pub fn ensure_worker(&self, project: &str, name: &str, defaults: WorkerDefaults) -> Result<Worker> {
         anyhow::ensure!(valid_name(name), "worker name must be lowercase letters, digits, `-` or `_`");
-        let labels = normalize_labels(&defaults.labels.unwrap_or_default())?;
         let p = self.update(project, |p| {
             p.workers.entry(name.to_string()).or_insert_with(|| Worker {
                 role: defaults.role,
@@ -505,7 +501,6 @@ impl ProjectStore {
                 permission_mode: defaults.permission_mode,
                 allowed_tools: defaults.allowed_tools,
                 disallowed_tools: defaults.disallowed_tools,
-                labels,
                 ..Worker::blank(name)
             });
         })?;
@@ -515,7 +510,6 @@ impl ProjectStore {
     /// Create or redefine a worker. Its memory (session) is kept.
     pub fn define_worker(&self, project: &str, def: WorkerDefaults, name: &str) -> Result<Worker> {
         anyhow::ensure!(valid_name(name), "worker name must be lowercase letters, digits, `-` or `_`");
-        let labels = def.labels.as_deref().map(normalize_labels).transpose()?;
         let p = self.update(project, |p| {
             let w = p.workers.entry(name.to_string()).or_insert_with(|| Worker::blank(name));
             w.role = def.role;
@@ -523,17 +517,36 @@ impl ProjectStore {
             w.permission_mode = def.permission_mode;
             w.allowed_tools = def.allowed_tools;
             w.disallowed_tools = def.disallowed_tools;
-            if let Some(l) = labels {
-                w.labels = l;
-            }
         })?;
         Ok(p.workers[name].clone())
     }
 
-    /// Replace a worker's labels (normalised; errors if invalid or the worker is unknown).
-    pub fn set_worker_labels(&self, project: &str, name: &str, labels: &[String]) -> Result<Worker> {
+    /// Replace the labels of one instance (`worktree` is a worktree id or `""` for the
+    /// main workspace). Creates the instance entry if it has no session yet; errors if
+    /// the labels are invalid or the worker/worktree is unknown. Returns the worker.
+    pub fn set_instance_labels(&self, project: &str, name: &str, worktree: &str, labels: &[String]) -> Result<Worker> {
         let labels = normalize_labels(labels)?;
-        self.update_worker(project, name, |w| w.labels = labels)
+        let mut err = None;
+        let p = self.update(project, |p| {
+            if !worktree.is_empty() && !p.worktrees.contains_key(worktree) {
+                err = Some(anyhow::anyhow!("worktree `{worktree}` not found"));
+            } else if let Some(w) = p.workers.get_mut(name) {
+                if labels.is_empty() {
+                    // Don't leave an empty placeholder behind.
+                    if let Some(i) = w.instances.get_mut(worktree) {
+                        i.labels.clear();
+                        if *i == WorkerInstance::default() {
+                            w.instances.shift_remove(worktree);
+                        }
+                    }
+                } else {
+                    w.instances.entry(worktree.to_string()).or_default().labels = labels;
+                }
+            } else {
+                err = Some(anyhow::anyhow!("worker `{name}` not found"));
+            }
+        })?;
+        err.map_or_else(|| Ok(p.workers[name].clone()), Err)
     }
 
     pub fn update_worker(&self, project: &str, name: &str, f: impl FnOnce(&mut Worker)) -> Result<Worker> {
@@ -605,7 +618,17 @@ impl ProjectStore {
                 if k.is_empty() { String::new() } else { format!(" in worktree `{k}`") }
             );
         }
-        self.update_worker(project, name, |w| w.instances.retain(|k, _| !affected.contains(k)))
+        // Labels describe the place, not the session: they survive a reset.
+        self.update_worker(project, name, |w| {
+            for k in &affected {
+                if let Some(i) = w.instances.get_mut(k) {
+                    *i = WorkerInstance { labels: std::mem::take(&mut i.labels), ..Default::default() };
+                    if i.labels.is_empty() {
+                        w.instances.shift_remove(k);
+                    }
+                }
+            }
+        })
     }
 
     pub fn worktree(&self, project: &str, id: &str) -> Option<Worktree> {
@@ -636,7 +659,7 @@ impl ProjectStore {
         self.update(project, |p| {
             found = p.worktrees.shift_remove(id).is_some();
             for w in p.workers.values_mut() {
-                dropped += w.instances.shift_remove(id).is_some() as usize;
+                dropped += w.instances.shift_remove(id).is_some_and(|i| i.session_id.is_some()) as usize;
             }
         })?;
         anyhow::ensure!(found, "worktree `{id}` not found");
@@ -723,21 +746,65 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("forge-proj-test-{}", rand::random::<u32>()));
         let store = ProjectStore::open(&dir).unwrap();
         store.create("Demo", None, &dir, None).unwrap();
-        let def = |labels: Option<Vec<String>>| WorkerDefaults { role: "r".into(), labels, ..Default::default() };
-        let w = store.define_worker("demo", def(Some(vec![" a ".into(), "A".into(), "b".into()])), "coder").unwrap();
-        assert_eq!(w.labels, ["a", "b"]);
-        // No labels given: kept.
-        assert_eq!(store.define_worker("demo", def(None), "coder").unwrap().labels, ["a", "b"]);
-        // Invalid labels leave the worker untouched.
-        assert!(store.define_worker("demo", def(Some(vec!["x".repeat(41)])), "coder").is_err());
-        assert_eq!(store.get("demo").unwrap().workers["coder"].labels, ["a", "b"]);
-        // set_worker_labels, unknown worker, then explicit clear.
-        assert_eq!(store.set_worker_labels("demo", "coder", &["c".to_string()]).unwrap().labels, ["c"]);
-        assert!(store.set_worker_labels("demo", "nobody", &[]).is_err());
-        assert!(store.define_worker("demo", def(Some(vec![])), "coder").unwrap().labels.is_empty());
-        // Empty labels aren't written (old project.json files stay valid both ways).
-        let json = serde_json::to_value(&store.get("demo").unwrap().workers["coder"]).unwrap();
-        assert!(json.get("labels").is_none());
+        let def = WorkerDefaults { role: "r".into(), ..Default::default() };
+        store.define_worker("demo", def.clone(), "coder").unwrap();
+        let s = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // The main instance gets an entry even without a session; labels are normalised.
+        let w = store.set_instance_labels("demo", "coder", "", &s(&[" a ", "A", "b"])).unwrap();
+        assert_eq!(w.instances[""].labels, ["a", "b"]);
+        assert!(!w.has_memory());
+        // Unknown worktree / worker, invalid labels: nothing changes.
+        assert!(store.set_instance_labels("demo", "coder", "coder/nope", &s(&["x"])).is_err());
+        assert!(store.set_instance_labels("demo", "nobody", "", &s(&["x"])).is_err());
+        assert!(store.set_instance_labels("demo", "coder", "", &["x".repeat(41)]).is_err());
+        assert_eq!(store.get("demo").unwrap().workers["coder"].instances[""].labels, ["a", "b"]);
+        // A worktree instance with no session; redefining the worker keeps labels.
+        let wt = Worktree {
+            worker: "coder".into(),
+            name: "feat".into(),
+            branch: "coder/feat".into(),
+            base: "main".into(),
+            path: "/w/feat".into(),
+            created_at: Utc::now(),
+        };
+        store.add_worktree("demo", wt).unwrap();
+        store.set_instance_labels("demo", "coder", "coder/feat", &s(&["triggers"])).unwrap();
+        store.define_worker("demo", def, "coder").unwrap();
+        let w = store.get("demo").unwrap().workers["coder"].clone();
+        assert_eq!(w.instances["coder/feat"].labels, ["triggers"]);
+        // Reset forgets sessions but keeps labels; label-less placeholders vanish.
+        store.update_worker("demo", "coder", |w| w.instances.get_mut("coder/feat").unwrap().session_id = Some("s".into())).unwrap();
+        let w = store.reset_worker("demo", "coder", None).unwrap();
+        assert_eq!(w.instances["coder/feat"].labels, ["triggers"]);
+        assert!(w.instances["coder/feat"].session_id.is_none());
+        // Clearing removes the empty placeholder; an empty label list isn't written.
+        let w = store.set_instance_labels("demo", "coder", "coder/feat", &[]).unwrap();
+        assert!(!w.instances.contains_key("coder/feat"));
+        let json = serde_json::to_value(&store.get("demo").unwrap().workers["coder"].instances[""]).unwrap();
+        assert!(json.get("labels").is_some());
+        store.set_instance_labels("demo", "coder", "", &[]).unwrap();
+        assert!(store.get("demo").unwrap().workers["coder"].instances.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn role_level_labels_are_dropped_on_load() {
+        let dir = std::env::temp_dir().join(format!("forge-proj-test-{}", rand::random::<u32>()));
+        let pdir = dir.join("projects").join("old");
+        std::fs::create_dir_all(&pdir).unwrap();
+        let old = r#"{"id":"old","name":"Old","workspace":"/w","created_at":"2025-01-01T00:00:00Z",
+            "workers":{"coder":{"name":"coder","role":"r","labels":["ui","steering"],
+            "instances":{"":{"session_id":"s"}},"created_at":"2025-01-01T00:00:00Z"}}}"#;
+        std::fs::write(pdir.join("project.json"), old).unwrap();
+        let store = ProjectStore::open(&dir).unwrap();
+        let w = store.get("old").unwrap().workers["coder"].clone();
+        assert!(w.instances[""].labels.is_empty());
+        // Any later write has no role-level labels.
+        store.set_instance_labels("old", "coder", "", &["x".to_string()]).unwrap();
+        let text = std::fs::read_to_string(pdir.join("project.json")).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(json["workers"]["coder"].get("labels").is_none());
+        assert_eq!(json["workers"]["coder"]["instances"][""]["labels"], serde_json::json!(["x"]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

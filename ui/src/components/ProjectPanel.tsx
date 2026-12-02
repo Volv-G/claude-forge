@@ -3,10 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { ChatStatus, PipelineDetail, Project, ProjectDetail, ProjectSummary, Worker, WorktreeInfo } from "../api/types";
 import { workerHasMemory, workerLastUsed } from "../api/types";
+import { InstanceLabels, LabelChip } from "./Labels";
 import { useAuth } from "../state/auth";
 import { hasRole } from "../api/types";
 import { fmtCost, fmtRelative, fmtTime, navigate, useNow } from "../util/format";
-import { PRIME_AGENT, agentHref, workerStatusLine } from "../util/agents";
+import { PRIME_AGENT, activeFilter, agentHref, allInstanceLabels, filterWorkers, instanceLabels, workerStatusLine } from "../util/agents";
 import { Copyable, Diagnostics, StatusPill } from "./common";
 import { PipelineGraphView } from "../graph/PipelineGraphView";
 import { Modal } from "./Modal";
@@ -181,63 +182,6 @@ function PipelineModal({ projectId, name, onClose }: { projectId: string; name: 
   );
 }
 
-/** Same label, same colour: hue from a hash of the (lower-cased) text. */
-function labelColor(label: string): { background: string; color: string; borderColor: string } {
-  let h = 0;
-  for (const ch of label.toLowerCase()) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
-  const hue = h % 360;
-  return {
-    background: `hsl(${hue} 60% 50% / 0.16)`,
-    color: `hsl(${hue} 70% 62%)`,
-    borderColor: `hsl(${hue} 60% 50% / 0.4)`,
-  };
-}
-
-function LabelChip({ label, onClick, active }: { label: string; onClick?: () => void; active?: boolean }) {
-  return (
-    <span
-      className={`label-chip${onClick ? " clickable" : ""}${active ? " active" : ""}`}
-      style={labelColor(label)}
-      title={label}
-      onClick={onClick}
-    >
-      {label}
-    </span>
-  );
-}
-
-function LabelEditor({ initial, onSave, onCancel }: { initial: string[]; onSave: (labels: string[]) => Promise<void>; onCancel: () => void }) {
-  const [text, setText] = useState(initial.join(", "));
-  const [err, setErr] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const save = async () => {
-    setSaving(true);
-    setErr(null);
-    try {
-      await onSave(text.split(",").map((s) => s.trim()).filter(Boolean));
-    } catch (e) {
-      setErr((e as Error).message);
-      setSaving(false);
-    }
-  };
-  return (
-    <span className="label-editor">
-      <input
-        autoFocus
-        value={text}
-        disabled={saving}
-        placeholder="comma-separated labels"
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") void save();
-          else if (e.key === "Escape") onCancel();
-        }}
-      />
-      {err && <span className="err-line small">{err}</span>}
-    </span>
-  );
-}
-
 export type MenuItem = { key: string; text: string; onSelect: () => void; danger?: boolean; disabled?: boolean };
 
 /** Compact "⋯" button with a dropdown of actions; closes on outside click, Esc and after choosing. */
@@ -314,11 +258,18 @@ function WorkerRow({
   activeLabel?: string | null;
 }) {
   const [err, setErr] = useState<string | null>(null);
-  const [editing, setEditing] = useState(false);
+  // Which instance's labels are being edited: "" = main workspace, a worktree id, or null.
+  const [editing, setEditing] = useState<string | null>(null);
   const [showRole, setShowRole] = useState(false);
   const hasMemory = workerHasMemory(w);
   const lastUsed = workerLastUsed(w);
   const live = workerStatusLine(w);
+  const mainLabels = instanceLabels(w, "");
+  const saveLabels = (worktree: string) => async (labels: string[]) => {
+    await api.setInstanceLabels(projectId, w.name, labels, worktree || undefined);
+    setEditing(null);
+    onChanged();
+  };
   const newWorktree = async () => {
     const name = prompt(
       `New worktree for ${w.name}: name (lowercase letters, digits, - _).\nIt is created from the branch checked out in the project workspace, as branch ${w.name}/<name>.`,
@@ -362,7 +313,7 @@ function WorkerRow({
               ...(w.role ? [{ key: "role", text: showRole ? "hide role" : "show role", onSelect: () => setShowRole((v) => !v) }] : []),
               ...(canManage
                 ? [
-                    ...(!editing ? [{ key: "labels", text: "edit labels", onSelect: () => setEditing(true) }] : []),
+                    ...(mainLabels.length === 0 && editing !== "" ? [{ key: "labels", text: "label main workspace", onSelect: () => setEditing("") }] : []),
                     { key: "wt", text: "new worktree", onSelect: () => void newWorktree() },
                     ...(hasMemory
                       ? [
@@ -381,24 +332,6 @@ function WorkerRow({
           />
         )}
       </div>
-      {((w.labels ?? []).length > 0 || editing) && (
-        <div className="worker-labels">
-          {(w.labels ?? []).map((l) => (
-            <LabelChip key={l} label={l} onClick={onFilter ? () => onFilter(l) : undefined} active={activeLabel?.toLowerCase() === l.toLowerCase()} />
-          ))}
-          {editing && (
-            <LabelEditor
-              initial={w.labels ?? []}
-              onCancel={() => setEditing(false)}
-              onSave={async (labels) => {
-                await api.setWorkerLabels(projectId, w.name, labels);
-                setEditing(false);
-                onChanged();
-              }}
-            />
-          )}
-        </div>
-      )}
       {w.role && showRole && <div className="worker-role muted small">{w.role}</div>}
       <div className="muted tiny">
         {w.permission_mode && <span>{w.permission_mode} · </span>}
@@ -406,8 +339,38 @@ function WorkerRow({
         <span title={lastUsed ? fmtTime(lastUsed) : undefined}>last used {lastUsed ? fmtRelative(lastUsed) : "never"}</span>
       </div>
       <WorkerMemory projectId={projectId} w={w} canManage={canManage} onChanged={onChanged} />
+      {(mainLabels.length > 0 || editing === "") && (
+        <>
+          <div className="worktree-row small">
+            <span className="mono" title="The worker's instance in the project workspace">
+              ⌂ main workspace
+            </span>
+            <div className="spacer" />
+            {canManage && editing !== "" && (
+              <button className="link small" onClick={() => setEditing("")} title="Edit the labels of this instance">
+                edit labels
+              </button>
+            )}
+          </div>
+          <InstanceLabels labels={mainLabels} editing={editing === ""} onFilter={onFilter} activeLabel={activeLabel} onSave={saveLabels("")} onCancel={() => setEditing(null)} />
+        </>
+      )}
       {worktrees.map((t) => (
-        <WorktreeRow key={t.id} projectId={projectId} t={t} canManage={canManage} onChanged={onChanged} onError={setErr} />
+        <WorktreeRow
+          key={t.id}
+          projectId={projectId}
+          t={t}
+          labels={instanceLabels(w, t.id)}
+          editing={editing === t.id}
+          onEditLabels={() => setEditing(t.id)}
+          onCancelEdit={() => setEditing(null)}
+          onSaveLabels={saveLabels(t.id)}
+          onFilter={onFilter}
+          activeLabel={activeLabel}
+          canManage={canManage}
+          onChanged={onChanged}
+          onError={setErr}
+        />
       ))}
       {err && <div className="err-line small">{err}</div>}
     </div>
@@ -453,12 +416,26 @@ function WorkerMemory({ projectId, w, canManage, onChanged }: { projectId: strin
 function WorktreeRow({
   projectId,
   t,
+  labels,
+  editing,
+  onEditLabels,
+  onCancelEdit,
+  onSaveLabels,
+  onFilter,
+  activeLabel,
   canManage,
   onChanged,
   onError,
 }: {
   projectId: string;
   t: WorktreeInfo;
+  labels: string[];
+  editing: boolean;
+  onEditLabels: () => void;
+  onCancelEdit: () => void;
+  onSaveLabels: (labels: string[]) => Promise<void>;
+  onFilter?: (label: string) => void;
+  activeLabel?: string | null;
   canManage: boolean;
   onChanged: () => void;
   onError: (m: string | null) => void;
@@ -498,6 +475,7 @@ function WorktreeRow({
     void run(() => api.removeWorktree(projectId, t.id, lost > 0 || dirty > 0));
   };
   return (
+    <>
     <div className="worktree-row small">
       <span className="mono" title={t.path}>
         ⎇ {t.name}
@@ -523,6 +501,11 @@ function WorktreeRow({
       <div className="spacer" />
       {canManage && (
         <>
+          {!editing && (
+            <button className="link small" onClick={onEditLabels} title="Edit the labels of this instance (what it is dedicated to)">
+              edit labels
+            </button>
+          )}
           <button className="link small" disabled={working || running || !t.exists || (t.ahead ?? 0) === 0} onClick={merge} title="Rebase onto the base, fast-forward it, then remove the worktree and branch">
             merge
           </button>
@@ -532,6 +515,8 @@ function WorktreeRow({
         </>
       )}
     </div>
+    <InstanceLabels labels={labels} editing={editing} onFilter={onFilter} activeLabel={activeLabel} onSave={onSaveLabels} onCancel={onCancelEdit} />
+    </>
   );
 }
 
@@ -710,11 +695,9 @@ function ProjectDetails({
   const status = chat ?? detail.chat;
   const [labelFilter, setLabelFilter] = useState<string | null>(null);
   const allWorkers = Object.values(p.workers);
-  const allLabels = [...new Map(allWorkers.flatMap((w) => w.labels ?? []).map((l) => [l.toLowerCase(), l])).values()].sort((a, b) =>
-    a.toLowerCase().localeCompare(b.toLowerCase()),
-  );
-  const filter = labelFilter && allLabels.some((l) => l.toLowerCase() === labelFilter.toLowerCase()) ? labelFilter : null;
-  const workers = filter ? allWorkers.filter((w) => (w.labels ?? []).some((l) => l.toLowerCase() === filter.toLowerCase())) : allWorkers;
+  const allLabels = allInstanceLabels(allWorkers);
+  const filter = activeFilter(allLabels, labelFilter);
+  const workers = filterWorkers(allWorkers, filter);
   const toggleFilter = (l: string) => setLabelFilter(filter?.toLowerCase() === l.toLowerCase() ? null : l);
   const anyRunning = detail.runs.some((r) => r.status === "running");
   const now = useNow(true, anyRunning ? 1000 : 15000);

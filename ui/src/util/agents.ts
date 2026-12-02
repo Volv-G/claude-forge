@@ -56,3 +56,35 @@ export function entriesSince(entries: LogEntry[], startedAt: string | undefined)
 export function itemHref(item: ActivityItem): string | null {
   return item.run_id ? execHref(item.run_id, item.exec_id) : null;
 }
+
+/** Labels of one instance of a worker (`""` = main workspace, else a worktree id). */
+export function instanceLabels(w: Pick<Worker, "instances">, instance: string): string[] {
+  return w.instances?.[instance]?.labels ?? [];
+}
+
+/** Every label used by any instance of the given workers: unique case-insensitively (first spelling), sorted. */
+export function allInstanceLabels(workers: Array<Pick<Worker, "instances">>): string[] {
+  const seen = new Map<string, string>();
+  for (const w of workers) {
+    for (const i of Object.values(w.instances ?? {})) {
+      for (const l of i.labels ?? []) if (!seen.has(l.toLowerCase())) seen.set(l.toLowerCase(), l);
+    }
+  }
+  return [...seen.values()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+}
+
+/** Does any instance of the worker carry the label (case-insensitive)? */
+export function workerHasLabel(w: Pick<Worker, "instances">, label: string): boolean {
+  const l = label.toLowerCase();
+  return Object.values(w.instances ?? {}).some((i) => (i.labels ?? []).some((x) => x.toLowerCase() === l));
+}
+
+/** The workers to show for a label filter (all when there is none). */
+export function filterWorkers<T extends Pick<Worker, "instances">>(workers: T[], label: string | null): T[] {
+  return label ? workers.filter((w) => workerHasLabel(w, label)) : workers;
+}
+
+/** The filter, or null if no instance carries it any more. */
+export function activeFilter(labels: string[], filter: string | null): string | null {
+  return filter && labels.some((l) => l.toLowerCase() === filter.toLowerCase()) ? filter : null;
+}

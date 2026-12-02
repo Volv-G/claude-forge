@@ -1077,10 +1077,12 @@ impl Triggers {
             });
         }
         let outcome = self.execute(project, &t, &input).unwrap_or_else(|e| Outcome::failed(e));
-        if reserve {
-            self.release_reservation(&key);
+        let drained = reserve && self.release_reservation(&key);
+        let outcome = self.record(project, &t, &input, outcome);
+        if drained {
+            self.fire_held(&key);
         }
-        Ok(self.record(project, &t, &input, outcome))
+        Ok(outcome)
     }
 
     fn execute(&self, project: &str, t: &Trigger, input: &FireInput) -> Result<Outcome, String> {
@@ -1151,10 +1153,25 @@ impl Triggers {
         true
     }
 
-    fn release_reservation(&self, key: &Key) {
-        if let Some(ids) = self.running.lock().unwrap().get_mut(key) {
-            if let Some(i) = ids.iter().position(|id| id == RESERVED) {
-                ids.remove(i);
+    /// Give up the placeholder slot. Runs that already ended (instantly, before `execute` returned)
+    /// are dropped too, since `run_ended` ran when the list was not yet empty. Returns whether
+    /// the running list is now empty, i.e. a held firing may start.
+    fn release_reservation(&self, key: &Key) -> bool {
+        let mut map = self.running.lock().unwrap();
+        let Some(ids) = map.get_mut(key) else { return true };
+        if let Some(i) = ids.iter().position(|id| id == RESERVED) {
+            ids.remove(i);
+        }
+        ids.retain(|id| self.engine.get_run(id).is_ok_and(|r| r.status == crate::RunStatus::Running));
+        ids.is_empty()
+    }
+
+    /// Fire the held (queued) firing of a trigger, if any.
+    fn fire_held(&self, key: &Key) {
+        let held = self.pending.lock().unwrap().remove(key);
+        if let Some(input) = held {
+            if let Err(e) = self.fire(&key.0, &key.1, input) {
+                tracing::warn!("trigger `{}`: held firing dropped: {e}", key.1);
             }
         }
     }
@@ -1286,12 +1303,7 @@ impl Triggers {
             keys
         };
         for key in keys {
-            let held = self.pending.lock().unwrap().remove(&key);
-            if let Some(input) = held {
-                if let Err(e) = self.fire(&key.0, &key.1, input) {
-                    tracing::warn!("trigger `{}`: held firing dropped: {e}", key.1);
-                }
-            }
+            self.fire_held(&key);
         }
     }
 

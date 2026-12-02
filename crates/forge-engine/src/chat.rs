@@ -614,13 +614,21 @@ impl ChatManager {
             for w in project.workers.values() {
                 let role = w.role.lines().next().unwrap_or("").chars().take(160).collect::<String>();
                 let memory = if w.has_memory() { "has memory" } else { "fresh" };
-                let labels = if w.labels.is_empty() { String::new() } else { format!(" [{}]", w.labels.join(", ")) };
-                s.push_str(&format!("  - `{}`{labels} ({memory}): {role}\n", w.name));
+                let fmt_labels = |id: &str| match w.instances.get(id) {
+                    Some(i) if !i.labels.is_empty() => format!(" [{}]", i.labels.join(", ")),
+                    _ => String::new(),
+                };
+                s.push_str(&format!("  - `{}` ({memory}): {role}\n", w.name));
+                let main = fmt_labels("");
+                if !main.is_empty() {
+                    s.push_str(&format!("    - main workspace{main}\n"));
+                }
                 for wt in project.worktrees.values().filter(|t| t.worker == w.name) {
                     let mem = w.instances.get(&wt.id()).is_some_and(|i| i.session_id.is_some());
                     s.push_str(&format!(
-                        "    - worktree `{}` (branch `{}` from `{}`, {})\n",
+                        "    - worktree `{}`{} (branch `{}` from `{}`, {})\n",
                         wt.id(),
+                        fmt_labels(&wt.id()),
                         wt.branch,
                         wt.base,
                         if mem { "worker has memory there" } else { "no memory there yet" }

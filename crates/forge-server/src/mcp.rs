@@ -239,28 +239,36 @@ impl Ctx {
         let list = |k: &str| -> Vec<String> {
             a.get(k).and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
         };
-        // Absent: keep the worker's labels; [] clears them. Anything but an array of strings is an error.
-        let labels = a.get("labels").map(strict_string_list).transpose()?;
+        if a.get("labels").is_some() {
+            return Err("define_worker no longer takes `labels`: labels belong to worker instances. Use label_worker(name, labels, worktree?) or create_worktree(..., labels)".into());
+        }
         let def = WorkerDefaults {
             role: opt_str(a, "role").unwrap_or("").to_string(),
             model: opt_str(a, "model").map(String::from),
             permission_mode: opt_str(a, "permission_mode").map(String::from),
             allowed_tools: list("allowed_tools"),
             disallowed_tools: list("disallowed_tools"),
-            // Absent: keep the worker's labels; [] clears them.
-            labels,
         };
         let w = self.s.engine.projects().define_worker(&self.project, def, name).map_err(|e| format!("{e:#}"))?;
         self.s.chat.notice(&self.project, format!("Prime defined worker `{name}`"), "info", None);
-        Ok(json!({"worker": w.name, "has_memory": w.has_memory(), "labels": w.labels}))
+        Ok(json!({"worker": w.name, "has_memory": w.has_memory()}))
     }
 
-    /// Set the labels of an existing worker without touching its role.
+    /// Set the labels of one instance of a worker (a worktree, or the main workspace).
     fn label_worker(&self, a: &Value) -> ToolOut {
         let name = req_str(a, "name")?;
         let labels = strict_string_list(a.get("labels").ok_or("missing labels (an array of strings; [] clears them)")?)?;
-        let w = self.s.engine.projects().set_worker_labels(&self.project, name, &labels).map_err(|e| format!("{e:#}"))?;
-        Ok(json!({"worker": w.name, "labels": w.labels}))
+        let wt = instance_id(opt_str(a, "worktree"));
+        let projects = self.s.engine.projects();
+        let p = projects.get(&self.project).ok_or("project not found")?;
+        if !p.workers.contains_key(name) {
+            return Err(format!("worker `{name}` not found"));
+        }
+        if !wt.is_empty() && !p.worktrees.contains_key(&wt) {
+            return Err(format!("worktree `{wt}` not found"));
+        }
+        let w = projects.set_instance_labels(&self.project, name, &wt, &labels).map_err(|e| format!("{e:#}"))?;
+        Ok(json!({"worker": w.name, "worktree": if wt.is_empty() { "main" } else { wt.as_str() }, "labels": w.instances.get(&wt).map(|i| i.labels.clone()).unwrap_or_default()}))
     }
 
     /// Same rules as the REST delete: refused while the worker is busy or owns worktrees.
@@ -400,7 +408,8 @@ impl Ctx {
         let (worker, name) = (req_str(a, "worker")?.to_string(), req_str(a, "name")?.to_string());
         let base = opt_str(a, "base").map(String::from);
         let project = self.project.clone();
-        let info = self.blocking(move |e| e.create_worktree(&project, &worker, &name, base.as_deref())).await?.map_err(|e| e.to_string())?;
+        let labels = a.get("labels").map(strict_string_list).transpose()?.unwrap_or_default();
+        let info = self.blocking(move |e| e.create_worktree_labeled(&project, &worker, &name, base.as_deref(), &labels)).await?.map_err(|e| e.to_string())?;
         self.s.chat.notice(&self.project, format!("Prime created worktree `{}` (branch `{}` from `{}`)", info.id, info.branch, info.base), "info", None);
         Ok(serde_json::to_value(info).unwrap_or_default())
     }
@@ -717,14 +726,22 @@ async fn human_rpc(s: &AppState, run_id: &str, exec_id: &str, msg: Value) -> Opt
 
 fn worker_json(w: &forge_engine::projects::Worker) -> Value {
     json!({
-        "name": w.name, "role": w.role, "labels": w.labels, "model": w.model, "permission_mode": w.permission_mode,
+        "name": w.name, "role": w.role, "model": w.model, "permission_mode": w.permission_mode,
         "allowed_tools": w.allowed_tools, "disallowed_tools": w.disallowed_tools,
         "has_memory": w.has_memory(), "busy": w.busy, "last_used_at": w.last_used_at(),
         "memory": w.instances.iter().map(|(k, i)| json!({
             "worktree": if k.is_empty() { "main" } else { k.as_str() },
-            "has_memory": i.session_id.is_some(), "busy": i.busy, "last_used_at": i.last_used_at,
+            "labels": i.labels, "has_memory": i.session_id.is_some(), "busy": i.busy, "last_used_at": i.last_used_at,
         })).collect::<Vec<_>>(),
     })
+}
+
+/// Instance id from a `worktree` argument: omitted, `""` or `main` is the main workspace.
+fn instance_id(w: Option<&str>) -> String {
+    match w.map(str::trim) {
+        None | Some("") | Some("main") => String::new(),
+        Some(id) => id.to_string(),
+    }
 }
 
 /// An array of strings, or an error (no silent dropping of bad items).
@@ -866,16 +883,16 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
                 "permission_mode": s("default | acceptEdits | plan | bypassPermissions (optional)"),
                 "allowed_tools": {"type": "array", "items": {"type": "string"}, "description": "e.g. [Read, Edit, Write, Glob, Grep, Bash]"},
                 "disallowed_tools": {"type": "array", "items": {"type": "string"}},
-                "labels": {"type": "array", "items": {"type": "string"}, "description": "short tags saying what the worker is dedicated to, e.g. [team-b, steering, ui]. Max 12, 40 chars each. Omit to keep the current labels; [] clears them"},
             }),
             &["name", "role"],
         ),
         tool(
             "label_worker",
-            "Set the labels of an existing worker (what it is dedicated to) without redefining its role.",
+            "Set the labels of one INSTANCE of a worker: the main workspace or one of its worktrees. Labels say what that instance is dedicated to (e.g. coder@coder/triggers -> [trigger system]); roles don't have labels.",
             json!({
                 "name": s("worker name"),
-                "labels": {"type": "array", "items": {"type": "string"}, "description": "replaces the worker's labels; [] clears them"},
+                "labels": {"type": "array", "items": {"type": "string"}, "description": "short tags, e.g. [trigger system]. Max 12, 40 chars each. Replaces the instance's labels; [] clears them"},
+                "worktree": s("optional: a worktree id (<worker>/<name>); omitted or \"main\" = the main workspace"),
             }),
             &["name", "labels"],
         ),
@@ -888,7 +905,7 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
         tool(
             "create_worktree",
             "Create a git worktree owned by a worker (typically a coder) so it can work in parallel with others without touching the main workspace. Needs the project workspace to be a git repo. Branch `<worker>/<name>` is created from `base` (default: the branch checked out in the workspace) under Forge's data folder. Run pipelines in it with start_run's `worktree`. Only the owner should edit in it; other workers (reviewers, testers) may work there too.",
-            json!({"worker": s("owning worker"), "name": s("worktree name, e.g. feature-x (lowercase letters, digits, - _)"), "base": s("optional base branch")}),
+            json!({"worker": s("owning worker"), "name": s("worktree name, e.g. feature-x (lowercase letters, digits, - _)"), "base": s("optional base branch"), "labels": {"type": "array", "items": {"type": "string"}, "description": "1-3 short labels describing what the worker's instance in this worktree is for (e.g. [trigger system])"}}),
             &["worker", "name"],
         ),
         tool(
@@ -975,8 +992,18 @@ mod label_tests {
     fn define_worker_and_label_worker_tools_document_labels() {
         let defs = tool_list(false);
         let find = |n: &str| defs.iter().find(|t| t["name"] == n).unwrap_or_else(|| panic!("tool {n}")).clone();
-        assert!(find("define_worker")["inputSchema"]["properties"]["labels"]["description"].as_str().unwrap().contains("dedicated"));
+        assert!(find("define_worker")["inputSchema"]["properties"].get("labels").is_none());
         assert_eq!(find("label_worker")["inputSchema"]["required"], json!(["name", "labels"]));
+        assert!(find("label_worker")["inputSchema"]["properties"].get("worktree").is_some());
+        assert!(find("create_worktree")["inputSchema"]["properties"].get("labels").is_some());
+    }
+
+    #[test]
+    fn instance_ids() {
+        assert_eq!(instance_id(None), "");
+        assert_eq!(instance_id(Some("main")), "");
+        assert_eq!(instance_id(Some(" ")), "");
+        assert_eq!(instance_id(Some("coder/x")), "coder/x");
     }
 
     #[test]
@@ -1003,9 +1030,13 @@ mod label_tests {
         let dir = std::env::temp_dir().join(format!("forge-mcp-labels-{}", rand::random::<u32>()));
         let store = forge_engine::projects::ProjectStore::open(&dir).unwrap();
         store.create("Demo", None, &dir, None).unwrap();
-        let def = forge_engine::projects::WorkerDefaults { role: "r".into(), labels: Some(vec!["ui".into(), "UI".into()]), ..Default::default() };
-        let w = store.define_worker("demo", def, "coder").unwrap();
-        assert_eq!(worker_json(&w)["labels"], json!(["ui"]));
+        let def = forge_engine::projects::WorkerDefaults { role: "r".into(), ..Default::default() };
+        store.define_worker("demo", def, "coder").unwrap();
+        let w = store.set_instance_labels("demo", "coder", "", &["ui".to_string(), "UI".to_string()]).unwrap();
+        let j = worker_json(&w);
+        assert!(j.get("labels").is_none());
+        assert_eq!(j["memory"][0]["labels"], json!(["ui"]));
+        assert_eq!(j["memory"][0]["worktree"], "main");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -1051,6 +1082,56 @@ mod self_deploy_tests {
         let v = c.s.engine.validate_in_project(Some("demo"), crate::deploy::DEPLOY_PIPELINE);
         assert!(v.error.is_none(), "{:?}", v.error);
         assert!(!v.diagnostics.iter().any(is_blocking), "{:?}", v.diagnostics);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn instance_labels_via_mcp() {
+        let (c, dir) = ctx(false);
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().expect("git");
+            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(dir.join("a.txt"), "1\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "first"]);
+
+        // define_worker no longer takes labels.
+        let e = c.call("define_worker", &json!({"name": "coder", "role": "r", "labels": ["x"]})).await.unwrap_err();
+        assert!(e.contains("label_worker"), "{e}");
+        c.call("define_worker", &json!({"name": "coder", "role": "r"})).await.unwrap();
+
+        // The main instance, without a session.
+        let r = c.call("label_worker", &json!({"name": "coder", "labels": [" ui ", "UI", "docs"]})).await.unwrap();
+        assert_eq!(r["worktree"], "main");
+        assert_eq!(r["labels"], json!(["ui", "docs"]));
+        let r = c.call("label_worker", &json!({"name": "coder", "labels": ["m"], "worktree": "main"})).await.unwrap();
+        assert_eq!(r["labels"], json!(["m"]));
+        // Unknown worktree / worker, bad labels.
+        let e = c.call("label_worker", &json!({"name": "coder", "labels": ["x"], "worktree": "coder/nope"})).await.unwrap_err();
+        assert!(e.contains("not found"), "{e}");
+        assert!(c.call("label_worker", &json!({"name": "nobody", "labels": []})).await.is_err());
+        assert!(c.call("label_worker", &json!({"name": "coder", "labels": "ui"})).await.is_err());
+
+        // create_worktree sets the new instance's labels; label_worker changes them.
+        let w = c.call("create_worktree", &json!({"worker": "coder", "name": "triggers", "labels": ["trigger system"]})).await.unwrap();
+        assert_eq!(w["labels"], json!(["trigger system"]));
+        let l = c.call("list_worktrees", &json!({})).await.unwrap();
+        assert_eq!(l["worktrees"][0]["labels"], json!(["trigger system"]));
+        let r = c.call("label_worker", &json!({"name": "coder", "labels": ["scheduler", "ui"], "worktree": "coder/triggers"})).await.unwrap();
+        assert_eq!(r["labels"], json!(["scheduler", "ui"]));
+        let ws = c.call("list_workers", &json!({})).await.unwrap();
+        let mem = ws["workers"][0]["memory"].as_array().unwrap().clone();
+        let by = |wt: &str| mem.iter().find(|m| m["worktree"] == wt).unwrap()["labels"].clone();
+        assert_eq!(by("main"), json!(["m"]));
+        assert_eq!(by("coder/triggers"), json!(["scheduler", "ui"]));
+        // Invalid labels on create: nothing is created.
+        let e = c.call("create_worktree", &json!({"worker": "coder", "name": "bad", "labels": ["x".repeat(41)]})).await.unwrap_err();
+        assert!(e.contains("longer"), "{e}");
+        assert!(c.s.engine.projects().get("demo").unwrap().worktrees.get("coder/bad").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

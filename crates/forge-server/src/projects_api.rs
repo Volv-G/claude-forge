@@ -377,6 +377,9 @@ pub(crate) async fn reset_worker(
 #[derive(Deserialize)]
 pub(crate) struct WorkerPatch {
     labels: Vec<String>,
+    /// Worktree id of the instance; omitted, "" or "main" = the main workspace.
+    #[serde(default)]
+    worktree: Option<String>,
 }
 
 pub(crate) async fn patch_worker(
@@ -387,10 +390,20 @@ pub(crate) async fn patch_worker(
 ) -> ApiResult<Json<Value>> {
     require_prime_role(&s, &p)?;
     let projects = s.engine.projects();
-    if !projects.get(&id).is_some_and(|pr| pr.workers.contains_key(&name)) {
+    let Some(pr) = projects.get(&id) else {
+        return Err(err(StatusCode::NOT_FOUND, format!("project {id} not found")));
+    };
+    if !pr.workers.contains_key(&name) {
         return Err(err(StatusCode::NOT_FOUND, format!("worker {name} not found")));
     }
-    let w = projects.set_worker_labels(&id, &name, &b.labels).map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let wt = match b.worktree.as_deref().map(str::trim) {
+        None | Some("") | Some("main") => String::new(),
+        Some(w) => w.to_string(),
+    };
+    if !wt.is_empty() && !pr.worktrees.contains_key(&wt) {
+        return Err(err(StatusCode::NOT_FOUND, format!("worktree {wt} not found")));
+    }
+    let w = projects.set_instance_labels(&id, &name, &wt, &b.labels).map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
     Ok(Json(serde_json::to_value(w).unwrap_or_default()))
 }
 
@@ -418,6 +431,8 @@ pub(crate) struct NewWorktree {
     name: String,
     #[serde(default)]
     base: Option<String>,
+    #[serde(default)]
+    labels: Vec<String>,
 }
 
 pub(crate) async fn create_worktree(
@@ -429,7 +444,7 @@ pub(crate) async fn create_worktree(
     require_prime_role(&s, &p)?;
     let e = s.engine.clone();
     let pid = id.clone();
-    let info = tokio::task::spawn_blocking(move || e.create_worktree(&pid, &b.worker, &b.name, b.base.as_deref()))
+    let info = tokio::task::spawn_blocking(move || e.create_worktree_labeled(&pid, &b.worker, &b.name, b.base.as_deref(), &b.labels))
         .await
         .map_err(|e| internal(e.into()))??;
     s.chat.notice(&id, format!("{} created worktree `{}` (branch `{}` from `{}`)", p.username, info.id, info.branch, info.base), "info", None);
@@ -773,7 +788,6 @@ pub(crate) async fn worker_activity(
     Ok(Json(json!({
         "kind": "worker",
         "name": w.name,
-        "labels": w.labels,
         "model": w.model,
         "role": w.role,
         "total_cost_usd": instances.iter().map(|i| i.totals.cost_total_usd).sum::<f64>(),
@@ -789,7 +803,6 @@ pub(crate) async fn prime_activity(State(s): State<AppState>, Path(id): Path<Str
     Ok(Json(json!({
         "kind": "prime",
         "name": "prime",
-        "labels": [],
         "model": Value::Null,
         "role": "",
         "total_cost_usd": inst.totals.cost_total_usd,

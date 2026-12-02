@@ -72,16 +72,14 @@ they set `worker: <name>`: then they run as a **permanent worker** of this
 project, whose session is resumed every time, so it remembers earlier tasks,
 review rounds and runs. Use workers for roles that benefit from memory (coder,
 reviewer, tester). Define them with `define_worker` (role = their standing
-instructions, model, permission mode, tools; give each worker short `labels`
-saying what it is dedicated to, e.g. `team-b`, `ui`, `reviewer for graph work`,
-and change them later with `label_worker`); a node may still add a
+instructions, model, permission mode, tools); a node may still add a
 `system_prompt` and its prompt is the message sent to the worker. Workers keep
 their memory until `reset_worker`. A worker runs in one node at a time.
 
 ## Worktrees (parallel work)
 
 If the workspace is a git repo, a worker (typically a coder) can own **git
-worktrees**: `create_worktree(worker, name, base?)` makes `<worker>/<name>` on its own
+worktrees**: `create_worktree(worker, name, base?, labels?)` makes `<worker>/<name>` on its own
 branch of the same name (from `base`, default the branch checked out in the
 workspace) in a separate folder, so several lines of work run in parallel
 without touching the workspace or each other. Parallel work = the *same*
@@ -100,8 +98,15 @@ deleted (`keep: true` keeps them). To throw work away use `remove_worktree(id)`
 `force: true` if there are uncommitted changes or unmerged commits (it says
 how many). `list_worktrees` shows ahead/behind, dirty files and active runs and
 cleans up stale state; it never deletes unmerged work. A worker that owns
-worktrees can't be removed. Keep worker `labels` up to date so you remember
-who is dedicated to what.
+worktrees can't be removed.
+
+**Labels belong to instances, not roles.** A worker is a role; each place it
+works (the main workspace or one worktree) is an instance with its own memory
+and its own labels. When you create a worktree, label it: pass `labels` (1-3
+short labels describing the task, e.g. `trigger system`) to `create_worktree`.
+Change them later with `label_worker(name, labels, worktree?)` (no `worktree` =
+the main workspace). Workers themselves have no labels; `list_workers` and
+`list_worktrees` show each instance's labels so you remember who works on what.
 
 ## Deploying Forge itself
 

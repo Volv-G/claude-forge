@@ -50,6 +50,8 @@ pub struct WorktreeInfo {
     pub active_runs: Vec<String>,
     /// Committer identity merge_worktree would use for the rebase (and where it comes from).
     pub merge_identity: String,
+    /// What the worker's instance in this worktree is dedicated to.
+    pub labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -256,6 +258,7 @@ impl Engine {
             dirty: st.dirty,
             active_runs: self.wt_active_runs(&project.id, &wt.id()),
             merge_identity: st.identity,
+            labels: project.workers.get(&wt.worker).and_then(|w| w.instances.get(&wt.id())).map(|i| i.labels.clone()).unwrap_or_default(),
         }
     }
 
@@ -275,6 +278,12 @@ impl Engine {
     }
 
     pub fn create_worktree(&self, project: &str, worker: &str, name: &str, base: Option<&str>) -> Result<WorktreeInfo> {
+        self.create_worktree_labeled(project, worker, name, base, &[])
+    }
+
+    /// Like [Self::create_worktree], and sets the labels of the worker's new instance there.
+    pub fn create_worktree_labeled(&self, project: &str, worker: &str, name: &str, base: Option<&str>, labels: &[String]) -> Result<WorktreeInfo> {
+        let labels = crate::projects::normalize_labels(labels).map_err(internal)?;
         let p = self.wt_project(project)?;
         if p.archived_at.is_some() {
             return Err(conflict(format!("project `{project}` is archived")));
@@ -326,6 +335,9 @@ impl Engine {
             let _ = git::run(ws, &["worktree", "remove", "--force", &path_s], git::SLOW);
             let _ = git::run(ws, &["branch", "-D", &branch], git::QUICK);
             return Err(internal(e));
+        }
+        if !labels.is_empty() {
+            self.projects().set_instance_labels(project, worker, &wt.id(), &labels).map_err(internal)?;
         }
         let p = self.wt_project(project)?;
         Ok(self.wt_info(&p, &wt))

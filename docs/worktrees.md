@@ -14,7 +14,7 @@ workspace to be a git repository.
 * A worker that owns worktrees can't be deleted until they are removed.
 * Claude Code sessions are per directory, so a worker has **one memory per place
   it works**: `instances[""]` = main workspace, `instances["<worktree id>"]` = a
-  worktree. Role, model, tools and labels are shared. Busy state and the "one
+  worktree. Role, model and tools are shared; labels are per instance. Busy state and the "one
   node at a time" lock are per (worker, worktree): the same worker can work in
   two worktrees in parallel, never twice in the same one. Old `project.json`
   files (`session_id`/`cwd`/`last_used_at` on the worker) migrate to instance `""`.

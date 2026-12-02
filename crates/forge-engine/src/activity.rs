@@ -50,6 +50,9 @@ pub struct ActivityTotals {
 pub struct InstanceActivity {
     /// Worktree id (`<worker>/<name>`); `""` is the main workspace.
     pub worktree: String,
+    /// What this instance is dedicated to.
+    #[serde(default)]
+    pub labels: Vec<String>,
     pub session_id: Option<String>,
     pub busy: bool,
     pub current: Option<ActivityItem>,
@@ -150,7 +153,7 @@ impl WorkerScan {
         let mut recent: Vec<ActivityItem> = running.chain(scan.done).collect();
         newest_first(&mut recent);
         recent.truncate(limit.clamp(1, MAX_LIMIT));
-        InstanceActivity { worktree: worktree.to_string(), session_id, busy, current, recent, totals: scan.totals, last_used_at }
+        InstanceActivity { worktree: worktree.to_string(), labels: vec![], session_id, busy, current, recent, totals: scan.totals, last_used_at }
     }
 
     /// Worktree ids seen in runs that haven't been taken yet.
@@ -224,7 +227,7 @@ pub fn prime_activity(entries: &[LogEntry], busy: bool, session_id: Option<Strin
     });
     done.reverse();
     done.truncate(limit.clamp(1, MAX_LIMIT));
-    InstanceActivity { worktree: String::new(), session_id, busy, current, recent: done, totals, last_used_at: entries.last().map(|e| e.ts) }
+    InstanceActivity { worktree: String::new(), labels: vec![], session_id, busy, current, recent: done, totals, last_used_at: entries.last().map(|e| e.ts) }
 }
 
 #[cfg(test)]
@@ -305,6 +308,7 @@ mod tests {
     fn instances_sort_busy_first() {
         let mk = |wt: &str, busy: bool, ago: i64| InstanceActivity {
             worktree: wt.into(),
+            labels: vec![],
             session_id: None,
             busy,
             current: None,

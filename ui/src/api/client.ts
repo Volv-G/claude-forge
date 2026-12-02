@@ -169,7 +169,7 @@ export const api = {
   primeActivity: (id: string, limit?: number) =>
     request<AgentActivity>("GET", `api/projects/${enc(id)}/prime/activity${limit ? `?limit=${limit}` : ""}`),
   worktrees: (id: string) => request<{ worktrees: WorktreeInfo[] }>("GET", `api/projects/${enc(id)}/worktrees`),
-  createWorktree: (id: string, req: { worker: string; name: string; base?: string }) =>
+  createWorktree: (id: string, req: { worker: string; name: string; base?: string; labels?: string[] }) =>
     request<WorktreeInfo>("POST", `api/projects/${enc(id)}/worktrees`, req),
   /** Rebase onto the base, fast-forward it, then remove the worktree and branch (unless `keep`). */
   mergeWorktree: (id: string, worktree: string, keep = false) =>
@@ -177,8 +177,9 @@ export const api = {
   /** Abandon: delete the directory, branch and worker memories. `force` discards uncommitted/unmerged work. */
   removeWorktree: (id: string, worktree: string, force = false) =>
     request<Record<string, unknown>>("DELETE", `api/projects/${enc(id)}/worktrees/${worktree.split("/").map(enc).join("/")}${force ? "?force=true" : ""}`),
-  setWorkerLabels: (id: string, name: string, labels: string[]) =>
-    request<Worker>("PATCH", `api/projects/${enc(id)}/workers/${enc(name)}`, { labels }),
+  /** Labels of one instance of a worker: a worktree id, or omitted/"main" for the main workspace. */
+  setInstanceLabels: (id: string, name: string, labels: string[], worktree?: string) =>
+    request<Worker>("PATCH", `api/projects/${enc(id)}/workers/${enc(name)}`, worktree ? { labels, worktree } : { labels }),
   deleteWorker: (id: string, name: string) =>
     request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}/workers/${enc(name)}`),
   triggers: (id: string) => request<{ triggers: Trigger[] }>("GET", `api/projects/${enc(id)}/triggers`),

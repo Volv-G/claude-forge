@@ -360,3 +360,27 @@ async fn run_in_a_worktree_gets_cwd_and_env() {
     e.projects().update("demo", |p| { p.worktree_env.insert("BAD".into(), "{{ ".into()); }).unwrap();
     assert!(matches!(start(Some(&wt.id), None), Err(EngineError::Invalid { .. })));
 }
+
+#[test]
+fn create_worktree_with_labels() {
+    let f = fixture("labels");
+    let e = &f.engine;
+    let s = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    // Invalid labels: nothing is created.
+    assert!(matches!(e.create_worktree_labeled("demo", "coder", "bad", None, &["x".repeat(41)]), Err(EngineError::Invalid { .. })));
+    assert!(e.list_worktrees("demo", None).unwrap().is_empty());
+    // The instance exists (without a session) and carries the labels.
+    let wt = e.create_worktree_labeled("demo", "coder", "trig", None, &s(&[" trigger system ", "Trigger System", "cron"])).unwrap();
+    assert_eq!(wt.labels, ["trigger system", "cron"]);
+    let w = e.projects().get("demo").unwrap().workers["coder"].clone();
+    assert_eq!(w.instances["coder/trig"].labels, ["trigger system", "cron"]);
+    assert!(w.instances["coder/trig"].session_id.is_none());
+    assert_eq!(e.list_worktrees("demo", None).unwrap()[0].labels, ["trigger system", "cron"]);
+    // Unlabelled worktrees have no instance entry and no labels.
+    let plain = e.create_worktree("demo", "coder", "plain", None).unwrap();
+    assert!(plain.labels.is_empty());
+    assert!(!e.projects().get("demo").unwrap().workers["coder"].instances.contains_key("coder/plain"));
+    // Removing the worktree drops the instance with its labels.
+    e.remove_worktree("demo", "coder/trig", true, false).unwrap();
+    assert!(!e.projects().get("demo").unwrap().workers["coder"].instances.contains_key("coder/trig"));
+}

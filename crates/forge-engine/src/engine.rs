@@ -464,7 +464,9 @@ impl Engine {
             .into_iter()
             .map(|k| {
                 let i = w.instances.get(&k);
-                scan.instance(&k, i.and_then(|i| i.session_id.clone()), i.is_some_and(|i| i.busy), i.and_then(|i| i.last_used_at), limit)
+                let mut a = scan.instance(&k, i.and_then(|i| i.session_id.clone()), i.is_some_and(|i| i.busy), i.and_then(|i| i.last_used_at), limit);
+                a.labels = i.map(|i| i.labels.clone()).unwrap_or_default();
+                a
             })
             .collect();
         sort_instances(&mut out);
@@ -2361,7 +2363,6 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
             permission_mode: a.permission_mode.clone(),
             allowed_tools: a.allowed_tools.clone(),
             disallowed_tools: a.disallowed_tools.clone(),
-            labels: None,
         };
         if let Err(e) = projects.ensure_worker(&project, name, defaults) {
             return Outcome::failed(Value::Null, format!("worker `{name}`: {e:#}"));

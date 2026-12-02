@@ -586,3 +586,38 @@ async fn page_events_reach_workers_and_match_event_triggers() {
     e.t.on_event(&other);
     assert_eq!(e.t.history(p, &t.id, 5).unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn releasing_the_reservation_starts_the_held_firing() {
+    let e = env("release");
+    let p = &e.project;
+    let mut v = run_trigger("Q", "slow", json!({"kind": "manual"}));
+    v["overlap"] = json!("queue");
+    let t = e.t.create(p, v, "a").unwrap();
+    let key = (p.clone(), t.id.clone());
+    let held = || FireInput::manual(p, &t.id, "ann", Value::Null);
+
+    // A run that is really running keeps the list non-empty: nothing to release yet.
+    let running = e.t.fire(p, &t.id, held()).unwrap();
+    assert_eq!(running.status, "started");
+    e.t.running.lock().unwrap().get_mut(&key).unwrap().push(RESERVED.to_string());
+    assert!(!e.t.release_reservation(&key));
+    assert_eq!(e.t.running.lock().unwrap()[&key], [running.run_id.clone().unwrap()]);
+
+    // A run that ended before `execute` returned (or never existed) is dropped with the
+    // reservation: the list is empty, and the held firing starts right away.
+    e.engine.cancel_run(running.run_id.as_ref().unwrap(), "test").unwrap();
+    for _ in 0..100 {
+        if e.engine.get_run(running.run_id.as_ref().unwrap()).unwrap().status != crate::RunStatus::Running {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    e.t.running.lock().unwrap().insert(key.clone(), vec![RESERVED.to_string(), running.run_id.clone().unwrap()]);
+    e.t.pending.lock().unwrap().insert(key.clone(), held());
+    assert!(e.t.release_reservation(&key));
+    e.t.fire_held(&key);
+    assert!(e.t.pending.lock().unwrap().is_empty());
+    let h = e.t.history(p, &t.id, 10).unwrap();
+    assert_eq!(h[0].outcome.status, "started", "the held firing started: {h:?}");
+}

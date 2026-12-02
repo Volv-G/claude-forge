@@ -1028,3 +1028,6 @@
 .label-editor input {
   min-width: 200px;
 }
+.worktree-row + .worker-labels {
+  margin: 2px 0 4px 12px;
+}

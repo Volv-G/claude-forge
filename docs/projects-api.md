@@ -20,7 +20,6 @@ interface Worker {
   permission_mode?: string;
   allowed_tools: string[];
   disallowed_tools: string[];
-  labels?: string[];            // short tags: what the worker is dedicated to (omitted when empty)
   instances: Record<string, WorkerInstance>;  // one memory per place: "" = main workspace, else a worktree id
   created_at: string;
   busy: boolean;                // runtime only: running in some node (any instance)
@@ -30,6 +29,7 @@ interface WorkerInstance {      // (pre-worktree project.json files: the worker'
   session_id?: string;          //  become instance "" when the project is loaded)
   cwd?: string;                 // fixed on first use (Claude Code sessions are per-directory)
   last_used_at?: string;
+  labels?: string[];            // short tags: what THIS instance is dedicated to (omitted when empty); roles have no labels
   busy?: boolean;               // runtime only
 }
 
@@ -150,7 +150,7 @@ POST   /api/projects/{id}/workers/{name}/reset[?worktree=<id>|main] -> Worker   
           forgets the worker's memory: of one instance (a worktree id, or `main`) or, without the
           parameter, of all of them. 409 if an affected instance is running.
 GET    /api/projects/{id}/worktrees          -> { worktrees: WorktreeInfo[] }   (viewer; also runs housekeeping)
-POST   /api/projects/{id}/worktrees {worker, name, base?} -> WorktreeInfo (201)  (prime_role)
+POST   /api/projects/{id}/worktrees {worker, name, base?, labels?: string[]} -> WorktreeInfo (201)  (prime_role)
           400 not a git repo / bad name / unknown base, 404 unknown worker, 409 exists
 POST   /api/projects/{id}/worktrees/{worker}/{name}/merge {keep?: bool} -> MergeReport   (prime_role)
           rebase the branch onto its base, fast-forward the base; then (unless keep) remove the folder,
@@ -166,16 +166,17 @@ PATCH  /api/projects/{id}  also accepts `worktree_env: {KEY: template}` (replace
           emitted on the chat stream when worktrees are added or removed.
           Also `git_identity: {name, email}` (`{}` clears; 400 unless both non-empty, no newlines or
           angle brackets, email containing `@`); the MCP `update_project` tool takes the same field.
-PATCH  /api/projects/{id}/workers/{name} {labels: string[]} -> Worker      (prime_role; 404 unknown worker,
-          400 invalid labels). Replaces the labels ([] clears them) and emits a "workers" project change.
+PATCH  /api/projects/{id}/workers/{name} {labels: string[], worktree?: string} -> Worker      (prime_role; 404 unknown
+          worker or worktree, 400 invalid labels). Replaces the labels of one instance (`worktree`: a worktree id; omitted, "" or
+          "main" = the main workspace; the instance entry is created if it has no session yet) ([] clears them) and emits a "workers" project change.
           Labels are normalised: trimmed, empties dropped, duplicates removed case-insensitively (first
           spelling kept); at most 12, each 1-40 characters, no control characters.
 DELETE /api/projects/{id}/workers/{name}     -> {ok}                         (prime_role; 409 while it owns worktrees)
 
-MCP (Prime): `define_worker` takes an optional `labels: string[]` (omitted: the worker's labels are kept when
-it is redefined; `[]` clears them); `label_worker {name, labels}` sets the labels of an existing worker without
-touching its role; `list_workers` returns each worker's `labels`. Prime's context lists them as
-`coder-b [team-b, steering] (has memory): …`.
+MCP (Prime): `create_worktree(worker, name, base?, labels?)` labels the new instance; `label_worker {name, labels, worktree?}`
+sets the labels of one instance (no `worktree` or `main` = the main workspace); `define_worker` rejects `labels`
+(roles have none); `list_workers` returns each instance's `labels` in `memory[]`, `list_worktrees` per worktree.
+Prime's context lists them under each worker: `- worktree `coder/triggers` [trigger system] (…)`.
 
 Triggers (see [triggers.md](triggers.md)): viewer reads, `prime_role` changes and fires.
 

@@ -57,3 +57,23 @@ test("hrefs are encoded", () => {
   assert.equal(execHref("r1", "code#2"), "#/runs/r1?exec=code%232");
   assert.equal(execHref("r1"), "#/runs/r1");
 });
+
+const wk = (instances: Record<string, { labels?: string[]; session_id?: string }>) => ({ instances });
+
+test("instance labels: per instance, union for the filter, case-insensitive", async () => {
+  const { allInstanceLabels, filterWorkers, instanceLabels, workerHasLabel, activeFilter } = await import("../src/util/agents.ts");
+  const a = wk({ "": { labels: ["UI"] }, "coder/triggers": { labels: ["trigger system", "ui"] } });
+  const b = wk({ "coder/x": { session_id: "s" } });
+  const c = wk({});
+  assert.deepEqual(instanceLabels(a, ""), ["UI"]);
+  assert.deepEqual(instanceLabels(a, "coder/triggers"), ["trigger system", "ui"]);
+  assert.deepEqual(instanceLabels(a, "coder/nope"), []);
+  assert.deepEqual(allInstanceLabels([a, b, c]), ["trigger system", "UI"]);
+  assert.ok(workerHasLabel(a, "TRIGGER SYSTEM") && !workerHasLabel(b, "ui"));
+  // A worker is shown when any of its instances matches.
+  assert.deepEqual(filterWorkers([a, b, c], "ui"), [a]);
+  assert.deepEqual(filterWorkers([a, b, c], null), [a, b, c]);
+  assert.equal(activeFilter(["UI"], "ui"), "ui");
+  assert.equal(activeFilter(["UI"], "gone"), null);
+  assert.equal(activeFilter([], null), null);
+});

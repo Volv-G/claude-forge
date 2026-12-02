@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { ActivityItem, AgentActivity, Execution, InstanceActivity } from "../api/types";
+import { hasRole } from "../api/types";
+import { useAuth } from "../state/auth";
+import { InstanceLabels } from "./Labels";
 import { useChatStream } from "../state/chatState";
 import { useRunStream } from "../state/runState";
 import { PRIME_AGENT, entriesSince, execHref, instanceLabel, itemHref, sortInstances, tailEntries } from "../util/agents";
@@ -107,7 +110,22 @@ function RecentRow({ item, prime }: { item: ActivityItem; prime: boolean }) {
   );
 }
 
-function InstanceCard({ inst, prime, now, primeEntries }: { inst: InstanceActivity; prime: boolean; now: number; primeEntries?: ReturnType<typeof entriesSince> }) {
+function InstanceCard({
+  inst,
+  prime,
+  now,
+  primeEntries,
+  onEditLabels,
+}: {
+  inst: InstanceActivity;
+  prime: boolean;
+  now: number;
+  primeEntries?: ReturnType<typeof entriesSince>;
+  /** Save this instance's labels (workers only; absent = read-only). */
+  onEditLabels?: (labels: string[]) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const labels = inst.labels ?? [];
   return (
     <section className={`agent-instance${inst.busy ? " busy" : ""}`}>
       <header className="agent-instance-head">
@@ -116,8 +134,25 @@ function InstanceCard({ inst, prime, now, primeEntries }: { inst: InstanceActivi
         <span className={`tag ${inst.busy ? "st-running" : ""}`}>{inst.busy ? "working" : "idle"}</span>
         <span className="muted small agent-instance-totals">
           {inst.totals.executions} {prime ? "turns" : "executions"} · today {fmtCost(inst.totals.cost_today_usd)} · all time {fmtCost(inst.totals.cost_total_usd)}
+        {onEditLabels && !editing && (
+          <button className="link small" onClick={() => setEditing(true)} title="Edit the labels of this instance (what it is dedicated to)">
+            edit labels
+          </button>
+        )}
         </span>
       </header>
+      {onEditLabels && (
+        <InstanceLabels
+          labels={labels}
+          editing={editing}
+          onCancel={() => setEditing(false)}
+          onSave={async (l) => {
+            await onEditLabels(l);
+            setEditing(false);
+          }}
+        />
+      )}
+      {!onEditLabels && labels.length > 0 && <InstanceLabels labels={labels} editing={false} onSave={async () => {}} onCancel={() => {}} />}
       {inst.current ? (
         <CurrentActivity item={inst.current} now={now} primeEntries={primeEntries} />
       ) : (
@@ -141,6 +176,8 @@ function InstanceCard({ inst, prime, now, primeEntries }: { inst: InstanceActivi
 export function AgentView({ projectId, name }: { projectId: string; name: string }) {
   const prime = name === PRIME_AGENT;
   const project = useProjectName(projectId);
+  const { me } = useAuth();
+  const canManage = !prime && (!me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin"));
   const [data, setData] = useState<AgentActivity | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
@@ -205,11 +242,6 @@ export function AgentView({ projectId, name }: { projectId: string; name: string
               {title}
             </span>
             {anyBusy && <span className="tag st-running">working</span>}
-            {(data.labels ?? []).map((l) => (
-              <span key={l} className="tag">
-                {l}
-              </span>
-            ))}
             {data.model && <span className="muted small">{data.model}</span>}
             <span className="agent-head-cost muted small" title="All executions of this agent">
               total {fmtCost(data.total_cost_usd)}
@@ -222,7 +254,21 @@ export function AgentView({ projectId, name }: { projectId: string; name: string
           )}
           {instances.length === 0 && <div className="muted pad">No activity yet.</div>}
           {instances.map((inst) => (
-            <InstanceCard key={inst.worktree} inst={inst} prime={prime} now={now} primeEntries={primeEntries} />
+            <InstanceCard
+              key={inst.worktree}
+              inst={inst}
+              prime={prime}
+              now={now}
+              primeEntries={primeEntries}
+              onEditLabels={
+                canManage
+                  ? async (labels) => {
+                      await api.setInstanceLabels(projectId, name, labels, inst.worktree || undefined);
+                      await load();
+                    }
+                  : undefined
+              }
+            />
           ))}
         </>
       )}
