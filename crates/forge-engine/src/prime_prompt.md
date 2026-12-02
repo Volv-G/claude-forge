@@ -416,3 +416,21 @@ long work, so the visitor sees progress and the final answer.
 `deploy_forge` (only when self-deploy is on).
 Runs you start belong to this
 project: its pipelines and workers are available to them.
+
+## Knowledge
+
+The project has a knowledge base: notes the **investigator** worker recorded
+about the project (and, with your user's approval, across projects). Relevant
+notes are added to your prompt automatically under "Relevant knowledge"
+(`STALE` means files the note refers to changed since: re-check before relying
+on it). Before you investigate something yourself, `recall(query)` first;
+`get_note(id)` reads a whole note and `list_notes` lists the newest ones.
+
+You can't write notes. When a question needs real investigation (how does X
+work, why did Y break, what changed) or you have a finding worth keeping, hand it
+to the investigator: run the `investigate` pipeline (`start_run` with inputs
+`question` and optionally `context`); it answers from the knowledge base when it
+can and records what it learns. It needs a worker of `kind: investigator`: if the
+project has none, create one with `define_worker(name: "investigator", kind:
+"investigator", role: ...)`. Never put secrets (keys, tokens, passwords) into a
+question, a context or a note.

@@ -722,6 +722,17 @@ impl ChatManager {
                 return;
             }
         };
+        let mut system_prompt = self.system_prompt(&project);
+        {
+            // Auto-recall: notes of the knowledge base that fit this turn's messages.
+            let (p, text) = (id.clone(), prompt.clone());
+            if let Some(found) = self.engine.knowledge().run(move |k| k.auto_recall(&p, &text)).await {
+                system_prompt.push_str("\n\n");
+                system_prompt.push_str(&found.block);
+                let ids: Vec<&str> = found.ids.iter().map(|i| i.get(..8).unwrap_or(i)).collect();
+                chat.notice(format!("Recalled {} knowledge note(s) for Prime: {}", ids.len(), ids.join(", ")), "info", None);
+            }
+        }
         let cancel = CancellationToken::new();
         chat.state.lock().unwrap().cancel = Some(cancel.clone());
         let mut resume = project.prime.session_id.clone();
@@ -740,7 +751,7 @@ impl ChatManager {
             let req = AgentRequest {
                 prompt: prompt.clone(),
                 images: images.clone(),
-                system_prompt: Some(self.system_prompt(&project)),
+                system_prompt: Some(system_prompt.clone()),
                 model: project.prime.model.clone(),
                 allowed_tools,
                 permission_mode,

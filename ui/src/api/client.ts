@@ -7,6 +7,9 @@ import type {
   Diagnostic,
   EventEnvelope,
   ForgeEvent,
+  KnowledgeHit,
+  KnowledgeNote,
+  KnowledgeStatus,
   PageDetail,
   PageSummary,
   Health,
@@ -204,6 +207,14 @@ export const api = {
   runQuestions: (runId: string) => request<{ questions: Question[] }>("GET", `api/runs/${enc(runId)}/questions`),
   answerQuestion: (base: QuestionBase, qid: string, a: QuestionAnswer) =>
     request<{ ok: boolean }>("POST", `${questionPath(base)}/${enc(qid)}/answer`, a),
+  knowledgeStatus: () => request<KnowledgeStatus>("GET", "api/knowledge/status"),
+  /** `base` from noteBase(): a project's knowledge or the global one; `query` from listQuery(). */
+  knowledgeList: (base: string, query: string) => request<{ notes: KnowledgeHit[] }>("GET", `${base}${query}`),
+  knowledgeNote: (base: string, id: string) => request<{ note: KnowledgeNote }>("GET", `${base}/notes/${enc(id)}`),
+  knowledgePatch: (base: string, id: string, patch: { title?: string; body?: string; tags?: string[]; refs?: { files: string[]; commit?: string }; status?: string }) =>
+    request<{ note: KnowledgeNote }>("PATCH", `${base}/notes/${enc(id)}`, patch),
+  knowledgeDelete: (base: string, id: string) => request<{ ok: boolean }>("DELETE", `${base}/notes/${enc(id)}`),
+  knowledgePromote: (projectId: string, id: string) => request<{ note: KnowledgeNote }>("POST", `api/projects/${enc(projectId)}/knowledge/notes/${enc(id)}/promote`),
   dismissQuestion: (base: QuestionBase, qid: string, explanation: string) =>
     request<{ ok: boolean }>("POST", `${questionPath(base)}/${enc(qid)}/dismiss`, { explanation }),
 };

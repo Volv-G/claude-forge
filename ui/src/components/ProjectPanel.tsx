@@ -766,6 +766,17 @@ function ProjectDetails({
 
       <div className="pdetail-section">
         <div className="pdetail-h">
+          Knowledge
+          <div className="spacer" />
+          <button className="link small" onClick={() => navigate(`#/projects/${encodeURIComponent(p.id)}/knowledge`)}>
+            Open
+          </button>
+        </div>
+        <div className="muted small">Notes the investigator keeps so nobody finds the same thing out twice.</div>
+      </div>
+
+      <div className="pdetail-section">
+        <div className="pdetail-h">
           Graphs <span className="muted">{detail.pipelines.length}</span>
         </div>
         {detail.pipelines.length === 0 && <div className="muted small">No graphs yet — ask Prime to build one.</div>}

@@ -107,6 +107,15 @@ export function UserMenu({ extra }: { extra?: React.ReactNode }) {
       {open && (
         <div className="menu">
           {extra && <div className="menu-info mob-only">{extra}</div>}
+          <button
+            className="menu-item"
+            onClick={() => {
+              setOpen(false);
+              navigate("#/knowledge");
+            }}
+          >
+            Global knowledge
+          </button>
           {can("admin") && (
             <button
               className="menu-item"

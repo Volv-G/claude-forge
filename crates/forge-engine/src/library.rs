@@ -10,7 +10,12 @@ use std::path::{Path, PathBuf};
 pub struct FileLibrary {
     pub pipeline_dirs: Vec<PathBuf>,
     pub component_dirs: Vec<PathBuf>,
+    /// Also offer the pipelines embedded in Forge (`investigate`).
+    pub builtin: bool,
 }
+
+/// Pipelines shipped inside the binary: `(name, yaml)`.
+pub const BUILTIN_PIPELINES: &[(&str, &str)] = &[(crate::knowledge::INVESTIGATE_PIPELINE_NAME, crate::knowledge::INVESTIGATE_PIPELINE)];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PipelineEntry {
@@ -79,8 +84,21 @@ impl FileLibrary {
         out
     }
 
+    /// Pipelines of the directories, then the embedded ones (a file of the same name wins).
+    fn pipeline_entries(&self) -> Vec<(String, PathBuf, String, Result<ComponentSpec, String>)> {
+        let mut out = Self::entries(&self.pipeline_dirs);
+        if self.builtin {
+            for (name, yaml) in BUILTIN_PIPELINES {
+                if !out.iter().any(|(n, ..)| n == name) {
+                    out.push((name.to_string(), PathBuf::from("(built in)"), yaml.to_string(), parse_component(yaml)));
+                }
+            }
+        }
+        out
+    }
+
     pub fn list_pipelines(&self) -> Vec<PipelineEntry> {
-        Self::entries(&self.pipeline_dirs)
+        self.pipeline_entries()
             .into_iter()
             .map(|(name, path, _, spec)| match spec {
                 Ok(spec) => PipelineEntry {
@@ -102,7 +120,7 @@ impl FileLibrary {
     }
 
     pub fn pipeline(&self, name: &str) -> Option<PipelineDetail> {
-        Self::entries(&self.pipeline_dirs).into_iter().find(|(n, ..)| n == name).map(|(name, path, yaml, spec)| {
+        self.pipeline_entries().into_iter().find(|(n, ..)| n == name).map(|(name, path, yaml, spec)| {
             let diagnostics = match &spec {
                 Ok(s) => validate_component(s, self),
                 Err(e) => vec![Diagnostic { path: "/".into(), message: e.clone() }],
@@ -121,7 +139,7 @@ impl ComponentLibrary for FileLibrary {
     fn get(&self, name: &str) -> Option<ComponentSpec> {
         Self::entries(&self.component_dirs)
             .into_iter()
-            .chain(Self::entries(&self.pipeline_dirs))
+            .chain(self.pipeline_entries())
             .find(|(n, ..)| n == name)
             .and_then(|(_, _, _, spec)| spec.ok())
     }

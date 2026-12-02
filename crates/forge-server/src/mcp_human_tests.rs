@@ -150,6 +150,7 @@ async fn exec_endpoint_exposes_only_ask_human_and_page_tools_and_rejects_other_t
     let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
     let mut expect = vec!["ask_human"];
     expect.extend(crate::pages_api::TOOL_NAMES);
+    expect.extend(crate::knowledge_api::READ_TOOLS);
     assert_eq!(names, expect);
     assert_eq!(e.rpc("initialize", json!({})).await["result"]["serverInfo"]["name"], "forge-human");
     // other Forge tools are refused here
@@ -228,6 +229,12 @@ async fn abandoned_blocking_ask_is_cancelled() {
     let e = env().await;
     let call = e.ask(json!({"question": "hm?"}));
     e.wait_open(1).await;
+    for _ in 0..200 {
+        if e.awaiting() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert!(e.awaiting());
     call.abort(); // the agent's process was killed: its connection goes away
     for _ in 0..100 {

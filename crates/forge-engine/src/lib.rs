@@ -7,6 +7,7 @@ pub mod deliveries;
 pub mod engine;
 pub mod events;
 pub mod git;
+pub mod knowledge;
 pub mod library;
 pub mod model;
 pub mod pages;
@@ -19,5 +20,5 @@ pub mod store;
 pub mod triggers;
 pub mod worktrees;
 
-pub use engine::{Engine, EngineConfig, EngineError, ExecSink, GlobalEvent, StartRunRequest, ValidationResult};
+pub use engine::{Engine, EngineConfig, EngineError, ExecIdentity, ExecSink, GlobalEvent, StartRunRequest, ValidationResult};
 pub use model::*;

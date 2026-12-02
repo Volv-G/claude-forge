@@ -20,6 +20,9 @@ pub struct Worker {
     /// Appended system prompt describing the worker's job.
     #[serde(default)]
     pub role: String,
+    /// Role marker: `investigator` is the only kind of worker that writes the knowledge base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,6 +77,7 @@ impl Worker {
         Worker {
             name: name.to_string(),
             role: String::new(),
+            kind: None,
             model: None,
             permission_mode: None,
             allowed_tools: vec![],
@@ -187,6 +191,18 @@ pub struct Project {
     /// Committer identity for commits Forge makes (rebases in merge_worktree).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_identity: Option<GitIdentity>,
+    /// Knowledge base settings (auto-recall).
+    #[serde(default)]
+    pub knowledge: crate::knowledge::KnowledgeConfig,
+}
+
+/// Is `kind` a worker kind Forge knows (`None`/empty = a plain worker)?
+pub fn normalize_kind(kind: Option<&str>) -> std::result::Result<Option<String>, String> {
+    match kind.map(str::trim).filter(|k| !k.is_empty()) {
+        None => Ok(None),
+        Some(crate::knowledge::KIND_INVESTIGATOR) => Ok(Some(crate::knowledge::KIND_INVESTIGATOR.to_string())),
+        Some(other) => Err(format!("unknown worker kind `{other}` (the only kind is `investigator`; omit it for a plain worker)")),
+    }
 }
 
 /// A git identity (`Name <email>`), passed per command, never written to a git config.
@@ -236,6 +252,7 @@ impl GitIdentity {
 #[derive(Debug, Clone, Default)]
 pub struct WorkerDefaults {
     pub role: String,
+    pub kind: Option<String>,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
     pub allowed_tools: Vec<String>,
@@ -423,6 +440,7 @@ impl ProjectStore {
             created_branches: Vec::new(),
             worktree_env: IndexMap::new(),
             git_identity: None,
+            knowledge: Default::default(),
         };
         self.save(&p)?;
         projects.insert(id, p.clone());
@@ -501,6 +519,7 @@ impl ProjectStore {
         let p = self.update(project, |p| {
             p.workers.entry(name.to_string()).or_insert_with(|| Worker {
                 role: defaults.role,
+                kind: defaults.kind,
                 model: defaults.model,
                 permission_mode: defaults.permission_mode,
                 allowed_tools: defaults.allowed_tools,
@@ -517,6 +536,7 @@ impl ProjectStore {
         let p = self.update(project, |p| {
             let w = p.workers.entry(name.to_string()).or_insert_with(|| Worker::blank(name));
             w.role = def.role;
+            w.kind = def.kind;
             w.model = def.model;
             w.permission_mode = def.permission_mode;
             w.allowed_tools = def.allowed_tools;

@@ -170,6 +170,15 @@ fn invalid(message: impl Into<String>) -> EngineError {
     EngineError::Invalid { message: message.into(), diagnostics: vec![] }
 }
 
+/// Who an agent execution is (see [`Engine::exec_identity`]).
+#[derive(Debug, Clone)]
+pub struct ExecIdentity {
+    pub project: Option<String>,
+    pub worker: Option<String>,
+    /// Worktree id, or empty for the main workspace.
+    pub worktree: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ValidationResult {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,6 +211,7 @@ struct Inner {
     projects: Arc<ProjectStore>,
     global: broadcast::Sender<GlobalEvent>,
     questions: Arc<QuestionStore>,
+    knowledge: Arc<crate::knowledge::Knowledge>,
     events: Arc<crate::events::Events>,
     /// Loopback base URL of Forge's MCP endpoints (set by the server); without it agent nodes get no Forge tools.
     mcp_base: RwLock<Option<String>>,
@@ -215,6 +225,7 @@ impl Engine {
         let library = Arc::new(FileLibrary {
             pipeline_dirs: config.pipeline_dirs.clone(),
             component_dirs: config.component_dirs.clone(),
+            builtin: true,
         });
         let mut runtimes: HashMap<String, Arc<dyn AgentRuntime>> = HashMap::new();
         match ClaudeCodeRuntime::detect(config.claude_bin.clone()) {
@@ -228,8 +239,18 @@ impl Engine {
         let (global, _) = broadcast::channel(4096);
         let questions = QuestionStore::new(projects.clone(), &config.data_dir);
         let events = crate::events::Events::new(projects.clone());
+        let knowledge = crate::knowledge::Knowledge::new(&config.data_dir, projects.clone());
+        {
+            // The user's answer to "Approve global note …?" decides the note.
+            let k = knowledge.clone();
+            questions.add_observer(Arc::new(move |q| {
+                let (k, q) = (k.clone(), q.clone());
+                crate::knowledge::run_blocking(move || k.on_question(&q));
+            }));
+        }
         let inner = Arc::new(Inner {
             events,
+            knowledge,
             projects,
             global,
             questions,
@@ -258,6 +279,24 @@ impl Engine {
 
     pub fn questions(&self) -> &Arc<QuestionStore> {
         &self.inner.questions
+    }
+
+    /// The knowledge base (see docs/knowledge.md).
+    pub fn knowledge(&self) -> &Arc<crate::knowledge::Knowledge> {
+        &self.inner.knowledge
+    }
+
+    /// Who an execution of a run is: its project, worker (if it runs as one) and
+    /// worktree. `None` if the run or execution is unknown.
+    pub fn exec_identity(&self, run_id: &str, exec_id: &str) -> Option<ExecIdentity> {
+        let h = self.handle(run_id).ok()?;
+        let st = h.state.lock().unwrap();
+        let e = st.executions.get(exec_id)?;
+        Some(ExecIdentity {
+            project: st.project_id.clone(),
+            worker: e.agent.as_ref().and_then(|a| a.worker.clone()),
+            worktree: st.worktree.clone().unwrap_or_default(),
+        })
     }
 
     /// The event bus (see docs/events.md).
@@ -389,12 +428,12 @@ impl Engine {
     pub fn project_library(&self, project: &str) -> FileLibrary {
         let mut pipeline_dirs = vec![self.inner.projects.pipelines_dir(project)];
         pipeline_dirs.extend(self.inner.config.pipeline_dirs.iter().cloned());
-        FileLibrary { pipeline_dirs, component_dirs: self.inner.config.component_dirs.clone() }
+        FileLibrary { pipeline_dirs, component_dirs: self.inner.config.component_dirs.clone(), builtin: true }
     }
 
     /// Only the project's own pipelines.
     pub fn project_pipelines(&self, project: &str) -> FileLibrary {
-        FileLibrary { pipeline_dirs: vec![self.inner.projects.pipelines_dir(project)], component_dirs: self.inner.config.component_dirs.clone() }
+        FileLibrary { pipeline_dirs: vec![self.inner.projects.pipelines_dir(project)], component_dirs: self.inner.config.component_dirs.clone(), builtin: false }
     }
 
     /// Validate pipeline text as it would be validated inside `project`.
@@ -606,6 +645,15 @@ impl Engine {
                 return Err(invalid(format!("pipeline has no input `{k}`")));
             }
             arguments.insert(k.clone(), coerce(v.clone(), spec.body.inputs.iter().find(|i| &i.name == k).map(|i| i.ty)));
+        }
+        if pipeline_name == crate::knowledge::INVESTIGATE_PIPELINE_NAME && req.yaml.is_none() {
+            let worker = arguments.get("worker").and_then(Value::as_str).unwrap_or("investigator").to_string();
+            let ok = project.as_ref().is_some_and(|p| p.workers.get(&worker).is_some_and(|w| w.kind.as_deref() == Some(crate::knowledge::KIND_INVESTIGATOR)));
+            if !ok {
+                return Err(invalid(format!(
+                    "this project has no investigator worker `{worker}`: create it first, e.g. define_worker(name: \"{worker}\", kind: \"investigator\", role: \"You find things out and record what you learn in the knowledge base.\")"
+                )));
+            }
         }
         let missing: Vec<&str> = spec
             .body
@@ -2271,6 +2319,19 @@ pub const HUMAN_TOOL: &str = "mcp__forge-human__ask_human";
 
 const HUMAN_GUIDANCE: &str = "You can ask the human with the `ask_human` tool (mcp__forge-human__ask_human) when you are blocked on a decision only they can make; give `options` when you can. Don't ask what you can decide yourself.";
 
+/// Knowledge tools every agent node has on its forge-human endpoint.
+pub const KNOWLEDGE_TOOLS: &[&str] = &["recall", "get_note", "list_notes"];
+/// Added for investigator workers.
+pub const INVESTIGATOR_TOOLS: &[&str] = &["remember", "promote", "update_note"];
+
+fn knowledge_guidance(investigator: bool) -> &'static str {
+    if investigator {
+        " The project has a knowledge base: use `recall` before investigating, and record each non-obvious, reusable finding with `remember` (small focused notes with refs to the files and the current commit; never secrets)."
+    } else {
+        " The project has a knowledge base: `recall` searches it (use it before investigating something), `get_note` and `list_notes` read it. Only the investigator writes to it."
+    }
+}
+
 fn issue_exec_token(inner: &Inner, run_id: &str, exec_id: &str) -> String {
     let token: String = (0..32).map(|_| format!("{:02x}", rand::random::<u8>())).collect();
     inner.exec_tokens.lock().unwrap().insert(token.clone(), (run_id.to_string(), exec_id.to_string()));
@@ -2280,7 +2341,7 @@ fn issue_exec_token(inner: &Inner, run_id: &str, exec_id: &str) -> String {
 /// Give an agent request its own `forge-human` MCP server (config file, token,
 /// allowed tool, guidance). Returns the config file to delete when the session
 /// ends; `None` when the server has no MCP endpoint (CLI/tests).
-fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentRequest) -> Option<PathBuf> {
+fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentRequest, investigator: bool) -> Option<PathBuf> {
     let base = ctx.inner.mcp_base.read().unwrap().clone()?;
     let token = issue_exec_token(&ctx.inner, &ctx.run.id, exec_id);
     let cfg = json!({"mcpServers": {HUMAN_MCP_SERVER: {
@@ -2297,11 +2358,18 @@ fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentRequest) -> Op
     if !req.allowed_tools.iter().any(|t| t == HUMAN_TOOL) {
         req.allowed_tools.push(HUMAN_TOOL.to_string());
     }
+    let writer_tools: &[&str] = if investigator { INVESTIGATOR_TOOLS } else { &[] };
+    for t in KNOWLEDGE_TOOLS.iter().chain(writer_tools) {
+        let full = format!("mcp__{HUMAN_MCP_SERVER}__{t}");
+        if !req.allowed_tools.contains(&full) {
+            req.allowed_tools.push(full);
+        }
+    }
     // The tool blocks until the human answers; Claude Code's default tool timeout would cut that short.
     req.env.entry("MCP_TOOL_TIMEOUT".into()).or_insert_with(|| "86400000".into());
     req.system_prompt = Some(match req.system_prompt.take() {
-        Some(s) if !s.trim().is_empty() => format!("{s}\n\n{HUMAN_GUIDANCE}"),
-        _ => HUMAN_GUIDANCE.to_string(),
+        Some(s) if !s.trim().is_empty() => format!("{s}\n\n{HUMAN_GUIDANCE}{}", knowledge_guidance(investigator)),
+        _ => format!("{HUMAN_GUIDANCE}{}", knowledge_guidance(investigator)),
     });
     Some(path)
 }
@@ -2365,6 +2433,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
         };
         let projects = ctx.inner.projects.clone();
         let defaults = WorkerDefaults {
+            kind: None,
             role: a.system_prompt.clone().unwrap_or_default(),
             model: a.model.clone(),
             permission_mode: a.permission_mode.clone(),
@@ -2469,7 +2538,21 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
     });
     // Every agent node can ask the human: its own MCP endpoint (loopback, per-execution
     // token) that exposes only `ask_human`.
-    let human_mcp = register_human_mcp(ctx, exec_id, &mut req);
+    let mut investigator = false;
+    if let Some(project) = ctx.run.project_id.clone() {
+        investigator = ctx.inner.knowledge.is_investigator(&project, worker.as_deref());
+        // Auto-recall: relevant notes of the knowledge base go into the system prompt.
+        let text = req.prompt.clone();
+        if let Some(found) = ctx.inner.knowledge.run(move |k| k.auto_recall(&project, &text)).await {
+            req.system_prompt = Some(match req.system_prompt.take() {
+                Some(s) if !s.trim().is_empty() => format!("{s}\n\n{}", found.block),
+                _ => found.block.clone(),
+            });
+            let ids: Vec<&str> = found.ids.iter().map(|i| i.get(..8).unwrap_or(i)).collect();
+            sink.system(format!("recalled {} knowledge note(s): {}", ids.len(), ids.join(", ")));
+        }
+    }
+    let human_mcp = register_human_mcp(ctx, exec_id, &mut req, investigator);
     let has_schema = req.output_schema.is_some();
     let mut attempt_req = req.clone();
     let result = loop {

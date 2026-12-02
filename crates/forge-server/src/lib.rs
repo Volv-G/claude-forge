@@ -16,6 +16,7 @@
 
 pub mod auth;
 pub mod deploy;
+mod knowledge_api;
 mod mcp;
 mod pages_api;
 mod projects_api;
@@ -151,6 +152,7 @@ pub fn router(engine: Engine, auth: Arc<Auth>, opts: ServerOptions) -> Router {
 
 fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<ChatManager>) -> Router {
     use projects_api as pa;
+    use knowledge_api as ka;
     use triggers_api as ta;
     // Fix stale worktree state left by a previous run (never deletes unmerged work).
     if let Ok(h) = tokio::runtime::Handle::try_current() {
@@ -216,6 +218,12 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/projects/{id}/pages/{page}/state", patch(pages_api::patch_state_api))
         .route("/projects/{id}/pages/{page}/events", get(pages_api::page_events_api))
         .route("/projects/{id}/pages/{page}/stream", get(pages_api::stream_api))
+        .route("/knowledge/status", get(ka::status))
+        .route("/knowledge/global", get(ka::list_global))
+        .route("/knowledge/global/notes/{nid}", get(ka::get_global_note).patch(ka::patch_global_note).delete(ka::delete_global_note))
+        .route("/projects/{id}/knowledge", get(ka::list_project))
+        .route("/projects/{id}/knowledge/notes/{nid}", get(ka::get_project_note).patch(ka::patch_project_note).delete(ka::delete_project_note))
+        .route("/projects/{id}/knowledge/notes/{nid}/promote", post(ka::promote_note))
         .route("/projects/{id}/triggers", get(ta::list).post(ta::create))
         .route("/projects/{id}/triggers/{tid}", get(ta::get).patch(ta::update).delete(ta::delete))
         .route("/projects/{id}/triggers/{tid}/fire", post(ta::fire))
@@ -294,6 +302,8 @@ pub async fn serve(engine: Engine, addr: SocketAddr, opts: ServerOptions) -> any
     // Prime runs on this machine and always reaches Forge over loopback.
     chat.set_mcp_base(format!("http://127.0.0.1:{}", local.port()));
     engine.set_mcp_base(format!("http://127.0.0.1:{}", local.port()));
+    // The local embedding model loads (and downloads on first use) in the background.
+    engine.knowledge().start_model();
     if opts.self_deploy {
         tracing::info!("self-deploy enabled (running commit {})", opts.commit);
         deploy::report_last_deploy(&engine, &chat, &opts.commit);

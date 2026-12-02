@@ -206,6 +206,30 @@ pub(crate) struct ProjectPatch {
     /// Committer identity `{name, email}` for commits Forge makes; `{}` clears it.
     #[serde(default)]
     git_identity: Option<Value>,
+    /// Knowledge base settings `{auto_recall?, k?}`.
+    #[serde(default)]
+    knowledge: Option<Value>,
+}
+
+/// Parse `{auto_recall?: bool, k?: 1..=10}`.
+pub(crate) fn knowledge_from_json(v: &Value) -> Result<(Option<bool>, Option<usize>), String> {
+    let o = v.as_object().ok_or("knowledge must be an object {auto_recall?, k?}")?;
+    if let Some(k) = o.keys().find(|k| *k != "auto_recall" && *k != "k") {
+        return Err(format!("knowledge: unknown field `{k}`"));
+    }
+    let auto = match o.get("auto_recall") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err("knowledge.auto_recall must be true or false".into()),
+    };
+    let k = match o.get("k") {
+        None => None,
+        Some(n) => match n.as_u64() {
+            Some(n) if (1..=forge_engine::knowledge::MAX_AUTO_K as u64).contains(&n) => Some(n as usize),
+            _ => return Err(format!("knowledge.k must be an integer from 1 to {}", forge_engine::knowledge::MAX_AUTO_K)),
+        },
+    };
+    Ok((auto, k))
 }
 
 pub(crate) async fn update_project(
@@ -230,6 +254,10 @@ pub(crate) async fn update_project(
     }
     let git_identity = match &b.git_identity {
         Some(v) => Some(forge_engine::projects::GitIdentity::from_json(v).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
+        None => None,
+    };
+    let knowledge = match &b.knowledge {
+        Some(v) => Some(knowledge_from_json(v).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
         None => None,
     };
     let edit_change = b.prime_can_edit.filter(|e| *e != current.prime.can_edit);
@@ -260,6 +288,14 @@ pub(crate) async fn update_project(
             }
             if let Some(g) = git_identity {
                 proj.git_identity = g;
+            }
+            if let Some((a, k)) = knowledge {
+                if let Some(a) = a {
+                    proj.knowledge.auto_recall = a;
+                }
+                if let Some(k) = k {
+                    proj.knowledge.k = k;
+                }
             }
         })
         .map_err(internal)?;
@@ -376,7 +412,11 @@ pub(crate) async fn reset_worker(
 
 #[derive(Deserialize)]
 pub(crate) struct WorkerPatch {
-    labels: Vec<String>,
+    #[serde(default)]
+    labels: Option<Vec<String>>,
+    /// Role marker (`investigator`); empty string clears it.
+    #[serde(default)]
+    kind: Option<String>,
     /// Worktree id of the instance; omitted, "" or "main" = the main workspace.
     #[serde(default)]
     worktree: Option<String>,
@@ -403,7 +443,20 @@ pub(crate) async fn patch_worker(
     if !wt.is_empty() && !pr.worktrees.contains_key(&wt) {
         return Err(err(StatusCode::NOT_FOUND, format!("worktree {wt} not found")));
     }
-    let w = projects.set_instance_labels(&id, &name, &wt, &b.labels).map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    if b.labels.is_none() && b.kind.is_none() {
+        return Err(err(StatusCode::BAD_REQUEST, "give `labels` and/or `kind`"));
+    }
+    let kind = match b.kind.as_deref() {
+        Some(k) => Some(forge_engine::projects::normalize_kind(Some(k)).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
+        None => None,
+    };
+    let mut w = pr.workers[&name].clone();
+    if let Some(labels) = &b.labels {
+        w = projects.set_instance_labels(&id, &name, &wt, labels).map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    }
+    if let Some(kind) = kind {
+        w = projects.update_worker(&id, &name, |w| w.kind = kind).map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    }
     Ok(Json(serde_json::to_value(w).unwrap_or_default()))
 }
 

@@ -1,0 +1,68 @@
+name: investigate
+description: >
+  Answer a question about the project from the knowledge base, or investigate it
+  (code, git history, logs, the web) and record what was learned. Needs a worker
+  of kind `investigator` (define_worker with kind: investigator).
+inputs:
+  - name: question
+    type: string
+    description: what to find out
+  - name: context
+    type: string
+    optional: true
+    description: why it is asked, what is already known
+  - name: worker
+    type: string
+    default: investigator
+    description: the investigator worker to use
+
+nodes:
+  investigate:
+    agent:
+      worker: "{{ inputs.worker }}"
+      prompt: |
+        You are the project's investigator: you find things out and keep what you
+        learn in the knowledge base, so nobody has to find it out twice.
+
+        Question: {{ inputs.question }}
+
+        Context: {{ inputs.context }}
+
+        How to work:
+        1. First call `recall` (tools `recall`, `get_note`, `list_notes` of the
+           forge-human server) with the question and with its key identifiers. If
+           notes that are not marked STALE answer the question, answer from them,
+           cite their ids, and do NOT investigate again. A stale note is a lead,
+           not an answer: re-check what it says against the code.
+        2. Otherwise investigate: read the code, `git log`, logs, docs, the web.
+        3. Answer the question concretely.
+        4. Record every non-obvious, reusable finding with `remember`: one small,
+           focused note per finding (title = the question it answers, body =
+           the answer with the why, in Markdown), `tags`, and `refs` with the
+           files it is about and the current commit (`git rev-parse HEAD`). If a
+           note you used was wrong or outdated, fix it with `remember` using
+           `update_id`. Never record secrets (keys, tokens, passwords): say where
+           they live instead. Use scope `project` for facts about this project and
+           scope `global` only for knowledge that holds across projects (the user
+           is asked to approve those).
+
+        Return the answer, the ids of the notes you used and the ids of the notes
+        you wrote or updated.
+    inputs:
+      question: pipeline.question
+      context: { from: pipeline.context, required: false, default: "" }
+      worker: pipeline.worker
+    outputs:
+      - name: answer
+        type: string
+      - name: notes_used
+        type: array
+        description: ids of the notes the answer is based on
+      - name: notes_written
+        type: array
+        description: ids of the notes written or updated
+
+output_values:
+  answer: investigate.answer
+  notes_used: investigate.notes_used
+  notes_written: investigate.notes_written

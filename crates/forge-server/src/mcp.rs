@@ -143,6 +143,9 @@ impl Ctx {
             "ask_human" => ask_human(&self.s, Asking::Prime(&self.project), a).await,
             "list_events" => self.list_events(a),
             "emit_event" => self.emit_event(a),
+            other if crate::knowledge_api::READ_TOOLS.contains(&other) || crate::knowledge_api::WRITE_TOOLS.contains(&other) => {
+                crate::knowledge_api::mcp_call(&self.s, Some(&self.project), crate::knowledge_api::Who::Prime, other, a).await.unwrap_or_else(|| Err(format!("unknown tool `{other}`")))
+            }
             other => pages_api::call(&self.s, &self.project, "prime", other, a)
                 .or_else(|| crate::triggers_api::mcp_call(&self.s, &self.project, other, a))
                 .unwrap_or_else(|| Err(format!("unknown tool `{other}`"))),
@@ -242,8 +245,10 @@ impl Ctx {
         if a.get("labels").is_some() {
             return Err("define_worker no longer takes `labels`: labels belong to worker instances. Use label_worker(name, labels, worktree?) or create_worktree(..., labels)".into());
         }
+        let kind = forge_engine::projects::normalize_kind(opt_str(a, "kind"))?;
         let def = WorkerDefaults {
             role: opt_str(a, "role").unwrap_or("").to_string(),
+            kind,
             model: opt_str(a, "model").map(String::from),
             permission_mode: opt_str(a, "permission_mode").map(String::from),
             allowed_tools: list("allowed_tools"),
@@ -306,8 +311,12 @@ impl Ctx {
             None | Some(Value::Null) => None,
             Some(v) => Some(forge_engine::projects::GitIdentity::from_json(v)?),
         };
-        if model.is_none() && description.is_none() && env.is_none() && git_identity.is_none() {
-            return Err("give at least one of prime_model, worktree_env, description, git_identity".into());
+        let knowledge = match a.get("knowledge") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(crate::projects_api::knowledge_from_json(v)?),
+        };
+        if model.is_none() && description.is_none() && env.is_none() && git_identity.is_none() && knowledge.is_none() {
+            return Err("give at least one of prime_model, worktree_env, description, git_identity, knowledge".into());
         }
         let project = self
             .s
@@ -325,6 +334,14 @@ impl Ctx {
                 }
                 if let Some(g) = git_identity {
                     p.git_identity = g;
+                }
+                if let Some((a, k)) = knowledge {
+                    if let Some(a) = a {
+                        p.knowledge.auto_recall = a;
+                    }
+                    if let Some(k) = k {
+                        p.knowledge.k = k;
+                    }
                 }
             })
             .map_err(|e| format!("{e:#}"))?;
@@ -694,13 +711,18 @@ async fn human_rpc(s: &AppState, run_id: &str, exec_id: &str, msg: Value) -> Opt
         "tools/list" => {
             let mut tools = vec![ask_human_def()];
             tools.extend(pages_api::tool_defs());
+            let investigator = s.engine.exec_identity(run_id, exec_id).is_some_and(|i| i.project.as_deref().is_some_and(|p| s.engine.knowledge().is_investigator(p, i.worker.as_deref())));
+            tools.extend(crate::knowledge_api::tool_defs(investigator));
             Ok(json!({"tools": tools}))
         }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let project = s.engine.exec_identity(run_id, exec_id).and_then(|i| i.project);
             let out = if name == "ask_human" {
                 ask_human(s, Asking::Exec(run_id, exec_id), &args).await
+            } else if let Some(r) = crate::knowledge_api::mcp_call(s, project.as_deref(), crate::knowledge_api::Who::Exec { run_id, exec_id }, name, &args).await {
+                r
             } else {
                 // Page tools are scoped to the project of the run.
                 match s.engine.get_run(run_id).ok().and_then(|r| r.project_id) {
@@ -726,7 +748,7 @@ async fn human_rpc(s: &AppState, run_id: &str, exec_id: &str, msg: Value) -> Opt
 
 fn worker_json(w: &forge_engine::projects::Worker) -> Value {
     json!({
-        "name": w.name, "role": w.role, "model": w.model, "permission_mode": w.permission_mode,
+        "name": w.name, "role": w.role, "kind": w.kind, "model": w.model, "permission_mode": w.permission_mode,
         "allowed_tools": w.allowed_tools, "disallowed_tools": w.disallowed_tools,
         "has_memory": w.has_memory(), "busy": w.busy, "last_used_at": w.last_used_at(),
         "memory": w.instances.iter().map(|(k, i)| json!({
@@ -834,7 +856,7 @@ fn log_line(b: &LogBody) -> Option<String> {
     })
 }
 
-fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+pub(crate) fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({
         "name": name,
         "description": description,
@@ -870,6 +892,7 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
                 "worktree_env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "env var templates for runs in a worktree (values may use {{ worktree.id|name|worker|slug|path }}); REPLACES the whole map, {} clears it"},
                 "git_identity": {"type": "object", "properties": {"name": {"type": "string"}, "email": {"type": "string"}}, "description": "committer identity {name, email} for commits Forge makes (rebase in merge_worktree); {} clears it. Default: the repo's git config, then the branch tip author, then Claude Forge <forge@localhost>"},
                 "description": s("project description (empty clears it)"),
+                "knowledge": {"type": "object", "properties": {"auto_recall": {"type": "boolean"}, "k": {"type": "integer"}}, "description": "knowledge base settings: auto_recall (default true: relevant notes are added to every agent prompt and Prime turn) and k (notes per prompt, 1-10, default 3)"},
             }),
             &[],
         ),
@@ -878,6 +901,7 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
             "Create or redefine a permanent worker (keeps its memory). Agent nodes use it with `worker: <name>`.",
             json!({
                 "name": s("lowercase name, e.g. coder"),
+                "kind": s("optional role marker: `investigator` = the worker that records knowledge (remember/promote) and is used by the `investigate` pipeline"),
                 "role": s("standing instructions (system prompt) for the worker"),
                 "model": s("e.g. sonnet, opus, haiku (optional)"),
                 "permission_mode": s("default | acceptEdits | plan | bypassPermissions (optional)"),
@@ -968,6 +992,7 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
     ];
     tools.push(ask_human_def());
     tools.extend(event_tool_defs());
+    tools.extend(crate::knowledge_api::tool_defs(false));
     tools.extend(pages_api::tool_defs());
     tools.extend(crate::triggers_api::mcp_tool_defs());
     if self_deploy {
@@ -1275,6 +1300,10 @@ mod self_deploy_tests {
 #[cfg(test)]
 #[path = "mcp_human_tests.rs"]
 mod ask_human_tests;
+
+#[cfg(test)]
+#[path = "knowledge_tests.rs"]
+mod knowledge_tests;
 
 #[cfg(test)]
 pub(crate) fn tool_names() -> Vec<String> {

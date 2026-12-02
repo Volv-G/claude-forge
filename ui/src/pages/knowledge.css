@@ -1,0 +1,30 @@
+.kb-model { margin-bottom: 8px; }
+.kb-filters { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 12px; }
+.kb-search { width: 100%; font-size: 16px; padding: 8px 10px; box-sizing: border-box; }
+.kb-filter-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.kb-tags { flex: 1 1 160px; min-width: 120px; }
+.kb-check { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
+.kb-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
+.kb-card { border: 1px solid var(--border, #3333); border-radius: 8px; padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; min-width: 0; background: var(--panel, transparent); }
+.kb-card:hover, .kb-card:focus-visible { border-color: var(--accent, #6a8); outline: none; }
+.kb-card.dim { opacity: 0.75; }
+.kb-card-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.kb-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.kb-snippet { font-size: 13px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.kb-snippet mark { background: #f5c54255; color: inherit; border-radius: 2px; padding: 0 1px; }
+.kb-tags-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.kb-prov { overflow-wrap: anywhere; }
+.kb-scope.global { background: #3a6ea555; }
+.kb-status.pending_approval { background: #f5a62355; }
+.kb-status.rejected { background: #d9534f55; }
+.kb-stale { background: #f5a62366; }
+.kb-detail-back { position: fixed; inset: 0; background: #0008; display: flex; justify-content: flex-end; z-index: 50; }
+.kb-detail { background: var(--bg, #fff); color: inherit; width: min(720px, 100%); height: 100%; overflow-y: auto; padding: 14px 16px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; }
+.kb-detail-head { display: flex; align-items: center; gap: 8px; position: sticky; top: 0; background: inherit; padding-bottom: 6px; }
+.kb-body { overflow-wrap: anywhere; }
+.kb-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.kb-edit textarea, .kb-edit input { width: 100%; box-sizing: border-box; }
+@media (max-width: 640px) {
+  .kb-list { grid-template-columns: 1fr; }
+  .kb-detail { width: 100%; padding: 10px 12px; }
+}

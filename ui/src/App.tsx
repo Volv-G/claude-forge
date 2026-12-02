@@ -8,6 +8,7 @@ import { RunView } from "./pages/RunView";
 import { Login } from "./pages/Login";
 import { Users } from "./pages/Users";
 import { ProjectsPage } from "./pages/ProjectsPage";
+import { KnowledgePage, knowledgeRoute } from "./pages/KnowledgePage";
 import { AgentView } from "./components/AgentView";
 import { UserMenu } from "./components/UserMenu";
 import { AuthProvider, useAuth } from "./state/auth";
@@ -68,7 +69,7 @@ function Shell() {
   const pm = path.match(/^\/projects\/([^/]+)$/);
   const am = path.match(/^\/projects\/([^/]+)\/agents\/([^/]+)$/);
   const pg = path.match(/^\/projects\/([^/]+)\/pages\/([^/]+)$/);
-  const section = path.startsWith("/runs") ? "runs" : path === "/users" ? "users" : "projects";
+  const section = path.startsWith("/runs") ? "runs" : path === "/users" ? "users" : path === "/knowledge" ? "knowledge" : "projects";
   if (me === null) {
     page = error ? (
       <div className="page">
@@ -79,6 +80,7 @@ function Shell() {
     );
   } else if (me.auth_enabled && !me.authenticated) page = <Login />;
   else if (path === "/users") page = <Users />;
+  else if (knowledgeRoute(path)) page = <KnowledgePage key={path} projectId={knowledgeRoute(path)!.projectId} />;
   else if (path === "/runs/new") page = <NewRun initialPipeline={params.get("pipeline")} projectId={params.get("project")} />;
   else if (m) {
     const runId = decodeURIComponent(m[1]);
@@ -104,6 +106,9 @@ function Shell() {
             </a>
             <a className={`topnav-item ${section === "runs" ? "active" : ""}`} href="#/runs">
               Runs
+            </a>
+            <a className={`topnav-item ${section === "knowledge" ? "active" : ""}`} href="#/knowledge">
+              Knowledge
             </a>
           </nav>
         )}
