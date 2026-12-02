@@ -236,3 +236,32 @@ async fn abandoned_blocking_ask_is_cancelled() {
     assert_eq!(e.qs()[0].question.status, QuestionStatus::Cancelled);
     e.finish();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn events_api_lists_filters_and_validates() {
+    use forge_engine::events::{EventSource, EventSourceKind, ForgeEvent};
+    let e = env().await;
+    let bus = e.s.engine.events();
+    bus.publish(ForgeEvent::new("demo", EventSource::new(EventSourceKind::Page, Some("p".into())), "page.click", json!({"a": 1}))).unwrap();
+    bus.publish(ForgeEvent::new("demo", EventSource::new(EventSourceKind::Webhook, None), "webhook.received", json!({}))).unwrap();
+    let get = |uri: String| {
+        let app = e.app.clone();
+        async move {
+            let res = app.oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+            let st = res.status();
+            (st, serde_json::from_slice::<Value>(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap_or(Value::Null))
+        }
+    };
+    let (st, v) = get("/api/projects/demo/events".into()).await;
+    assert_eq!(st, StatusCode::OK);
+    let types: Vec<_> = v["events"].as_array().unwrap().iter().map(|x| x["type"].as_str().unwrap().to_string()).collect();
+    assert_eq!(types, ["page.click", "webhook.received"]);
+    let (_, v) = get("/api/projects/demo/events?type=page.".into()).await;
+    assert_eq!(v["events"].as_array().unwrap().len(), 1);
+    assert_eq!(v["events"][0]["source"], json!({"kind": "page", "id": "p"}));
+    let (_, v) = get("/api/projects/demo/events?source=webhook&limit=5".into()).await;
+    assert_eq!(v["events"][0]["type"], "webhook.received");
+    assert_eq!(get("/api/projects/demo/events?source=bogus".into()).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(get("/api/projects/nope/events".into()).await.0, StatusCode::NOT_FOUND);
+    e.finish();
+}

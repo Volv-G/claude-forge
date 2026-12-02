@@ -141,6 +141,8 @@ impl Ctx {
             "cancel_run" => self.cancel_run(req_str(a, "run_id")?),
             "send_to_agent" => self.send_to_agent(req_str(a, "run_id")?, req_str(a, "node_id")?, req_str(a, "text")?),
             "ask_human" => ask_human(&self.s, Asking::Prime(&self.project), a).await,
+            "list_events" => self.list_events(a),
+            "emit_event" => self.emit_event(a),
             other => Err(format!("unknown tool `{other}`")),
         }
     }
@@ -471,6 +473,28 @@ impl Ctx {
         Ok(json!({"runs": runs}))
     }
 
+    fn list_events(&self, a: &Value) -> ToolOut {
+        let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 100) as usize;
+        let filter = forge_engine::events::EventFilter { type_prefix: opt_str(a, "type_prefix").map(String::from), source: None };
+        let events = self.s.engine.events().recent(&self.project, limit, &filter);
+        Ok(json!({"events": events}))
+    }
+
+    fn emit_event(&self, a: &Value) -> ToolOut {
+        use forge_engine::events::{Actor, ActorKind, EventSource, EventSourceKind, ForgeEvent, Target};
+        let ty = req_str(a, "type")?;
+        let targets: Vec<Target> = match a.get("targets") {
+            None | Some(Value::Null) => vec![],
+            Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("invalid `targets`: {e}"))?,
+        };
+        let data = a.get("data").cloned().unwrap_or(Value::Null);
+        let ev = ForgeEvent::new(&self.project, EventSource::new(EventSourceKind::Manual, None), ty, data)
+            .with_actor(Actor::new(ActorKind::Agent, "prime"))
+            .with_targets(targets);
+        let stored = self.s.engine.events().publish(ev).map_err(|e| format!("{e:#}"))?;
+        Ok(json!({"event": stored}))
+    }
+
     fn get_run(&self, run_id: &str) -> ToolOut {
         Ok(run_report(&self.run(run_id)?))
     }
@@ -539,6 +563,30 @@ fn ask_human_def() -> Value {
         }),
         &["question"],
     )
+}
+
+fn event_tool_defs() -> Vec<Value> {
+    vec![
+        tool(
+            "list_events",
+            "List this project's recent events (run.finished, run.failed, question.answered, page.*, webhook.received, …), oldest first. See docs/events.md.",
+            json!({
+                "limit": {"type": "integer", "description": "how many (default 20, max 100)"},
+                "type_prefix": {"type": "string", "description": "only types starting with this, e.g. `run.` or `page.click`"},
+            }),
+            &[],
+        ),
+        tool(
+            "emit_event",
+            "Publish an event on this project's event bus (actor: you, source: manual). Events with `targets` are delivered to them; a target `prime` sends you the event as a message.",
+            json!({
+                "type": {"type": "string", "description": "dotted lowercase name, e.g. `deploy.done` (^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$, max 64 chars)"},
+                "data": {"description": "any JSON payload"},
+                "targets": {"type": "array", "items": {"type": "string"}, "description": "optional recipients: `prime`, `worker:<name>` or `worker:<name>@<worktree>`"},
+            }),
+            &["type"],
+        ),
+    ]
 }
 
 fn new_question(a: &Value, default_wait: bool) -> Result<forge_engine::questions::NewQuestion, String> {
@@ -884,6 +932,7 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
         ),
     ];
     tools.push(ask_human_def());
+    tools.extend(event_tool_defs());
     if self_deploy {
         tools.push(tool(
             "deploy_forge",
@@ -1015,6 +1064,28 @@ mod self_deploy_tests {
         let e = c.call("deploy_forge", &json!({})).await.unwrap_err();
         assert!(e.contains("interrupt") && e.contains(&run.id) && e.contains("force"), "{e}");
         let _ = c.s.engine.cancel_run(&run.id, "test");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn event_tools_emit_and_list() {
+        let (c, dir) = ctx(false);
+        assert!(tool_list(false).iter().any(|t| t["name"] == "list_events") && tool_list(false).iter().any(|t| t["name"] == "emit_event"));
+        let mut rx = c.s.engine.events().subscribe();
+        let out = c.call("emit_event", &json!({"type": "deploy.done", "data": {"ok": true}, "targets": ["worker:coder@coder/x", {"worker": "tester"}]})).await.unwrap();
+        let ev = &out["event"];
+        assert_eq!(ev["type"], "deploy.done");
+        assert_eq!(ev["actor"], json!({"kind": "agent", "name": "prime"}));
+        assert_eq!(ev["source"], json!({"kind": "manual"}));
+        assert_eq!(ev["targets"], json!([{"worker": "coder", "worktree": "coder/x"}, {"worker": "tester"}]));
+        assert_eq!(rx.try_recv().unwrap().id, ev["id"].as_str().unwrap());
+        c.call("emit_event", &json!({"type": "other.thing"})).await.unwrap();
+        let listed = c.call("list_events", &json!({})).await.unwrap();
+        assert_eq!(listed["events"].as_array().unwrap().len(), 2);
+        let listed = c.call("list_events", &json!({"type_prefix": "deploy."})).await.unwrap();
+        assert_eq!(listed["events"].as_array().unwrap().len(), 1);
+        assert!(c.call("emit_event", &json!({"type": "Bad"})).await.unwrap_err().contains("invalid event type"));
+        assert!(c.call("emit_event", &json!({"type": "a.b", "targets": ["nobody"]})).await.unwrap_err().contains("invalid `targets`"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

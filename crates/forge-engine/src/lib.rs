@@ -3,6 +3,7 @@
 
 pub mod chat;
 pub mod engine;
+pub mod events;
 pub mod git;
 pub mod library;
 pub mod model;

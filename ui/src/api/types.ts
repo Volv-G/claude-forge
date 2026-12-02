@@ -551,7 +551,23 @@ export type ChatEvent =
   | { type: "status"; status: ChatStatus }
   | { type: "run"; run: RunSummary }
   | { type: "project"; reason: "workers" | "pipelines" | "settings" | "worktrees" }
-  | { type: "question"; question: Question };
+  | { type: "question"; question: Question }
+  | { type: "forge_event"; event: ForgeEvent };
+
+export type EventSourceKind = "schedule" | "webhook" | "run" | "page" | "question" | "manual" | "system";
+export type Target = "prime" | { worker: string; worktree?: string };
+
+/** An event on a project's event bus (docs/events.md). */
+export interface ForgeEvent {
+  id: string;
+  project: string;
+  ts: string;
+  source: { kind: EventSourceKind; id?: string };
+  type: string;
+  data: unknown;
+  actor?: { kind: "user" | "guest" | "agent" | "system"; name: string };
+  targets?: Target[];
+}
 
 export type QuestionStatus = "open" | "answered" | "dismissed" | "cancelled";
 

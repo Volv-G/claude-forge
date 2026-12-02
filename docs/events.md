@@ -1,0 +1,131 @@
+# Events
+
+Forge events are the shared interface between **producers** (runs, the ask-human
+store, schedules, webhooks, pages, agents) and **consumers** (triggers, pages,
+UIs, Prime). Code: `crates/forge-engine/src/events.rs` (types + bus),
+`crates/forge-engine/src/chat.rs` (`ChatManager::deliver`, auto-delivery).
+
+Triggers (schedules, webhooks, event triggers) and agent-made pages build on
+this contract; neither needs changes to the types below.
+
+## `ForgeEvent`
+
+```json
+{
+  "id": "6f1c…",                       // uuid; assigned by publish when empty
+  "project": "claude-forge",           // project id
+  "ts": "2026-12-02T10:00:00Z",        // RFC 3339 UTC
+  "source": { "kind": "page", "id": "home" },   // id optional
+  "type": "page.click",
+  "data": { "element": "deploy" },     // any JSON (null if none)
+  "actor": { "kind": "guest", "name": "gina" }, // optional
+  "targets": ["prime", { "worker": "coder", "worktree": "coder/x" }]  // optional
+}
+```
+
+* `source.kind`: `schedule | webhook | run | page | question | manual | system`.
+  `source.id` names the concrete source (run id, question id, page id, webhook
+  id, schedule id, …).
+* `actor.kind`: `user | guest | agent | system`. `actor.name` is the user name,
+  guest label, agent name (`prime`, a worker) or `forge`.
+* `targets`: direct recipients; empty/absent = the event only reaches bus
+  subscribers (triggers, UIs). Omitted from JSON when empty.
+* Rust: `forge_engine::events::{ForgeEvent, EventSource, EventSourceKind, Actor,
+  ActorKind, Target}`. `ForgeEvent::new(project, source, type, data)` assigns id
+  and ts; `.with_actor(..)`, `.with_targets(..)`. When deserializing, `id` may be
+  missing/empty and `ts` defaults to now; `publish` fills in the id.
+* UI types: `ForgeEvent` in `ui/src/api/types.ts`.
+
+### Event type names
+
+`^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$`, at most 64 characters (`valid_event_type`).
+Dotted, lowercase, at least two segments. The first segment is the namespace.
+Names in use:
+
+| type | emitted by | `data` |
+|---|---|---|
+| `run.finished` / `run.failed` / `run.cancelled` | engine, when a run **of a project** ends | `run_id, pipeline, label, status, outputs (≤2 KB, else clipped string), worktree, origin, error` — source `run/<run id>`, actor system |
+| `question.answered` / `question.dismissed` | ask-human store, for questions of a project | `question_id, question, answer (or dismissal explanation), run_id, prime (bool), worker` — source `question/<Q id>`, actor the resolving user |
+| `page.click`, `page.submit` | pages (reserved) | page-defined |
+| `webhook.received` | webhooks (reserved) | request summary |
+| `schedule.tick` | schedules (reserved) | schedule-defined |
+| anything valid | Prime via `emit_event` (source `manual`, actor agent `prime`) | free |
+
+Runs without a project, and runs interrupted by a server restart, emit nothing.
+
+### `Target`
+
+JSON form: `"prime"` or `{"worker": "coder", "worktree": "coder/x"}` (`worktree`
+optional). Parsing also accepts the strings `"prime"`, `"worker:coder"` and
+`"worker:coder@coder/x"` (`Target::parse`); serialization always writes
+`"prime"` / the object form. `Target::label()` gives the string form.
+Worker names and worktree ids must be non-empty.
+
+## The bus (`Events`)
+
+Reached as `engine.events()` (an `Arc<Events>`), so every component with an
+`Engine` can publish.
+
+* `publish(ForgeEvent) -> Result<ForgeEvent>`: validates the type and that the
+  project exists, assigns `id` when empty, refuses events over 256 KB,
+  appends to `data/projects/<id>/events.jsonl`, then broadcasts. Returns the
+  stored event. `emit(event)` is the fire-and-forget variant (logs failures).
+* `subscribe() -> broadcast::Receiver<ForgeEvent>`: every published event of
+  every project (capacity 1024; handle `Lagged`). Triggers subscribe here.
+* `recent(project, limit, &EventFilter { type_prefix, source }) -> Vec<ForgeEvent>`:
+  newest `limit` matches, oldest first, read back from disk.
+
+Persistence: one JSON event per line. When `events.jsonl` reaches ~10 MB it is
+renamed to `events.1.jsonl` (replacing the previous one) and a new file starts;
+`recent` reads both. Older history is dropped.
+
+## Delivery to agents
+
+`ChatManager::deliver(project, &Target, AgentMessage, &ForgeEvent) -> Result<DeliveryOutcome>`
+is the single place events reach agents. `AgentMessage { text, images }` is the
+existing runtime type; `text` is extra text, to which the event is added:
+
+```
+[event <type> from <source kind>[/<source id>] [by <actor name> (<actor kind>)]] <text>
+<compact JSON of data, clipped to ~4 KB>
+```
+
+`DeliveryOutcome` (serialized `{"outcome": "started"|"steered"|"queued"|"unsupported", "reason"?}`):
+
+* **Target::Prime** — the same path as the other `[forge]` messages: Prime idle
+  → starts a turn (`Started`); busy with a live session → steered into the
+  running turn (`Steered`); busy otherwise → queued for the next turn
+  (`Queued`). Images ride along (if a steered message is lost when its turn
+  ends, it is re-queued as text only). Archived projects are refused (`Err`).
+* **Target::Worker** — `Unsupported("worker turns outside runs are added by the
+  trigger system")` for now.
+
+**Automatic delivery**: `ChatManager` subscribes to the bus. For each event
+with non-empty `targets` it calls `deliver` once per target (message text = the
+string `data.text` if there is one, else empty) and logs one chat notice per
+outcome (`Event page.click to prime: started a turn`, level `warning` if not
+delivered). Events without targets are not delivered to anyone automatically.
+Delivery is best effort and not retried.
+
+### Worker extension point (for the trigger system)
+
+`ChatManager::deliver` matches on `Target`; the worker arm calls
+`ChatManager::deliver_to_worker(project, worker, worktree, message, &event)`
+(`chat.rs`), currently returning `Unsupported`. The trigger system replaces that
+body: start a worker turn (in `worktree`, or the main workspace) whose prompt is
+`event.agent_text(&message.text)`, and return `Started`/`Queued`. Callers and
+the auto-delivery task need no changes. A new kind of target = a new `Target`
+variant plus a match arm in `deliver` (and the serde in `events.rs`).
+
+## API, MCP, stream
+
+* `GET /api/projects/{id}/events?limit=&type=&source=` (viewer) →
+  `{"events": [ForgeEvent…]}` oldest first. `limit` default 50, max 500; `type`
+  is a prefix (`run.`, `page.click`); `source` is a source kind (400 if unknown).
+* MCP tools for Prime: `list_events(limit?, type_prefix?)` (default 20, max
+  100) and `emit_event(type, data?, targets?)` — `targets` is an array of
+  target strings or objects; actor is agent `prime`, source `manual`.
+* Project chat SSE stream (`/api/projects/{id}/chat/events`): every published
+  event of the project arrives as `{"type": "forge_event", "event": {…}}`
+  (`ChatEvent::ForgeEvent`). It is not part of the initial snapshot; use the
+  events API for history.

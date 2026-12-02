@@ -725,3 +725,31 @@ pub(crate) async fn dismiss_question(
     }
     dismiss_in(&s, &id, &qid, b, &p.username)
 }
+
+// ---------------------------------------------------------------------------
+// Events (see docs/events.md)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub(crate) struct EventsQuery {
+    limit: Option<usize>,
+    /// Event type prefix, e.g. `run.` or `page.click`.
+    #[serde(rename = "type")]
+    type_prefix: Option<String>,
+    /// Source kind: schedule | webhook | run | page | question | manual | system.
+    source: Option<String>,
+}
+
+/// `GET /api/projects/{id}/events?limit=&type=&source=`: the newest events, oldest first.
+pub(crate) async fn list_events(State(s): State<AppState>, Path(id): Path<String>, Query(q): Query<EventsQuery>) -> ApiResult<Json<Value>> {
+    if s.engine.projects().get(&id).is_none() {
+        return Err(not_found(&id));
+    }
+    let source = match q.source.as_deref().filter(|s| !s.is_empty()) {
+        None => None,
+        Some(k) => Some(forge_engine::events::EventSourceKind::parse(k).ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("unknown source kind `{k}`")))?),
+    };
+    let filter = forge_engine::events::EventFilter { type_prefix: q.type_prefix.filter(|t| !t.is_empty()), source };
+    let events = s.engine.events().recent(&id, q.limit.unwrap_or(50).clamp(1, 500), &filter);
+    Ok(Json(json!({"events": events})))
+}

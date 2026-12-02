@@ -95,6 +95,7 @@ pub struct QuestionView {
 /// Keep the node's "waiting for you" flag right and deliver answers to
 /// non-blocking askers (called after every question change).
 fn on_question_changed(inner: &Arc<Inner>, q: &Question) {
+    inner.events.emit_question(q);
     if q.asker.is_prime() {
         return; // the chat manager follows Prime's questions
     }
@@ -198,6 +199,7 @@ struct Inner {
     projects: Arc<ProjectStore>,
     global: broadcast::Sender<GlobalEvent>,
     questions: Arc<QuestionStore>,
+    events: Arc<crate::events::Events>,
     /// Loopback base URL of Forge's MCP endpoints (set by the server); without it agent nodes get no Forge tools.
     mcp_base: RwLock<Option<String>>,
     /// Per-execution MCP bearer tokens -> (run id, execution id), for the lifetime of the agent session.
@@ -222,7 +224,9 @@ impl Engine {
         let projects = Arc::new(ProjectStore::open(&config.data_dir)?);
         let (global, _) = broadcast::channel(4096);
         let questions = QuestionStore::new(projects.clone(), &config.data_dir);
+        let events = crate::events::Events::new(projects.clone());
         let inner = Arc::new(Inner {
+            events,
             projects,
             global,
             questions,
@@ -251,6 +255,11 @@ impl Engine {
 
     pub fn questions(&self) -> &Arc<QuestionStore> {
         &self.inner.questions
+    }
+
+    /// The event bus (see docs/events.md).
+    pub fn events(&self) -> &Arc<crate::events::Events> {
+        &self.inner.events
     }
 
     /// Base URL (loopback) agents use to reach Forge's MCP endpoints.
@@ -1830,6 +1839,8 @@ fn finish_run(ctx: &RunCtx, status: ExecStatus, outputs: Value, out_err: Option<
             });
         }
     });
+    let run = ctx.run.state.lock().unwrap().clone();
+    ctx.inner.events.emit_run_finished(&run);
 }
 
 /// Execute one activation of a node (with retries and timeout) and record its result.

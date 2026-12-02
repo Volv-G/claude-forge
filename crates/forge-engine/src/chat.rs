@@ -12,6 +12,7 @@
 //! finishes Prime receives a `[forge]` message so it can report the outcome.
 
 use crate::engine::{Engine, GlobalEvent};
+use crate::events::{DeliveryOutcome, ForgeEvent, Target};
 use crate::model::{AgentInfo, ChatImage, ExecKind, ExecStatus, Execution, LogBody, LogEntry, RunStatus, RunSummary};
 use crate::projects::{Project, ProjectStore};
 use crate::runtime::{AgentError, AgentIo, AgentMessage, AgentRequest, AgentSink, PromptImage};
@@ -75,11 +76,15 @@ pub enum ChatEvent {
     Project { reason: String },
     /// A question asked of the user was opened, answered, dismissed or cancelled.
     Question { question: crate::questions::Question },
+    /// An event was published on the project's event bus (JSON: `{"type": "forge_event", "event": {...}}`).
+    ForgeEvent { event: ForgeEvent },
 }
 
 enum Pending {
     User { text: String, author: String, images: Vec<ChatImage> },
     Forge { text: String },
+    /// A [`ForgeEvent`] delivered to Prime (text already carries the event header).
+    Event { text: String, images: Vec<PromptImage> },
 }
 
 /// Largest image accepted for a chat message (Claude's own limit is ~5 MB).
@@ -309,6 +314,7 @@ impl ChatManager {
                 m.on_question(q);
             }
         }));
+        tokio::spawn(mgr.clone().watch_events(mgr.engine.events().subscribe()));
         tokio::spawn(mgr.clone().watch_runs());
         let changes = mgr.projects().subscribe_changes();
         tokio::spawn(mgr.clone().watch_projects(changes));
@@ -551,6 +557,7 @@ impl ChatManager {
             };
             self.emit_status(&chat);
             let mut images = Vec::new();
+            let mut event_images = Vec::new();
             let prompt = batch
                 .into_iter()
                 .map(|p| match p {
@@ -559,10 +566,15 @@ impl ChatManager {
                         format!("[{author}] {text}")
                     }
                     Pending::Forge { text } => text,
+                    Pending::Event { text, images: imgs } => {
+                        event_images.extend(imgs);
+                        text
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            let images = self.load_images(&chat, images);
+            let mut images = self.load_images(&chat, images);
+            images.extend(event_images);
             self.run_turn(&chat, prompt, images).await;
         }
         self.emit_status(&chat);
@@ -785,24 +797,92 @@ impl ChatManager {
     /// A message from the human's reply to Prime: starts a turn when Prime is idle;
     /// steered into the running turn when possible, else queued for the next turn.
     fn deliver_to_prime(self: &Arc<Self>, chat: &Arc<ProjectChat>, text: String) {
-        {
+        self.deliver_prime(chat, text, vec![], false);
+    }
+
+    /// The one delivery path to Prime for Forge-originated messages. Idle: the
+    /// message starts a turn; busy with a live session: steered into it; busy
+    /// otherwise: queued. `event` marks a [`ForgeEvent`] message (which can
+    /// carry images; if the turn ends before answering a steered one, it is
+    /// queued again as text only).
+    fn deliver_prime(self: &Arc<Self>, chat: &Arc<ProjectChat>, text: String, images: Vec<PromptImage>, event: bool) -> DeliveryOutcome {
+        let outcome = {
             let mut st = chat.state.lock().unwrap();
-            let mut steered = false;
+            let mut outcome = None;
             if st.busy {
                 if let Some(tx) = &st.steer {
-                    if tx.send(AgentMessage { text: format!("{text}\n(delivered while you were working)"), images: vec![] }).is_ok() {
+                    if tx.send(AgentMessage { text: format!("{text}\n(delivered while you were working)"), images: images.clone() }).is_ok() {
                         st.track.sent.push_back(SteerMsg { text: text.clone(), author: "forge".into(), images: vec![], forge: true });
-                        steered = true;
+                        outcome = Some(DeliveryOutcome::Steered);
                     } else {
                         st.steer = None;
                     }
                 }
             }
-            if !steered {
-                st.queue.push_back(Pending::Forge { text });
+            outcome.unwrap_or_else(|| {
+                let busy = st.busy;
+                st.queue.push_back(if event { Pending::Event { text, images } } else { Pending::Forge { text } });
+                if busy { DeliveryOutcome::Queued } else { DeliveryOutcome::Started }
+            })
+        };
+        self.kick(chat);
+        outcome
+    }
+
+    // -- event delivery ------------------------------------------------------------
+
+    /// Deliver an event to one target (see docs/events.md). `message.text` is
+    /// extra text for the agent; the event header and its `data` are added.
+    ///
+    /// EXTENSION POINT: to support a new kind of target, add a [`Target`]
+    /// variant and a match arm here that returns the matching
+    /// [`DeliveryOutcome`]. Worker targets are filled in by the trigger system
+    /// in [`ChatManager::deliver_to_worker`].
+    pub fn deliver(self: &Arc<Self>, project: &str, target: &Target, message: AgentMessage, from: &ForgeEvent) -> Result<DeliveryOutcome> {
+        let chat = self.chat(project)?;
+        match target {
+            Target::Prime => {
+                anyhow::ensure!(
+                    self.projects().get(project).is_none_or(|p| p.archived_at.is_none()),
+                    "the project is archived; restore it to deliver events to Prime"
+                );
+                Ok(self.deliver_prime(&chat, from.agent_text(&message.text), message.images, true))
+            }
+            Target::Worker { name, worktree } => self.deliver_to_worker(project, name, worktree.as_deref(), message, from),
+        }
+    }
+
+    /// Deliver an event to a worker outside a run. Not implemented in the
+    /// event-core step: the trigger system replaces this body (start a worker
+    /// turn in `worktree` or the main workspace, with `from.agent_text(..)`).
+    fn deliver_to_worker(&self, _project: &str, _worker: &str, _worktree: Option<&str>, _message: AgentMessage, _from: &ForgeEvent) -> Result<DeliveryOutcome> {
+        Ok(DeliveryOutcome::Unsupported("worker turns outside runs are added by the trigger system".into()))
+    }
+
+    /// Follow the event bus: show every event on the project's chat stream and
+    /// deliver events that name targets, logging one notice per delivery.
+    async fn watch_events(self: Arc<Self>, mut rx: broadcast::Receiver<ForgeEvent>) {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => self.on_event(&ev),
+                Err(broadcast::error::RecvError::Lagged(n)) => tracing::warn!("event watcher lagged by {n} events"),
+                Err(broadcast::error::RecvError::Closed) => break,
             }
         }
-        self.kick(chat);
+    }
+
+    fn on_event(self: &Arc<Self>, ev: &ForgeEvent) {
+        let Ok(chat) = self.chat(&ev.project) else { return };
+        let _ = chat.events.send(ChatEvent::ForgeEvent { event: ev.clone() });
+        for target in &ev.targets {
+            let text = ev.data.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+            let (line, level) = match self.deliver(&ev.project, target, AgentMessage { text, images: vec![] }, ev) {
+                Ok(DeliveryOutcome::Unsupported(why)) => (format!("Event {} to {}: not delivered ({why})", ev.r#type, target.label()), "warning"),
+                Ok(o) => (format!("Event {} to {}: {}", ev.r#type, target.label(), o.describe()), "info"),
+                Err(e) => (format!("Event {} to {}: delivery failed ({e:#})", ev.r#type, target.label()), "warning"),
+            };
+            chat.notice(line, level, None);
+        }
     }
 
     // -- following Prime's runs ------------------------------------------------
@@ -1280,6 +1360,136 @@ mod tests {
         assert!(chat.state.lock().unwrap().queue.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
+    fn page_event(project: &str) -> ForgeEvent {
+        use crate::events::{Actor, ActorKind, EventSource, EventSourceKind};
+        ForgeEvent::new(project, EventSource::new(EventSourceKind::Page, Some("home".into())), "page.click", json!({"el": "ok"}))
+            .with_actor(Actor::new(ActorKind::Guest, "gina"))
+    }
+
+    #[tokio::test]
+    async fn prime_delivery_starts_steers_and_queues() {
+        let (mgr, _engine, id, root) = question_env("deliver");
+        let chat = mgr.chat(&id).unwrap();
+        let ev = page_event(&id);
+        let msg = |t: &str| AgentMessage { text: t.into(), images: vec![] };
+        // busy, live session: steered with the event header and data
+        let (tx, mut srx) = mpsc::unbounded_channel();
+        {
+            let mut st = chat.state.lock().unwrap();
+            st.busy = true;
+            st.steer = Some(tx);
+        }
+        assert_eq!(mgr.deliver(&id, &Target::Prime, msg("clicked"), &ev).unwrap(), DeliveryOutcome::Steered);
+        let m = srx.try_recv().unwrap();
+        assert!(m.text.starts_with("[event page.click from page/home by gina (guest)] clicked\n{\"el\":\"ok\"}"), "{}", m.text);
+        // busy, no session: queued
+        chat.state.lock().unwrap().steer = None;
+        assert_eq!(mgr.deliver(&id, &Target::Prime, msg(""), &ev).unwrap(), DeliveryOutcome::Queued);
+        assert!(matches!(chat.state.lock().unwrap().queue.back(), Some(Pending::Event { text, .. }) if text.starts_with("[event page.click")));
+        // idle: starts a turn (which fails to spawn the fake binary)
+        {
+            let mut st = chat.state.lock().unwrap();
+            st.busy = false;
+            st.queue.clear();
+        }
+        assert_eq!(mgr.deliver(&id, &Target::Prime, msg("x"), &ev).unwrap(), DeliveryOutcome::Started);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn worker_target_is_unsupported() {
+        let (mgr, _engine, id, root) = question_env("worker");
+        let ev = page_event(&id);
+        let t = Target::Worker { name: "coder".into(), worktree: None };
+        let out = mgr.deliver(&id, &t, AgentMessage { text: String::new(), images: vec![] }, &ev).unwrap();
+        assert_eq!(out, DeliveryOutcome::Unsupported("worker turns outside runs are added by the trigger system".into()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn published_events_with_targets_are_delivered_and_streamed() {
+        let (mgr, engine, id, root) = question_env("auto");
+        let (_, _, _, mut rx) = mgr.subscribe(&id).unwrap();
+        let chat = mgr.chat(&id).unwrap();
+        {
+            chat.state.lock().unwrap().busy = true; // keep the delivery as a queued message
+        }
+        let ev = page_event(&id).with_targets(vec![Target::Prime, Target::parse("worker:coder").unwrap()]);
+        let stored = engine.events().publish(ev).unwrap();
+        let mut notices = vec![];
+        for _ in 0..100 {
+            let (_, entries) = mgr.entries(&id).unwrap();
+            notices = entries.iter().filter_map(|e| match &e.body { LogBody::Notice { text, .. } if text.starts_with("Event ") => Some(text.clone()), _ => None }).collect();
+            if notices.len() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(notices[0].contains("page.click to prime") && notices[0].contains("queued"), "{notices:?}");
+        assert!(notices[1].contains("worker:coder") && notices[1].contains("not delivered"), "{notices:?}");
+        let mut streamed = false;
+        while let Ok(e) = rx.try_recv() {
+            streamed |= matches!(e, ChatEvent::ForgeEvent { event } if event.id == stored.id);
+        }
+        assert!(streamed);
+        let v = serde_json::to_value(ChatEvent::ForgeEvent { event: stored }).unwrap();
+        assert_eq!(v["type"], "forge_event");
+        assert_eq!(v["event"]["type"], "page.click");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn project_runs_publish_finished_and_cancelled_events() {
+        use crate::engine::StartRunRequest;
+        use crate::events::EventFilter;
+        let (_mgr, engine, id, root) = question_env("runev");
+        let quick = "name: quick\nnodes:\n  a:\n    task:\n      command: [\"powershell\", \"-NoProfile\", \"-Command\", \"exit 0\"]\n";
+        let slow = "name: slow\nnodes:\n  a:\n    task:\n      command: [\"powershell\", \"-NoProfile\", \"-Command\", \"Start-Sleep -Seconds 60\"]\n";
+        let r1 = engine.start_run(StartRunRequest { yaml: Some(quick.into()), project: Some(id.clone()), label: Some("L".into()), ..Default::default() }).unwrap();
+        let r2 = engine.start_run(StartRunRequest { yaml: Some(slow.into()), project: Some(id.clone()), ..Default::default() }).unwrap();
+        let f = EventFilter { type_prefix: Some("run.".into()), source: None };
+        for _ in 0..200 {
+            if engine.get_run(&r1.id).unwrap().status != RunStatus::Running {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        engine.cancel_run(&r2.id, "test").unwrap();
+        for _ in 0..200 {
+            if engine.events().recent(&id, 10, &f).len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let evs = engine.events().recent(&id, 10, &f);
+        let fin = evs.iter().find(|e| e.r#type == "run.finished").expect("run.finished");
+        assert_eq!(fin.data["run_id"], r1.id.as_str());
+        assert_eq!(fin.data["pipeline"], "quick");
+        assert_eq!(fin.data["label"], "L");
+        assert_eq!(fin.data["status"], "succeeded");
+        assert_eq!(fin.source.id.as_deref(), Some(r1.id.as_str()));
+        let can = evs.iter().find(|e| e.r#type == "run.cancelled").expect("run.cancelled");
+        assert_eq!(can.data["run_id"], r2.id.as_str());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn answered_questions_publish_events() {
+        use crate::events::EventFilter;
+        let (_mgr, engine, id, root) = question_env("qev");
+        let (q, _) = engine.ask_human_prime(&id, &nq(false)).unwrap();
+        engine.questions().resolve(&id, &q.id, pick("b"), "ann").unwrap();
+        let (q2, _) = engine.ask_human_prime(&id, &nq(false)).unwrap();
+        engine.questions().resolve(&id, &q2.id, crate::questions::Reply::Dismiss("no".into()), "ann").unwrap();
+        let evs = engine.events().recent(&id, 10, &EventFilter { type_prefix: Some("question.".into()), source: None });
+        let types: Vec<_> = evs.iter().map(|e| e.r#type.as_str()).collect();
+        assert_eq!(types, ["question.answered", "question.dismissed"]);
+        assert_eq!(evs[0].data["answer"], "b");
+        assert_eq!(evs[0].actor.as_ref().unwrap().name, "ann");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn durations_and_lines() {
         assert_eq!(fmt_duration(5), "5s");
