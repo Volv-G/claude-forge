@@ -6,7 +6,7 @@ import { useAuth } from "../state/auth";
 import { InstanceLabels } from "./Labels";
 import { useChatStream } from "../state/chatState";
 import { useRunStream } from "../state/runState";
-import { PRIME_AGENT, entriesSince, execHref, instanceLabel, itemHref, sortInstances, tailEntries } from "../util/agents";
+import { PRIME_AGENT, entriesSince, execHref, instanceAnchor, instanceLabel, itemHref, sortInstances, tailEntries } from "../util/agents";
 import { elapsed, fmtCost, fmtRelative, fmtShortTime, fmtTime, useNow } from "../util/format";
 import { Section, StatusPill } from "./common";
 import { LogView } from "./LogView";
@@ -116,7 +116,9 @@ function InstanceCard({
   now,
   primeEntries,
   onEditLabels,
+  focused,
 }: {
+  focused?: boolean;
   inst: InstanceActivity;
   prime: boolean;
   now: number;
@@ -127,7 +129,7 @@ function InstanceCard({
   const [editing, setEditing] = useState(false);
   const labels = inst.labels ?? [];
   return (
-    <section className={`agent-instance${inst.busy ? " busy" : ""}`}>
+    <section id={instanceAnchor(inst.worktree)} className={`agent-instance${inst.busy ? " busy" : ""}${focused ? " focused" : ""}`}>
       <header className="agent-instance-head">
         <span className={`worker-dot ${inst.busy ? "busy" : inst.session_id ? "mem" : "fresh"}`} />
         <span className="strong mono agent-instance-name">{prime ? "conversation" : instanceLabel(inst.worktree)}</span>
@@ -173,7 +175,7 @@ function InstanceCard({
 }
 
 /** What an agent (a worker, or Prime as `@prime`) is doing and has done, per place it works. */
-export function AgentView({ projectId, name }: { projectId: string; name: string }) {
+export function AgentView({ projectId, name, focusInstance }: { projectId: string; name: string; focusInstance?: string | null }) {
   const prime = name === PRIME_AGENT;
   const project = useProjectName(projectId);
   const { me } = useAuth();
@@ -222,6 +224,13 @@ export function AgentView({ projectId, name }: { projectId: string; name: string
   const now = useNow(anyBusy);
   const primeEntries = prime ? entriesSince(chat.entries, instances[0]?.current?.started_at) : undefined;
   const title = prime ? "Prime" : name;
+  const focusKey = focusInstance === "main" ? "" : focusInstance;
+  const scrolled = useRef(false);
+  useEffect(() => {
+    if (!data || focusKey == null || scrolled.current) return;
+    scrolled.current = true;
+    document.getElementById(instanceAnchor(focusKey))?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [data, focusKey]);
 
   return (
     <div className="page agent-page">
@@ -257,6 +266,7 @@ export function AgentView({ projectId, name }: { projectId: string; name: string
             <InstanceCard
               key={inst.worktree}
               inst={inst}
+              focused={focusKey != null && inst.worktree === focusKey}
               prime={prime}
               now={now}
               primeEntries={primeEntries}

@@ -7,7 +7,7 @@ import { InstanceLabels, LabelChip } from "./Labels";
 import { useAuth } from "../state/auth";
 import { hasRole } from "../api/types";
 import { fmtCost, fmtRelative, fmtTime, navigate, useNow } from "../util/format";
-import { PRIME_AGENT, activeFilter, agentHref, allInstanceLabels, filterWorkers, instanceLabels, workerStatusLine } from "../util/agents";
+import { PRIME_AGENT, activeFilter, agentHref, allInstanceLabels, filterWorkers, instanceLabels, workerInstanceKeys, workerStatusLine, workersSummary } from "../util/agents";
 import { Copyable, Diagnostics, StatusPill } from "./common";
 import { PipelineGraphView } from "../graph/PipelineGraphView";
 import { Modal } from "./Modal";
@@ -240,6 +240,25 @@ export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) 
   );
 }
 
+/** Props that make a non-anchor row open `href`; clicks on buttons/links/inputs inside it keep their own behaviour. */
+function rowLink(href: string, label: string) {
+  const inner = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest?.("button, a, input, textarea, select, .row-menu");
+  return {
+    role: "link" as const,
+    tabIndex: 0,
+    "aria-label": label,
+    onClick: (e: React.MouseEvent) => {
+      if (!inner(e.target)) navigate(href);
+    },
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) {
+        e.preventDefault();
+        navigate(href);
+      }
+    },
+  };
+}
+
 function WorkerRow({
   projectId,
   w,
@@ -265,6 +284,10 @@ function WorkerRow({
   const lastUsed = workerLastUsed(w);
   const live = workerStatusLine(w);
   const mainLabels = instanceLabels(w, "");
+  const keys = workerInstanceKeys(w, worktrees);
+  const known = new Set(worktrees.map((t) => t.id));
+  // Instances with a session whose worktree is gone: still a worker, shown as a plain row.
+  const orphans = keys.filter((k) => k !== "" && !known.has(k));
   const saveLabels = (worktree: string) => async (labels: string[]) => {
     await api.setInstanceLabels(projectId, w.name, labels, worktree || undefined);
     setEditing(null);
@@ -298,9 +321,13 @@ function WorkerRow({
       <div className="worker-top">
         <div className="worker-head">
           <span className={`worker-dot ${w.busy || live ? "busy" : hasMemory ? "mem" : "fresh"}`} />
-          <a className="strong mono worker-name worker-link" href={agentHref(projectId, w.name)} title={`${w.role ? `${w.name}\n\n${w.role}\n\n` : ""}Click: what ${w.name} is doing and has done`}>
+          <a className="strong mono worker-name worker-link" href={agentHref(projectId, w.name)} title={`${w.role ? `${w.name}\n\n${w.role}\n\n` : ""}Open: what ${w.name} is doing and has done`}>
             {w.name}
+            <span className="link-chev" aria-hidden="true"> ›</span>
           </a>
+          <span className="muted small" title="Instances of this role: the main workspace and each worktree">
+            {workersSummary(w, keys)}
+          </span>
           {w.model && <span className="muted small">{w.model}</span>}
           <span className={`tag ${hasMemory ? "tag-mem" : ""}`} title={live?.tooltip ?? (hasMemory ? "has a session in at least one place (see below)" : "no session yet")}>
             {live?.short ?? (w.busy ? "working" : hasMemory ? "has memory" : "fresh")}
@@ -339,25 +366,37 @@ function WorkerRow({
         <span title={lastUsed ? fmtTime(lastUsed) : undefined}>last used {lastUsed ? fmtRelative(lastUsed) : "never"}</span>
       </div>
       <WorkerMemory projectId={projectId} w={w} canManage={canManage} onChanged={onChanged} />
-      {(mainLabels.length > 0 || editing === "") && (
+      {(
         <>
-          <div className="worktree-row small">
+          <div className="worktree-row small instance-link" {...rowLink(agentHref(projectId, w.name, ""), `${w.name}: main workspace activity`)} title="Open the activity of this instance">
             <span className="mono" title="The worker's instance in the project workspace">
               ⌂ main workspace
             </span>
+            {w.instances?.[""]?.busy && <span className="st-running">◐ working</span>}
             <div className="spacer" />
             {canManage && editing !== "" && (
               <button className="link small" onClick={() => setEditing("")} title="Edit the labels of this instance">
                 edit labels
               </button>
             )}
+            <span className="link-chev" aria-hidden="true">›</span>
           </div>
           <InstanceLabels labels={mainLabels} editing={editing === ""} onFilter={onFilter} activeLabel={activeLabel} onSave={saveLabels("")} onCancel={() => setEditing(null)} />
         </>
       )}
+      {orphans.map((k) => (
+        <div key={k} className="worktree-row small instance-link" {...rowLink(agentHref(projectId, w.name, k), `${w.name}: ${k} activity`)} title="Open the activity of this instance">
+          <span className="mono">⎇ {k.split("/").slice(1).join("/") || k}</span>
+          <span className="muted tiny">worktree gone</span>
+          {w.instances?.[k]?.busy && <span className="st-running">◐ working</span>}
+          <div className="spacer" />
+          <span className="link-chev" aria-hidden="true">›</span>
+        </div>
+      ))}
       {worktrees.map((t) => (
         <WorktreeRow
           key={t.id}
+          workerName={w.name}
           projectId={projectId}
           t={t}
           labels={instanceLabels(w, t.id)}
@@ -415,6 +454,7 @@ function WorkerMemory({ projectId, w, canManage, onChanged }: { projectId: strin
 /** A worktree of a worker: status plus merge / abandon (both delete things, so they say what). */
 function WorktreeRow({
   projectId,
+  workerName,
   t,
   labels,
   editing,
@@ -428,6 +468,7 @@ function WorktreeRow({
   onError,
 }: {
   projectId: string;
+  workerName: string;
   t: WorktreeInfo;
   labels: string[];
   editing: boolean;
@@ -476,7 +517,7 @@ function WorktreeRow({
   };
   return (
     <>
-    <div className="worktree-row small">
+    <div className="worktree-row small instance-link" {...rowLink(agentHref(projectId, workerName, t.id), `${workerName}: worktree ${t.name} activity`)}>
       <span className="mono" title={t.path}>
         ⎇ {t.name}
       </span>
@@ -514,6 +555,7 @@ function WorktreeRow({
           </button>
         </>
       )}
+      <span className="link-chev" aria-hidden="true">›</span>
     </div>
     <InstanceLabels labels={labels} editing={editing} onFilter={onFilter} activeLabel={activeLabel} onSave={onSaveLabels} onCancel={onCancelEdit} />
     </>
@@ -698,6 +740,9 @@ function ProjectDetails({
   const allLabels = allInstanceLabels(allWorkers);
   const filter = activeFilter(allLabels, labelFilter);
   const workers = filterWorkers(allWorkers, filter);
+  const worktreesAll = detail.worktrees ?? [];
+  const countInstances = (ws: Worker[]) => ws.reduce((n, w) => n + workerInstanceKeys(w, worktreesAll).length, 0);
+  const totalInstances = countInstances(allWorkers);
   const toggleFilter = (l: string) => setLabelFilter(filter?.toLowerCase() === l.toLowerCase() ? null : l);
   const anyRunning = detail.runs.some((r) => r.status === "running");
   const now = useNow(true, anyRunning ? 1000 : 15000);
@@ -715,8 +760,8 @@ function ProjectDetails({
         <div className="kv-mini">
           <span className="muted">workspace</span>
           <Copyable text={p.workspace} />
-          <a className="muted worker-link" href={agentHref(p.id, PRIME_AGENT)} title="What Prime is doing and has done">
-            Prime
+          <a className="worker-link prime-link" href={agentHref(p.id, PRIME_AGENT)} title="Open: what Prime is doing and has done">
+            Prime<span className="link-chev" aria-hidden="true"> ›</span>
           </a>
           <span>
             {status.busy ? <span className="st-running">◐ working</span> : <span className="muted">idle</span>}
@@ -747,7 +792,7 @@ function ProjectDetails({
 
       <div className="pdetail-section">
         <div className="pdetail-h">
-          Workers <span className="muted">{filter ? `${workers.length} of ${allWorkers.length}` : allWorkers.length}</span>
+          Workers <span className="muted">{filter ? `${countInstances(workers)} of ${totalInstances}` : totalInstances}</span>
         </div>
         {allWorkers.length > 6 && allLabels.length > 0 && (
           <div className="label-filter">
@@ -758,7 +803,7 @@ function ProjectDetails({
         )}
         {allWorkers.length === 0 && <div className="muted small">None yet. Prime defines permanent workers (e.g. coder, reviewer) when a workflow needs them.</div>}
         {workers.map((w) => (
-          <WorkerRow key={w.name} projectId={p.id} worktrees={(detail.worktrees ?? []).filter((t) => t.worker === w.name)} w={w} canManage={canManage} onChanged={onChanged} onFilter={allWorkers.length > 6 ? toggleFilter : undefined} activeLabel={filter} />
+          <WorkerRow key={w.name} projectId={p.id} worktrees={worktreesAll.filter((t) => t.worker === w.name)} w={w} canManage={canManage} onChanged={onChanged} onFilter={allWorkers.length > 6 ? toggleFilter : undefined} activeLabel={filter} />
         ))}
       </div>
 

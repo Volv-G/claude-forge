@@ -3,8 +3,37 @@ import type { ActivityItem, InstanceActivity, LogEntry, Worker } from "../api/ty
 /** Route name of Prime's agent view (a worker name can't contain `@`). */
 export const PRIME_AGENT = "@prime";
 
-export function agentHref(projectId: string, name: string): string {
-  return `#/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(name)}`;
+/** Link to an agent's activity view; `instance` (`""`/`main` = main workspace, else a worktree id) focuses one instance. */
+export function agentHref(projectId: string, name: string, instance?: string): string {
+  const base = `#/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(name)}`;
+  return instance === undefined ? base : `${base}?instance=${encodeURIComponent(instance === "" ? "main" : instance)}`;
+}
+
+/** Anchor id of an instance section in the agent view (`main` for the main workspace). */
+export function instanceAnchor(worktree: string): string {
+  return `instance-${(worktree === "" ? "main" : worktree).replace(/[^A-Za-z0-9_-]/g, "_")}`;
+}
+
+/**
+ * The instances ("workers" to the user) of a role: the main workspace, every place it has a session in and every
+ * worktree it owns. This is the same rule as the server's agent view (`Engine::worker_activity`: main, instances with a
+ * session, owned worktrees; it also adds instances seen only in run history, which the client cannot know). `""` = main workspace, else a worktree id; main first.
+ */
+export function workerInstanceKeys(w: Pick<Worker, "name" | "instances">, worktrees: Array<{ id: string; worker: string }>): string[] {
+  const keys = ["", ...Object.keys(w.instances ?? {}), ...worktrees.filter((t) => t.worker === w.name).map((t) => t.id)];
+  const uniq = [...new Set(keys)];
+  return [...uniq.filter((k) => k === ""), ...uniq.filter((k) => k !== "").sort()];
+}
+
+/** "coder"'s head text: "3 workers" or "3 workers · 2 working" (a busy role with no busy instance counts as 1). */
+export function workersSummary(w: Pick<Worker, "instances" | "busy">, keys: string[]): string {
+  const busy = keys.filter((k) => w.instances?.[k]?.busy).length || (w.busy ? 1 : 0);
+  return busy > 0 ? `${workersText(keys.length)} · ${busy} working` : workersText(keys.length);
+}
+
+/** "1 worker" / "3 workers". */
+export function workersText(n: number): string {
+  return `${n} worker${n === 1 ? "" : "s"}`;
 }
 
 /** Where a run's execution is shown in the run view. */

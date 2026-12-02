@@ -88,7 +88,7 @@ function Shell() {
   }
   else if (pg) page = <PageView key={pg[1] + pg[2]} projectId={decodeURIComponent(pg[1])} pageId={decodeURIComponent(pg[2])} />;
   else if (path === "/runs") page = <RunsList />;
-  else if (am) page = <AgentView key={am[1] + am[2]} projectId={decodeURIComponent(am[1])} name={decodeURIComponent(am[2])} />;
+  else if (am) page = <AgentView key={am[1] + am[2]} projectId={decodeURIComponent(am[1])} name={decodeURIComponent(am[2])} focusInstance={params.get("instance")} />;
   else page = <ProjectsPage projectId={pm ? decodeURIComponent(pm[1]) : null} focusPages={params.get("section") === "pages"} />;
 
   useVisualViewportVar();

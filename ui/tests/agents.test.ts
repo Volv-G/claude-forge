@@ -77,3 +77,34 @@ test("instance labels: per instance, union for the filter, case-insensitive", as
   assert.equal(activeFilter(["UI"], "gone"), null);
   assert.equal(activeFilter([], null), null);
 });
+
+import { instanceAnchor, workerInstanceKeys, workersText } from "../src/util/agents.ts";
+
+test("workerInstanceKeys: main + sessions + owned worktrees, unique, main first", () => {
+  const w = { name: "coder", instances: { "": { session_id: "a" }, "coder/x": { session_id: "b" }, "reviewer/y": {} } } as unknown as Worker;
+  const wts = [
+    { id: "coder/x", worker: "coder" },
+    { id: "coder/z", worker: "coder" },
+    { id: "other/q", worker: "other" },
+  ];
+  assert.deepEqual(workerInstanceKeys(w, wts), ["", "coder/x", "coder/z", "reviewer/y"]);
+  assert.deepEqual(workerInstanceKeys({ name: "reviewer", instances: {} } as unknown as Worker, wts), [""]);
+});
+
+test("agentHref with instance and anchors", () => {
+  assert.equal(agentHref("p", "coder", ""), "#/projects/p/agents/coder?instance=main");
+  assert.equal(agentHref("p", "coder", "coder/x"), "#/projects/p/agents/coder?instance=coder%2Fx");
+  assert.equal(instanceAnchor(""), "instance-main");
+  assert.equal(instanceAnchor("coder/x"), "instance-coder_x");
+  assert.equal(workersText(1), "1 worker");
+  assert.equal(workersText(3), "3 workers");
+});
+
+import { workersSummary } from "../src/util/agents.ts";
+
+test("workersSummary counts busy instances", () => {
+  const w = { instances: { "": { busy: true }, "c/x": { busy: true }, "c/y": {} }, busy: true } as unknown as Worker;
+  assert.equal(workersSummary(w, ["", "c/x", "c/y"]), "3 workers · 2 working");
+  assert.equal(workersSummary({ instances: {}, busy: false } as unknown as Worker, [""]), "1 worker");
+  assert.equal(workersSummary({ instances: {}, busy: true } as unknown as Worker, [""]), "1 worker · 1 working");
+});
