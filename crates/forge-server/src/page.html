@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <title>{{title}}</title>
 <style>
@@ -27,7 +27,8 @@ button { font: inherit; cursor: pointer; }
 .forge-status { font-size: 12px; opacity: .8; }
 .forge-status.failed { color: #c0392b; opacity: 1; }
 .forge-status.done { color: #1e8e5a; opacity: 1; }
-.forge-bar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 5px 12px; font: 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background: color-mix(in srgb, Canvas 92%, CanvasText); border-bottom: 1px solid #8884; }
+#forge-bar { position: sticky; top: 0; z-index: 2147483000; }
+.forge-bar { position: relative; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: max(5px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 5px max(12px, env(safe-area-inset-left)); font: 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background: color-mix(in srgb, Canvas 92%, CanvasText); border-bottom: 1px solid #8884; }
 .forge-bar-brand { font-weight: 700; color: #4f7cff; }
 .forge-bar-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
 .forge-bar-grow { flex: 1; }
