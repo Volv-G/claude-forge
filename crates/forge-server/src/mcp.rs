@@ -326,7 +326,7 @@ impl Ctx {
         if !self.s.opts.self_deploy {
             return Err("self-deploy is not enabled on this server (it must run with --self-deploy; see docs/self-deploy.md)".into());
         }
-        let git_ref = opt_str(a, "ref").unwrap_or("master");
+        let git_ref = opt_str(a, "ref").unwrap_or("main");
         if !crate::deploy::valid_ref(git_ref) {
             return Err(format!("`{git_ref}` is not a valid git ref"));
         }
@@ -887,9 +887,9 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
     if self_deploy {
         tools.push(tool(
             "deploy_forge",
-            "Redeploy Claude Forge itself from a git ref of this project's repo (default master): builds it in a clean checkout, stages it and triggers the privileged apply task. Forge RESTARTS about 10 s after the build finishes, which kills every running run and Prime turn, so only call it when the user asked for or approved a deploy and the change is merged and tested. Refused (unless force) while other runs are active or another project's Prime is busy; the reply lists what would be interrupted. The outcome arrives as a [forge] message after the restart.",
+            "Redeploy Claude Forge itself from a git ref of this project's repo (default main): builds it in a clean checkout, stages it and triggers the privileged apply task. Forge RESTARTS about 10 s after the build finishes, which kills every running run and Prime turn, so only call it when the user asked for or approved a deploy and the change is merged and tested. Refused (unless force) while other runs are active or another project's Prime is busy; the reply lists what would be interrupted. The outcome arrives as a [forge] message after the restart.",
             json!({
-                "ref": s("branch, tag or commit of this project's repo (default master)"),
+                "ref": s("branch, tag or commit of this project's repo (default main)"),
                 "force": {"type": "boolean", "description": "deploy even though other runs / Primes are busy (they will be interrupted)"},
             }),
             &[],

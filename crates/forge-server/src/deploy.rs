@@ -606,7 +606,7 @@ mod tests {
 
     #[test]
     fn refs_and_paths() {
-        for ok in ["master", "release/1.2", "v1.0.0", "abc1234"] {
+        for ok in ["main", "master", "release/1.2", "v1.0.0", "abc1234"] {
             assert!(valid_ref(ok), "{ok}");
         }
         for bad in ["", "-x", "--upload-pack=evil", "a b", "a;b", "a..b", "$(x)", "a\"b"] {

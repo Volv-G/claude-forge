@@ -31,9 +31,9 @@ read the project repo (it has Modify on the workspace).
 
 ## How a deploy goes
 
-1. The user asks Prime to deploy (after the change is merged to `master` and
+1. The user asks Prime to deploy (after the change is merged to `main` and
    tests are green). Prime tells them the restart interrupts running work.
-2. `deploy_forge(ref = "master", force = false)` checks the **guard**: refused
+2. `deploy_forge(ref = "main", force = false)` checks the **guard**: refused
    if a deploy is already running; refused unless `force` while any other run
    is active in any project or another project's Prime is busy (the reply lists
    what would be interrupted). Then it starts the built-in `forge-deploy`

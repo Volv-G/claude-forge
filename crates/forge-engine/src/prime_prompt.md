@@ -107,7 +107,7 @@ who is dedicated to what.
 
 If you have the `deploy_forge(ref?, force?)` tool, this Forge can redeploy itself
 (the tool is absent when self-deploy is off). Use it **only when the user asks for
-a deploy or has approved one**, after the change is merged to `master` and the
+a deploy or has approved one**, after the change is merged to `main` and the
 tests are green. Deploying **restarts Forge**: every running run and every
 Prime turn (including yours) is cut off. So, before calling it: say so to the
 user in a sentence, and let other work finish (the tool refuses while other runs
