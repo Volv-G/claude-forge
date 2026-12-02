@@ -10,9 +10,11 @@ export interface KnowledgeFilters {
   /** Project pages only: project | global | both. */
   scope: string;
   staleOnly: boolean;
+  /** Only notes agents rarely found useful. */
+  rareOnly: boolean;
 }
 
-export const DEFAULT_FILTERS: KnowledgeFilters = { q: "", tags: "", status: "active", scope: "project", staleOnly: false };
+export const DEFAULT_FILTERS: KnowledgeFilters = { q: "", tags: "", status: "active", scope: "project", staleOnly: false, rareOnly: false };
 
 export function parseTags(s: string): string[] {
   return s
@@ -30,6 +32,7 @@ export function listQuery(f: KnowledgeFilters, global: boolean): string {
   if (f.status !== "active") p.set("status", f.status);
   if (!global && f.scope !== "project") p.set("scope", f.scope);
   if (f.staleOnly) p.set("stale", "true");
+  if (f.rareOnly) p.set("rare", "true");
   const s = p.toString();
   return s ? `?${s}` : "";
 }
@@ -78,6 +81,15 @@ export function refsText(r: { files: string[]; commit?: string }): string {
   const files = r.files.length > 3 ? `${r.files.slice(0, 3).join(", ")} +${r.files.length - 3}` : r.files.join(", ");
   const commit = r.commit ? r.commit.slice(0, 8) : "";
   return [files, commit && `@ ${commit}`].filter(Boolean).join(" ");
+}
+
+/** "used 3× · irrelevant 1× · wrong 1×" (only what happened), or "" when nobody rated the note. */
+export function feedbackText(n: { used?: number; irrelevant?: number; wrong?: number }): string {
+  const parts: string[] = [];
+  if (n.used) parts.push(`used ${n.used}×`);
+  if (n.irrelevant) parts.push(`irrelevant ${n.irrelevant}×`);
+  if (n.wrong) parts.push(`wrong ${n.wrong}×`);
+  return parts.join(" · ");
 }
 
 export function runLink(runId: string): string {

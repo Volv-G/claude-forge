@@ -15,7 +15,10 @@ pub struct FileLibrary {
 }
 
 /// Pipelines shipped inside the binary: `(name, yaml)`.
-pub const BUILTIN_PIPELINES: &[(&str, &str)] = &[(crate::knowledge::INVESTIGATE_PIPELINE_NAME, crate::knowledge::INVESTIGATE_PIPELINE)];
+pub const BUILTIN_PIPELINES: &[(&str, &str)] = &[
+    (crate::knowledge::INVESTIGATE_PIPELINE_NAME, crate::knowledge::INVESTIGATE_PIPELINE),
+    (crate::knowledge::CONSOLIDATE_PIPELINE_NAME, crate::knowledge::CONSOLIDATE_PIPELINE),
+];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PipelineEntry {

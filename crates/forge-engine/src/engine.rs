@@ -646,7 +646,7 @@ impl Engine {
             }
             arguments.insert(k.clone(), coerce(v.clone(), spec.body.inputs.iter().find(|i| &i.name == k).map(|i| i.ty)));
         }
-        if pipeline_name == crate::knowledge::INVESTIGATE_PIPELINE_NAME && req.yaml.is_none() {
+        if (pipeline_name == crate::knowledge::INVESTIGATE_PIPELINE_NAME || pipeline_name == crate::knowledge::CONSOLIDATE_PIPELINE_NAME) && req.yaml.is_none() {
             let worker = arguments.get("worker").and_then(Value::as_str).unwrap_or("investigator").to_string();
             let ok = project.as_ref().is_some_and(|p| p.workers.get(&worker).is_some_and(|w| w.kind.as_deref() == Some(crate::knowledge::KIND_INVESTIGATOR)));
             if !ok {
@@ -2320,15 +2320,15 @@ pub const HUMAN_TOOL: &str = "mcp__forge-human__ask_human";
 const HUMAN_GUIDANCE: &str = "You can ask the human with the `ask_human` tool (mcp__forge-human__ask_human) when you are blocked on a decision only they can make; give `options` when you can. Don't ask what you can decide yourself.";
 
 /// Knowledge tools every agent node has on its forge-human endpoint.
-pub const KNOWLEDGE_TOOLS: &[&str] = &["recall", "get_note", "list_notes"];
+pub const KNOWLEDGE_TOOLS: &[&str] = &["recall", "get_note", "list_notes", "rate_note"];
 /// Added for investigator workers.
-pub const INVESTIGATOR_TOOLS: &[&str] = &["remember", "promote", "update_note"];
+pub const INVESTIGATOR_TOOLS: &[&str] = &["remember", "promote", "update_note", "consolidation_candidates", "merge_notes", "archive_note", "confirm_note", "write_wiki_page", "submit_global_changes"];
 
 fn knowledge_guidance(investigator: bool) -> &'static str {
     if investigator {
         " The project has a knowledge base: use `recall` before investigating, and record each non-obvious, reusable finding with `remember` (small focused notes with refs to the files and the current commit; never secrets)."
     } else {
-        " The project has a knowledge base: `recall` searches it (use it before investigating something), `get_note` and `list_notes` read it. Only the investigator writes to it."
+        " The project has a knowledge base: `recall` searches it (use it before investigating something), `get_note` and `list_notes` read it, and `rate_note` tells which recalled notes you used, found irrelevant or wrong. Only the investigator writes to it."
     }
 }
 

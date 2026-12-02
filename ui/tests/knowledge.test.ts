@@ -1,12 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ageText, authorText, listQuery, DEFAULT_FILTERS, modelLine, noteBase, parseTags, refsText, snippetParts } from "../src/util/knowledge.ts";
+import { ageText, authorText, feedbackText, listQuery, DEFAULT_FILTERS, modelLine, noteBase, parseTags, refsText, snippetParts } from "../src/util/knowledge.ts";
 
 test("list queries only carry what differs from the defaults", () => {
   assert.equal(listQuery(DEFAULT_FILTERS, false), "");
-  assert.equal(listQuery({ q: " merge ", tags: "Ops, git", status: "pending_approval", scope: "both", staleOnly: true }, false), "?q=merge&tags=ops%2Cgit&status=pending_approval&scope=both&stale=true");
+  assert.equal(listQuery({ q: " merge ", tags: "Ops, git", status: "pending_approval", scope: "both", staleOnly: true, rareOnly: true }, false), "?q=merge&tags=ops%2Cgit&status=pending_approval&scope=both&stale=true&rare=true");
   assert.equal(listQuery({ ...DEFAULT_FILTERS, scope: "both" }, true), "");
   assert.deepEqual(parseTags(" A  b,,C "), ["a", "b", "c"]);
+});
+
+test("feedback counters are shown only when someone rated the note", () => {
+  assert.equal(feedbackText({ used: 0, irrelevant: 0, wrong: 0 }), "");
+  assert.equal(feedbackText({}), "");
+  assert.equal(feedbackText({ used: 3, irrelevant: 1, wrong: 0 }), "used 3× · irrelevant 1×");
+  assert.equal(feedbackText({ used: 0, irrelevant: 0, wrong: 2 }), "wrong 2×");
 });
 
 test("snippets split at highlight markers", () => {

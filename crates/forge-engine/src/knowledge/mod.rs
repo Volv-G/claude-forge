@@ -7,6 +7,9 @@
 pub mod embed;
 pub mod fresh;
 pub mod guard;
+pub mod consolidate;
+pub mod files;
+pub mod scope;
 pub mod store;
 pub mod types;
 
@@ -20,7 +23,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use scope::ScopeStore;
 use store::ScopeDb;
+pub use consolidate::{Change, RateOut};
 pub use types::*;
 
 /// A note is auto-recalled when its cosine similarity reaches this...
@@ -36,9 +41,16 @@ pub const AUTO_RECALL_CHARS: usize = 1500;
 const RRF_K: f64 = 60.0;
 const CANDIDATES: usize = 50;
 const MODEL_RETRY: std::time::Duration = std::time::Duration::from_secs(600);
+const SYNC_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub const INVESTIGATE_PIPELINE_NAME: &str = "investigate";
 pub const INVESTIGATE_PIPELINE: &str = include_str!("investigate.yaml");
+pub const CONSOLIDATE_PIPELINE_NAME: &str = "consolidate";
+pub const CONSOLIDATE_PIPELINE: &str = include_str!("consolidate.yaml");
+/// Cosine above which two notes are candidates for a merge by the consolidation.
+pub const CLUSTER_COSINE: f32 = 0.85;
+/// Most topic wiki pages a consolidation maintains.
+pub const MAX_WIKI_PAGES: usize = 10;
 /// `Worker::kind` of the only role that writes knowledge.
 pub const KIND_INVESTIGATOR: &str = "investigator";
 pub const NOT_INVESTIGATOR: &str = "only the investigator records knowledge; ask it via the `investigate` pipeline";
@@ -54,7 +66,9 @@ struct ModelInfo {
 pub struct Knowledge {
     data_dir: PathBuf,
     projects: Arc<ProjectStore>,
-    scopes: Mutex<HashMap<String, Arc<ScopeDb>>>,
+    scopes: Mutex<HashMap<String, Arc<ScopeStore>>>,
+    /// Global changes a consolidation run proposes, by run id (see `submit_global_changes`).
+    proposals: Mutex<HashMap<String, Vec<Change>>>,
     embedder: RwLock<Option<Arc<dyn Embedder>>>,
     model: Mutex<ModelInfo>,
     fresh: fresh::Freshness,
@@ -181,6 +195,9 @@ fn hit_from(n: &Note, snippet: String, score: f64, cosine: Option<f32>, bm25: Op
         updated_at: n.updated_at,
         age_days: (Utc::now() - n.updated_at).num_days().max(0),
         recall_count: n.recall_count,
+        used: n.used,
+        irrelevant: n.irrelevant,
+        wrong: n.wrong,
         stale: None,
     }
 }
@@ -197,12 +214,16 @@ fn short_id(id: &str) -> &str {
 /// The "Relevant knowledge" block for a system prompt: at most `cap` characters.
 /// Returns the text and the ids of the notes that fit.
 pub fn render_block(hits: &[Hit], cap: usize) -> Option<(String, Vec<String>)> {
-    let header = "## Relevant knowledge\nNotes from the project's knowledge base that may help here (they can be outdated: verify what matters; `get_note` shows a whole note, `recall` searches).\n";
+    let header = "## Relevant knowledge\nNotes from the project's knowledge base that may help here (they can be outdated: verify what matters; `get_note` shows a whole note, `recall` searches). When done, rate notes you relied on (`used`) or that were irrelevant or wrong with `rate_note` (id, verdict): one short line.\n";
     let mut out = header.to_string();
     let mut used = out.chars().count();
     let mut ids = Vec::new();
     for h in hits {
-        let marker = if h.stale == Some(true) { ", STALE: referenced files changed since" } else { "" };
+        let marker = match (h.stale == Some(true), h.tags.iter().any(|t| t == WIKI_TAG)) {
+            (true, _) => ", STALE: referenced files changed since",
+            (false, true) => ", topic page",
+            _ => "",
+        };
         let head = format!("- **{}** ({}, id `{}`{marker}): ", excerpt(&h.title, 80), h.scope.as_str(), short_id(&h.id));
         let room = cap.saturating_sub(used + head.chars().count() + 1);
         if room < 40 {
@@ -218,6 +239,19 @@ pub fn render_block(hits: &[Hit], cap: usize) -> Option<(String, Vec<String>)> {
         return None;
     }
     Some((out, ids))
+}
+
+/// The hits to push into a prompt: relevant ones, never those agents keep calling irrelevant,
+/// ranked by score times usefulness, topic wiki pages (which summarise) first. At most `k`.
+pub fn rank_for_auto_recall(hits: Vec<Hit>, k: usize) -> Vec<Hit> {
+    let mut hits: Vec<Hit> = hits.into_iter().filter(|h| is_relevant(h) && !auto_excluded(h.used, h.irrelevant)).collect();
+    for h in &mut hits {
+        h.score *= usefulness(h.used, h.irrelevant);
+    }
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    hits.sort_by_key(|h| !h.tags.iter().any(|t| t == WIKI_TAG)); // stable: wiki first
+    hits.truncate(k);
+    hits
 }
 
 /// Run `f` on a blocking thread when inside a Tokio runtime, else inline.
@@ -236,6 +270,7 @@ impl Knowledge {
             data_dir: data_dir.to_path_buf(),
             projects,
             scopes: Mutex::new(HashMap::new()),
+            proposals: Mutex::new(HashMap::new()),
             embedder: RwLock::new(None),
             model: Mutex::new(ModelInfo { state: ModelState::NotStarted, name: None, dim: None, error: None }),
             fresh: fresh::Freshness::default(),
@@ -305,19 +340,34 @@ impl Knowledge {
         if let Err(e) = spawned {
             tracing::warn!("knowledge: could not start the model thread: {e}");
         }
+        // Note files are the source of truth: pick up edits made outside Forge (at startup,
+        // then every minute) and embed what changed.
+        let k = self.clone();
+        let synced = std::thread::Builder::new().name("knowledge-sync".into()).spawn(move || loop {
+            k.sync_all();
+            if let Err(e) = k.backfill() {
+                tracing::warn!("knowledge: embedding changed notes: {e:#}");
+            }
+            std::thread::sleep(SYNC_INTERVAL);
+        });
+        if let Err(e) = synced {
+            tracing::warn!("knowledge: could not start the index sync thread: {e}");
+        }
     }
 
     // -- scopes --------------------------------------------------------------
 
-    fn scope_path(&self, scope: Scope, project: &str) -> PathBuf {
+    /// The directory of a scope: `notes/` (the files) and `index.db` (the search index).
+    fn scope_dir(&self, scope: Scope, project: &str) -> PathBuf {
         match scope {
-            Scope::Global => self.data_dir.join("knowledge").join("global.db"),
-            Scope::Project => self.projects.dir(project).join("knowledge.db"),
+            Scope::Global => self.data_dir.join("knowledge"),
+            Scope::Project => self.projects.dir(project).join("knowledge"),
         }
     }
 
-    /// The database of a scope; `None` if it doesn't exist yet and `create` is false.
-    fn db(&self, scope: Scope, project: &str, create: bool) -> Result<Option<Arc<ScopeDb>>> {
+    /// The store of a scope; `None` if it doesn't exist yet and `create` is false.
+    /// Files changed outside Forge are noticed here (at most every couple of seconds).
+    fn db(&self, scope: Scope, project: &str, create: bool) -> Result<Option<Arc<ScopeStore>>> {
         if scope == Scope::Project && self.projects.get(project).is_none() {
             bail!("project `{project}` not found");
         }
@@ -325,20 +375,75 @@ impl Knowledge {
             Scope::Global => "global".to_string(),
             Scope::Project => format!("p:{project}"),
         };
-        let path = self.scope_path(scope, project);
-        let mut scopes = self.scopes.lock().unwrap();
-        if let Some(db) = scopes.get(&key) {
-            if path.is_file() || create {
-                return Ok(Some(db.clone()));
+        let dir = self.scope_dir(scope, project);
+        let (db, fresh_open) = {
+            let mut scopes = self.scopes.lock().unwrap();
+            if let Some(db) = scopes.get(&key) {
+                if ScopeStore::exists(&dir) || create {
+                    (db.clone(), false)
+                } else {
+                    scopes.remove(&key); // deleted from under us
+                    return Ok(None);
+                }
+            } else {
+                if !ScopeStore::exists(&dir) && !create {
+                    return Ok(None);
+                }
+                let db = Arc::new(ScopeStore::open(scope, &dir)?);
+                scopes.insert(key, db.clone());
+                (db, true)
             }
-            scopes.remove(&key); // deleted from under us
+        };
+        if !fresh_open {
+            if let Some(rep) = db.maybe_sync() {
+                self.embed_changed(&db, &rep.changed);
+            }
         }
-        if !path.is_file() && !create {
-            return Ok(None);
-        }
-        let db = Arc::new(ScopeDb::open(&path, scope)?);
-        scopes.insert(key, db.clone());
         Ok(Some(db))
+    }
+
+    /// Embed a few notes whose text changed on disk (many: the background job does it).
+    fn embed_changed(&self, db: &ScopeStore, ids: &[String]) {
+        if ids.len() > 8 || self.embedder().is_none() {
+            return;
+        }
+        for id in ids {
+            if let Ok(Some(n)) = db.get(id) {
+                self.embed_note(db, &n);
+            }
+        }
+    }
+
+    /// Re-read the files of a scope (all of them, changed or not) into the index and
+    /// embed what lacks a vector. Returns the number of notes indexed.
+    pub fn reindex(&self, scope: Scope, project: &str) -> Result<usize> {
+        let Some(db) = self.db(scope, project, false)? else { return Ok(0) };
+        let rep = db.sync(true)?;
+        self.backfill()?;
+        Ok(rep.indexed)
+    }
+
+    /// Look for note files changed outside Forge in every scope (startup, periodically).
+    pub fn sync_all(&self) {
+        let mut stores: Vec<Arc<ScopeStore>> = Vec::new();
+        for scope_project in std::iter::once(None).chain(self.projects.list().into_iter().map(|p| Some(p.id))) {
+            let r = match &scope_project {
+                None => self.db(Scope::Global, "", false),
+                Some(p) => self.db(Scope::Project, p, false),
+            };
+            match r {
+                Ok(Some(db)) => stores.push(db),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("knowledge: opening a scope: {e:#}"),
+            }
+        }
+        for db in stores {
+            match db.sync(false) {
+                Ok(rep) if rep.indexed + rep.removed > 0 => tracing::info!("knowledge: re-indexed {} note(s), dropped {}", rep.indexed, rep.removed),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("knowledge: syncing the index: {e:#}"),
+            }
+        }
     }
 
     fn selected(sel: ScopeSel) -> Vec<Scope> {
@@ -349,7 +454,7 @@ impl Knowledge {
         }
     }
 
-    fn all_dbs(&self) -> Vec<(String, Arc<ScopeDb>)> {
+    fn all_dbs(&self) -> Vec<(String, Arc<ScopeStore>)> {
         let mut out = Vec::new();
         if let Ok(Some(g)) = self.db(Scope::Global, "", false) {
             out.push(("global".to_string(), g));
@@ -377,7 +482,7 @@ impl Knowledge {
         format!("{title}\n{body}")
     }
 
-    fn embed_note(&self, db: &ScopeDb, n: &Note) {
+    fn embed_note(&self, db: &ScopeStore, n: &Note) {
         if let Some((model, v)) = self.embed_one(&Self::note_text(&n.title, &n.body)) {
             if let Err(e) = db.set_vector(&n.id, &model, &v) {
                 tracing::warn!("knowledge: storing a vector: {e:#}");
@@ -513,7 +618,7 @@ impl Knowledge {
 
     /// Notes for the lists of the UI: with a query a search (active notes) or, for
     /// other statuses, a substring filter; without one the newest first.
-    pub fn browse(&self, project: &str, scope: ScopeSel, q: &str, status: Option<Status>, tags: &[String], stale_only: bool, limit: usize) -> Result<Vec<Hit>> {
+    pub fn browse(&self, project: &str, scope: ScopeSel, q: &str, status: Option<Status>, tags: &[String], stale_only: bool, rare_only: bool, limit: usize) -> Result<Vec<Hit>> {
         let limit = limit.clamp(1, 500);
         let q = q.trim();
         let mut hits: Vec<Hit> = if !q.is_empty() && status.is_none_or(|s| s == Status::Active) {
@@ -543,6 +648,9 @@ impl Knowledge {
         };
         if stale_only {
             hits.retain(|h| h.stale == Some(true));
+        }
+        if rare_only {
+            hits.retain(|h| rarely_useful(h.used, h.irrelevant));
         }
         Ok(hits)
     }
@@ -663,43 +771,61 @@ impl Knowledge {
             updated_at: now,
             recall_count: 0,
             last_recalled_at: None,
+            used: 0,
+            irrelevant: 0,
+            wrong: 0,
+            last_used_at: None,
             meta: Meta::default(),
             supersedes: None,
             superseded_by: None,
         };
-        db.insert(&n)?;
+        db.put(&n)?;
         if let Some((model, v)) = &vec {
             db.set_vector(&n.id, model, v)?;
         }
         Ok(RememberOut { note: n, updated: false, pending_approval: pending, duplicate_of: None })
     }
 
-    /// Replace `old` by a new revision (history is kept: the old row becomes `superseded`
-    /// and both point to each other). Recall only sees the new one.
-    fn revise(&self, db: &ScopeDb, old: &Note, title: String, body: String, tags: Vec<String>, refs: Refs, source: Source, status: Status) -> Result<Note> {
+    /// Replace `old` by a new revision: a new note file with `supersedes: <old>`; the old
+    /// file is kept (status `superseded`, `superseded_by` set). Recall only sees the new one.
+    fn revise(&self, db: &ScopeStore, old: &Note, title: String, body: String, tags: Vec<String>, refs: Refs, source: Source, status: Status) -> Result<Note> {
+        self.supersede(db, std::slice::from_ref(old), title, body, tags, refs, source, status, old.author.clone())
+    }
+
+    /// One new note replacing `olds` (the first is `supersedes`, the others `merged_from`).
+    #[allow(clippy::too_many_arguments)]
+    fn supersede(&self, db: &ScopeStore, olds: &[Note], title: String, body: String, tags: Vec<String>, refs: Refs, source: Source, status: Status, author: Author) -> Result<Note> {
+        let first = &olds[0];
         let new = Note {
             id: uuid::Uuid::new_v4().to_string(),
-            scope: old.scope,
+            scope: first.scope,
             title,
             body,
             tags,
-            author: old.author.clone(),
+            author,
             source,
             refs,
             status,
-            created_at: old.created_at,
+            created_at: olds.iter().map(|o| o.created_at).min().unwrap_or(first.created_at),
             updated_at: Utc::now(),
-            recall_count: old.recall_count,
-            last_recalled_at: old.last_recalled_at,
-            meta: Meta { promoted_from: old.meta.promoted_from.clone(), ..Meta::default() },
-            supersedes: Some(old.id.clone()),
+            recall_count: olds.iter().map(|o| o.recall_count).sum(),
+            last_recalled_at: olds.iter().filter_map(|o| o.last_recalled_at).max(),
+            used: olds.iter().map(|o| o.used).sum(),
+            irrelevant: olds.iter().map(|o| o.irrelevant).sum(),
+            wrong: 0,
+            last_used_at: olds.iter().filter_map(|o| o.last_used_at).max(),
+            meta: Meta { promoted_from: first.meta.promoted_from.clone(), merged_from: olds.iter().skip(1).map(|o| o.id.clone()).collect(), ..Meta::default() },
+            supersedes: Some(first.id.clone()),
             superseded_by: None,
         };
-        db.insert(&new)?;
-        let mut old = old.clone();
-        old.status = Status::Superseded;
-        old.superseded_by = Some(new.id.clone());
-        db.update(&old)?;
+        // New file first: a crash in between leaves two active notes, never none.
+        db.put(&new)?;
+        for old in olds {
+            let mut old = old.clone();
+            old.status = Status::Superseded;
+            old.superseded_by = Some(new.id.clone());
+            db.put(&old)?;
+        }
         self.embed_note(db, &new);
         Ok(new)
     }
@@ -707,17 +833,9 @@ impl Knowledge {
     /// The revisions of a note, oldest first.
     pub fn history(&self, scope: Scope, project: &str, id: &str) -> Result<Vec<Note>> {
         match self.db(scope, project, false)? {
-            Some(db) => store::NoteStore::history(&*db, id),
+            Some(db) => db.history(id),
             None => Ok(vec![]),
         }
-    }
-
-    /// Rebuild the search index of a scope from its stored notes (full-text, then vectors).
-    pub fn reindex(&self, scope: Scope, project: &str) -> Result<usize> {
-        let Some(db) = self.db(scope, project, false)? else { return Ok(0) };
-        let n = db.reindex()?;
-        self.backfill()?;
-        Ok(n)
     }
 
     /// Remember which question approves a pending global note.
@@ -725,7 +843,7 @@ impl Knowledge {
         let db = self.db(Scope::Global, "", true)?.unwrap();
         let mut n = db.get(note_id)?.ok_or_else(|| anyhow!("note `{note_id}` not found"))?;
         n.meta.approval = Some(Approval { project: project.to_string(), question: question.to_string() });
-        db.update(&n)
+        db.put(&n).map(|_| ())
     }
 
     /// Partial update of a note by an agent (a project note) or the user.
@@ -770,7 +888,7 @@ impl Knowledge {
             }
         }
         n.updated_at = Utc::now();
-        db.update(&n)?;
+        db.put(&n)?;
         self.embed_note(&db, &n);
         Ok(n)
     }
@@ -815,7 +933,7 @@ impl Knowledge {
             out.note.status = Status::Active;
             out.pending_approval = false;
         }
-        db.update(&out.note)?;
+        db.put(&out.note)?;
         Ok(out)
     }
 
@@ -825,11 +943,15 @@ impl Knowledge {
             return;
         }
         let Some(project) = q.project.as_deref() else { return };
+        let choices: Vec<String> = q.answer.as_ref().map(|a| a.choices.iter().map(|c| c.to_lowercase()).collect()).unwrap_or_default();
+        let approve = q.status == QuestionStatus::Answered && choices.iter().any(|c| c == "approve") && !choices.iter().any(|c| c == "reject");
+        // The batched question of a global consolidation?
+        if self.answer_proposals(q, approve) {
+            return;
+        }
         let Ok(Some(db)) = self.db(Scope::Global, "", false) else { return };
         let Ok(Some(mut n)) = db.find_pending_by_question(project, &q.id) else { return };
         let text = q.answer.as_ref().and_then(|a| a.text.clone()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-        let choices: Vec<String> = q.answer.as_ref().map(|a| a.choices.iter().map(|c| c.to_lowercase()).collect()).unwrap_or_default();
-        let approve = q.status == QuestionStatus::Answered && choices.iter().any(|c| c == "approve") && !choices.iter().any(|c| c == "reject");
         if approve {
             if let Some(edited) = &text {
                 match guard::check_text(&n.title, edited, &n.tags) {
@@ -848,7 +970,7 @@ impl Knowledge {
             n.meta.reject_reason = text.or_else(|| q.explanation.clone());
         }
         n.updated_at = Utc::now();
-        if let Err(e) = db.update(&n) {
+        if let Err(e) = db.put(&n) {
             tracing::warn!("knowledge: applying the answer to {}: {e:#}", q.id);
             return;
         }
@@ -867,7 +989,7 @@ impl Knowledge {
             return None;
         }
         let k = cfg.k.clamp(1, MAX_AUTO_K);
-        let o = RecallOpts { scope: ScopeSel::Both, k: k * 3, tags: vec![], mark_recalled: false };
+        let o = RecallOpts { scope: ScopeSel::Both, k: k * 4, tags: vec![], mark_recalled: false };
         let text = embed::truncate_chars(text, 4000);
         let hits = match self.search(project, text, &o) {
             Ok(h) => h,
@@ -876,7 +998,7 @@ impl Knowledge {
                 return None;
             }
         };
-        let relevant: Vec<Hit> = hits.into_iter().filter(is_relevant).take(k).collect();
+        let relevant = rank_for_auto_recall(hits, k);
         let (block, ids) = render_block(&relevant, AUTO_RECALL_CHARS)?;
         let used: Vec<Hit> = relevant.into_iter().filter(|h| ids.contains(&h.id)).collect();
         self.mark_recalled(project, &used);
@@ -887,7 +1009,7 @@ impl Knowledge {
 
     pub fn status(&self) -> Value {
         let m = self.model.lock().unwrap().clone();
-        let counts = |db: &ScopeDb| serde_json::to_value(db.counts().unwrap_or_default()).unwrap_or(Value::Null);
+        let counts = |db: &ScopeStore| serde_json::to_value(db.counts().unwrap_or_default()).unwrap_or(Value::Null);
         let mut projects = Vec::new();
         let mut global = Value::Null;
         for (id, db) in self.all_dbs() {

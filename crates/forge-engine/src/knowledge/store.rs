@@ -1,7 +1,10 @@
-//! One SQLite database per scope: notes, an FTS5 index and embeddings, plus the
-//! in-memory vector index. All methods block; call them from `spawn_blocking`.
+//! The search index of one scope: FTS5, embeddings and the counters/feedback of notes,
+//! plus the in-memory vector index. The notes themselves are Markdown files (see
+//! `files.rs`); everything here can be deleted and rebuilt from them, except the
+//! counters. All methods block; call them from `spawn_blocking`.
 
 use super::embed::dot;
+use super::files::FileStamp;
 use super::types::*;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -9,6 +12,17 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
+
+/// Bump when the tables change: an index of another version is dropped and rebuilt.
+const INDEX_VERSION: i64 = 3;
+
+const DROP_ALL: &str = r#"
+DROP TABLE IF EXISTS notes_vocab;
+DROP TABLE IF EXISTS notes_fts;
+DROP TABLE IF EXISTS embeddings;
+DROP TABLE IF EXISTS ratings;
+DROP TABLE IF EXISTS notes;
+"#;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS notes (
@@ -28,7 +42,13 @@ CREATE TABLE IF NOT EXISTS notes (
     last_recalled_at TEXT,
     meta TEXT NOT NULL DEFAULT '{}',
     supersedes TEXT,
-    superseded_by TEXT
+    superseded_by TEXT,
+    used INTEGER NOT NULL DEFAULT 0,
+    irrelevant INTEGER NOT NULL DEFAULT 0,
+    wrong INTEGER NOT NULL DEFAULT 0,
+    last_used_at TEXT,
+    file_mtime INTEGER NOT NULL DEFAULT 0,
+    file_len INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS notes_status ON notes(status, updated_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(title, body, tags, tokenize = 'porter unicode61 remove_diacritics 2');
@@ -39,9 +59,17 @@ CREATE TABLE IF NOT EXISTS embeddings (
     dim INTEGER NOT NULL,
     vector BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ratings (
+    note_id TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    who TEXT NOT NULL DEFAULT '',
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ratings_note ON ratings(note_id);
 "#;
 
-const COLS: &str = "id, scope, title, body, tags, author, source, refs, status, created_at, updated_at, recall_count, last_recalled_at, meta, supersedes, superseded_by";
+const COLS: &str = "id, scope, title, body, tags, author, source, refs, status, created_at, updated_at, recall_count, last_recalled_at, meta, supersedes, superseded_by, used, irrelevant, wrong, last_used_at";
 
 struct VecEntry {
     active: bool,
@@ -51,19 +79,6 @@ struct VecEntry {
 struct VecIndex {
     model: String,
     entries: HashMap<String, VecEntry>,
-}
-
-/// Where notes live (the source of truth). The search index (FTS5 + vectors) is kept
-/// apart and can be rebuilt from it with [`ScopeDb::reindex`], so another backend (for
-/// example Markdown files) can replace SQLite without touching search.
-pub trait NoteStore {
-    fn get(&self, id: &str) -> Result<Option<Note>>;
-    /// Insert or replace a note (by id).
-    fn put(&self, n: &Note) -> Result<()>;
-    fn list(&self, f: &ListFilter) -> Result<Vec<Note>>;
-    /// The revision chain through `id`, oldest first.
-    fn history(&self, id: &str) -> Result<Vec<Note>>;
-    fn delete(&self, id: &str) -> Result<bool>;
 }
 
 pub struct ScopeDb {
@@ -95,6 +110,7 @@ fn json_of<T: serde::de::DeserializeOwned + Default>(s: &str) -> T {
 }
 
 fn row_note(scope: Scope, r: &rusqlite::Row) -> rusqlite::Result<Note> {
+    let n = |i| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
     Ok(Note {
         id: r.get(0)?,
         scope,
@@ -107,11 +123,15 @@ fn row_note(scope: Scope, r: &rusqlite::Row) -> rusqlite::Result<Note> {
         status: Status::parse(&r.get::<_, String>(8)?).unwrap_or(Status::Archived),
         created_at: ts(&r.get::<_, String>(9)?),
         updated_at: ts(&r.get::<_, String>(10)?),
-        recall_count: r.get::<_, i64>(11)?.max(0) as u64,
+        recall_count: n(11)?,
         last_recalled_at: r.get::<_, Option<String>>(12)?.map(|s| ts(&s)),
         meta: json_of(&r.get::<_, String>(13)?),
         supersedes: r.get(14)?,
         superseded_by: r.get(15)?,
+        used: n(16)?,
+        irrelevant: n(17)?,
+        wrong: n(18)?,
+        last_used_at: r.get::<_, Option<String>>(19)?.map(|s| ts(&s)),
     })
 }
 
@@ -146,50 +166,8 @@ pub fn edit_distance(a: &str, b: &str, max: usize) -> Option<usize> {
     (prev[b.len()] <= max).then_some(prev[b.len()])
 }
 
-impl NoteStore for ScopeDb {
-    fn get(&self, id: &str) -> Result<Option<Note>> {
-        ScopeDb::get(self, id)
-    }
-    fn put(&self, n: &Note) -> Result<()> {
-        if self.conn().query_row("SELECT 1 FROM notes WHERE id = ?1", params![n.id], |_| Ok(())).optional()?.is_some() {
-            self.update(n)
-        } else {
-            self.insert(n)
-        }
-    }
-    fn list(&self, f: &ListFilter) -> Result<Vec<Note>> {
-        ScopeDb::list(self, f)
-    }
-    fn history(&self, id: &str) -> Result<Vec<Note>> {
-        let Some(mut cur) = ScopeDb::get(self, id)? else { return Ok(vec![]) };
-        let mut chain = vec![cur.clone()];
-        while let Some(prev) = cur.supersedes.clone() {
-            match ScopeDb::get(self, &prev)? {
-                Some(p) if !chain.iter().any(|c| c.id == p.id) => {
-                    chain.insert(0, p.clone());
-                    cur = p;
-                }
-                _ => break,
-            }
-        }
-        let mut cur = chain.last().unwrap().clone();
-        while let Some(next) = cur.superseded_by.clone() {
-            match ScopeDb::get(self, &next)? {
-                Some(n) if !chain.iter().any(|c| c.id == n.id) => {
-                    chain.push(n.clone());
-                    cur = n;
-                }
-                _ => break,
-            }
-        }
-        Ok(chain)
-    }
-    fn delete(&self, id: &str) -> Result<bool> {
-        ScopeDb::delete(self, id)
-    }
-}
-
 impl ScopeDb {
+    /// Open (or create) the index at `path`. An index of another version is emptied.
     pub fn open(path: &Path, scope: Scope) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -199,28 +177,13 @@ impl ScopeDb {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version != INDEX_VERSION {
+            conn.execute_batch(DROP_ALL)?;
+            conn.pragma_update(None, "user_version", INDEX_VERSION)?;
+        }
         conn.execute_batch(SCHEMA)?;
         Ok(ScopeDb { scope, path: path.to_path_buf(), conn: Mutex::new(conn), vecs: Mutex::new(None) })
-    }
-
-    /// Rebuild the full-text index from the stored notes and drop vectors of notes that
-    /// no longer exist (the caller re-embeds: see `Knowledge::reindex`).
-    pub fn reindex(&self) -> Result<usize> {
-        let notes = NoteStore::list(self, &ListFilter::default())?;
-        let c = self.conn();
-        let tx = c.unchecked_transaction()?;
-        tx.execute("DELETE FROM notes_fts", [])?;
-        let mut n_done = 0;
-        for n in &notes {
-            let rowid: i64 = tx.query_row("SELECT rowid FROM notes WHERE id = ?1", params![n.id], |r| r.get(0))?;
-            tx.execute("INSERT INTO notes_fts(rowid, title, body, tags) VALUES (?1, ?2, ?3, ?4)", params![rowid, n.title, n.body, n.tags.join(" ")])?;
-            n_done += 1;
-        }
-        tx.execute("DELETE FROM embeddings WHERE note_id NOT IN (SELECT id FROM notes)", [])?;
-        tx.commit()?;
-        drop(c);
-        *self.vecs.lock().unwrap() = None;
-        Ok(n_done)
     }
 
     pub fn scope(&self) -> Scope {
@@ -240,71 +203,86 @@ impl ScopeDb {
         Ok(())
     }
 
-    pub fn insert(&self, n: &Note) -> Result<()> {
+    /// Ids and file stamps of the indexed notes.
+    pub fn stamps(&self) -> Result<HashMap<String, FileStamp>> {
         let c = self.conn();
-        let tx = c.unchecked_transaction()?;
-        tx.execute(
-            &format!("INSERT INTO notes ({COLS}, norm_title) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)"),
-            params![
-                n.id,
-                n.scope.as_str(),
-                n.title,
-                n.body,
-                serde_json::to_string(&n.tags)?,
-                serde_json::to_string(&n.author)?,
-                serde_json::to_string(&n.source)?,
-                serde_json::to_string(&n.refs)?,
-                n.status.as_str(),
-                n.created_at.to_rfc3339(),
-                n.updated_at.to_rfc3339(),
-                n.recall_count as i64,
-                n.last_recalled_at.map(|t| t.to_rfc3339()),
-                serde_json::to_string(&n.meta)?,
-                n.supersedes,
-                n.superseded_by,
-                super::guard::normalize_title(&n.title),
-            ],
-        )?;
-        let rowid = tx.last_insert_rowid();
-        Self::write_fts(&tx, rowid, n)?;
-        tx.commit()?;
-        drop(c);
-        self.sync_vec_status(&n.id, n.status);
-        Ok(())
+        let mut st = c.prepare("SELECT id, file_mtime, file_len FROM notes")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, FileStamp { mtime_ns: r.get(1)?, len: r.get(2)? })))?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
     }
 
-    /// Replace everything but `id`, `created_at`, `recall_count` and `last_recalled_at`.
-    /// The stored vector is dropped when the text changed (the caller sets a new one).
-    pub fn update(&self, n: &Note) -> Result<()> {
+    /// Index a note (new or changed on disk). The counters of an indexed note are kept;
+    /// its vector is dropped when the text changed (the caller sets a new one).
+    /// Returns `true` when the text changed or the note is new.
+    pub fn upsert(&self, n: &Note, stamp: FileStamp) -> Result<bool> {
         let c = self.conn();
         let tx = c.unchecked_transaction()?;
         let old: Option<(i64, String, String)> = tx
             .query_row("SELECT rowid, title, body FROM notes WHERE id = ?1", params![n.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()?;
-        let (rowid, old_title, old_body) = old.with_context(|| format!("note `{}` not found", n.id))?;
-        tx.execute(
-            "UPDATE notes SET title=?2, norm_title=?3, body=?4, tags=?5, author=?6, source=?7, refs=?8, status=?9, updated_at=?10, meta=?11, supersedes=?12, superseded_by=?13 WHERE id=?1",
-            params![
-                n.id,
-                n.title,
-                super::guard::normalize_title(&n.title),
-                n.body,
-                serde_json::to_string(&n.tags)?,
-                serde_json::to_string(&n.author)?,
-                serde_json::to_string(&n.source)?,
-                serde_json::to_string(&n.refs)?,
-                n.status.as_str(),
-                n.updated_at.to_rfc3339(),
-                serde_json::to_string(&n.meta)?,
-                n.supersedes,
-                n.superseded_by,
-            ],
-        )?;
+        let norm = super::guard::normalize_title(&n.title);
+        let (rowid, text_changed) = match old {
+            Some((rowid, old_title, old_body)) => {
+                tx.execute(
+                    "UPDATE notes SET title=?2, norm_title=?3, body=?4, tags=?5, author=?6, source=?7, refs=?8, status=?9, created_at=?10, updated_at=?11, meta=?12, supersedes=?13, superseded_by=?14, file_mtime=?15, file_len=?16 WHERE id=?1",
+                    params![
+                        n.id,
+                        n.title,
+                        norm,
+                        n.body,
+                        serde_json::to_string(&n.tags)?,
+                        serde_json::to_string(&n.author)?,
+                        serde_json::to_string(&n.source)?,
+                        serde_json::to_string(&n.refs)?,
+                        n.status.as_str(),
+                        n.created_at.to_rfc3339(),
+                        n.updated_at.to_rfc3339(),
+                        serde_json::to_string(&n.meta)?,
+                        n.supersedes,
+                        n.superseded_by,
+                        stamp.mtime_ns,
+                        stamp.len,
+                    ],
+                )?;
+                let changed = old_title != n.title || old_body != n.body;
+                if changed {
+                    tx.execute("DELETE FROM embeddings WHERE note_id = ?1", params![n.id])?;
+                }
+                (rowid, changed)
+            }
+            None => {
+                tx.execute(
+                    &format!("INSERT INTO notes ({COLS}, norm_title, file_mtime, file_len) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)"),
+                    params![
+                        n.id,
+                        n.scope.as_str(),
+                        n.title,
+                        n.body,
+                        serde_json::to_string(&n.tags)?,
+                        serde_json::to_string(&n.author)?,
+                        serde_json::to_string(&n.source)?,
+                        serde_json::to_string(&n.refs)?,
+                        n.status.as_str(),
+                        n.created_at.to_rfc3339(),
+                        n.updated_at.to_rfc3339(),
+                        n.recall_count as i64,
+                        n.last_recalled_at.map(|t| t.to_rfc3339()),
+                        serde_json::to_string(&n.meta)?,
+                        n.supersedes,
+                        n.superseded_by,
+                        n.used as i64,
+                        n.irrelevant as i64,
+                        n.wrong as i64,
+                        n.last_used_at.map(|t| t.to_rfc3339()),
+                        norm,
+                        stamp.mtime_ns,
+                        stamp.len,
+                    ],
+                )?;
+                (tx.last_insert_rowid(), true)
+            }
+        };
         Self::write_fts(&tx, rowid, n)?;
-        let text_changed = old_title != n.title || old_body != n.body;
-        if text_changed {
-            tx.execute("DELETE FROM embeddings WHERE note_id = ?1", params![n.id])?;
-        }
         tx.commit()?;
         drop(c);
         if text_changed {
@@ -313,7 +291,7 @@ impl ScopeDb {
             }
         }
         self.sync_vec_status(&n.id, n.status);
-        Ok(())
+        Ok(text_changed)
     }
 
     fn sync_vec_status(&self, id: &str, status: Status) {
@@ -324,7 +302,7 @@ impl ScopeDb {
         }
     }
 
-    /// A note by full id or by unique id prefix (at least 4 characters).
+    /// A note row by full id or by unique id prefix (at least 4 characters).
     pub fn get(&self, id: &str) -> Result<Option<Note>> {
         let c = self.conn();
         let scope = self.scope;
@@ -337,13 +315,15 @@ impl ScopeDb {
         Ok(if rows.len() == 1 { rows.into_iter().next() } else { None })
     }
 
-    pub fn delete(&self, id: &str) -> Result<bool> {
+    /// Drop a note from the index (its file is gone).
+    pub fn remove(&self, id: &str) -> Result<bool> {
         let c = self.conn();
         let tx = c.unchecked_transaction()?;
         let rowid: Option<i64> = tx.query_row("SELECT rowid FROM notes WHERE id = ?1", params![id], |r| r.get(0)).optional()?;
         let Some(rowid) = rowid else { return Ok(false) };
         tx.execute("DELETE FROM notes_fts WHERE rowid = ?1", params![rowid])?;
         tx.execute("DELETE FROM embeddings WHERE note_id = ?1", params![id])?;
+        tx.execute("DELETE FROM ratings WHERE note_id = ?1", params![id])?;
         tx.execute("DELETE FROM notes WHERE id = ?1", params![id])?;
         tx.commit()?;
         drop(c);
@@ -353,6 +333,7 @@ impl ScopeDb {
         Ok(true)
     }
 
+    /// Indexed notes, newest first (what the UI lists show).
     pub fn list(&self, f: &ListFilter) -> Result<Vec<Note>> {
         let c = self.conn();
         let scope = self.scope;
@@ -414,6 +395,52 @@ impl ScopeDb {
         for id in ids {
             c.execute("UPDATE notes SET recall_count = recall_count + 1, last_recalled_at = ?2 WHERE id = ?1", params![id, now])?;
         }
+        Ok(())
+    }
+
+    /// Carry the counters of an older revision over to its successor.
+    pub fn copy_counters(&self, from: &Note, to_id: &str) -> Result<()> {
+        let c = self.conn();
+        c.execute(
+            "UPDATE notes SET recall_count=?2, last_recalled_at=?3, used=?4, irrelevant=?5, last_used_at=?6 WHERE id=?1",
+            params![to_id, from.recall_count as i64, from.last_recalled_at.map(|t| t.to_rfc3339()), from.used as i64, from.irrelevant as i64, from.last_used_at.map(|t| t.to_rfc3339())],
+        )?;
+        Ok(())
+    }
+
+    /// Record feedback on a note; returns `false` for an unknown id.
+    pub fn rate(&self, id: &str, verdict: Verdict, comment: &str, who: &str) -> Result<bool> {
+        let c = self.conn();
+        let now = Utc::now().to_rfc3339();
+        let col = match verdict {
+            Verdict::Used => "used",
+            Verdict::Irrelevant => "irrelevant",
+            Verdict::Wrong => "wrong",
+        };
+        let n = c.execute(&format!("UPDATE notes SET {col} = {col} + 1 WHERE id = ?1"), params![id])?;
+        if n == 0 {
+            return Ok(false);
+        }
+        if verdict == Verdict::Used {
+            c.execute("UPDATE notes SET last_used_at = ?2 WHERE id = ?1", params![id, now])?;
+        }
+        c.execute("INSERT INTO ratings(note_id, verdict, comment, who, at) VALUES (?1,?2,?3,?4,?5)", params![id, verdict.as_str(), comment, who, now])?;
+        Ok(true)
+    }
+
+    /// Comments of the ratings with `verdict` for a note, newest first.
+    pub fn rating_comments(&self, id: &str, verdict: Verdict) -> Result<Vec<String>> {
+        let c = self.conn();
+        let mut st = c.prepare("SELECT comment FROM ratings WHERE note_id = ?1 AND verdict = ?2 AND comment <> '' ORDER BY at DESC LIMIT 5")?;
+        let rows = st.query_map(params![id, verdict.as_str()], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
+    /// The note was checked and is fine: forget the `wrong` reports.
+    pub fn clear_wrong(&self, id: &str) -> Result<()> {
+        let c = self.conn();
+        c.execute("UPDATE notes SET wrong = 0 WHERE id = ?1", params![id])?;
+        c.execute("DELETE FROM ratings WHERE note_id = ?1 AND verdict = 'wrong'", params![id])?;
         Ok(())
     }
 
@@ -554,13 +581,18 @@ impl ScopeDb {
     pub fn vector_len(&self, model: &str) -> usize {
         self.with_index(model, |ix| ix.entries.len()).unwrap_or(0)
     }
+
+    /// Vectors of `model` of the active notes: `(id, unit vector)`.
+    pub fn active_vectors(&self, model: &str) -> Result<Vec<(String, Vec<f32>)>> {
+        self.with_index(model, |ix| ix.entries.iter().filter(|(_, e)| e.active).map(|(id, e)| (id.clone(), e.v.clone())).collect())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn note(id: &str, title: &str, body: &str) -> Note {
+    pub(crate) fn note(id: &str, title: &str, body: &str) -> Note {
         let now = Utc::now();
         Note {
             id: id.into(),
@@ -576,6 +608,10 @@ mod tests {
             updated_at: now,
             recall_count: 0,
             last_recalled_at: None,
+            used: 0,
+            irrelevant: 0,
+            wrong: 0,
+            last_used_at: None,
             meta: Meta::default(),
             supersedes: None,
             superseded_by: None,
@@ -587,6 +623,10 @@ mod tests {
         ScopeDb::open(&dir.join("k.db"), Scope::Project).unwrap()
     }
 
+    fn put(d: &ScopeDb, n: &Note) {
+        d.upsert(n, FileStamp::default()).unwrap();
+    }
+
     #[test]
     fn edit_distances() {
         assert_eq!(edit_distance("kubernets", "kubernet", 2), Some(1));
@@ -595,21 +635,24 @@ mod tests {
     }
 
     #[test]
-    fn insert_get_fts_update_delete() {
+    fn upsert_get_fts_remove_and_counters_survive_updates() {
         let d = db();
-        d.insert(&note("aaaa1111", "Merge worktree", "merge_worktree rebases the branch")).unwrap();
-        d.insert(&note("bbbb2222", "Other", "nothing here")).unwrap();
+        put(&d, &note("aaaa1111", "Merge worktree", "merge_worktree rebases the branch"));
+        put(&d, &note("bbbb2222", "Other", "nothing here"));
         let hits = d.fts("\"merge\" OR \"worktree\"", 5).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].0, "aaaa1111");
         assert!(hits[0].2.contains('⟦'));
         assert_eq!(d.get("aaaa").unwrap().unwrap().id, "aaaa1111"); // prefix
+        assert!(d.rate("aaaa1111", Verdict::Used, "", "t").unwrap());
         let mut n = d.get("aaaa1111").unwrap().unwrap();
         n.body = "totally different".into();
-        d.update(&n).unwrap();
+        assert!(d.upsert(&n, FileStamp { mtime_ns: 5, len: 5 }).unwrap());
+        assert_eq!(d.get("aaaa1111").unwrap().unwrap().used, 1, "counters are the index's own");
+        assert_eq!(d.stamps().unwrap()["aaaa1111"], FileStamp { mtime_ns: 5, len: 5 });
         assert!(d.fts("\"rebases\"", 5).unwrap().is_empty());
         assert_eq!(d.fts("\"different\"", 5).unwrap().len(), 1);
-        assert!(d.delete("aaaa1111").unwrap());
+        assert!(d.remove("aaaa1111").unwrap());
         assert!(d.fts("\"different\"", 5).unwrap().is_empty());
         assert_eq!(d.counts().unwrap().active, 1);
     }
@@ -617,18 +660,18 @@ mod tests {
     #[test]
     fn vectors_follow_status_and_text() {
         let d = db();
-        d.insert(&note("n1", "a", "b")).unwrap();
+        put(&d, &note("n1", "a", "b"));
         d.set_vector("n1", "m", &[1.0, 0.0]).unwrap();
         assert_eq!(d.vector_search(&[1.0, 0.0], "m", 5).unwrap().len(), 1);
         let mut n = d.get("n1").unwrap().unwrap();
         n.status = Status::Archived;
-        d.update(&n).unwrap();
+        put(&d, &n);
         assert!(d.vector_search(&[1.0, 0.0], "m", 5).unwrap().is_empty());
         n.status = Status::Active;
-        d.update(&n).unwrap();
+        put(&d, &n);
         assert_eq!(d.vector_search(&[1.0, 0.0], "m", 5).unwrap().len(), 1);
         n.body = "changed".into();
-        d.update(&n).unwrap();
+        put(&d, &n);
         assert!(d.vector_search(&[1.0, 0.0], "m", 5).unwrap().is_empty());
         assert_eq!(d.needing_vectors("m", 10).unwrap().len(), 1);
     }
@@ -636,9 +679,25 @@ mod tests {
     #[test]
     fn similar_terms_find_typos_and_prefixes() {
         let d = db();
-        d.insert(&note("n1", "Kubernetes ingress", "configuring deployments")).unwrap();
+        put(&d, &note("n1", "Kubernetes ingress", "configuring deployments"));
         assert!(!d.similar_terms("kubernets", 3).unwrap().is_empty());
         assert!(!d.similar_terms("deploymnts", 3).unwrap().is_empty());
         assert!(d.similar_terms("banana", 3).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_index_of_another_version_is_rebuilt_not_trusted() {
+        let dir = std::env::temp_dir().join(format!("forge-kdb-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.db");
+        {
+            // The layout of the first (SQLite-as-store) version: a `notes` table without the new columns.
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch("CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT); INSERT INTO notes VALUES ('x','old');").unwrap();
+        }
+        let d = ScopeDb::open(&path, Scope::Project).unwrap();
+        assert_eq!(d.counts().unwrap().active, 0);
+        put(&d, &note("n1", "a", "b"));
+        assert_eq!(d.list(&ListFilter::default()).unwrap().len(), 1);
     }
 }

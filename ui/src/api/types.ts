@@ -758,6 +758,10 @@ export interface KnowledgeHit {
   updated_at: string;
   age_days: number;
   recall_count: number;
+  /** Feedback of agents (rate_note). */
+  used: number;
+  irrelevant: number;
+  wrong: number;
   stale?: boolean;
 }
 
@@ -775,7 +779,11 @@ export interface KnowledgeNote {
   updated_at: string;
   recall_count: number;
   last_recalled_at?: string;
-  meta: { approval?: { project: string; question: string }; reject_reason?: string; promoted_from?: string };
+  used: number;
+  irrelevant: number;
+  wrong: number;
+  last_used_at?: string;
+  meta: { approval?: { project: string; question: string }; reject_reason?: string; promoted_from?: string; merged_from?: string[]; archive_reason?: string };
   supersedes?: string;
   superseded_by?: string;
   stale?: boolean;

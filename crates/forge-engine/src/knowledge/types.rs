@@ -103,6 +103,12 @@ pub struct Meta {
     /// Id of the project note this one was promoted from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promoted_from: Option<String>,
+    /// Further notes a merge replaced (the first one is `supersedes`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged_from: Vec<String>,
+    /// Why a consolidation archived the note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,6 +131,15 @@ pub struct Note {
     pub recall_count: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_recalled_at: Option<DateTime<Utc>>,
+    /// Feedback of agents on recalled notes (kept in the index, not in the file).
+    #[serde(default)]
+    pub used: u64,
+    #[serde(default)]
+    pub irrelevant: u64,
+    #[serde(default)]
+    pub wrong: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub meta: Meta,
     /// The older revision this note replaces.
@@ -168,8 +183,56 @@ pub struct Hit {
     pub updated_at: DateTime<Utc>,
     pub age_days: i64,
     pub recall_count: u64,
+    pub used: u64,
+    pub irrelevant: u64,
+    pub wrong: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale: Option<bool>,
+}
+
+/// An agent's verdict on a recalled note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Used,
+    Irrelevant,
+    Wrong,
+}
+
+impl Verdict {
+    pub fn parse(s: &str) -> Option<Verdict> {
+        Some(match s.trim().to_lowercase().as_str() {
+            "used" => Verdict::Used,
+            "irrelevant" => Verdict::Irrelevant,
+            "wrong" => Verdict::Wrong,
+            _ => return None,
+        })
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Verdict::Used => "used",
+            Verdict::Irrelevant => "irrelevant",
+            Verdict::Wrong => "wrong",
+        }
+    }
+}
+
+/// Tag of topic wiki pages (written by the consolidation).
+pub const WIKI_TAG: &str = "wiki";
+
+/// Bayesian usefulness of a note from the agents' feedback, floored at 0.2.
+pub fn usefulness(used: u64, irrelevant: u64) -> f64 {
+    ((used as f64 + 1.0) / ((used + irrelevant) as f64 + 2.0)).max(0.2)
+}
+
+/// Never pushed into prompts again: reported irrelevant often and never useful.
+pub fn auto_excluded(used: u64, irrelevant: u64) -> bool {
+    irrelevant >= 5 && used == 0
+}
+
+/// Shown under the "rarely useful" filter.
+pub fn rarely_useful(used: u64, irrelevant: u64) -> bool {
+    irrelevant >= 2 && irrelevant > used
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

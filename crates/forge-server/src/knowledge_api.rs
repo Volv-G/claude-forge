@@ -1,7 +1,8 @@
 //! The knowledge base over MCP and REST (see docs/knowledge.md).
 //!
-//! * Tools: `recall`, `get_note`, `list_notes` for Prime and every agent node;
-//!   `remember`, `promote`, `update_note` only on the endpoint of investigator workers.
+//! * Tools: `recall`, `get_note`, `list_notes`, `rate_note` for Prime and every agent node;
+//!   `remember`, `promote`, `update_note` and the consolidation tools only on the endpoint of
+//!   investigator workers; `consolidate_now` for Prime (in mcp.rs).
 //! * REST: `/api/knowledge/status`, `/api/projects/{id}/knowledge…`, `/api/knowledge/global…`.
 
 use crate::auth::Principal;
@@ -15,8 +16,8 @@ use forge_engine::questions::NewQuestion;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-pub(crate) const READ_TOOLS: &[&str] = &["recall", "get_note", "list_notes"];
-pub(crate) const WRITE_TOOLS: &[&str] = &["remember", "promote", "update_note"];
+pub(crate) const READ_TOOLS: &[&str] = &["recall", "get_note", "list_notes", "rate_note"];
+pub(crate) const WRITE_TOOLS: &[&str] = &["remember", "promote", "update_note", "consolidation_candidates", "merge_notes", "archive_note", "confirm_note", "write_wiki_page", "submit_global_changes"];
 
 /// Who calls a tool.
 pub(crate) enum Who<'a> {
@@ -43,9 +44,52 @@ pub(crate) fn tool_defs(writer: bool) -> Vec<Value> {
             json!({"scope": scope, "tags": tags, "limit": {"type": "integer", "description": "default 20, max 100"}}),
             &[],
         ),
+        tool(
+            "rate_note",
+            "Feedback on a note you were shown (Relevant knowledge) or found with recall: `used` (you relied on it), `irrelevant` (it was not about your task) or `wrong` (it is outdated or false: say what is wrong in `comment`). One short call per note. Notes that are often irrelevant stop being pushed into prompts; notes reported wrong are re-verified by the investigator.",
+            json!({"id": s("note id (or unique prefix)"), "verdict": {"type": "string", "enum": ["used", "irrelevant", "wrong"]}, "comment": s("optional, one short line; for `wrong` what is wrong")}),
+            &["id", "verdict"],
+        ),
     ];
     if writer {
+        let two_scope = json!({"type": "string", "enum": ["project", "global"], "description": "default project; global changes are only proposed and wait for the user's approval (see submit_global_changes)"});
         tools.extend([
+            tool(
+                "consolidation_candidates",
+                "Consolidation: what to tidy in a scope: duplicate clusters (same title or vector similarity > 0.85), notes to re-verify (stale references, reported wrong, with the comments), the wiki pages and the main topics (tags).",
+                json!({"scope": two_scope.clone()}),
+                &[],
+            ),
+            tool(
+                "merge_notes",
+                "Consolidation: merge 2-10 active notes into ONE new note (a new revision superseding all of them; the old files are kept as history). In global scope this only proposes the merge.",
+                json!({"scope": two_scope.clone(), "ids": {"type": "array", "items": {"type": "string"}, "description": "ids of the notes to merge"}, "title": s("title of the merged note"), "body": s("Markdown body with the union of the facts"), "tags": tags.clone(), "refs": refs.clone()}),
+                &["ids", "title", "body"],
+            ),
+            tool(
+                "archive_note",
+                "Consolidation: archive a note that is no longer true or useful (status archived, kept on disk, never recalled). In global scope this only proposes it.",
+                json!({"scope": two_scope.clone(), "id": s("note id"), "reason": s("why, one line")}),
+                &["id", "reason"],
+            ),
+            tool(
+                "confirm_note",
+                "Consolidation: a note was re-verified and is still right: clears its `wrong` reports; with `commit` (the commit you checked against) it is no longer stale.",
+                json!({"scope": two_scope.clone(), "id": s("note id"), "commit": s("git sha you checked the note against")}),
+                &["id"],
+            ),
+            tool(
+                "write_wiki_page",
+                "Consolidation: create or update the topic wiki page `Wiki: <topic>` (tag wiki): a short summary of the topic's notes with links to them by id. At most 10 pages. In global scope this only proposes it.",
+                json!({"scope": two_scope, "topic": s("topic name"), "body": s("Markdown summary, listing the notes as `- [title](note:<id>)`"), "tags": tags.clone(), "refs": refs.clone()}),
+                &["topic", "body"],
+            ),
+            tool(
+                "submit_global_changes",
+                "Consolidation of the global scope: ask the user ONE question listing every change you proposed (merge_notes, archive_note, write_wiki_page with scope global). Call it once at the end. Nothing changes before they approve.",
+                json!({}),
+                &[],
+            ),
             tool(
                 "remember",
                 "Record a finding in the knowledge base (investigator only). One small focused note per finding: a title that is the question it answers, a Markdown body with the answer and why, tags, and refs (files + the current commit). A near-duplicate updates the existing note (a new revision; the old one is kept as history) instead of adding one. Never put secrets in a note: they are refused. scope `global` (knowledge valid across projects) asks the user to approve the note first.",
@@ -177,10 +221,32 @@ pub(crate) async fn call(s: &AppState, project: String, who: Who<'_>, ident: Opt
             }
             let tags: Vec<String> = str_list(a, "tags")?.into_iter().map(|t| t.to_lowercase()).collect();
             let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 100) as usize;
-            let hits = k.run(move |k| k.browse(&project, scope, "", Some(Status::Active), &tags, false, limit)).await.map_err(|e| format!("{e:#}"))?;
+            let hits = k.run(move |k| k.browse(&project, scope, "", Some(Status::Active), &tags, false, false, limit)).await.map_err(|e| format!("{e:#}"))?;
             Ok(json!({"count": hits.len(), "notes": hits.iter().map(hit_json).collect::<Vec<_>>()}))
         }
-        "remember" | "promote" | "update_note" => {
+        "rate_note" => {
+            let id = req_str(a, "id")?.to_string();
+            let verdict = kb::Verdict::parse(req_str(a, "verdict")?).ok_or("`verdict` must be used, irrelevant or wrong")?;
+            let comment = a.get("comment").and_then(Value::as_str).unwrap_or("").to_string();
+            let who = match (&who, &ident) {
+                (Who::Prime, _) => "Prime".to_string(),
+                (_, Some(i)) => i.worker.clone().unwrap_or_else(|| "agent".into()),
+                _ => "agent".to_string(),
+            };
+            let (p, c, w) = (project.clone(), comment.clone(), who.clone());
+            let out = k.run(move |k| k.rate(&p, &id, verdict, &c, &w)).await.map_err(|e| format!("{e:#}"))?;
+            if verdict == kb::Verdict::Wrong && !project.is_empty() {
+                let why = if comment.trim().is_empty() { String::new() } else { format!(": {}", comment.trim()) };
+                s.chat.notice(
+                    &project,
+                    format!("{who} reported the knowledge note \"{}\" ({}) as wrong{why}. Ask the investigator to re-verify it (the `consolidate` pipeline does that for all flagged notes).", out.title, out.id.chars().take(8).collect::<String>()),
+                    "warning",
+                    None,
+                );
+            }
+            Ok(json!({"id": out.id, "used": out.used, "irrelevant": out.irrelevant, "wrong": out.wrong, "message": "thanks, noted"}))
+        }
+        "remember" | "promote" | "update_note" | "consolidation_candidates" | "merge_notes" | "archive_note" | "confirm_note" | "write_wiki_page" | "submit_global_changes" => {
             let ident = ident.ok_or(kb::NOT_INVESTIGATOR)?;
             let Who::Exec { run_id, exec_id } = who else { return Err(kb::NOT_INVESTIGATOR.into()) };
             let author = Author { kind: "agent".into(), name: ident.worker.clone().unwrap_or_else(|| "agent".into()), worker: ident.worker.clone(), worktree: Some(ident.worktree.clone()).filter(|w| !w.is_empty()) };
@@ -215,7 +281,7 @@ pub(crate) async fn call(s: &AppState, project: String, who: Who<'_>, ident: Opt
                     let out = k.run(move |k| k.promote(&p, &id, author, source, false)).await.map_err(|e| format!("{e:#}"))?;
                     finish_write(s, run_id, exec_id, &project, out).await
                 }
-                _ => {
+                "update_note" => {
                     let id = req_str(a, "id")?.to_string();
                     let patch = NotePatch {
                         title: a.get("title").and_then(Value::as_str).map(String::from),
@@ -227,6 +293,7 @@ pub(crate) async fn call(s: &AppState, project: String, who: Who<'_>, ident: Opt
                     let n = k.run(move |k| k.patch(Scope::Project, &project, &id, patch)).await.map_err(|e| format!("{e:#}"))?;
                     Ok(json!({"id": n.id, "supersedes": n.supersedes, "message": "updated (a new revision; the old one is kept as history)"}))
                 }
+                other => consolidation_call(s, run_id, exec_id, project, author, source, other, a).await,
             }
         }
         _ => Err(format!("unknown tool `{name}`")),
@@ -311,6 +378,9 @@ pub(crate) struct ListQuery {
     scope: Option<String>,
     #[serde(default)]
     stale: bool,
+    /// Only notes agents rarely found useful.
+    #[serde(default)]
+    rare: bool,
     #[serde(default)]
     limit: Option<usize>,
 }
@@ -326,8 +396,8 @@ async fn list_in(s: &AppState, project: String, default_scope: ScopeSel, q: List
         Some(v) => Some(Status::parse(v).ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("unknown status `{v}`")))?),
     };
     let tags: Vec<String> = q.tags.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
-    let (text, stale, limit) = (q.q, q.stale, q.limit.unwrap_or(100));
-    let hits = s.engine.knowledge().run(move |k| k.browse(&project, scope, &text, status, &tags, stale, limit)).await.map_err(bad)?;
+    let (text, stale, rare, limit) = (q.q, q.stale, q.rare, q.limit.unwrap_or(100));
+    let hits = s.engine.knowledge().run(move |k| k.browse(&project, scope, &text, status, &tags, stale, rare, limit)).await.map_err(bad)?;
     Ok(Json(json!({"notes": hits})))
 }
 
@@ -461,4 +531,110 @@ pub(crate) async fn promote_note(State(s): State<AppState>, Extension(p): Extens
 #[allow(dead_code)]
 pub(crate) fn default_filter() -> ListFilter {
     ListFilter::default()
+}
+
+/// The consolidation tools (investigator only): what to tidy, and the decisions. Project
+/// scope applies at once; global changes are collected per run and approved in one question.
+#[allow(clippy::too_many_arguments)]
+async fn consolidation_call(s: &AppState, run_id: &str, exec_id: &str, project: String, author: Author, source: Source, name: &str, a: &Value) -> ToolOut {
+    let k = s.engine.knowledge().clone();
+    let scope = match a.get("scope").and_then(Value::as_str) {
+        None | Some("project") => Scope::Project,
+        Some("global") => Scope::Global,
+        Some(_) => return Err("`scope` must be project or global".into()),
+    };
+    if scope == Scope::Project && project.is_empty() {
+        return Err("this run has no project: use scope global".into());
+    }
+    let author = kb::consolidate::author_of(author.worker.as_deref());
+    let global = scope == Scope::Global;
+    let err = |e: anyhow::Error| format!("{e:#}");
+    match name {
+        "consolidation_candidates" => k.run(move |k| k.consolidation_candidates(scope, &project)).await.map_err(err),
+        "merge_notes" => {
+            let (ids, title, body, tags, refs) = (str_list(a, "ids")?, req_str(a, "title")?.to_string(), req_str(a, "body")?.to_string(), str_list(a, "tags")?, refs_of(a)?.unwrap_or_default());
+            if global {
+                let c = kb::Change::Merge { ids, title, body, tags, refs };
+                return propose(&k, run_id, c).await;
+            }
+            let n = k.run(move |k| k.merge_notes(scope, &project, &ids, &title, &body, &tags, &refs, author, source)).await.map_err(err)?;
+            Ok(json!({"id": n.id, "supersedes": n.supersedes, "merged_from": n.meta.merged_from, "message": "merged: a new note replaces them (the old ones are kept as history)"}))
+        }
+        "archive_note" => {
+            let (id, reason) = (req_str(a, "id")?.to_string(), req_str(a, "reason")?.to_string());
+            if global {
+                return propose(&k, run_id, kb::Change::Archive { id, reason }).await;
+            }
+            let n = k.run(move |k| k.archive_note(scope, &project, &id, &reason)).await.map_err(err)?;
+            Ok(json!({"id": n.id, "status": n.status, "message": "archived"}))
+        }
+        "confirm_note" => {
+            let id = req_str(a, "id")?.to_string();
+            let commit = a.get("commit").and_then(Value::as_str).map(String::from).filter(|_| !global);
+            let n = k.run(move |k| k.confirm_note(scope, &project, &id, commit.as_deref())).await.map_err(err)?;
+            Ok(json!({"id": n.id, "wrong": n.wrong, "message": "confirmed"}))
+        }
+        "write_wiki_page" => {
+            let (title, body, tags, refs) = (kb::consolidate::wiki_title(req_str(a, "topic")?), req_str(a, "body")?.to_string(), str_list(a, "tags")?, refs_of(a)?.unwrap_or_default());
+            if global {
+                return propose(&k, run_id, kb::Change::Wiki { title, body, tags, refs }).await;
+            }
+            let (n, updated) = k.run(move |k| k.write_wiki(scope, &project, &title, &body, &tags, &refs, author, source)).await.map_err(err)?;
+            Ok(json!({"id": n.id, "title": n.title, "updated": updated, "supersedes": n.supersedes}))
+        }
+        "submit_global_changes" => {
+            let changes = k.take_proposals(run_id);
+            if changes.is_empty() {
+                return Ok(json!({"submitted": false, "message": "no global changes were proposed; nothing to approve"}));
+            }
+            let lines: Vec<String> = changes.iter().map(|c| format!("- {}", c.describe())).collect();
+            let details: Vec<String> = changes
+                .iter()
+                .filter_map(|c| match c {
+                    kb::Change::Merge { title, body, .. } | kb::Change::Wiki { title, body, .. } => Some(format!("### {title}\n{}", body.chars().take(1500).collect::<String>())),
+                    kb::Change::Archive { .. } => None,
+                })
+                .collect();
+            let context = format!("{}\n\n{}", lines.join("\n"), details.join("\n\n")).chars().take(18_000).collect::<String>();
+            let q = NewQuestion {
+                question: format!("Apply {} proposed change(s) to the global knowledge base?", changes.len()),
+                options: vec!["Approve".into(), "Reject".into()],
+                multiple: false,
+                allow_free_text: true,
+                context: Some(context),
+                wait: false,
+            };
+            let (question, _) = s.engine.ask_human_exec(run_id, exec_id, &q).map_err(|e| e.to_string())?;
+            let (qid, pr, scope_q) = (question.id.clone(), project.clone(), question.scope());
+            let eng = s.engine.clone();
+            let count = changes.len();
+            s.engine
+                .knowledge()
+                .run(move |k| {
+                    if let Err(e) = k.save_proposals(&pr, &qid, &changes, &author, &source) {
+                        tracing::warn!("knowledge: saving the proposed global changes: {e:#}");
+                    }
+                    // Answered before the proposals were saved: apply the answer now.
+                    if let Some(q) = eng.questions().get(&scope_q, &qid) {
+                        k.on_question(&q);
+                    }
+                })
+                .await;
+            Ok(json!({"submitted": true, "changes": count, "question": question.id, "message": "the user was asked to approve all of them at once; nothing changes before they do"}))
+        }
+        _ => Err(format!("unknown tool `{name}`")),
+    }
+}
+
+/// Collect a global change for the run's batched question (after checking it).
+async fn propose(k: &std::sync::Arc<kb::Knowledge>, run_id: &str, c: kb::Change) -> ToolOut {
+    let (rid, c2) = (run_id.to_string(), c.clone());
+    let n = k
+        .run(move |k| {
+            k.check_global_change(&c2)?;
+            anyhow::Ok(k.propose_global(&rid, c2))
+        })
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(json!({"proposed": true, "pending_changes": n, "change": c.describe(), "message": "proposed; call submit_global_changes once at the end to ask the user about all proposals at once"}))
 }

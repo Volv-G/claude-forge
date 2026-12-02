@@ -9,6 +9,7 @@ import {
   DEFAULT_FILTERS,
   ageText,
   authorText,
+  feedbackText,
   listQuery,
   modelLine,
   noteBase,
@@ -97,6 +98,9 @@ export function KnowledgePage({ projectId }: { projectId: string | null }) {
           <label className="kb-check">
             <input type="checkbox" checked={f.staleOnly} onChange={(e) => set({ staleOnly: e.target.checked })} /> stale only
           </label>
+          <label className="kb-check" title="Notes agents reported irrelevant more often than useful: they are rarely pushed into prompts">
+            <input type="checkbox" checked={f.rareOnly} onChange={(e) => set({ rareOnly: e.target.checked })} /> rarely useful
+          </label>
           <button className={`btn small ${f.status === "pending_approval" ? "primary" : ""}`} onClick={() => set({ status: f.status === "pending_approval" ? "active" : "pending_approval" })}>
             Pending approval{counts?.pending_approval ? ` (${counts.pending_approval})` : ""}
           </button>
@@ -107,7 +111,7 @@ export function KnowledgePage({ projectId }: { projectId: string | null }) {
       {notes === null && !error && <div className="muted pad">Loading…</div>}
       {notes?.length === 0 && (
         <div className="muted pad">
-          {f.q || f.tags || f.staleOnly || f.status !== "active"
+          {f.q || f.tags || f.staleOnly || f.rareOnly || f.status !== "active"
             ? "No notes match."
             : "No notes yet. The investigator records what it finds out (ask Prime to run the investigate pipeline)."}
         </div>
@@ -192,7 +196,7 @@ function NoteCard({ n, projectId, onOpen }: { n: KnowledgeHit; projectId: string
       </div>
       <Provenance n={n} projectId={projectId} />
       <div className="muted tiny">
-        {ageText(n.age_days)} · recalled {n.recall_count}×
+        {ageText(n.age_days)} · recalled {n.recall_count}×{feedbackText(n) ? ` · ${feedbackText(n)}` : ""}
       </div>
     </div>
   );
@@ -302,9 +306,11 @@ function NoteDetail({
             </div>
             <Provenance n={note} projectId={projectId} />
             <div className="muted tiny">
-              updated {fmtRelative(note.updated_at)} · {ageText(note.age_days)} · recalled {note.recall_count}×{note.last_recalled_at ? ` (last ${fmtRelative(note.last_recalled_at)})` : ""}
+              updated {fmtRelative(note.updated_at)} · {ageText(note.age_days)} · recalled {note.recall_count}×{note.last_recalled_at ? ` (last ${fmtRelative(note.last_recalled_at)})` : ""}{feedbackText(note) ? ` · ${feedbackText(note)}` : ""}
             </div>
             {note.meta.reject_reason && <div className="callout warn small">Rejected: {note.meta.reject_reason}</div>}
+            {note.meta.archive_reason && <div className="callout small">Archived by a consolidation: {note.meta.archive_reason}</div>}
+            {note.meta.merged_from && note.meta.merged_from.length > 0 && <div className="muted small">Merged from {note.meta.merged_from.length + (note.supersedes ? 1 : 0)} notes</div>}
             {note.status === "pending_approval" && <div className="callout warn small">An agent proposed this global note. It is not recalled until it is approved.</div>}
             {note.superseded_by && (
               <div className="callout small">
@@ -317,14 +323,14 @@ function NoteDetail({
             <Markdown text={note.body} className="kb-body" />
             {note.history && note.history.length > 1 && (
               <details className="kb-history">
-                <summary className="muted small">{note.history.length} revisions</summary>
+                <summary className="muted small">{note.history.length} revisions (oldest first)</summary>
                 {note.history.map((h) => (
                   <div key={h.id} className="small">
                     <a href="#" onClick={(e) => (e.preventDefault(), onChanged(h.id))}>
                       {h.id.slice(0, 8)}
                     </a>{" "}
                     <span className="muted">
-                      {statusLabel(h.status)} · {fmtRelative(h.updated_at)}
+                      {statusLabel(h.status)} · {fmtRelative(h.updated_at)} · {h.title}
                     </span>
                   </div>
                 ))}

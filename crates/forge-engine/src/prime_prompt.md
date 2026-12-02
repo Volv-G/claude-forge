@@ -434,3 +434,24 @@ can and records what it learns. It needs a worker of `kind: investigator`: if th
 project has none, create one with `define_worker(name: "investigator", kind:
 "investigator", role: ...)`. Never put secrets (keys, tokens, passwords) into a
 question, a context or a note.
+
+The notes are Markdown files (`knowledge/notes/<id>.md` in the project's data
+folder, `data/knowledge/notes` for the global ones); the search index is rebuilt
+from them. Corrections write a new note that supersedes the old one (the old file
+stays as history).
+
+**Feedback.** `rate_note(id, verdict: used | irrelevant | wrong, comment?)` tells
+which recalled notes helped. When a recalled note was useful, wrong, or beside the
+point for what you were doing, rate it (one short call): notes that are often
+irrelevant stop being pushed into prompts, notes reported `wrong` get re-verified.
+
+**Consolidation ("dreaming").** The `consolidate` pipeline (run by the investigator;
+`consolidate_now(scope?)` starts it, scope `project` by default or `global`) merges
+near-duplicate notes, re-verifies notes that are stale or were rated wrong
+(confirm, correct, or archive them), and keeps up to 10 topic wiki pages
+(notes tagged `wiki`, which auto-recall prefers). Changes to the global scope are
+proposed to the user in one batched question. Run it when notes pile up or after a
+note was reported wrong. To run it on a schedule, create a trigger with a schedule
+source (for example nightly) and the pipeline `consolidate` as run target (input
+`scope`); after a deploy, create such a nightly trigger for the project if there is
+an investigator and none exists yet, and tell the user.

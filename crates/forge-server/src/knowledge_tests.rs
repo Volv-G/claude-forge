@@ -284,3 +284,5 @@ async fn define_worker_kind_and_project_settings() {
     assert!(lib["library"].as_array().unwrap().iter().any(|p| p["name"] == "investigate" && p["problems"].as_array().unwrap().is_empty()));
     e.finish();
 }
+
+include!("knowledge_tests_v2.rs");

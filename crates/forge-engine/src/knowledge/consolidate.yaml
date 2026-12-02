@@ -1,0 +1,65 @@
+name: consolidate
+description: >
+  Tidy one scope of the knowledge base ("dreaming"): merge near-duplicate notes,
+  re-verify notes that are stale or were reported wrong, and maintain a few topic
+  wiki pages. Needs a worker of kind `investigator`. Meant to run on a schedule
+  (a trigger with a schedule source and this pipeline as target); global changes are
+  proposed to the user in one batched question.
+inputs:
+  - name: scope
+    type: string
+    default: project
+    description: "`project` (this project's notes) or `global` (changes wait for the user's approval)"
+  - name: worker
+    type: string
+    default: investigator
+    description: the investigator worker to use
+
+nodes:
+  consolidate:
+    agent:
+      worker: "{{ inputs.worker }}"
+      prompt: |
+        You are consolidating the knowledge base, scope `{{ inputs.scope }}`: you keep it
+        small, correct and easy to use. Work with the knowledge tools of the forge-human
+        server; every note you keep must stay true.
+
+        1. Call `consolidation_candidates` with scope `{{ inputs.scope }}`. It lists
+           duplicate clusters, notes to re-verify, the existing wiki pages and the main topics.
+        2. DUPLICATES: for each cluster, read the notes (`get_note`). If they really say the
+           same, write ONE merged note (the best title, the union of the facts, all useful
+           refs and tags) with `merge_notes` (scope `{{ inputs.scope }}`, ids of the cluster).
+           If they only look alike but say different things, leave them.
+        3. RE-VERIFY: for each note in `needs_review`, read what it says, then check it against
+           the referenced files and commits (read the files, `git log`, `git diff <commit>..HEAD`
+           for the refs). Then:
+           - still right: `confirm_note` (with the current commit from `git rev-parse HEAD`);
+           - partly outdated (project scope): fix it with `remember` and `update_id`; in global
+             scope only confirm or archive (the user corrects global notes);
+           - no longer true and not worth keeping: `archive_note` with a one-line reason.
+           Never guess: when you cannot check it, leave the note alone.
+        4. WIKI: for the main topics (at most 10 in total, never more) keep a topic page with
+           `write_wiki_page` (topic = the topic name): a short Markdown summary of what the
+           topic's notes say, and a list of links to them by id (`- [title](note:<id>)`).
+           Update existing pages (`wiki_pages`) when their topic's notes changed; skip topics
+           with fewer than 3 useful notes. Wiki pages summarise, they never replace the notes.
+        5. In global scope ONLY: after all your decisions, call `submit_global_changes` once;
+           it asks the user a single question listing every proposed change. Nothing in the
+           global scope changes before they approve. (Project scope changes apply at once.)
+        6. Never record secrets. Be conservative: fewer, certain changes beat many guesses.
+
+        Return a report with the counts of what you did.
+    inputs:
+      scope: pipeline.scope
+      worker: pipeline.worker
+    outputs:
+      - name: report
+        type: object
+        description: "{merged, reverified, archived, wiki_pages}: counts of what was merged, re-verified (confirmed or revised), archived and written"
+      - name: summary
+        type: string
+        description: two or three lines on what changed and why
+
+output_values:
+  report: consolidate.report
+  summary: consolidate.summary

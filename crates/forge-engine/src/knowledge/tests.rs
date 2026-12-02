@@ -236,7 +236,7 @@ fn stale_notes_are_marked_when_referenced_files_change() {
     git_ok(&e.ws, &["commit", "-qam", "two"]);
     let h = e.k.search(&e.project, "batches", &opts(5)).unwrap();
     assert_eq!(h[0].stale, Some(true));
-    let stale_only = e.k.browse(&e.project, ScopeSel::Project, "", Some(Status::Active), &[], true, 10).unwrap();
+    let stale_only = e.k.browse(&e.project, ScopeSel::Project, "", Some(Status::Active), &[], true, false, 10).unwrap();
     assert_eq!(stale_only.len(), 1);
     // A note without refs is never stale.
     e.k.remember(req(&e, Scope::Project, "Plain", "no refs here batches")).unwrap();
@@ -293,6 +293,9 @@ fn render_block_never_exceeds_the_cap() {
         updated_at: Utc::now(),
         age_days: 0,
         recall_count: 0,
+        used: 0,
+        irrelevant: 0,
+        wrong: 0,
         stale: Some(true),
     };
     let hits: Vec<Hit> = (0..10).map(hit).collect();
@@ -324,18 +327,6 @@ fn without_a_model_everything_works_full_text_only_and_backfills_later() {
     // A different model name re-embeds everything.
     e.k.set_embedder(Arc::new(HashEmbedder::new().named("other-model")));
     assert_eq!(e.k.backfill().unwrap(), 1);
-}
-
-#[test]
-fn reindex_rebuilds_the_search_index_from_the_store() {
-    let e = env(true);
-    e.k.remember(req(&e, Scope::Project, "Persistent", "survives a reindex")).unwrap();
-    let db = e.k.db(Scope::Project, &e.project, false).unwrap().unwrap();
-    // Wreck the index behind the store's back.
-    db.reindex().unwrap();
-    assert_eq!(e.k.reindex(Scope::Project, &e.project).unwrap(), 1);
-    assert_eq!(e.k.search(&e.project, "survives", &opts(5)).unwrap().len(), 1);
-    assert_eq!(e.k.status()["projects"][0]["counts"]["vectors"], 1);
 }
 
 #[test]
@@ -374,3 +365,5 @@ fn query_words_and_expressions() {
     let long = (0..100).map(|i| format!("word{i}longer")).collect::<Vec<_>>().join(" ");
     assert!(query_words(&long).len() <= 40);
 }
+
+include!("tests_files.rs");

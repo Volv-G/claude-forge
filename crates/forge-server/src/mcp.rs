@@ -134,6 +134,7 @@ impl Ctx {
                 .await
             }
             "start_run" => self.start_run(a),
+            "consolidate_now" => self.consolidate_now(a),
             "list_runs" => self.list_runs(a.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize),
             "get_run" => self.get_run(req_str(a, "run_id")?),
             "wait_for_run" => self.wait_for_run(req_str(a, "run_id")?, a.get("timeout_secs").and_then(Value::as_u64).unwrap_or(120)).await,
@@ -485,6 +486,21 @@ impl Ctx {
             "status": "running",
             "note": "Progress is posted to the chat; you'll get a [forge] message when it finishes.",
         }))
+    }
+
+    /// `consolidate_now`: start the embedded `consolidate` pipeline.
+    fn consolidate_now(&self, a: &Value) -> ToolOut {
+        let scope = match opt_str(a, "scope") {
+            None | Some("project") => "project",
+            Some("global") => "global",
+            Some(_) => return Err("`scope` must be project or global".into()),
+        };
+        let mut arguments = Map::new();
+        arguments.insert("scope".into(), json!(scope));
+        if let Some(w) = opt_str(a, "worker") {
+            arguments.insert("worker".into(), json!(w));
+        }
+        self.start_run(&json!({"pipeline": forge_engine::knowledge::CONSOLIDATE_PIPELINE_NAME, "arguments": arguments, "label": format!("consolidate knowledge ({scope})")}))
     }
 
     fn list_runs(&self, limit: usize) -> ToolOut {
@@ -993,6 +1009,12 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
     tools.push(ask_human_def());
     tools.extend(event_tool_defs());
     tools.extend(crate::knowledge_api::tool_defs(false));
+    tools.push(tool(
+        "consolidate_now",
+        "Start the knowledge consolidation (\"dreaming\") now: the `consolidate` pipeline run by the investigator worker over one scope merges near-duplicate notes, re-verifies stale or wrong-rated ones and maintains the topic wiki pages. Global changes are proposed to the user in one batched question. Needs a worker of kind investigator. To run it on a schedule, create a trigger with a schedule source and the `consolidate` pipeline as run target (inputs: scope).",
+        json!({"scope": {"type": "string", "enum": ["project", "global"], "description": "default project"}, "worker": s("investigator worker (default `investigator`)")}),
+        &[],
+    ));
     tools.extend(pages_api::tool_defs());
     tools.extend(crate::triggers_api::mcp_tool_defs());
     if self_deploy {
