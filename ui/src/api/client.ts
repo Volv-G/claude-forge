@@ -1,4 +1,5 @@
 import type {
+  AgentActivity,
   ChatEvent,
   ChatSnapshot,
   ChatStatus,
@@ -141,6 +142,16 @@ export const api = {
   /** `worktree`: a worktree id or "main" to reset one memory; omitted resets all of them. */
   resetWorker: (id: string, name: string, worktree?: string) =>
     request<Worker>("POST", `api/projects/${enc(id)}/workers/${enc(name)}/reset${worktree === undefined ? "" : `?worktree=${enc(worktree)}`}`),
+  /** `worktree`: one instance (a worktree id, "main" or ""); omitted lists all of them. */
+  workerActivity: (id: string, name: string, worktree?: string, limit?: number) => {
+    const q = new URLSearchParams();
+    if (worktree !== undefined) q.set("worktree", worktree);
+    if (limit) q.set("limit", String(limit));
+    const qs = q.toString();
+    return request<AgentActivity>("GET", `api/projects/${enc(id)}/workers/${enc(name)}/activity${qs ? `?${qs}` : ""}`);
+  },
+  primeActivity: (id: string, limit?: number) =>
+    request<AgentActivity>("GET", `api/projects/${enc(id)}/prime/activity${limit ? `?limit=${limit}` : ""}`),
   worktrees: (id: string) => request<{ worktrees: WorktreeInfo[] }>("GET", `api/projects/${enc(id)}/worktrees`),
   createWorktree: (id: string, req: { worker: string; name: string; base?: string }) =>
     request<WorktreeInfo>("POST", `api/projects/${enc(id)}/worktrees`, req),

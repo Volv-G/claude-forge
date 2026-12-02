@@ -6,6 +6,7 @@ import type { ChatState } from "../state/chatState";
 import { useAuth } from "../state/auth";
 import { elapsed, fmtCost, fmtShortTime, fmtTime, navigate, useNow } from "../util/format";
 import { useIsMobile } from "../util/mobile";
+import { PRIME_AGENT, agentHref } from "../util/agents";
 import { groupNotices, worstLevel } from "../util/notices";
 import type { ChatItem, NoticeEntry } from "../util/notices";
 import { StatusPill } from "./common";
@@ -658,7 +659,9 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
     <div className="chat">
       <div className="chat-head">
         <span className="chat-title">
-          <span className="prime-mark">✦</span> <span className="desk-only">Prime</span>
+          <a className="worker-link" href={agentHref(project.id, PRIME_AGENT)} title="What Prime is doing and has done">
+            <span className="prime-mark">✦</span> <span className="desk-only">Prime</span>
+          </a>
           <span className="muted desk-only"> · </span>
           <span className="muted chat-title-name">{project.name}</span>
         </span>

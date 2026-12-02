@@ -753,3 +753,46 @@ pub(crate) async fn list_events(State(s): State<AppState>, Path(id): Path<String
     let events = s.engine.events().recent(&id, q.limit.unwrap_or(50).clamp(1, 500), &filter);
     Ok(Json(json!({"events": events})))
 }
+
+// -- agent activity -----------------------------------------------------------
+
+#[derive(Deserialize)]
+pub(crate) struct ActivityQuery {
+    /// Absent: every instance. A worktree id, or `main` / empty for the main workspace.
+    worktree: Option<String>,
+    limit: Option<usize>,
+}
+
+pub(crate) async fn worker_activity(
+    State(s): State<AppState>,
+    Path((id, name)): Path<(String, String)>,
+    Query(q): Query<ActivityQuery>,
+) -> ApiResult<Json<Value>> {
+    let limit = q.limit.unwrap_or(forge_engine::activity::DEFAULT_LIMIT);
+    let (w, instances) = s.engine.worker_activity(&id, &name, q.worktree.as_deref(), limit)?;
+    Ok(Json(json!({
+        "kind": "worker",
+        "name": w.name,
+        "labels": w.labels,
+        "model": w.model,
+        "role": w.role,
+        "total_cost_usd": instances.iter().map(|i| i.totals.cost_total_usd).sum::<f64>(),
+        "instances": instances,
+    })))
+}
+
+pub(crate) async fn prime_activity(State(s): State<AppState>, Path(id): Path<String>, Query(q): Query<ActivityQuery>) -> ApiResult<Json<Value>> {
+    let (_, entries) = s.chat.entries(&id).map_err(|_| not_found(&id))?;
+    let status = s.chat.status(&id);
+    let limit = q.limit.unwrap_or(forge_engine::activity::DEFAULT_LIMIT);
+    let inst = forge_engine::activity::prime_activity(&entries, status.busy, status.session_id, chrono::Utc::now(), limit);
+    Ok(Json(json!({
+        "kind": "prime",
+        "name": "prime",
+        "labels": [],
+        "model": Value::Null,
+        "role": "",
+        "total_cost_usd": inst.totals.cost_total_usd,
+        "instances": [inst],
+    })))
+}

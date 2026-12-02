@@ -7,6 +7,7 @@ import { RunView } from "./pages/RunView";
 import { Login } from "./pages/Login";
 import { Users } from "./pages/Users";
 import { ProjectsPage } from "./pages/ProjectsPage";
+import { AgentView } from "./components/AgentView";
 import { UserMenu } from "./components/UserMenu";
 import { AuthProvider, useAuth } from "./state/auth";
 import { navigate, useHashRoute } from "./util/format";
@@ -58,7 +59,8 @@ function Shell() {
   const params = new URLSearchParams(query);
   let page;
   const m = path.match(/^\/runs\/(.+)$/);
-  const pm = path.match(/^\/projects\/(.+)$/);
+  const pm = path.match(/^\/projects\/([^/]+)$/);
+  const am = path.match(/^\/projects\/([^/]+)\/agents\/([^/]+)$/);
   const section = path.startsWith("/runs") ? "runs" : path === "/users" ? "users" : "projects";
   if (me === null) {
     page = error ? (
@@ -76,6 +78,7 @@ function Shell() {
     page = <RunView key={runId} runId={runId} initialFocus={params.get("focus")} initialExec={params.get("exec")} />;
   }
   else if (path === "/runs") page = <RunsList />;
+  else if (am) page = <AgentView key={am[1] + am[2]} projectId={decodeURIComponent(am[1])} name={decodeURIComponent(am[2])} />;
   else page = <ProjectsPage projectId={pm ? decodeURIComponent(pm[1]) : null} />;
 
   useVisualViewportVar();

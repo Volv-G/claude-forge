@@ -1,6 +1,7 @@
 //! Claude Forge engine: executes pipeline graphs (tasks, agent sessions, `if` and
 //! `any` nodes connected by wires; see docs/graph-model.md); persists runs; streams events.
 
+pub mod activity;
 pub mod chat;
 pub mod engine;
 pub mod events;

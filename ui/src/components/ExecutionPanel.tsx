@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import type { Execution, LogEntry, Run } from "../api/types";
 import { Copyable, JsonView, KV, Section, StatusPill } from "./common";
 import { LogView } from "./LogView";
+import { agentHref } from "../util/agents";
 import { KIND_ICON, KIND_LABEL, elapsed, fmtCost, fmtTime } from "../util/format";
 
 interface Props {
@@ -97,7 +98,18 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
             ["command", exec.task ? <span className="mono wrap">{exec.task.command_line}</span> : undefined],
             ["cwd", exec.task?.cwd ?? exec.agent?.cwd],
             ["exit code", exec.task?.exit_code !== undefined && exec.task?.exit_code !== null ? String(exec.task.exit_code) : undefined],
-            ["worker", exec.agent?.worker ? <span className="tag tag-worker">worker: {exec.agent.worker}</span> : undefined],
+            [
+              "worker",
+              exec.agent?.worker ? (
+                run.project_id ? (
+                  <a className="tag tag-worker" href={agentHref(run.project_id, exec.agent.worker)} title="What this worker is doing and has done">
+                    worker: {exec.agent.worker}
+                  </a>
+                ) : (
+                  <span className="tag tag-worker">worker: {exec.agent.worker}</span>
+                )
+              ) : undefined,
+            ],
             ["runtime", exec.agent?.runtime],
             ["session", exec.agent?.session_id ? <Copyable text={exec.agent.session_id} /> : undefined],
             ["model", exec.agent?.model],

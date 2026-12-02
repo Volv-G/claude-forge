@@ -1,0 +1,139 @@
+.agent-page {
+  max-width: 980px;
+}
+.agent-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin: 10px 0 12px;
+}
+.agent-title {
+  font-size: 22px;
+  font-weight: 700;
+}
+.agent-head-cost {
+  margin-left: auto;
+}
+.agent-role {
+  white-space: pre-wrap;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.agent-instance {
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-top: 12px;
+}
+.agent-instance.busy {
+  border-color: var(--c-running);
+}
+.agent-instance-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.agent-instance-totals {
+  margin-left: auto;
+}
+.agent-idle {
+  padding: 8px 0;
+}
+.agent-h {
+  margin: 12px 0 4px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.agent-current {
+  margin-top: 8px;
+}
+.agent-current-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.agent-current-what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.agent-tail .logview {
+  min-height: 0;
+}
+.agent-tail .logview-body {
+  min-height: 120px;
+  max-height: 340px;
+}
+.agent-recent {
+  display: flex;
+  flex-direction: column;
+}
+.agent-recent-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--border);
+  color: inherit;
+  text-decoration: none;
+}
+a.agent-recent-row:hover {
+  background: var(--bg-hover);
+}
+.agent-recent-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.agent-recent-what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.agent-recent-meta {
+  margin-left: auto;
+}
+.agent-recent-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.worker-link {
+  color: inherit;
+  text-decoration: none;
+}
+.worker-link:hover {
+  color: var(--link);
+  text-decoration: underline;
+}
+.worker-live {
+  font-size: 11px;
+  color: var(--c-running);
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .agent-page {
+    padding: 10px 10px 24px;
+  }
+  .agent-title {
+    font-size: 19px;
+  }
+  .agent-head-cost,
+  .agent-instance-totals,
+  .agent-recent-meta {
+    margin-left: 0;
+    width: 100%;
+  }
+  .agent-instance {
+    padding: 8px;
+  }
+  .agent-tail .logview-body {
+    max-height: 280px;
+  }
+}

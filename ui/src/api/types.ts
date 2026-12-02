@@ -594,6 +594,48 @@ export interface Question {
   asker_gone?: boolean;
 }
 
+// ------------------------------------------- agent activity (GET .../workers/{name}/activity, .../prime/activity)
+
+/** One execution of a worker, or one Prime turn (no run/exec ids). */
+export interface ActivityItem {
+  run_id?: string;
+  run_label?: string;
+  pipeline?: string;
+  /** Execution id like `code#2`. */
+  exec_id?: string;
+  /** `running`, `succeeded`, `failed`, `cancelled`, ... */
+  status: string;
+  awaiting_human: boolean;
+  started_at?: string;
+  ended_at?: string;
+  cost_usd: number;
+  turns: number;
+  /** Tool calls (Prime turns). */
+  steps?: number;
+  summary: string;
+}
+
+export interface InstanceActivity {
+  /** Worktree id; "" is the main workspace. */
+  worktree: string;
+  session_id: string | null;
+  busy: boolean;
+  current: ActivityItem | null;
+  recent: ActivityItem[];
+  totals: { executions: number; cost_today_usd: number; cost_total_usd: number };
+  last_used_at: string | null;
+}
+
+export interface AgentActivity {
+  kind: "worker" | "prime";
+  name: string;
+  labels: string[];
+  model: string | null;
+  role: string;
+  total_cost_usd: number;
+  instances: InstanceActivity[];
+}
+
 export interface QuestionAnswer {
   choices?: string[];
   text?: string;

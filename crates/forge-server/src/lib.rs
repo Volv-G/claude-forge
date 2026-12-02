@@ -181,6 +181,8 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/projects/{id}/pipelines/{name}", get(pa::get_project_pipeline))
         .route("/projects/{id}/workers/{name}", axum::routing::delete(pa::delete_worker).patch(pa::patch_worker))
         .route("/projects/{id}/workers/{name}/reset", post(pa::reset_worker))
+        .route("/projects/{id}/workers/{name}/activity", get(pa::worker_activity))
+        .route("/projects/{id}/prime/activity", get(pa::prime_activity))
         .route("/projects/{id}/worktrees", get(pa::list_worktrees).post(pa::create_worktree))
         .route("/projects/{id}/worktrees/{worker}/{name}", axum::routing::delete(pa::remove_worktree))
         .route("/projects/{id}/worktrees/{worker}/{name}/merge", post(pa::merge_worktree))

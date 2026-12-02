@@ -5,6 +5,7 @@ import { workerHasMemory, workerLastUsed } from "../api/types";
 import { useAuth } from "../state/auth";
 import { hasRole } from "../api/types";
 import { fmtCost, fmtRelative, fmtTime, navigate, useNow } from "../util/format";
+import { PRIME_AGENT, agentHref, workerStatusLine } from "../util/agents";
 import { Copyable, Diagnostics, StatusPill } from "./common";
 import { PipelineGraphView } from "../graph/PipelineGraphView";
 import { Modal } from "./Modal";
@@ -315,6 +316,7 @@ function WorkerRow({
   const [showRole, setShowRole] = useState(false);
   const hasMemory = workerHasMemory(w);
   const lastUsed = workerLastUsed(w);
+  const live = workerStatusLine(w);
   const newWorktree = async () => {
     const name = prompt(
       `New worktree for ${w.name}: name (lowercase letters, digits, - _).\nIt is created from the branch checked out in the project workspace, as branch ${w.name}/<name>.`,
@@ -343,12 +345,12 @@ function WorkerRow({
       <div className="worker-top">
         <div className="worker-head">
           <span className={`worker-dot ${w.busy ? "busy" : hasMemory ? "mem" : "fresh"}`} />
-          <span className="strong mono worker-name" title={w.role ? `${w.name}\n\n${w.role}` : w.name}>
+          <a className="strong mono worker-name worker-link" href={agentHref(projectId, w.name)} title={`${w.role ? `${w.name}\n\n${w.role}\n\n` : ""}Click: what ${w.name} is doing and has done`}>
             {w.name}
-          </span>
+          </a>
           {w.model && <span className="muted small">{w.model}</span>}
-          <span className={`tag ${hasMemory ? "tag-mem" : ""}`} title={hasMemory ? "has a session in at least one place (see below)" : "no session yet"}>
-            {w.busy ? "working" : hasMemory ? "has memory" : "fresh"}
+          <span className={`tag ${hasMemory ? "tag-mem" : ""}`} title={live?.tooltip ?? (hasMemory ? "has a session in at least one place (see below)" : "no session yet")}>
+            {live?.short ?? (w.busy ? "working" : hasMemory ? "has memory" : "fresh")}
           </span>
         </div>
         {(canManage || w.role) && (
@@ -728,7 +730,9 @@ function ProjectDetails({
         <div className="kv-mini">
           <span className="muted">workspace</span>
           <Copyable text={p.workspace} />
-          <span className="muted">Prime</span>
+          <a className="muted worker-link" href={agentHref(p.id, PRIME_AGENT)} title="What Prime is doing and has done">
+            Prime
+          </a>
           <span>
             {status.busy ? <span className="st-running">◐ working</span> : <span className="muted">idle</span>}
             {status.queued > 0 && <span className="muted"> · {status.queued} queued</span>}
