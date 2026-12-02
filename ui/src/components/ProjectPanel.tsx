@@ -344,7 +344,7 @@ function WorkerRow({
     <div className="worker-row">
       <div className="worker-top">
         <div className="worker-head">
-          <span className={`worker-dot ${w.busy ? "busy" : hasMemory ? "mem" : "fresh"}`} />
+          <span className={`worker-dot ${w.busy || live ? "busy" : hasMemory ? "mem" : "fresh"}`} />
           <a className="strong mono worker-name worker-link" href={agentHref(projectId, w.name)} title={`${w.role ? `${w.name}\n\n${w.role}\n\n` : ""}Click: what ${w.name} is doing and has done`}>
             {w.name}
           </a>
