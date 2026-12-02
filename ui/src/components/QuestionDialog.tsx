@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type QuestionBase } from "../api/client";
 import type { Question } from "../api/types";
 import { navigate } from "../util/format";
+import { isSendEnter } from "../util/enterKey";
 import { Markdown } from "./Markdown";
 import "./question.css";
 
@@ -116,8 +117,22 @@ function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase;
   const submit = () => run(() => api.answerQuestion(base, q.id, { choices, ...(freeText ? { text: freeText } : {}) }));
   const dismiss = () => run(() => api.dismissQuestion(base, q.id, why.trim()));
 
+  const canSubmit = canAnswer && !busy && ready;
+  const canDismiss = canAnswer && !busy && why.trim() !== "";
+  // Enter anywhere in the form acts like the primary button (when valid);
+  // Shift+Enter falls through (new line in a textarea). Buttons keep their own Enter.
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (!isSendEnter({ key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey, isComposing: e.nativeEvent.isComposing })) return;
+    if (["BUTTON", "A"].includes((e.target as HTMLElement).tagName)) return;
+    e.preventDefault();
+    if (busy) return;
+    if (dismissing) {
+      if (canDismiss) dismiss();
+    } else if (canSubmit) submit();
+  };
+
   return (
-    <div className="q-body">
+    <div className="q-body" onKeyDown={onKeyDown}>
       <div className="q-text">
         <Markdown text={q.question} />
       </div>
@@ -184,6 +199,7 @@ function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase;
               Dismiss…
             </button>
             <div className="spacer" />
+            <span className="muted tiny q-hint">Enter to send · Shift+Enter for a new line</span>
             <button className="btn primary" disabled={!canAnswer || busy || !ready} onClick={submit}>
               Answer
             </button>
@@ -194,6 +210,7 @@ function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase;
               Back
             </button>
             <div className="spacer" />
+            <span className="muted tiny q-hint">Enter to confirm · Shift+Enter for a new line</span>
             <button className="btn danger" disabled={!canAnswer || busy || why.trim() === ""} onClick={dismiss}>
               Dismiss question
             </button>
