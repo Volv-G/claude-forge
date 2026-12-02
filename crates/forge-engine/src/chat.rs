@@ -55,6 +55,14 @@ fn prime_access(can_edit: bool) -> (Vec<String>, Option<String>) {
     }
 }
 
+/// Public, minimal activity of an event target (`working` / `idle`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TargetState {
+    pub target: String,
+    pub state: &'static str,
+    pub queued: usize,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ChatStatus {
     pub busy: bool,
@@ -372,6 +380,23 @@ impl ChatManager {
         ChatStatus { busy: st.busy, queued: st.queue.len(), session_id, total_cost_usd: st.total_cost, last_error: st.last_error.clone() }
     }
 
+    /// Busy/idle (and queued messages) of event targets, for a page's activity header.
+    pub fn target_states(&self, project: &str, targets: &[Target]) -> Vec<TargetState> {
+        targets
+            .iter()
+            .map(|t| match t {
+                Target::Prime => {
+                    let s = self.status(project);
+                    TargetState { target: t.label(), state: if s.busy { "working" } else { "idle" }, queued: s.queued }
+                }
+                Target::Worker { name, worktree } => {
+                    let busy = self.engine.projects().is_instance_busy(project, name, worktree.as_deref().unwrap_or(""));
+                    TargetState { target: t.label(), state: if busy { "working" } else { "idle" }, queued: 0 }
+                }
+            })
+            .collect()
+    }
+
     fn emit_status(&self, chat: &ProjectChat) {
         let status = self.status(&chat.project_id);
         let _ = chat.events.send(ChatEvent::Status { status });
@@ -553,7 +578,9 @@ impl ChatManager {
                     st.cancel = None;
                     break;
                 }
-                st.queue.drain(..).collect()
+                let batch = st.queue.drain(..).collect();
+                self.engine.events().deliveries().prime_turn_started(&chat.project_id);
+                batch
             };
             self.emit_status(&chat);
             let mut images = Vec::new();
@@ -576,6 +603,8 @@ impl ChatManager {
             let mut images = self.load_images(&chat, images);
             images.extend(event_images);
             self.run_turn(&chat, prompt, images).await;
+            let ok = chat.state.lock().unwrap().last_error.is_none();
+            self.engine.events().deliveries().prime_turn_ended(&chat.project_id, ok);
         }
         self.emit_status(&chat);
     }
@@ -805,7 +834,7 @@ impl ChatManager {
     /// A message from the human's reply to Prime: starts a turn when Prime is idle;
     /// steered into the running turn when possible, else queued for the next turn.
     fn deliver_to_prime(self: &Arc<Self>, chat: &Arc<ProjectChat>, text: String) {
-        self.deliver_prime(chat, text, vec![], false);
+        self.deliver_prime(chat, text, vec![], None);
     }
 
     /// The one delivery path to Prime for Forge-originated messages. Idle: the
@@ -813,7 +842,7 @@ impl ChatManager {
     /// otherwise: queued. `event` marks a [`ForgeEvent`] message (which can
     /// carry images; if the turn ends before answering a steered one, it is
     /// queued again as text only).
-    fn deliver_prime(self: &Arc<Self>, chat: &Arc<ProjectChat>, text: String, images: Vec<PromptImage>, event: bool) -> DeliveryOutcome {
+    fn deliver_prime(self: &Arc<Self>, chat: &Arc<ProjectChat>, text: String, images: Vec<PromptImage>, event: Option<&ForgeEvent>) -> DeliveryOutcome {
         let outcome = {
             let mut st = chat.state.lock().unwrap();
             let mut outcome = None;
@@ -827,11 +856,21 @@ impl ChatManager {
                     }
                 }
             }
-            outcome.unwrap_or_else(|| {
+            let outcome = outcome.unwrap_or_else(|| {
                 let busy = st.busy;
-                st.queue.push_back(if event { Pending::Event { text, images } } else { Pending::Forge { text } });
+                st.queue.push_back(if event.is_some() { Pending::Event { text, images } } else { Pending::Forge { text } });
                 if busy { DeliveryOutcome::Queued } else { DeliveryOutcome::Started }
-            })
+            });
+            // Under the state lock, so a turn can't take the queue between delivery and tracking.
+            if let Some(ev) = event {
+                let how = match outcome {
+                    DeliveryOutcome::Started => "started",
+                    DeliveryOutcome::Steered => "steered",
+                    _ => "queued",
+                };
+                self.engine.events().deliveries().delivered(&ev.project, &ev.id, &Target::Prime, how, outcome != DeliveryOutcome::Queued, None);
+            }
+            outcome
         };
         self.kick(chat);
         outcome
@@ -854,7 +893,7 @@ impl ChatManager {
                     self.projects().get(project).is_none_or(|p| p.archived_at.is_none()),
                     "the project is archived; restore it to deliver events to Prime"
                 );
-                Ok(self.deliver_prime(&chat, from.agent_text(&message.text), message.images, true))
+                Ok(self.deliver_prime(&chat, from.agent_text(&message.text), message.images, Some(from)))
             }
             Target::Worker { name, worktree } => self.deliver_to_worker(project, name, worktree.as_deref(), message, from),
         }
@@ -865,7 +904,9 @@ impl ChatManager {
     /// worker is busy (the node waits for its lock), else `Started`.
     fn deliver_to_worker(&self, project: &str, worker: &str, worktree: Option<&str>, message: AgentMessage, from: &ForgeEvent) -> Result<DeliveryOutcome> {
         let busy = self.engine.projects().is_instance_busy(project, worker, worktree.unwrap_or(""));
-        self.start_worker_run(project, worker, worktree, from.agent_text(&message.text), None, from.cause.clone(), None)?;
+        let run = self.start_worker_run(project, worker, worktree, from.agent_text(&message.text), None, from.cause.clone(), None)?;
+        let target = Target::Worker { name: worker.into(), worktree: worktree.map(String::from) };
+        self.engine.events().deliveries().delivered(project, &from.id, &target, if busy { "queued" } else { "started" }, !busy, Some(run.id));
         Ok(if busy { DeliveryOutcome::Queued } else { DeliveryOutcome::Started })
     }
 
@@ -937,9 +978,15 @@ impl ChatManager {
         for target in &ev.targets {
             let text = ev.data.get("text").and_then(Value::as_str).unwrap_or("").to_string();
             let (line, level) = match self.deliver(&ev.project, target, AgentMessage { text, images: vec![] }, ev) {
-                Ok(DeliveryOutcome::Unsupported(why)) => (format!("Event {} to {}: not delivered ({why})", ev.r#type, target.label()), "warning"),
+                Ok(DeliveryOutcome::Unsupported(why)) => {
+                    self.engine.events().deliveries().failed(&ev.project, &ev.id, target);
+                    (format!("Event {} to {}: not delivered ({why})", ev.r#type, target.label()), "warning")
+                }
                 Ok(o) => (format!("Event {} to {}: {}", ev.r#type, target.label(), o.describe()), "info"),
-                Err(e) => (format!("Event {} to {}: delivery failed ({e:#})", ev.r#type, target.label()), "warning"),
+                Err(e) => {
+                    self.engine.events().deliveries().failed(&ev.project, &ev.id, target);
+                    (format!("Event {} to {}: delivery failed ({e:#})", ev.r#type, target.label()), "warning")
+                }
             };
             chat.notice(line, level, None);
         }
@@ -982,6 +1029,9 @@ impl ChatManager {
         match ev {
             GlobalEvent::Run(summary) => {
                 let Some(pid) = summary.project_id.clone() else { return };
+                if summary.status != RunStatus::Running {
+                    self.engine.events().deliveries().run_ended(&summary.id, summary.status == RunStatus::Succeeded);
+                }
                 let Ok(chat) = self.chat(&pid) else { return };
                 let _ = chat.events.send(ChatEvent::Run { run: summary.clone() });
                 if summary.status != RunStatus::Running && summary.origin.as_deref() == Some("prime") && self.first_report(summary.id.clone()) {
@@ -1453,6 +1503,37 @@ mod tests {
             st.queue.clear();
         }
         assert_eq!(mgr.deliver(&id, &Target::Prime, msg("x"), &ev).unwrap(), DeliveryOutcome::Started);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn delivery_status_follows_the_prime_turn() {
+        use crate::deliveries::DeliveryStatus;
+        let (mgr, engine, id, root) = question_env("deliver-status");
+        let chat = mgr.chat(&id).unwrap();
+        let mut ev = page_event(&id);
+        ev.id = "ev-1".into();
+        let status = || engine.events().deliveries().recent(&id, "home").into_iter().map(|r| (r.id, r.status, r.how)).collect::<Vec<_>>();
+        engine.events().deliveries().sent(&id, "home", &ev.id, &ev.r#type, &[Target::Prime]);
+        // busy without a live session: queued -> "delivered", not working
+        chat.state.lock().unwrap().busy = true;
+        mgr.deliver(&id, &Target::Prime, AgentMessage { text: String::new(), images: vec![] }, &ev).unwrap();
+        assert_eq!(status(), vec![("ev-1".into(), DeliveryStatus::Delivered, Some("queued".into()))]);
+        // the next turn takes the queue: working, then done
+        engine.events().deliveries().prime_turn_started(&id);
+        assert_eq!(status()[0].1, DeliveryStatus::Working);
+        engine.events().deliveries().prime_turn_ended(&id, true);
+        assert_eq!(status()[0].1, DeliveryStatus::Done);
+        // steered into a running turn: working at once
+        let mut ev2 = page_event(&id);
+        ev2.id = "ev-2".into();
+        engine.events().deliveries().sent(&id, "home", &ev2.id, &ev2.r#type, &[Target::Prime]);
+        let (tx, _srx) = mpsc::unbounded_channel();
+        chat.state.lock().unwrap().steer = Some(tx);
+        mgr.deliver(&id, &Target::Prime, AgentMessage { text: String::new(), images: vec![] }, &ev2).unwrap();
+        assert_eq!(status()[1], ("ev-2".into(), DeliveryStatus::Working, Some("steered".into())));
+        let st = mgr.target_states(&id, &[Target::Prime]);
+        assert_eq!((st[0].state, st[0].queued), ("working", 1));
         let _ = std::fs::remove_dir_all(&root);
     }
 

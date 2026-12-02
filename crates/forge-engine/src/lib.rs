@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod chat;
+pub mod deliveries;
 pub mod engine;
 pub mod events;
 pub mod git;

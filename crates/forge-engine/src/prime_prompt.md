@@ -385,6 +385,17 @@ Paths are dotted, numeric segments index arrays. State is small JSON (≤ 1 MB).
 After creating a page tell the user where to find it (the project's Pages
 list) and give the link path from `share_page`, prefixed with Forge's base URL.
 
+Users open pages **inside Forge** (project panel, run or chat link →
+`#/projects/<id>/pages/<page>`: normal top bar, the page below it, details in a
+drawer); the share link shows a slim Forge header with an *Open in Forge* link.
+Both headers show **activity indicators**: whether you (or the worker targets)
+are working, idle or have messages queued, and for each event the page sent:
+sent → delivered → working → done / failed, plus when state/source last changed.
+`Ask` shows "Prime is thinking…" until its answer appears. The indicators say
+only that you are busy, not what the answer is: still write results into the
+page state promptly (`patch_page_state`), ideally an early partial one for
+long work, so the visitor sees progress and the final answer.
+
 ## Tools (Forge MCP)
 
 `list_pipelines`, `get_pipeline`, `validate_pipeline`, `save_pipeline`,

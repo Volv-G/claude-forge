@@ -52,11 +52,14 @@ Runtime API (`forge`):
   (`""` = everything); re-renders on change.
 * `emit(type, data?, { targets? })`: sends an event. The type is prefixed `page.`
   when missing and validated like every event type; `data` ≤ 16 KB; `targets`
-  must be within the page's allowed targets (default: all of them). Returns a
-  promise of success.
+  must be within the page's allowed targets (default: all of them). Resolves to
+  the **event id** (a truthy string) or `false` when it could not be sent.
 * `<Ask id prompt placeholder? multiline? />`: text box + Send; emits
   `page.question` `{id, text}` and shows `state.answers[id]` when an agent sets it.
-* `<Button event data? targets?>`: emits on click.
+  Until then it shows the delivery status ("delivered to Prime…", "Prime is
+  thinking…").
+* `<Button event data? targets?>`: emits on click and shows the event's status
+  (sending… / sent / working / done) next to the button while it is in flight.
 * The runtime also reports compile errors and uncaught runtime errors as
   `page.error` `{kind: "compile"|"runtime", message, version, stack}` to the page's
   targets (once per distinct error); agents read them with `page_events`.
@@ -110,7 +113,7 @@ Page code is agent-written and untrusted.
   |---|---|
   | `GET …/{secret}/source` | `{id, title, version, targets, source}` |
   | `GET …/{secret}/state` | the shared state |
-  | `GET …/{secret}/stream` | SSE: `hello {version}`, `state` (full state), `source {version, title}`, `revoked` (stream ends) |
+  | `GET …/{secret}/stream` | SSE: `hello {version}`, `state` (full state), `source {version, title}`, `revoked` (stream ends), plus the activity events below |
   | `POST …/{secret}/events` | `{type, data?, targets?}` → `202 {ok, id}` |
 
 * Limits: event data 16 KB (request body 64 KB), **30 events per minute per page
@@ -119,13 +122,54 @@ Page code is agent-written and untrusted.
   outside the page's allowed set are refused (`400`). Visitors can only emit
   `page.*` types.
 
+## Activity indicators
+
+So that people see something is happening, the page header (Forge's in-app header
+and the standalone slim header) shows:
+
+* the **target agents' status**: `Prime · working` (animated dot), `idle`,
+  `queued (n)`; for worker targets the worker instance (busy / idle);
+* **event delivery**: each event sent from the page goes `sent` → `delivered`
+  (`started a turn` / `steered in` / `queued` for the next turn) → `<agent> is
+  working` → `done` / `failed`. A *queued* worker run stays `delivered` until it
+  ends. A chip shows the newest event; the *Activity* popover lists the last 10;
+* `updated 3 s ago` when someone (an agent) patched the state or source.
+
+Backend: `forge_engine::deliveries::Deliveries` (in memory, 20 records per page;
+recorded by `Events::publish` for page events with targets, advanced by
+`ChatManager` when it hands the event over, when Prime's turn starts/ends and
+when the worker run ends) and `ChatManager::target_states`. The page's SSE
+stream (public and Forge-UI) carries only non-sensitive fields of THIS page:
+
+| SSE event | payload |
+|---|---|
+| `activity` (at connect) | `{agents: [{target, state: working|idle, queued}], deliveries: [...]}` |
+| `agents` (when it changes, polled every 2 s) | `{agents: [...]}` |
+| `delivery` | `{id, type, target, status: sent|delivered|working|done|failed, how: started|steered|queued|null, sent, updated}` |
+
+No transcripts, costs, event data or other pages' events. Agents should still
+write results into the state promptly; the indicators only show that they work.
+
 ## Forge UI
 
 The project panel has a **Pages** section (title, version, last event time).
-Opening a page goes to `#/projects/<id>/pages/<page>`: the page in the sandboxed
-iframe plus a side panel with the share link (copy, open, regenerate with
-confirmation), version history (view source, roll back), recent events (live) and the
-shared state. On phones the page is full screen with a *Details* toggle.
+Opening a page (project panel, run, or a share link pasted in chat) goes to the
+in-app route `#/projects/<id>/pages/<page>`, rendered inside the normal layout:
+the top bar (Projects / Runs), the breadcrumb `<Project> › Pages › <title>` and
+the page header with the activity indicators; the page itself fills the rest of
+the viewport in the sandboxed iframe (no double scrollbars). The **details
+drawer** (toggle in the header: share link with copy / open / regenerate,
+version history with view / roll back, live events, shared state) is open beside
+the page on desktop (the choice is remembered) and closed on phones, where it
+slides over the page.
+
+A share link opened top-level (`/p/<project>/<page>/<secret>`) stays a standalone
+document for guests, with a slim Forge header: title, the same activity
+indicators and an *Open in Forge* link to the in-app route (it leads to the login
+for non-users; a session can't be detected from the opaque-origin document, so
+the link is always shown). The header is Forge's runtime code, rendered only
+top-level; the page code is unchanged and still sandboxed (opaque origin, no
+session).
 
 ## Agent tools
 

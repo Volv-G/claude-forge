@@ -23,9 +23,31 @@ button { font: inherit; cursor: pointer; }
 .forge-banner { position: fixed; left: 8px; right: 8px; bottom: 8px; padding: 8px 12px; border-radius: 6px; background: #c0392b; color: #fff; font-size: 13px; white-space: pre-wrap; z-index: 10; }
 .forge-note { position: fixed; right: 8px; top: 8px; padding: 4px 10px; border-radius: 6px; background: #1e8e5a; color: #fff; font-size: 12px; opacity: .92; z-index: 10; }
 .forge-gone { padding: 40px 16px; text-align: center; opacity: .7; }
+.forge-btn-wrap { display: inline-flex; align-items: center; gap: 8px; }
+.forge-status { font-size: 12px; opacity: .8; }
+.forge-status.failed { color: #c0392b; opacity: 1; }
+.forge-status.done { color: #1e8e5a; opacity: 1; }
+.forge-bar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 5px 12px; font: 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background: color-mix(in srgb, Canvas 92%, CanvasText); border-bottom: 1px solid #8884; }
+.forge-bar-brand { font-weight: 700; color: #4f7cff; }
+.forge-bar-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
+.forge-bar-grow { flex: 1; }
+.forge-bar-dim { opacity: .65; }
+.forge-bar-agent { display: inline-flex; align-items: center; gap: 5px; }
+.forge-dot { width: 8px; height: 8px; border-radius: 50%; background: #8888; display: inline-block; }
+.forge-bar-agent.working .forge-dot { background: #e9a23b; }
+.forge-dot.pulse { animation: forge-pulse 1.2s ease-in-out infinite; }
+@keyframes forge-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.7); } }
+.forge-bar-btn { font: inherit; padding: 2px 9px; border-radius: 5px; border: 1px solid #8886; background: transparent; color: inherit; text-decoration: none; cursor: pointer; }
+.forge-bar-btn:hover { background: #8882; }
+.forge-bar-btn.live { border-color: #e9a23b; }
+.forge-pop { position: absolute; right: 8px; top: 100%; margin-top: 4px; width: min(380px, calc(100vw - 16px)); max-height: 60vh; overflow: auto; padding: 6px 8px; background: Canvas; border: 1px solid #8886; border-radius: 8px; box-shadow: 0 6px 20px #0003; }
+.forge-pop-row { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; border-bottom: 1px solid #8883; }
+.forge-pop-type { font-family: ui-monospace, Consolas, monospace; font-weight: 600; }
+.forge-pop-row .forge-bar-dim { margin-left: auto; white-space: nowrap; }
 </style>
 </head>
 <body>
+<div id="forge-bar"></div>
 <div id="root"></div>
 <script src="../../../pages-runtime.js"></script>
 </body>

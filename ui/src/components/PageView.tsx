@@ -3,6 +3,9 @@ import { api } from "../api/client";
 import type { ForgeEvent, PageDetail } from "../api/types";
 import { copyText, fmtRelative, fmtTime } from "../util/format";
 import { useProjectName } from "./RunCrumb";
+import { PageActivity } from "./PageActivity";
+import { applyActivity, emptyActivity, noteSent, type Activity } from "../pages-runtime/activity";
+import { useIsMobile } from "../util/mobile";
 import "./pages.css";
 
 /** Absolute URL of the public page link (works under any prefix such as /forge/). */
@@ -21,8 +24,11 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
   const [page, setPage] = useState<PageDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [events, setEvents] = useState<ForgeEvent[]>([]);
-  const [side, setSide] = useState(() => localStorage.getItem(SIDE_KEY) !== "0");
-  const [mobileSide, setMobileSide] = useState(false);
+  const mobile = useIsMobile();
+  // The details drawer: closed by default on phones, remembered on desktop.
+  const [drawerPref, setDrawerPref] = useState<boolean | null>(null);
+  const drawer = drawerPref ?? (mobile ? false : localStorage.getItem(SIDE_KEY) !== "0");
+  const [activity, setActivity] = useState<Activity>(emptyActivity);
   const [viewing, setViewing] = useState<{ version: number; source: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const alive = useRef(true);
@@ -38,16 +44,33 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
     alive.current = true;
     setPage(null);
     setEvents([]);
+    setActivity(emptyActivity);
     setViewing(null);
     load();
     void api.pageEvents(projectId, pageId).then((r) => alive.current && setEvents(r.events)).catch(() => {});
     const es = new EventSource(`api/projects/${encodeURIComponent(projectId)}/pages/${encodeURIComponent(pageId)}/stream`);
-    es.addEventListener("state", load);
-    es.addEventListener("source", load);
+    es.addEventListener("state", () => {
+      setActivity((a) => applyActivity(a, "state", null));
+      load();
+    });
+    es.addEventListener("source", () => {
+      setActivity((a) => applyActivity(a, "source", null));
+      load();
+    });
     es.addEventListener("share", load);
+    for (const name of ["activity", "agents", "delivery"]) {
+      es.addEventListener(name, (e) => {
+        try {
+          setActivity((a) => applyActivity(a, name, JSON.parse((e as MessageEvent<string>).data)));
+        } catch {
+          /* ignore a bad payload */
+        }
+      });
+    }
     es.addEventListener("event", (e) => {
       const ev = JSON.parse((e as MessageEvent<string>).data) as ForgeEvent;
       setEvents((l) => [...l.filter((x) => x.id !== ev.id), ev].slice(-50));
+      setActivity((a) => noteSent(a, ev.id, ev.type, Date.parse(ev.ts) || Date.now()));
       load();
     });
     es.addEventListener("revoked", () => setError("This page was deleted."));
@@ -58,9 +81,10 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
   }, [projectId, pageId, load]);
 
   const toggleSide = () => {
-    const v = !side;
-    setSide(v);
-    localStorage.setItem(SIDE_KEY, v ? "1" : "0");
+    const v = !drawer;
+    setDrawerPref(v);
+    // Phones always start closed; only the desktop choice is remembered.
+    if (!mobile) localStorage.setItem(SIDE_KEY, v ? "1" : "0");
   };
 
   const regenerate = async () => {
@@ -100,7 +124,7 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
 
   const url = shareUrl(page.share_path);
   const sidePanel = (
-    <aside className={`pv-side${mobileSide ? " open" : ""}`}>
+    <aside className="pv-side">
       <div className="pv-sec">
         <div className="pdetail-h">Share link</div>
         <div className="muted small">Anyone with this link can open the page (no login).</div>
@@ -187,26 +211,30 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
   );
 
   return (
-    <div className={`page-view${side ? "" : " no-side"}`}>
+    <div className="page-view">
       <div className="pv-head">
         <nav className="crumb" aria-label="Breadcrumb">
-          <a className="crumb-project" href={`#/projects/${encodeURIComponent(projectId)}`}>
+          <a className="crumb-project" href={`#/projects/${encodeURIComponent(projectId)}`} title={project?.name}>
             {project?.name ?? projectId}
           </a>
           <span className="crumb-sep">›</span>
-          <span className="crumb-last">{page.title}</span>
+          <a className="crumb-mid" href={`#/projects/${encodeURIComponent(projectId)}`}>
+            Pages
+          </a>
+          <span className="crumb-sep">›</span>
+          <span className="crumb-last" title={page.title}>
+            {page.title}
+          </span>
         </nav>
         <span className="tag">v{page.current_version}</span>
         <div className="spacer" />
-        <button className="btn small desk-only" onClick={toggleSide}>
-          {side ? "Hide panel" : "Show panel"}
-        </button>
-        <button className="btn small pv-mob-toggle" onClick={() => setMobileSide((v) => !v)}>
-          {mobileSide ? "Page" : "Details"}
+        <PageActivity activity={activity} />
+        <button className="btn small" onClick={toggleSide} aria-expanded={drawer}>
+          {drawer ? "Hide details" : "Details"}
         </button>
       </div>
       {error && <div className="callout error small">{error}</div>}
-      <div className={`pv-body${mobileSide ? " show-side" : ""}`}>
+      <div className={`pv-body${drawer ? " drawer-open" : ""}`}>
         <iframe
           key={page.share_path}
           className="pv-frame"
@@ -215,7 +243,7 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
           sandbox="allow-scripts allow-forms allow-popups"
           referrerPolicy="no-referrer"
         />
-        {(side || mobileSide) && sidePanel}
+        {drawer && sidePanel}
       </div>
     </div>
   );

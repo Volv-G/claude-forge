@@ -1,6 +1,7 @@
 import { memo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { inAppPageRoute } from "../util/pageLinks";
 
 /**
  * GitHub-flavoured Markdown for chat text. Links open in a new tab; images
@@ -12,7 +13,11 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
-          a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer noopener" />,
+          a: ({ node: _node, ...props }) => {
+            // A page's share link opens inside Forge (same tab, with the top bar).
+            const route = inAppPageRoute(props.href, window.location.origin, window.location.href.split("#")[0]);
+            return route ? <a {...props} href={route} /> : <a {...props} target="_blank" rel="noreferrer noopener" />;
+          },
           img: ({ node: _node, src, alt }) =>
             src ? (
               <a className="chat-img-link" href={src} target="_blank" rel="noopener noreferrer" title={`${alt ?? "image"} (open full size)`}>

@@ -30,3 +30,17 @@ export function buildEmit(ty: string, data: unknown, opts: { targets?: string[] 
   }
   return body;
 }
+
+export type SendResult = { id: string } | { error: string; status?: number };
+
+/** POST an event body to `url`; resolves to the new event's id or an error message. Never throws. */
+export async function sendEvent(fetchFn: typeof fetch, url: string, body: unknown): Promise<SendResult> {
+  try {
+    const res = await fetchFn(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok) return typeof json?.id === "string" ? { id: json.id } : { error: "unexpected response" };
+    return { error: json?.error ?? res.statusText, status: res.status };
+  } catch (e) {
+    return { error: (e as Error).message };
+  }
+}

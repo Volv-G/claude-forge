@@ -320,6 +320,7 @@ pub struct Events {
     /// Serializes appends and rotation.
     write: Mutex<()>,
     rotate_at: u64,
+    deliveries: crate::deliveries::Deliveries,
 }
 
 impl Events {
@@ -329,7 +330,7 @@ impl Events {
 
     pub fn with_rotation(projects: Arc<ProjectStore>, rotate_at: u64) -> Arc<Self> {
         let (tx, _) = broadcast::channel(1024);
-        Arc::new(Events { projects, tx, write: Mutex::new(()), rotate_at })
+        Arc::new(Events { projects, tx, write: Mutex::new(()), rotate_at, deliveries: Default::default() })
     }
 
     fn path(&self, project: &str, n: u32) -> PathBuf {
@@ -355,8 +356,19 @@ impl Events {
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).context("can't write the events file")?;
             writeln!(f, "{line}")?;
         }
+        // Recorded before the broadcast: the delivery watcher updates these records.
+        if ev.source.kind == EventSourceKind::Page && !ev.targets.is_empty() {
+            if let Some(page) = &ev.source.id {
+                self.deliveries.sent(&ev.project, page, &ev.id, &ev.r#type, &ev.targets);
+            }
+        }
         let _ = self.tx.send(ev.clone());
         Ok(ev)
+    }
+
+    /// Delivery status of page events (see [`crate::deliveries`]).
+    pub fn deliveries(&self) -> &crate::deliveries::Deliveries {
+        &self.deliveries
     }
 
     /// Like `publish`, but only logs failures (for producers that can't act on them).

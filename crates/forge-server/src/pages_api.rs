@@ -13,6 +13,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use forge_engine::deliveries::{DeliveryNote, DeliveryRec};
 use forge_engine::events::{EventSourceKind, ForgeEvent, Target};
 use forge_engine::pages::{self, NoticeKind, PageInfo, PageNotice};
 use futures::Stream;
@@ -155,12 +156,21 @@ pub(crate) async fn page_stream(State(s): State<AppState>, Path((project, page, 
     cors(page_sse(s, project, page, false, first).into_response())
 }
 
+/// `delivery` SSE event: the public fields of one record (ids, type, target, status, times).
+fn delivery_event(rec: &DeliveryRec) -> Event {
+    Event::default().event("delivery").data(serde_json::to_string(rec).unwrap_or_default())
+}
+
 struct Sse2 {
     s: AppState,
     project: String,
     page: String,
     rx: Receiver<PageNotice>,
     ev: Option<Receiver<ForgeEvent>>,
+    dl: Receiver<DeliveryNote>,
+    tick: tokio::time::Interval,
+    targets: Vec<Target>,
+    agents: String,
     q: VecDeque<Event>,
     /// Public streams end on revoke; the Forge UI's keeps going.
     public: bool,
@@ -175,9 +185,15 @@ async fn recv_event(ev: &mut Option<Receiver<ForgeEvent>>) -> Result<ForgeEvent,
 }
 
 fn page_sse(s: AppState, project: String, page: String, with_events: bool, first: Event) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let st = Sse2 {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut st = Sse2 {
         rx: s.pages.subscribe(),
         ev: with_events.then(|| s.pages.events().subscribe()),
+        dl: s.pages.events().deliveries().subscribe(),
+        tick,
+        targets: s.pages.get(&project, &page).map(|i| i.targets).unwrap_or_default(),
+        agents: String::new(),
         s,
         project,
         page,
@@ -185,6 +201,8 @@ fn page_sse(s: AppState, project: String, page: String, with_events: bool, first
         public: !with_events,
         done: false,
     };
+    let snapshot = st.activity_snapshot();
+    st.q.push_back(snapshot);
     let stream = futures::stream::unfold(st, |mut st| async move {
         loop {
             if let Some(e) = st.q.pop_front() {
@@ -203,6 +221,16 @@ fn page_sse(s: AppState, project: String, page: String, with_events: bool, first
                     }
                     Err(RecvError::Closed) => st.done = true,
                 },
+                d = st.dl.recv() => match d {
+                    Ok(n) if n.project == st.project && n.page == st.page => st.q.push_back(delivery_event(&n.rec)),
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => {
+                        let snap = st.activity_snapshot();
+                        st.q.push_back(snap);
+                    }
+                    Err(RecvError::Closed) => {}
+                },
+                _ = st.tick.tick() => st.poll_agents(),
                 e = recv_event(&mut st.ev) => match e {
                     Ok(e) if e.project == st.project && e.source.kind == EventSourceKind::Page && e.source.id.as_deref() == Some(&st.page) => {
                         st.q.push_back(Event::default().event("event").data(serde_json::to_string(&e).unwrap_or_default()));
@@ -218,6 +246,24 @@ fn page_sse(s: AppState, project: String, page: String, with_events: bool, first
 }
 
 impl Sse2 {
+    /// Busy/idle of the page's targets; an `agents` event only when it changed.
+    fn poll_agents(&mut self) {
+        let agents = json!({"agents": self.s.chat.target_states(&self.project, &self.targets)}).to_string();
+        if agents != self.agents {
+            self.q.push_back(Event::default().event("agents").data(agents.clone()));
+            self.agents = agents;
+        }
+    }
+
+    /// Everything the activity header needs at connect time.
+    fn activity_snapshot(&mut self) -> Event {
+        let agents = json!({"agents": self.s.chat.target_states(&self.project, &self.targets)});
+        self.agents = agents.to_string();
+        let mut v = agents;
+        v["deliveries"] = json!(self.s.pages.events().deliveries().recent(&self.project, &self.page));
+        Event::default().event("activity").data(v.to_string())
+    }
+
     fn on_notice(&mut self, kind: NoticeKind) {
         let ev = |name: &str, data: Value| Event::default().event(name).data(data.to_string());
         match kind {

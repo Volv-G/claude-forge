@@ -270,3 +270,57 @@ async fn per_execution_endpoint_offers_page_tools_scoped_to_the_run_project() {
     let _ = e.s.engine.cancel_run(&run.id, "test");
     let _ = std::fs::remove_dir_all(&e.dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn public_stream_shows_only_agent_status_and_this_pages_delivery_fields() {
+    use futures::StreamExt;
+    let e = env();
+    let info = e.create();
+    let other = e.s.pages.create("demo", "other", "Other", SRC, None, "prime").unwrap();
+    let req = Request::builder().uri(format!("/p/demo/home/{}/stream", info.share_secret)).body(Body::empty()).unwrap();
+    let res = e.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let mut body = res.into_body().into_data_stream();
+    // another page's event, then this page's
+    e.s.pages.emit(&other, "demo", "click", json!({"secret": "other-data"}), None, pages::guest()).unwrap();
+    let mine = e.s.pages.emit(&info, "demo", "ask", json!({"text": "private question"}), None, pages::guest()).unwrap();
+    let mut text = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !(text.contains("delivery
+") && text.contains("activity
+")) && tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(chunk))) = tokio::time::timeout(Duration::from_millis(500), body.next()).await {
+            text.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    }
+    let data = |name: &str| -> Vec<Value> {
+        let mut out = vec![];
+        let mut cur = "";
+        for l in text.lines() {
+            if let Some(n) = l.strip_prefix("event:") {
+                cur = n.trim();
+            } else if let Some(d) = l.strip_prefix("data:") {
+                if cur == name {
+                    out.push(serde_json::from_str(d.trim()).unwrap());
+                }
+            }
+        }
+        out
+    };
+    let activity = &data("activity")[0];
+    assert_eq!(activity["agents"][0]["target"], "prime");
+    assert!(["idle", "working"].contains(&activity["agents"][0]["state"].as_str().unwrap()));
+    let mut keys: Vec<&str> = activity["agents"][0].as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, vec!["queued", "state", "target"]);
+    let deliveries = data("delivery");
+    assert!(!deliveries.is_empty());
+    for d in &deliveries {
+        assert_eq!(d["id"], json!(mine.id), "only this page's events");
+        let mut k: Vec<&str> = d.as_object().unwrap().keys().map(String::as_str).collect();
+        k.sort();
+        assert_eq!(k, vec!["how", "id", "sent", "status", "target", "type", "updated"]);
+    }
+    assert!(!text.contains("private question") && !text.contains("other-data"), "no event data in the activity stream: {text}");
+    let _ = std::fs::remove_dir_all(&e.dir);
+}
