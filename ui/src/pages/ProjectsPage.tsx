@@ -24,6 +24,7 @@ function loadPanelWidth(): number | null {
  */
 function PanelResizer({ page, width, onCommit }: { page: React.RefObject<HTMLDivElement | null>; width: number | null; onCommit: (w: number | null) => void }) {
   const [dragging, setDragging] = useState(false);
+  const moved = useRef(false);
   const pageW = () => page.current?.clientWidth ?? window.innerWidth;
   const current = () => width ?? defaultPanelWidth(pageW());
   const [shown, setShown] = useState(() => clampPanelWidth(current(), pageW()));
@@ -40,12 +41,14 @@ function PanelResizer({ page, width, onCommit }: { page: React.RefObject<HTMLDiv
     e.preventDefault();
     e.currentTarget.focus();
     e.currentTarget.setPointerCapture(e.pointerId);
+    moved.current = false;
     setDragging(true);
   };
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragging || !page.current) return;
     const r = page.current.getBoundingClientRect();
     const w = clampPanelWidth(r.right - e.clientX, r.width);
+    moved.current = true;
     page.current.style.setProperty("--pp-w", `${w}px`);
     setShown(w);
   };
@@ -53,7 +56,7 @@ function PanelResizer({ page, width, onCommit }: { page: React.RefObject<HTMLDiv
     if (!dragging) return;
     setDragging(false);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
-    onCommit(shown);
+    if (moved.current) onCommit(shown);
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     const step = e.shiftKey ? 64 : 16;
@@ -117,7 +120,7 @@ function goProject(id: string, replace = false) {
 }
 
 /** Main entry point: chat with the selected project's Prime (left), projects (right). */
-export function ProjectsPage({ projectId }: { projectId: string | null }) {
+export function ProjectsPage({ projectId, focusPages = false }: { projectId: string | null; focusPages?: boolean }) {
   const { me } = useAuth();
   const canCreate = !me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin");
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
@@ -131,6 +134,10 @@ export function ProjectsPage({ projectId }: { projectId: string | null }) {
     localStorage.setItem(MOBILE_VIEW_KEY, v);
     setViewState(v);
   }, []);
+  // Opened on the Pages section (the page view's breadcrumb): on mobile that is the Project view.
+  useEffect(() => {
+    if (focusPages) setView("project");
+  }, [focusPages, projectId, setView]);
   const [panelWidth, setPanelWidth] = useState<number | null>(loadPanelWidth);
   const commitWidth = useCallback((w: number | null) => {
     if (w === null) {

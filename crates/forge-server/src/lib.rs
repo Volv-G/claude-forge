@@ -156,6 +156,17 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
     if let Ok(h) = tokio::runtime::Handle::try_current() {
         let e = engine.clone();
         h.spawn_blocking(move || e.worktree_housekeeping_all());
+        // ...and an explicit background sweep (each project at most every 10 minutes).
+        let e = engine.clone();
+        h.spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                let e = e.clone();
+                let _ = tokio::task::spawn_blocking(move || e.worktree_sweep_all()).await;
+            }
+        });
     }
     let pages = forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone());
     let triggers = forge_engine::triggers::Triggers::start(engine.clone(), chat.clone());

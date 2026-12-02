@@ -14,7 +14,7 @@ import { AuthProvider, useAuth } from "./state/auth";
 import { navigate, useHashRoute } from "./util/format";
 import { useVisualViewportVar } from "./util/mobile";
 
-function HealthBadge() {
+function useHealth() {
   const [health, setHealth] = useState<Health | null>(null);
   const [down, setDown] = useState(false);
   useEffect(() => {
@@ -36,6 +36,11 @@ function HealthBadge() {
       clearInterval(t);
     };
   }, []);
+  return { health, down };
+}
+
+function HealthBadge({ state }: { state: { health: Health | null; down: boolean } }) {
+  const { health, down } = state;
   if (down) return <span className="health bad">server unreachable</span>;
   if (!health) return null;
   return (
@@ -82,9 +87,10 @@ function Shell() {
   else if (pg) page = <PageView key={pg[1] + pg[2]} projectId={decodeURIComponent(pg[1])} pageId={decodeURIComponent(pg[2])} />;
   else if (path === "/runs") page = <RunsList />;
   else if (am) page = <AgentView key={am[1] + am[2]} projectId={decodeURIComponent(am[1])} name={decodeURIComponent(am[2])} />;
-  else page = <ProjectsPage projectId={pm ? decodeURIComponent(pm[1]) : null} />;
+  else page = <ProjectsPage projectId={pm ? decodeURIComponent(pm[1]) : null} focusPages={params.get("section") === "pages"} />;
 
   useVisualViewportVar();
+  const healthState = useHealth();
   return (
     <div className="app">
       <header className="topbar">
@@ -103,8 +109,8 @@ function Shell() {
         )}
         {MOCK && <span className="mock-badge">mock data</span>}
         <div className="spacer" />
-        <HealthBadge />
-        <UserMenu extra={<HealthBadge />} />
+        <HealthBadge state={healthState} />
+        <UserMenu extra={<HealthBadge state={healthState} />} />
       </header>
       <main className="main">{page}</main>
     </div>

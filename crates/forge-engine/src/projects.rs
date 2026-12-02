@@ -177,6 +177,9 @@ pub struct Project {
     /// Git worktrees by id (`<worker>/<name>`).
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub worktrees: IndexMap<String, Worktree>,
+    /// Branches Forge created for worktrees: only these are ever deleted as leftovers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_branches: Vec<String>,
     /// Extra env vars for runs in a worktree; values are templates over
     /// `{{ worktree.id|name|worker|slug|path }}`.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
@@ -417,6 +420,7 @@ impl ProjectStore {
             workers: IndexMap::new(),
             archived_at: None,
             worktrees: IndexMap::new(),
+            created_branches: Vec::new(),
             worktree_env: IndexMap::new(),
             git_identity: None,
         };
@@ -649,6 +653,17 @@ impl ProjectStore {
             }
         })?;
         err.map_or(Ok(()), Err)
+    }
+
+    /// Note (or, with `created: false`, forget) a branch Forge created for a worktree.
+    pub fn set_created_branch(&self, project: &str, branch: &str, created: bool) -> Result<()> {
+        self.update(project, |p| {
+            p.created_branches.retain(|b| b != branch);
+            if created {
+                p.created_branches.push(branch.to_string());
+            }
+        })
+        .map(|_| ())
     }
 
     /// Forget a worktree: its record, the sessions workers had in it and their locks.

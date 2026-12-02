@@ -268,13 +268,23 @@ function App() {
     const loadState = async () => {
       try {
         setState(await getJson("/state"));
-      } catch {
-        /* the stream reports revocation */
+      } catch (e) {
+        if ((e as { status?: number }).status === 404) setGone("This page was removed or its link was changed.");
+        /* otherwise the stream reports revocation */
       }
     };
 
     const connect = () => {
       es = new EventSource(`${base}/stream`);
+      // EventSource hides the status of a failed (re)connect: probe /state to tell a revoked link (404) from a network blip.
+      es.onerror = () => {
+        void getJson("/state").catch((e) => {
+          if ((e as { status?: number }).status === 404) {
+            es?.close();
+            setGone("This page was removed or its link was changed.");
+          }
+        });
+      };
       es.addEventListener("hello", () => void Promise.all([loadSource(), loadState()]));
       es.addEventListener("state", (e) => {
         setState(JSON.parse((e as MessageEvent).data));

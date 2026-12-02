@@ -19,7 +19,7 @@ use forge_engine::pages::{self, NoticeKind, PageInfo, PageNotice};
 use futures::Stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use tokio::sync::broadcast::{error::RecvError, Receiver};
@@ -150,10 +150,65 @@ pub(crate) async fn page_emit(State(s): State<AppState>, Path((project, page, se
 
 /// `GET …/stream`: SSE with `state` (full state), `source` (new version) and
 /// `revoked` (the link was regenerated or the page deleted; the stream ends).
-pub(crate) async fn page_stream(State(s): State<AppState>, Path((project, page, secret)): PageKey) -> Response {
+pub(crate) async fn page_stream(State(s): State<AppState>, Path((project, page, secret)): PageKey, req: Request) -> Response {
     let Some(info) = check(&s, &project, &page, &secret) else { return not_found() };
+    let peer = req.extensions().get::<axum::extract::ConnectInfo<SocketAddr>>().map(|c| c.0);
+    let client = crate::auth::client_ip(req.headers(), peer).map(|i| i.to_string()).unwrap_or_else(|| "unknown".into());
+    let Some(guard) = ConnGuard::acquire(&project, &page, &client, MAX_STREAMS_PER_PAGE, MAX_STREAMS_PER_IP) else {
+        return bad(StatusCode::TOO_MANY_REQUESTS, "too many open connections to this page");
+    };
     let first = Event::default().event("hello").data(json!({"version": info.current_version}).to_string());
-    cors(page_sse(s, project, page, false, first).into_response())
+    cors(page_sse(s, project, page, false, first, Some(guard)).into_response())
+}
+
+/// Concurrent public SSE connections allowed per page, and per client IP and page.
+const MAX_STREAMS_PER_PAGE: usize = 50;
+const MAX_STREAMS_PER_IP: usize = 5;
+
+type StreamCounts = HashMap<String, (usize, HashMap<String, usize>)>;
+
+fn stream_counts() -> &'static std::sync::Mutex<StreamCounts> {
+    static C: std::sync::OnceLock<std::sync::Mutex<StreamCounts>> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// One open public stream; releases its slot when the stream is dropped.
+struct ConnGuard {
+    page: String,
+    client: String,
+}
+
+impl ConnGuard {
+    fn acquire(project: &str, page: &str, client: &str, max_page: usize, max_ip: usize) -> Option<ConnGuard> {
+        let key = format!("{project}/{page}");
+        let mut all = stream_counts().lock().unwrap();
+        let (total, ips) = all.entry(key.clone()).or_default();
+        let mine = ips.entry(client.to_string()).or_default();
+        if *total >= max_page || *mine >= max_ip {
+            return None;
+        }
+        *total += 1;
+        *mine += 1;
+        Some(ConnGuard { page: key, client: client.to_string() })
+    }
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        let mut all = stream_counts().lock().unwrap();
+        if let Some((total, ips)) = all.get_mut(&self.page) {
+            *total = total.saturating_sub(1);
+            if let Some(n) = ips.get_mut(&self.client) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    ips.remove(&self.client);
+                }
+            }
+            if *total == 0 {
+                all.remove(&self.page);
+            }
+        }
+    }
 }
 
 /// `delivery` SSE event: the public fields of one record (ids, type, target, status, times).
@@ -175,6 +230,7 @@ struct Sse2 {
     /// Public streams end on revoke; the Forge UI's keeps going.
     public: bool,
     done: bool,
+    _guard: Option<ConnGuard>,
 }
 
 async fn recv_event(ev: &mut Option<Receiver<ForgeEvent>>) -> Result<ForgeEvent, RecvError> {
@@ -184,7 +240,7 @@ async fn recv_event(ev: &mut Option<Receiver<ForgeEvent>>) -> Result<ForgeEvent,
     }
 }
 
-fn page_sse(s: AppState, project: String, page: String, with_events: bool, first: Event) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+fn page_sse(s: AppState, project: String, page: String, with_events: bool, first: Event, guard: Option<ConnGuard>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut st = Sse2 {
@@ -200,6 +256,7 @@ fn page_sse(s: AppState, project: String, page: String, with_events: bool, first
         q: VecDeque::from([first]),
         public: !with_events,
         done: false,
+        _guard: guard,
     };
     let snapshot = st.activity_snapshot();
     st.q.push_back(snapshot);
@@ -248,6 +305,10 @@ fn page_sse(s: AppState, project: String, page: String, with_events: bool, first
 impl Sse2 {
     /// Busy/idle of the page's targets; an `agents` event only when it changed.
     fn poll_agents(&mut self) {
+        // The page's targets can change while the stream is open.
+        if let Ok(info) = self.s.pages.get(&self.project, &self.page) {
+            self.targets = info.targets;
+        }
         let agents = json!({"agents": self.s.chat.target_states(&self.project, &self.targets)}).to_string();
         if agents != self.agents {
             self.q.push_back(Event::default().event("agents").data(agents.clone()));
@@ -416,7 +477,7 @@ pub(crate) async fn page_events_api(State(s): State<AppState>, Path((id, page)):
 pub(crate) async fn stream_api(State(s): State<AppState>, Path((id, page)): Path<(String, String)>) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     require_project(&s, &id)?;
     s.pages.get(&id, &page).map_err(page_err)?;
-    Ok(page_sse(s, id, page, true, Event::default().event("hello").data("{}")))
+    Ok(page_sse(s, id, page, true, Event::default().event("hello").data("{}"), None))
 }
 
 // ---------------------------------------------------------------------------

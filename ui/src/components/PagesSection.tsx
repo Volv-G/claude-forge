@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { PageSummary } from "../api/types";
 import { fmtRelative, navigate } from "../util/format";
@@ -12,6 +12,13 @@ export function pagePath(projectId: string, pageId: string) {
 export function PagesSection({ projectId }: { projectId: string }) {
   const [pages, setPages] = useState<PageSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+
+  // Opened through `#/projects/<id>?section=pages` (the page view's breadcrumb): bring the section into view.
+  const wanted = pages !== null && /[?&]section=pages/.test(window.location.hash);
+  useEffect(() => {
+    if (wanted) root.current?.scrollIntoView({ block: "start" });
+  }, [wanted]);
 
   useEffect(() => {
     let alive = true;
@@ -30,7 +37,7 @@ export function PagesSection({ projectId }: { projectId: string }) {
   }, [projectId]);
 
   return (
-    <div className="pdetail-section">
+    <div className="pdetail-section" ref={root}>
       <div className="pdetail-h">
         Pages <span className="muted">{pages?.length ?? 0}</span>
       </div>

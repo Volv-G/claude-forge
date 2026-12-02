@@ -168,6 +168,21 @@ impl Deliveries {
         self.update(project, |r| r.prime && r.status == DeliveryStatus::Working && Self::advance(r, to));
     }
 
+    /// The turn that took the event ended before answering it: it goes back to
+    /// `Delivered` (queued) until the turn that really handles it ends.
+    pub fn requeued(&self, project: &str, event: &str, target: &Target) {
+        let label = target.label();
+        self.update(project, |r| {
+            if r.id == event && r.target == label && r.status == DeliveryStatus::Working {
+                r.status = DeliveryStatus::Delivered;
+                r.how = Some("queued".into());
+                true
+            } else {
+                false
+            }
+        });
+    }
+
     /// A worker run ended.
     pub fn run_ended(&self, run: &str, ok: bool) {
         let to = if ok { DeliveryStatus::Done } else { DeliveryStatus::Failed };

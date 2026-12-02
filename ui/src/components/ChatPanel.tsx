@@ -403,8 +403,9 @@ function Composer({
     if (!ta) return;
     const cur = textRef.current;
     // The caret last seen in the textarea (it keeps no reliable one once the user selected text elsewhere);
-    // a draft the user never put the caret in gets the quote at its end.
-    const at = caretKnown.current ? sel.current : { start: cur.length, end: cur.length };
+    // a draft the user never put the caret in: the quote goes at the start of an empty draft, else at the end (on a new line).
+    const end = cur.trim() === "" ? 0 : cur.length;
+    const at = caretKnown.current ? sel.current : { start: end, end: cur.trim() === "" ? cur.length : end };
     const r = insertQuote(cur, at.start, at.end, md);
     textRef.current = r.value;
     sel.current = { start: r.caret, end: r.caret };

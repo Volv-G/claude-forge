@@ -89,3 +89,9 @@ export function nextImageLabel(used: string[]): string {
   while (used.includes(`image-${n}`)) n++;
   return `image-${n}`;
 }
+
+/** Only Forge chat images (relative `api/projects/<id>/chat/images/<file>`) and data:/blob: URLs may load. */
+export function isAllowedImageSrc(src: string): boolean {
+  if (/^(data:image\/|blob:)/i.test(src)) return true;
+  return /^(\.\/)?api\/projects\/[^/?#:]+\/chat\/images\/[^/?#]+$/.test(src);
+}

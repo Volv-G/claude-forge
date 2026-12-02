@@ -2,6 +2,7 @@ import { memo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { inAppPageRoute } from "../util/pageLinks";
+import { isAllowedImageSrc } from "../util/images";
 
 /**
  * GitHub-flavoured Markdown for chat text. Links open in a new tab; images
@@ -19,7 +20,11 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
             return route ? <a {...props} href={route} /> : <a {...props} target="_blank" rel="noreferrer noopener" />;
           },
           img: ({ node: _node, src, alt }) =>
-            src ? (
+            src && !isAllowedImageSrc(src) ? (
+              <a href={src} target="_blank" rel="noreferrer noopener">
+                [image: {alt ?? ""}]({src})
+              </a>
+            ) : src ? (
               <a className="chat-img-link" href={src} target="_blank" rel="noopener noreferrer" title={`${alt ?? "image"} (open full size)`}>
                 <img className="chat-img" src={src} alt={alt ?? ""} loading="lazy" />
               </a>

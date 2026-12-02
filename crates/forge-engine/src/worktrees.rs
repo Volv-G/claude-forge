@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, EngineError>;
@@ -108,6 +108,21 @@ fn cache() -> &'static Mutex<HashMap<String, (Instant, Status)>> {
     C.get_or_init(Default::default)
 }
 const CACHE_TTL: Duration = Duration::from_secs(3);
+
+/// Per-worktree lock: start_run (until the run is registered as active) and
+/// remove/merge of the same worktree exclude each other.
+pub(crate) fn wt_lock(project: &str, id: &str) -> Arc<Mutex<()>> {
+    static L: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    L.get_or_init(Default::default).lock().unwrap().entry(format!("{project}\n{id}")).or_default().clone()
+}
+
+/// Minimum time between background sweeps of one project.
+const SWEEP_EVERY: Duration = Duration::from_secs(600);
+
+fn sweep_times() -> &'static Mutex<HashMap<String, Instant>> {
+    static C: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
 
 fn invalidate(path: &str) {
     cache().lock().unwrap().remove(path);
@@ -262,11 +277,12 @@ impl Engine {
         }
     }
 
-    /// Worktrees of a project (optionally one worker's), after housekeeping.
+    /// Worktrees of a project (optionally one worker's). A read: it only prunes
+    /// stale git metadata (never work); deleting leftovers is [Self::worktree_housekeeping]'s job.
     pub fn list_worktrees(&self, project: &str, worker: Option<&str>) -> Result<Vec<WorktreeInfo>> {
         let p = self.wt_project(project)?;
-        if !p.worktrees.is_empty() {
-            let _ = self.worktree_housekeeping(project);
+        if p.worktrees.values().any(|w| !Path::new(&w.path).is_dir()) {
+            let _ = git::run(Path::new(&p.workspace), &["worktree", "prune"], git::QUICK);
         }
         self.worktree_infos(project, worker)
     }
@@ -331,7 +347,9 @@ impl Engine {
             path: clean_path(&path).display().to_string(),
             created_at: Utc::now(),
         };
+        let _ = self.projects().set_created_branch(project, &branch, true);
         if let Err(e) = self.projects().add_worktree(project, wt.clone()) {
+            let _ = self.projects().set_created_branch(project, &branch, false);
             let _ = git::run(ws, &["worktree", "remove", "--force", &path_s], git::SLOW);
             let _ = git::run(ws, &["branch", "-D", &branch], git::QUICK);
             return Err(internal(e));
@@ -346,12 +364,22 @@ impl Engine {
     /// Rebase the worktree's branch onto its base, fast-forward the base, then
     /// (unless `keep`) remove the worktree, its branch and the workers' sessions in it.
     pub fn merge_worktree(&self, project: &str, id: &str, keep: bool) -> Result<MergeReport> {
+        let lock = wt_lock(project, id);
+        let out = {
+            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.merge_worktree_locked(project, id, keep)
+        };
+        let _ = self.worktree_housekeeping(project);
+        out
+    }
+
+    fn merge_worktree_locked(&self, project: &str, id: &str, keep: bool) -> Result<MergeReport> {
         let p = self.wt_project(project)?;
         let wt = self.wt_record(project, id)?;
         let ws = Path::new(&p.workspace);
         let wtp = Path::new(&wt.path);
         if !wtp.is_dir() {
-            return Err(conflict(format!("the directory of worktree `{id}` is missing; list_worktrees cleans it up")));
+            return Err(conflict(format!("the directory of worktree `{id}` is missing; the next housekeeping sweep cleans it up (or remove_worktree)")));
         }
         let active = self.wt_active_runs(project, id);
         if !active.is_empty() {
@@ -429,6 +457,16 @@ impl Engine {
     /// (unless `delete_branch` is false) and the workers' sessions in it.
     /// Needs `force` for uncommitted changes or commits not merged into the base.
     pub fn remove_worktree(&self, project: &str, id: &str, delete_branch: bool, force: bool) -> Result<Removed> {
+        let lock = wt_lock(project, id);
+        let out = {
+            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.remove_worktree_locked(project, id, delete_branch, force)
+        };
+        let _ = self.worktree_housekeeping(project);
+        out
+    }
+
+    fn remove_worktree_locked(&self, project: &str, id: &str, delete_branch: bool, force: bool) -> Result<Removed> {
         let p = self.wt_project(project)?;
         let wt = self.wt_record(project, id)?;
         let active = self.wt_active_runs(project, id);
@@ -482,6 +520,9 @@ impl Engine {
         if delete_branch && git::branch_exists(ws, &wt.branch).unwrap_or(false) {
             let o = git::run(ws, &["branch", "-D", &wt.branch], git::QUICK).map_err(internal)?;
             removed.branch = o.ok;
+            if o.ok {
+                let _ = self.projects().set_created_branch(project, &wt.branch, false);
+            }
         }
         removed.instances = self.projects().remove_worktree_record(project, &wt.id()).map_err(internal)?;
         Ok(removed)
@@ -512,6 +553,7 @@ impl Engine {
                 match git::ahead_behind(ws, &against, &wt.branch) {
                     Some((0, _)) => {
                         if git::run(ws, &["branch", "-D", &wt.branch], git::QUICK).is_ok_and(|o| o.ok) {
+                            let _ = self.projects().set_created_branch(project, &wt.branch, false);
                             rep.deleted_branches.push(wt.branch.clone());
                         }
                     }
@@ -524,20 +566,22 @@ impl Engine {
             }
             invalidate(&wt.path);
         }
-        // 2. Orphan `<worker>/<name>` branches (no record) that are fully merged into HEAD.
+        // 2. Orphan `<worker>/<name>` branches (no record) that Forge created and that are fully merged into HEAD.
+        //    Hand-made branches with such names are left alone.
         let p = self.wt_project(project)?;
         for w in p.workers.keys() {
             let prefix = format!("refs/heads/{w}/");
             let Ok(o) = git::run(ws, &["for-each-ref", "--format=%(refname:short)", &prefix], git::QUICK) else { continue };
             for branch in o.lines() {
                 let Some(name) = branch.strip_prefix(&format!("{w}/")) else { continue };
-                if !valid_name(name) || p.worktrees.contains_key(&branch) || handled.contains(&branch) {
+                if !valid_name(name) || p.worktrees.contains_key(&branch) || handled.contains(&branch) || !p.created_branches.contains(&branch) {
                     continue;
                 }
                 // Still checked out somewhere (e.g. a worktree made by hand)? `branch -d` refuses; fine.
                 match git::ahead_behind(ws, "HEAD", &branch) {
                     Some((0, _)) => {
                         if git::run(ws, &["branch", "-d", &branch], git::QUICK).is_ok_and(|o| o.ok) {
+                            let _ = self.projects().set_created_branch(project, &branch, false);
                             rep.deleted_branches.push(branch.clone());
                         }
                     }
@@ -556,9 +600,31 @@ impl Engine {
         Ok(rep)
     }
 
+    /// Housekeeping for one project unless it ran within the last 10 minutes (any caller).
+    pub fn worktree_sweep(&self, project: &str) -> Option<Housekeeping> {
+        {
+            let mut t = sweep_times().lock().unwrap();
+            if t.get(project).is_some_and(|at| at.elapsed() < SWEEP_EVERY) {
+                return None;
+            }
+            t.insert(project.to_string(), Instant::now());
+        }
+        self.worktree_housekeeping(project).ok()
+    }
+
+    /// Rate-limited housekeeping for every project (the periodic background sweep).
+    pub fn worktree_sweep_all(&self) {
+        for p in self.projects().list() {
+            if !p.worktrees.is_empty() || !p.workers.is_empty() {
+                self.worktree_sweep(&p.id);
+            }
+        }
+    }
+
     /// Housekeeping for every project (run at server start).
     pub fn worktree_housekeeping_all(&self) {
         for p in self.projects().list() {
+            sweep_times().lock().unwrap().insert(p.id.clone(), Instant::now());
             if !p.worktrees.is_empty() || !p.workers.is_empty() {
                 if let Err(e) = self.worktree_housekeeping(&p.id) {
                     tracing::warn!("worktree housekeeping for {}: {e}", p.id);

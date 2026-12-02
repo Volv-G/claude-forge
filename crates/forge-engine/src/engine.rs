@@ -618,6 +618,13 @@ impl Engine {
             return Err(invalid(format!("missing required input(s): {}", missing.join(", "))));
         }
 
+        // Held until the run is registered as active, so remove/merge of this worktree can't slip in between.
+        let wt_lock = req.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()).zip(project.as_ref()).map(|(id, p)| crate::worktrees::wt_lock(&p.id, id));
+        let _wt_guard = wt_lock.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
+        let project = match &project {
+            Some(p) if _wt_guard.is_some() => self.inner.projects.get(&p.id).or(project),
+            _ => project,
+        };
         let worktree = match req.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             None => None,
             Some(id) => {

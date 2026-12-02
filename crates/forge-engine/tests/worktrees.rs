@@ -268,7 +268,11 @@ fn housekeeping_fixes_stale_state_but_never_deletes_unmerged_work() {
     session(&f, "coder", "coder/ghost");
     // (d) orphan branches: one merged, one with unmerged work.
     git(&f.repo, &["branch", "coder/old-merged"]);
+    e.projects().set_created_branch("demo", "coder/old-merged", true).unwrap();
+    // A hand-made branch named like a worker branch is not Forge's to delete, even when merged.
+    git(&f.repo, &["branch", "coder/hand-made"]);
     git(&f.repo, &["branch", "coder/old-unmerged"]);
+    e.projects().set_created_branch("demo", "coder/old-unmerged", true).unwrap();
     git(&f.repo, &["checkout", "-q", "coder/old-unmerged"]);
     commit(&f.repo, "u.txt", "u", "unmerged");
     git(&f.repo, &["checkout", "-q", "main"]);
@@ -287,7 +291,7 @@ fn housekeeping_fixes_stale_state_but_never_deletes_unmerged_work() {
     assert_eq!(rep.dropped_instances, ["coder in coder/ghost"]);
 
     let branches = git(&f.repo, &["branch", "--format=%(refname:short)"]);
-    for kept in ["main", "coder/gone-unmerged", "coder/old-unmerged", "somebody/else"] {
+    for kept in ["main", "coder/hand-made", "coder/gone-unmerged", "coder/old-unmerged", "somebody/else"] {
         assert!(branches.lines().any(|l| l == kept), "{kept} should remain: {branches}");
     }
     for gone in ["coder/gone-merged", "coder/old-merged"] {
@@ -299,8 +303,22 @@ fn housekeeping_fixes_stale_state_but_never_deletes_unmerged_work() {
     // Idempotent apart from the report of unmerged branches.
     let again = e.worktree_housekeeping("demo").unwrap();
     assert!(again.dropped_worktrees.is_empty() && again.deleted_branches.is_empty() && again.dropped_instances.is_empty());
-    // list_worktrees runs it too.
     assert!(e.list_worktrees("demo", None).unwrap().is_empty());
+}
+
+#[test]
+fn listing_worktrees_never_deletes_anything() {
+    let f = fixture("list-readonly");
+    let e = &f.engine;
+    let a = e.create_worktree("demo", "coder", "gone", None).unwrap();
+    std::fs::remove_dir_all(&a.path).unwrap();
+    let list = e.list_worktrees("demo", None).unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(git(&f.repo, &["branch", "--format=%(refname:short)"]).lines().any(|l| l == "coder/gone"));
+    // The explicit housekeeping (and the rate-limited sweep) does the cleanup.
+    assert!(e.worktree_sweep("demo").is_some());
+    assert!(e.worktree_sweep("demo").is_none(), "rate limited");
+    assert!(e.projects().get("demo").unwrap().worktrees.is_empty());
 }
 
 const ENV_PIPE: &str = r#"

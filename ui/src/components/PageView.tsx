@@ -218,7 +218,7 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
             {project?.name ?? projectId}
           </a>
           <span className="crumb-sep">›</span>
-          <a className="crumb-mid" href={`#/projects/${encodeURIComponent(projectId)}`}>
+          <a className="crumb-mid" href={`#/projects/${encodeURIComponent(projectId)}?section=pages`}>
             Pages
           </a>
           <span className="crumb-sep">›</span>

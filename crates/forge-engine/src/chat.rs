@@ -157,7 +157,7 @@ fn route_user(st: &mut ChatState, text: &str, author: &str, images: &[ChatImage]
     if st.busy {
         if let Some(tx) = &st.steer {
             if tx.send(AgentMessage { text: steer_line(author, text), images: loaded }).is_ok() {
-                st.track.sent.push_back(SteerMsg { text: text.to_string(), author: author.to_string(), images: images.to_vec(), forge: false });
+                st.track.sent.push_back(SteerMsg { text: text.to_string(), author: author.to_string(), images: images.to_vec(), forge: false, event: None });
                 return Delivery::Steered;
             }
             st.steer = None;
@@ -174,6 +174,8 @@ struct SteerMsg {
     images: Vec<ChatImage>,
     /// A Forge message (e.g. a human answer), not typed by a user.
     forge: bool,
+    /// The event this message delivers to Prime (its delivery record follows the turn that answers it).
+    event: Option<String>,
 }
 
 /// Where the steer messages of the running turn stand, so that none is lost:
@@ -217,6 +219,9 @@ fn finish_session(st: &mut ChatState, cancelled: bool) {
     if cancelled {
         return;
     }
+    for m in lost.iter().filter_map(|m| m.event.clone()) {
+        st.requeued_events.push(m);
+    }
     for m in lost.into_iter().rev() {
         st.queue.push_front(if m.forge { Pending::Forge { text: m.text } } else { Pending::User { text: m.text, author: m.author, images: m.images } });
     }
@@ -229,6 +234,8 @@ struct ChatState {
     /// Input of the running Prime turn (set only while a session is live).
     steer: Option<mpsc::UnboundedSender<AgentMessage>>,
     track: SteerTrack,
+    /// Steered events whose turn ended before it answered them (their deliveries go back to queued).
+    requeued_events: Vec<String>,
     cancel: Option<CancellationToken>,
     total_cost: f64,
     last_error: Option<String>,
@@ -753,7 +760,14 @@ impl ChatManager {
                 st.steer = Some(tx);
             }
             let result = runtime.run(req, AgentIo { sink, input: rx, cancel: cancel.clone() }).await;
-            finish_session(&mut chat.state.lock().unwrap(), matches!(result, Err(AgentError::Cancelled)));
+            let requeued = {
+                let mut st = chat.state.lock().unwrap();
+                finish_session(&mut st, matches!(result, Err(AgentError::Cancelled)));
+                std::mem::take(&mut st.requeued_events)
+            };
+            for ev in requeued {
+                self.engine.events().deliveries().requeued(&chat.project_id, &ev, &Target::Prime);
+            }
             match result {
                 Ok(r) => {
                     if let Some(sid) = r.session_id.clone() {
@@ -849,7 +863,7 @@ impl ChatManager {
             if st.busy {
                 if let Some(tx) = &st.steer {
                     if tx.send(AgentMessage { text: format!("{text}\n(delivered while you were working)"), images: images.clone() }).is_ok() {
-                        st.track.sent.push_back(SteerMsg { text: text.clone(), author: "forge".into(), images: vec![], forge: true });
+                        st.track.sent.push_back(SteerMsg { text: text.clone(), author: "forge".into(), images: vec![], forge: true, event: event.map(|e| e.id.clone()) });
                         outcome = Some(DeliveryOutcome::Steered);
                     } else {
                         st.steer = None;
@@ -1534,6 +1548,22 @@ mod tests {
         assert_eq!(status()[1], ("ev-2".into(), DeliveryStatus::Working, Some("steered".into())));
         let st = mgr.target_states(&id, &[Target::Prime]);
         assert_eq!((st[0].state, st[0].queued), ("working", 1));
+        // the turn ends without answering it: requeued, so the turn's end must not mark it done
+        let requeued = {
+            let mut s = chat.state.lock().unwrap();
+            finish_session(&mut s, false);
+            std::mem::take(&mut s.requeued_events)
+        };
+        assert_eq!(requeued, ["ev-2"]);
+        for e in requeued {
+            engine.events().deliveries().requeued(&id, &e, &Target::Prime);
+        }
+        engine.events().deliveries().prime_turn_ended(&id, true);
+        assert_eq!(status()[1], ("ev-2".into(), DeliveryStatus::Delivered, Some("queued".into())));
+        // the turn that handles it: working, then done
+        engine.events().deliveries().prime_turn_started(&id);
+        engine.events().deliveries().prime_turn_ended(&id, true);
+        assert_eq!(status()[1].1, DeliveryStatus::Done);
         let _ = std::fs::remove_dir_all(&root);
     }
 
