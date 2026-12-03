@@ -717,8 +717,28 @@ impl Triggers {
         self.engine.projects().dir(project).join("triggers").join(format!("{tid}.jsonl"))
     }
 
+    /// Read a project's triggers. A missing file is an empty list; a file that can't be read or
+    /// parsed is an error (callers must not treat it as "no triggers" and write over it).
+    fn try_load(&self, project: &str) -> Result<Vec<Trigger>, TriggerError> {
+        let path = self.file(project);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => {
+                tracing::error!("triggers of project `{project}`: can't read {}: {e}", path.display());
+                return Err(TriggerError::Invalid(format!("can't read triggers.json of project `{project}`: {e}")));
+            }
+        };
+        serde_json::from_str(&text).map_err(|e| {
+            tracing::error!("triggers of project `{project}`: {} is unreadable ({e}); leaving the file untouched, no trigger of this project runs", path.display());
+            TriggerError::Invalid(format!("triggers.json of project `{project}` is unreadable ({e}); fix or remove the file (it is not overwritten)"))
+        })
+    }
+
+    /// Like [try_load], for readers that can only skip: an unreadable file is logged (by
+    /// [try_load]) and counts as empty.
     fn load(&self, project: &str) -> Vec<Trigger> {
-        std::fs::read_to_string(self.file(project)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        self.try_load(project).unwrap_or_default()
     }
 
     fn save(&self, project: &str, list: &[Trigger]) -> Result<(), TriggerError> {
@@ -730,7 +750,8 @@ impl Triggers {
 
     fn mutate<R>(&self, project: &str, f: impl FnOnce(&mut Vec<Trigger>) -> Result<R, TriggerError>) -> Result<R, TriggerError> {
         let _g = self.io.lock().unwrap();
-        let mut list = self.load(project);
+        // Never start from an unreadable file: saving would overwrite every trigger in it.
+        let mut list = self.try_load(project)?;
         let r = f(&mut list)?;
         self.save(project, &list)?;
         Ok(r)
@@ -741,7 +762,7 @@ impl Triggers {
     }
 
     pub fn get(&self, project: &str, id: &str) -> Result<Trigger, TriggerError> {
-        self.load(project).into_iter().find(|t| t.id == id).ok_or_else(|| TriggerError::NotFound(format!("trigger `{id}` not found")))
+        self.try_load(project)?.into_iter().find(|t| t.id == id).ok_or_else(|| TriggerError::NotFound(format!("trigger `{id}` not found")))
     }
 
     fn project_exists(&self, project: &str) -> Result<crate::projects::Project, TriggerError> {
@@ -1251,15 +1272,41 @@ impl Triggers {
         let mut rx = self.engine.events().subscribe();
         loop {
             match rx.recv().await {
-                Ok(ev) => self.on_event(&ev),
+                Ok(ev) => {
+                    // File I/O and firings can block (see [Triggers::spawn_fire]): off the async task.
+                    let t = self.clone();
+                    tokio::task::spawn_blocking(move || t.on_event_with(&ev, &*t.spawn_fire()));
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => tracing::warn!("trigger event watcher lagged by {n} events"),
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
     }
 
+    /// A firing dispatcher that runs each firing on its own blocking thread: a firing stuck
+    /// on a worktree lock (a merge holds it for minutes) can't hold up other triggers.
+    fn spawn_fire(self: &Arc<Self>) -> Box<dyn Fn(&str, &str, FireInput) + Send + Sync> {
+        let t = self.clone();
+        Box::new(move |project: &str, id: &str, input: FireInput| {
+            let (t, project, id) = (t.clone(), project.to_string(), id.to_string());
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = t.fire(&project, &id, input) {
+                    tracing::warn!("trigger `{id}`: {e}");
+                }
+            });
+        })
+    }
+
     /// Handle one published event: release finished runs (queue), fire matching event triggers.
     pub fn on_event(&self, ev: &ForgeEvent) {
+        self.on_event_with(ev, &|project, id, input| {
+            if let Err(e) = self.fire(project, id, input) {
+                tracing::warn!("trigger `{id}`: {e}");
+            }
+        });
+    }
+
+    fn on_event_with(&self, ev: &ForgeEvent, fire: &dyn Fn(&str, &str, FireInput)) {
         if ev.source.kind == EventSourceKind::Run && ev.r#type.starts_with("run.") {
             if let Some(run_id) = ev.source.id.as_deref() {
                 self.run_ended(&ev.project, run_id);
@@ -1282,9 +1329,7 @@ impl Triggers {
                     continue;
                 }
             }
-            if let Err(e) = self.fire(&ev.project, &t.id, FireInput::event(ev)) {
-                tracing::warn!("trigger `{}`: {e}", t.id);
-            }
+            fire(&ev.project, &t.id, FireInput::event(ev));
         }
     }
 
@@ -1312,6 +1357,14 @@ impl Triggers {
     /// Serve the schedules due at `now`; returns the earliest next fire time.
     /// Times missed while the server was down are skipped and logged once.
     pub fn scheduler_pass(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.scheduler_pass_with(now, &|project, id, input| {
+            if let Err(e) = self.fire(project, id, input) {
+                tracing::warn!("trigger `{id}`: {e}");
+            }
+        })
+    }
+
+    fn scheduler_pass_with(&self, now: DateTime<Utc>, fire: &dyn Fn(&str, &str, FireInput)) -> Option<DateTime<Utc>> {
         let mut earliest: Option<DateTime<Utc>> = None;
         for p in self.engine.projects().list() {
             if p.archived_at.is_some() {
@@ -1345,9 +1398,7 @@ impl Triggers {
                 if let Some(due) = next.filter(|n| *n <= now) {
                     self.cursors.lock().unwrap().insert(key.clone(), now);
                     self.set_tick(&p.id, &t.id, now);
-                    if let Err(e) = self.fire(&p.id, &t.id, FireInput::schedule(&p.id, &t.id, due)) {
-                        tracing::warn!("trigger `{}`: {e}", t.id);
-                    }
+                    fire(&p.id, &t.id, FireInput::schedule(&p.id, &t.id, due));
                     next = sched.next_after(now);
                 }
                 if let Some(n) = next {
@@ -1370,7 +1421,11 @@ impl Triggers {
     async fn scheduler_loop(self: Arc<Self>) {
         loop {
             let now = Utc::now();
-            let earliest = self.scheduler_pass(now);
+            let t = self.clone();
+            let earliest = tokio::task::spawn_blocking(move || t.scheduler_pass_with(now, &*t.spawn_fire())).await.unwrap_or_else(|e| {
+                tracing::error!("trigger scheduler pass failed: {e}");
+                None
+            });
             let wait = earliest.map(|e| (e - Utc::now()).to_std().unwrap_or(Duration::ZERO)).unwrap_or(Duration::from_secs(60));
             let wait = wait.clamp(Duration::from_millis(200), Duration::from_secs(60));
             tokio::select! {

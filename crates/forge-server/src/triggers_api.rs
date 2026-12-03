@@ -76,7 +76,13 @@ pub(crate) struct FireBody {
 pub(crate) async fn fire(State(s): State<AppState>, Extension(p): Extension<Principal>, Path((id, tid)): Path<(String, String)>, body: Option<Json<FireBody>>) -> ApiResult<Json<Value>> {
     require_prime_role(&s, &p)?;
     let payload = body.map(|b| b.0.payload).unwrap_or(Value::Null);
-    let outcome = s.triggers.fire(&id, &tid, FireInput::manual(&id, &tid, &p.username, payload)).map_err(trigger_err)?;
+    // A firing can wait on a worktree lock for minutes: not on an async worker.
+    let triggers = s.triggers.clone();
+    let input = FireInput::manual(&id, &tid, &p.username, payload);
+    let outcome = tokio::task::spawn_blocking(move || triggers.fire(&id, &tid, input))
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("firing failed: {e}")))?
+        .map_err(trigger_err)?;
     Ok(Json(json!({"outcome": outcome})))
 }
 
@@ -133,6 +139,16 @@ fn mcp_id(a: &Value) -> Result<&str, String> {
     a.get("id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| "missing `id` (the trigger id; see list_triggers)".to_string())
 }
 
+/// The `fire_trigger` tool (async: the firing runs on a blocking thread, see [fire]).
+pub(crate) async fn mcp_fire(s: &AppState, project: &str, a: &Value) -> Result<Value, String> {
+    let id = mcp_id(a)?.to_string();
+    let payload = a.get("payload").cloned().unwrap_or(Value::Null);
+    let (triggers, project) = (s.triggers.clone(), project.to_string());
+    let input = FireInput::manual(&project, &id, "Prime", payload);
+    let outcome = tokio::task::spawn_blocking(move || triggers.fire(&project, &id, input)).await.map_err(|e| format!("firing failed: {e}"))?.map_err(|e| e.to_string())?;
+    Ok(json!({"outcome": outcome}))
+}
+
 pub(crate) fn mcp_call(s: &AppState, project: &str, name: &str, a: &Value) -> Option<Result<Value, String>> {
     let e = |e: TriggerError| e.to_string();
     Some(match name {
@@ -153,10 +169,6 @@ pub(crate) fn mcp_call(s: &AppState, project: &str, name: &str, a: &Value) -> Op
             s.triggers.update(project, id, patch).map_err(e).map(|t| json!({"trigger": s.triggers.view(project, &t, false)}))
         }),
         "delete_trigger" => mcp_id(a).and_then(|id| s.triggers.delete(project, id).map_err(e).map(|_| json!({"deleted": id}))),
-        "fire_trigger" => mcp_id(a).and_then(|id| {
-            let payload = a.get("payload").cloned().unwrap_or(Value::Null);
-            s.triggers.fire(project, id, FireInput::manual(project, id, "Prime", payload)).map_err(e).map(|o| json!({"outcome": o}))
-        }),
         "trigger_history" => mcp_id(a).and_then(|id| {
             let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 100) as usize;
             s.triggers.history(project, id, limit).map_err(e).map(|h| json!({"history": h}))

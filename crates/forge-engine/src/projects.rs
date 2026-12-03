@@ -482,10 +482,27 @@ impl ProjectStore {
 
     /// Apply `f` and persist. Returns the updated project.
     pub fn update(&self, id: &str, f: impl FnOnce(&mut Project)) -> Result<Project> {
+        self.try_update(id, |p| {
+            f(p);
+            Ok(())
+        })
+        .map(|(p, ())| p)
+    }
+
+    /// Like [update], but `f` may refuse: on `Err` nothing is changed or saved. Checks done
+    /// inside `f` are atomic with the change (the store's write lock is held, and workers
+    /// can't become busy meanwhile, see [set_worker_busy]).
+    pub fn try_update<R>(&self, id: &str, f: impl FnOnce(&mut Project) -> Result<R>) -> Result<(Project, R)> {
         let mut projects = self.projects.write().unwrap();
         let p = projects.get_mut(id).with_context(|| format!("project `{id}` not found"))?;
         let before = p.clone();
-        f(p);
+        let r = match f(p) {
+            Ok(r) => r,
+            Err(e) => {
+                *p = before;
+                return Err(e);
+            }
+        };
         let mut reason = None;
         if *p != before {
             if let Err(e) = self.save(p) {
@@ -506,10 +523,10 @@ impl ProjectStore {
         }
         let p = p.clone();
         drop(projects);
-        if let Some(r) = reason {
-            self.notify(id, r);
+        if let Some(why) = reason {
+            self.notify(id, why);
         }
-        Ok(self.with_runtime_state(p))
+        Ok((self.with_runtime_state(p), r))
     }
 
     /// Set the status line (empty clears it). At most [MAX_STATUS_CHARS] characters.
@@ -651,14 +668,14 @@ impl ProjectStore {
     }
 
     pub fn remove_worker(&self, project: &str, name: &str) -> Result<()> {
-        anyhow::ensure!(!self.is_worker_busy(project, name), "worker `{name}` is busy");
-        if let Some(p) = self.get(project) {
+        self.try_update(project, |p| {
+            anyhow::ensure!(p.workers.contains_key(name), "worker `{name}` not found");
+            anyhow::ensure!(!self.is_worker_busy(project, name), "worker `{name}` is busy");
             let owned: Vec<String> = p.worktrees.values().filter(|w| w.worker == name).map(|w| w.id()).collect();
             anyhow::ensure!(owned.is_empty(), "worker `{name}` still owns worktrees ({}); remove them first", owned.join(", "));
-        }
-        let mut found = false;
-        self.update(project, |p| found = p.workers.shift_remove(name).is_some())?;
-        anyhow::ensure!(found, "worker `{name}` not found");
+            p.workers.shift_remove(name);
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -670,6 +687,9 @@ impl ProjectStore {
 
     pub fn set_worker_busy(&self, project: &str, worker: &str, worktree: &str, busy: bool) {
         let key = worker_key(project, worker, worktree);
+        // Shared lock on the store: busy-checks made inside [try_update] (which holds it
+        // exclusively) can't race with a worker becoming busy.
+        let store = self.projects.read().unwrap();
         let changed = {
             let mut set = self.busy_workers.lock().unwrap();
             if busy {
@@ -678,6 +698,7 @@ impl ProjectStore {
                 set.remove(&key)
             }
         };
+        drop(store);
         if changed {
             self.notify(project, "workers");
         }
@@ -696,19 +717,18 @@ impl ProjectStore {
     /// Forget one instance's session (`Some(worktree id or "")`) or all of them (`None`).
     /// Refused while an affected instance is running.
     pub fn reset_worker(&self, project: &str, name: &str, instance: Option<&str>) -> Result<Worker> {
-        let affected: Vec<String> = match self.get(project).and_then(|p| p.workers.get(name).cloned()) {
-            Some(w) => w.instances.keys().filter(|k| instance.is_none_or(|i| i == k.as_str())).cloned().collect(),
-            None => anyhow::bail!("worker `{name}` not found"),
-        };
-        for k in &affected {
-            anyhow::ensure!(
-                !self.is_instance_busy(project, name, k),
-                "worker `{name}` is busy{}",
-                if k.is_empty() { String::new() } else { format!(" in worktree `{k}`") }
-            );
-        }
-        // Labels describe the place, not the session: they survive a reset.
-        self.update_worker(project, name, |w| {
+        // Busy check and reset are one step (see [try_update]).
+        let (p, ()) = self.try_update(project, |p| {
+            let w = p.workers.get_mut(name).with_context(|| format!("worker `{name}` not found"))?;
+            let affected: Vec<String> = w.instances.keys().filter(|k| instance.is_none_or(|i| i == k.as_str())).cloned().collect();
+            for k in &affected {
+                anyhow::ensure!(
+                    !self.is_instance_busy(project, name, k),
+                    "worker `{name}` is busy{}",
+                    if k.is_empty() { String::new() } else { format!(" in worktree `{k}`") }
+                );
+            }
+            // Labels describe the place, not the session: they survive a reset.
             for k in &affected {
                 if let Some(i) = w.instances.get_mut(k) {
                     *i = WorkerInstance { labels: std::mem::take(&mut i.labels), ..Default::default() };
@@ -717,7 +737,9 @@ impl ProjectStore {
                     }
                 }
             }
-        })
+            Ok(())
+        })?;
+        Ok(p.workers[name].clone())
     }
 
     pub fn worktree(&self, project: &str, id: &str) -> Option<Worktree> {
@@ -884,6 +906,33 @@ mod tests {
         assert!(json.get("labels").is_some());
         store.set_instance_labels("demo", "coder", "", &[]).unwrap();
         assert!(store.get("demo").unwrap().workers["coder"].instances.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_and_reset_check_busy_atomically() {
+        let dir = std::env::temp_dir().join(format!("forge-proj-test-{}", rand::random::<u32>()));
+        let store = Arc::new(ProjectStore::open(&dir).unwrap());
+        store.create("Demo", None, &dir, None).unwrap();
+        store.define_worker("demo", WorkerDefaults { role: "r".into(), ..Default::default() }, "coder").unwrap();
+        // A worker can't become busy while a check-and-change holds the store.
+        let guard = store.projects.write().unwrap();
+        let s2 = store.clone();
+        let t = std::thread::spawn(move || s2.set_worker_busy("demo", "coder", "", true));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!store.is_worker_busy("demo", "coder"), "became busy in the middle of a check-and-change");
+        drop(guard);
+        t.join().unwrap();
+        assert!(store.is_worker_busy("demo", "coder"));
+        // Both refuse while busy, and change nothing.
+        assert!(store.remove_worker("demo", "coder").unwrap_err().to_string().contains("busy"));
+        store.update_worker("demo", "coder", |w| w.instances.entry(String::new()).or_default().session_id = Some("s".into())).unwrap();
+        assert!(store.reset_worker("demo", "coder", None).unwrap_err().to_string().contains("busy"));
+        assert!(store.get("demo").unwrap().workers["coder"].instances[""].session_id.is_some());
+        store.set_worker_busy("demo", "coder", "", false);
+        assert!(store.reset_worker("demo", "coder", None).unwrap().instances.is_empty());
+        store.remove_worker("demo", "coder").unwrap();
+        assert!(store.remove_worker("demo", "coder").unwrap_err().to_string().contains("not found"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

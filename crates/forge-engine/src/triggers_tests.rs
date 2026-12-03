@@ -621,3 +621,61 @@ async fn releasing_the_reservation_starts_the_held_firing() {
     let h = e.t.history(p, &t.id, 10).unwrap();
     assert_eq!(h[0].outcome.status, "started", "the held firing started: {h:?}");
 }
+
+#[tokio::test]
+async fn an_unreadable_triggers_file_is_never_overwritten() {
+    let e = env("corrupt");
+    let p = &e.project;
+    e.t.create(p, run_trigger("Keep", "quick", json!({"kind": "manual"})), "a").unwrap();
+    let file = e.engine.projects().dir(p).join("triggers.json");
+    let garbage = "[{\"id\": \"x\", \"source\": {\"kind\": \"from-the-future\"}}]";
+    std::fs::write(&file, garbage).unwrap();
+    // Reading by id says what is wrong; writing refuses.
+    let err = e.t.get(p, "keep").unwrap_err().to_string();
+    assert!(err.contains("unreadable"), "{err}");
+    assert!(e.t.create(p, run_trigger("New", "quick", json!({"kind": "manual"})), "a").is_err());
+    assert!(e.t.update(p, "keep", json!({"enabled": false})).is_err());
+    assert!(e.t.delete(p, "keep").is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), garbage, "the unreadable file must stay as it was");
+    // Readers that can only skip treat it as empty without touching it.
+    assert!(e.t.list(p).is_empty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), garbage);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_firing_blocked_on_a_worktree_lock_does_not_stall_other_triggers() {
+    let e = env("stall");
+    let p = &e.project;
+    let ws = e.root.join("ws");
+    let wt = crate::projects::Worktree { worker: "coder".into(), name: "feat".into(), branch: "coder/feat".into(), base: "main".into(), path: ws.to_string_lossy().into(), created_at: Utc::now() };
+    e.engine.projects().add_worktree(p, wt).unwrap();
+    let mut blocked = run_trigger("Blocked", "quick", json!({"kind": "event", "type": "thing.happened"}));
+    blocked["target"]["worktree"] = json!("coder/feat");
+    let a = e.t.create(p, blocked, "a").unwrap();
+    let b = e.t.create(p, run_trigger("Free", "quick", json!({"kind": "event", "type": "thing.happened"})), "a").unwrap();
+    // A merge in progress holds the worktree's lock.
+    let lock = crate::worktrees::wt_lock(p, "coder/feat");
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _g = lock.lock().unwrap();
+        locked_tx.send(()).unwrap();
+        let _ = held.recv();
+    });
+    locked_rx.recv().unwrap();
+    let live = Triggers::start(e.engine.clone(), e.chat.clone());
+    e.engine.events().publish(ev(p, "thing.happened", EventSourceKind::Manual, None, json!({}))).unwrap();
+    let mut fired = false;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if !live.history(p, &b.id, 10).unwrap().is_empty() {
+            fired = true;
+            break;
+        }
+    }
+    let a_done = !live.history(p, &a.id, 10).unwrap().is_empty();
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    assert!(!a_done, "the blocked firing must still be waiting");
+    assert!(fired, "another trigger must fire while one firing is blocked");
+}

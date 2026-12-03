@@ -148,6 +148,7 @@ impl Ctx {
             "list_sessions" => crate::overseer_api::list_sessions_call(&self.s, a).await,
             "list_events" => self.list_events(a),
             "emit_event" => self.emit_event(a),
+            "fire_trigger" => crate::triggers_api::mcp_fire(&self.s, &self.project, a).await,
             other if crate::knowledge_api::READ_TOOLS.contains(&other) || crate::knowledge_api::WRITE_TOOLS.contains(&other) => {
                 crate::knowledge_api::mcp_call(&self.s, Some(&self.project), crate::knowledge_api::Who::Prime, other, a).await.unwrap_or_else(|| Err(format!("unknown tool `{other}`")))
             }
