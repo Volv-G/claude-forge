@@ -1,0 +1,152 @@
+//! Questions asked to the human by runs' agent nodes, Prime and the overseer: who asks
+//! (the run registry knows the asking execution), whether the asker is still there, the
+//! "waiting for you" flag of the asking node, and delivery of answers to non-blocking askers.
+
+use crate::engine::EngineError;
+use crate::events::Events;
+use crate::model::LogBody;
+use crate::projects::ProjectStore;
+use crate::questions::{self, Asker, NewQuestion, Pending, Question, QuestionError, QuestionStatus, QuestionStore};
+use crate::run_registry::{RunHandle, RunRegistry};
+use serde::Serialize;
+use std::sync::{Arc, Weak};
+
+/// A question plus whether the node that asked it still exists.
+#[derive(Debug, Clone, Serialize)]
+pub struct QuestionView {
+    #[serde(flatten)]
+    pub question: Question,
+    /// Open question whose asking node is gone (e.g. after a restart): the answer
+    /// is stored in the worker's memory when it was a worker, otherwise dropped.
+    pub asker_gone: bool,
+}
+
+/// Set an execution's "waiting for you" flag (and emit its snapshot) if it differs.
+fn set_awaiting(h: &RunHandle, exec_id: &str, waiting: bool) {
+    let current = h.state.lock().unwrap().executions.get(exec_id).map(|e| e.awaiting_human);
+    if current.is_some_and(|c| c != waiting) {
+        h.update_exec(exec_id, |e| e.awaiting_human = waiting);
+    }
+}
+
+pub struct RunQuestions {
+    store: Arc<QuestionStore>,
+    projects: Arc<ProjectStore>,
+    registry: Arc<RunRegistry>,
+    events: Arc<Events>,
+}
+
+impl RunQuestions {
+    /// Wire the question store to the runs: its hooks keep the asking nodes' flags right.
+    pub fn install(store: Arc<QuestionStore>, projects: Arc<ProjectStore>, registry: Arc<RunRegistry>, events: Arc<Events>) -> Arc<Self> {
+        let this = Arc::new(RunQuestions { store, projects, registry, events });
+        let weak: Weak<RunQuestions> = Arc::downgrade(&this);
+        {
+            // The flag flips in the same step as the question (inside the store's
+            // lock), so nobody sees an open question whose node isn't "waiting".
+            let weak = weak.clone();
+            this.store.add_pre_hook(Arc::new(move |q, waiting| {
+                let Some(this) = weak.upgrade() else { return };
+                if q.asker.is_prime() {
+                    return;
+                }
+                let (Some(run_id), Some(exec_id)) = (q.asker.run_id.as_deref(), q.asker.exec_id.as_deref()) else { return };
+                if let Some(h) = this.registry.find(run_id) {
+                    set_awaiting(&h, exec_id, waiting > 0);
+                }
+            }));
+        }
+        this.store.add_observer(Arc::new(move |q| {
+            if let Some(this) = weak.upgrade() {
+                this.on_question_changed(q);
+            }
+        }));
+        this
+    }
+
+    pub fn store(&self) -> &Arc<QuestionStore> {
+        &self.store
+    }
+
+    /// Keep the node's "waiting for you" flag right and deliver answers to
+    /// non-blocking askers (called after every question change).
+    fn on_question_changed(&self, q: &Question) {
+        self.events.emit_question(q);
+        if q.asker.is_prime() {
+            return; // the chat manager follows Prime's questions
+        }
+        let (Some(run_id), Some(exec_id)) = (q.asker.run_id.as_deref(), q.asker.exec_id.as_deref()) else { return };
+        let handle = self.registry.find(run_id);
+        if let Some(h) = &handle {
+            set_awaiting(h, exec_id, self.store.open_blocking_for(&q.scope(), exec_id) > 0);
+        }
+        if q.wait || !matches!(q.status, QuestionStatus::Answered | QuestionStatus::Dismissed) {
+            return;
+        }
+        let text = q.message();
+        if let Some(h) = &handle {
+            let tx = h.controls.lock().unwrap().get(exec_id).and_then(|c| c.input.clone());
+            if let Some(tx) = tx {
+                if tx.send(text.clone().into()).is_ok() {
+                    h.log(exec_id, LogBody::System { text: format!("delivered the human's reply to {}", q.id) });
+                    return;
+                }
+            }
+        }
+        // Not running any more: a worker keeps it in its memory for its next use.
+        if let (Some(project), Some(worker)) = (&q.project, &q.asker.worker) {
+            self.projects.queue_worker_message(project, worker, q.asker.instance.as_deref().unwrap_or_default(), text);
+        }
+    }
+
+    /// Prime of a project asks the user.
+    pub fn ask_prime(&self, project: &str, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
+        if self.projects.get(project).is_none() {
+            return Err(QuestionError::NotFound(format!("project `{project}` not found")));
+        }
+        self.store.ask(Some(project.to_string()), None, Asker::prime(), n)
+    }
+
+    /// The overseer asks the user (never triaged).
+    pub fn ask_overseer(&self, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
+        self.store.ask(Some(questions::OVERSEER_SCOPE.to_string()), None, Asker::prime(), n)
+    }
+
+    /// An agent node of a run asks the user.
+    pub fn ask_exec(&self, run_id: &str, exec_id: &str, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
+        let h = self.registry.handle(run_id).map_err(|e| QuestionError::NotFound(e.to_string()))?;
+        let (worker, instance, project) = {
+            let st = h.state.lock().unwrap();
+            let e = st.executions.get(exec_id).ok_or_else(|| QuestionError::NotFound(format!("execution `{exec_id}` not found")))?;
+            (e.agent.as_ref().and_then(|a| a.worker.clone()), st.worktree.clone().unwrap_or_default(), st.project_id.clone())
+        };
+        let asker = Asker { kind: "agent".into(), run_id: Some(run_id.into()), exec_id: Some(exec_id.into()), instance: worker.is_some().then_some(instance), worker };
+        self.store.ask(project, Some(run_id.to_string()), asker, n)
+    }
+
+    /// The scope (project id, or `run:<id>`) a run's questions are stored under.
+    pub fn run_scope(&self, run_id: &str) -> Result<String, EngineError> {
+        let h = self.registry.handle(run_id)?;
+        let project = h.state.lock().unwrap().project_id.clone();
+        Ok(questions::scope_key(project.as_deref(), Some(run_id)))
+    }
+
+    /// Questions of a scope with whether their asker is still there; a project's
+    /// scope restricted to one run if `run_id` is given.
+    pub fn views(&self, scope: &str, run_id: Option<&str>) -> Vec<QuestionView> {
+        self.store
+            .list(scope)
+            .into_iter()
+            .filter(|q| run_id.is_none_or(|r| q.run_id.as_deref() == Some(r)))
+            .map(|q| {
+                let asker_gone = q.status == QuestionStatus::Open && !q.asker.is_prime() && !self.asker_live(&q);
+                QuestionView { question: q, asker_gone }
+            })
+            .collect()
+    }
+
+    fn asker_live(&self, q: &Question) -> bool {
+        let (Some(r), Some(e)) = (&q.asker.run_id, &q.asker.exec_id) else { return false };
+        self.registry.find(r).is_some_and(|h| h.controls.lock().unwrap().contains_key(e))
+    }
+}

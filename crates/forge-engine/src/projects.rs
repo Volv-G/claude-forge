@@ -630,6 +630,26 @@ impl ProjectStore {
         Ok(p.workers[name].clone())
     }
 
+    /// Keep `text` in a worker's memory for its next use in `instance` (a worktree id, `""`
+    /// for the main workspace). Dropped if that worktree no longer exists.
+    pub fn queue_worker_message(&self, project: &str, worker: &str, instance: &str, text: String) {
+        if instance.is_empty() || self.worktree(project, instance).is_some() {
+            let _ = self.update_worker(project, worker, |w| w.instances.entry(instance.to_string()).or_default().pending_messages.push(text));
+        }
+    }
+
+    /// A turn that was running when the server stopped: store `turn` (its interrupted
+    /// form) as the instance's last turn, if the instance still shows a running one.
+    pub fn interrupt_worker_turn(&self, project: &str, worker: &str, instance: &str, turn: crate::turn::TurnStatus) {
+        let _ = self.update_worker(project, worker, |w| {
+            if let Some(i) = w.instances.get_mut(instance) {
+                if i.last_turn.as_ref().is_some_and(|x| x.status == crate::turn::TurnState::Running) {
+                    i.last_turn = Some(turn);
+                }
+            }
+        });
+    }
+
     pub fn remove_worker(&self, project: &str, name: &str) -> Result<()> {
         anyhow::ensure!(!self.is_worker_busy(project, name), "worker `{name}` is busy");
         if let Some(p) = self.get(project) {

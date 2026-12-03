@@ -17,6 +17,7 @@ pub mod process;
 pub mod projects;
 pub mod questions;
 pub mod sessions;
+pub mod run_questions;
 pub mod run_registry;
 pub mod runtime;
 pub mod store;

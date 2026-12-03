@@ -2,14 +2,16 @@
 
 use crate::library::FileLibrary;
 use crate::projects::{Project, ProjectStore, WorkerDefaults, Worktree};
-use crate::questions::{self, Asker, NewQuestion, Pending, Question, QuestionError, QuestionStatus, QuestionStore};
+use crate::questions::{self, NewQuestion, Pending, Question, QuestionError, QuestionStore};
 use crate::model::*;
 use crate::process;
 use crate::runtime::claude_code::ClaudeCodeRuntime;
 use crate::runtime::{AgentError, AgentIo, AgentRequest, AgentRuntime, AgentSink};
 use crate::exec_sessions::ExecSessions;
 use crate::run_registry::{ExecControl, Persist, RunHandle, RunRegistry};
+pub use crate::run_questions::QuestionView;
 pub use crate::run_registry::ExecIdentity;
+use crate::run_questions::RunQuestions;
 use crate::store::Store;
 use crate::turn::{TurnCtx, TurnState, TurnStatus, Verdict, MAX_RETRIES};
 use anyhow::{anyhow, Result};
@@ -89,58 +91,6 @@ pub struct StartRunRequest {
     pub trigger: Option<crate::events::TriggerCause>,
 }
 
-/// A question plus whether the node that asked it still exists.
-#[derive(Debug, Clone, Serialize)]
-pub struct QuestionView {
-    #[serde(flatten)]
-    pub question: Question,
-    /// Open question whose asking node is gone (e.g. after a restart): the answer
-    /// is stored in the worker's memory when it was a worker, otherwise dropped.
-    pub asker_gone: bool,
-}
-
-/// Set an execution's "waiting for you" flag (and emit its snapshot) if it differs.
-fn set_awaiting(h: &RunHandle, exec_id: &str, waiting: bool) {
-    let current = h.state.lock().unwrap().executions.get(exec_id).map(|e| e.awaiting_human);
-    if current.is_some_and(|c| c != waiting) {
-        h.update_exec(exec_id, |e| e.awaiting_human = waiting);
-    }
-}
-
-/// Keep the node's "waiting for you" flag right and deliver answers to
-/// non-blocking askers (called after every question change).
-fn on_question_changed(inner: &Arc<Inner>, q: &Question) {
-    inner.events.emit_question(q);
-    if q.asker.is_prime() {
-        return; // the chat manager follows Prime's questions
-    }
-    let (Some(run_id), Some(exec_id)) = (q.asker.run_id.as_deref(), q.asker.exec_id.as_deref()) else { return };
-    let handle = inner.registry.find(run_id);
-    if let Some(h) = &handle {
-        set_awaiting(h, exec_id, inner.questions.open_blocking_for(&q.scope(), exec_id) > 0);
-    }
-    if q.wait || !matches!(q.status, QuestionStatus::Answered | QuestionStatus::Dismissed) {
-        return;
-    }
-    let text = q.message();
-    if let Some(h) = &handle {
-        let tx = h.controls.lock().unwrap().get(exec_id).and_then(|c| c.input.clone());
-        if let Some(tx) = tx {
-            if tx.send(text.clone().into()).is_ok() {
-                h.log(exec_id, LogBody::System { text: format!("delivered the human's reply to {}", q.id) });
-                return;
-            }
-        }
-    }
-    // Not running any more: a worker keeps it in its memory for its next use.
-    if let (Some(project), Some(worker)) = (&q.project, &q.asker.worker) {
-        let instance = q.asker.instance.clone().unwrap_or_default();
-        if instance.is_empty() || inner.projects.worktree(project, &instance).is_some() {
-            let _ = inner.projects.update_worker(project, worker, |w| w.instances.entry(instance).or_default().pending_messages.push(text));
-        }
-    }
-}
-
 /// Engine-wide event feed (all runs), for project chats and dashboards.
 #[derive(Debug, Clone)]
 pub enum GlobalEvent {
@@ -205,7 +155,8 @@ struct Inner {
     store: Store,
     library: Arc<FileLibrary>,
     runtimes: RwLock<HashMap<String, Arc<dyn AgentRuntime>>>,
-    registry: RunRegistry,
+    registry: Arc<RunRegistry>,
+    run_questions: Arc<RunQuestions>,
     sessions: ExecSessions,
     agent_slots: Arc<Semaphore>,
     task_slots: Arc<Semaphore>,
@@ -245,7 +196,8 @@ impl Engine {
                 crate::knowledge::run_blocking(move || k.on_question(&q));
             }));
         }
-        let registry = RunRegistry::new(store.clone());
+        let registry = Arc::new(RunRegistry::new(store.clone()));
+        let run_questions = RunQuestions::install(questions.clone(), projects.clone(), registry.clone(), events.clone());
         let inner = Arc::new(Inner {
             events,
             knowledge,
@@ -259,30 +211,9 @@ impl Engine {
             library,
             runtimes: RwLock::new(runtimes),
             registry,
+            run_questions,
             sessions: ExecSessions::default(),
         });
-        let weak = Arc::downgrade(&inner);
-        {
-            // The flag flips in the same step as the question (inside the store's
-            // lock), so nobody sees an open question whose node isn't "waiting".
-            let weak = weak.clone();
-            inner.questions.add_pre_hook(Arc::new(move |q, waiting| {
-                let Some(inner) = weak.upgrade() else { return };
-                if q.asker.is_prime() {
-                    return;
-                }
-                let (Some(run_id), Some(exec_id)) = (q.asker.run_id.as_deref(), q.asker.exec_id.as_deref()) else { return };
-                let handle = inner.registry.find(run_id);
-                if let Some(h) = handle {
-                    set_awaiting(&h, exec_id, waiting > 0);
-                }
-            }));
-        }
-        inner.questions.add_observer(Arc::new(move |q| {
-            if let Some(inner) = weak.upgrade() {
-                on_question_changed(&inner, q);
-            }
-        }));
         let engine = Engine { inner };
         engine.load_existing_runs();
         Ok(engine)
@@ -339,54 +270,28 @@ impl Engine {
 
     /// Prime of a project asks the user.
     pub fn ask_human_prime(&self, project: &str, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
-        if self.inner.projects.get(project).is_none() {
-            return Err(QuestionError::NotFound(format!("project `{project}` not found")));
-        }
-        self.inner.questions.ask(Some(project.to_string()), None, Asker::prime(), n)
+        self.inner.run_questions.ask_prime(project, n)
     }
 
     /// The overseer asks the user (never triaged).
     pub fn ask_human_overseer(&self, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
-        self.inner.questions.ask(Some(questions::OVERSEER_SCOPE.to_string()), None, Asker::prime(), n)
+        self.inner.run_questions.ask_overseer(n)
     }
 
     /// An agent node of a run asks the user.
     pub fn ask_human_exec(&self, run_id: &str, exec_id: &str, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
-        let h = self.handle(run_id).map_err(|e| QuestionError::NotFound(e.to_string()))?;
-        let (worker, instance, project) = {
-            let st = h.state.lock().unwrap();
-            let e = st.executions.get(exec_id).ok_or_else(|| QuestionError::NotFound(format!("execution `{exec_id}` not found")))?;
-            (e.agent.as_ref().and_then(|a| a.worker.clone()), st.worktree.clone().unwrap_or_default(), st.project_id.clone())
-        };
-        let asker = Asker { kind: "agent".into(), run_id: Some(run_id.into()), exec_id: Some(exec_id.into()), instance: worker.is_some().then_some(instance), worker };
-        self.inner.questions.ask(project, Some(run_id.to_string()), asker, n)
+        self.inner.run_questions.ask_exec(run_id, exec_id, n)
     }
 
     /// The scope (project id, or `run:<id>`) a run's questions are stored under.
     pub fn run_question_scope(&self, run_id: &str) -> Result<String, EngineError> {
-        let h = self.handle(run_id)?;
-        let project = h.state.lock().unwrap().project_id.clone();
-        Ok(questions::scope_key(project.as_deref(), Some(run_id)))
+        self.inner.run_questions.run_scope(run_id)
     }
 
     /// Questions of a scope with whether their asker is still there; a project's
     /// scope restricted to one run if `run_id` is given.
     pub fn question_views(&self, scope: &str, run_id: Option<&str>) -> Vec<QuestionView> {
-        self.inner
-            .questions
-            .list(scope)
-            .into_iter()
-            .filter(|q| run_id.is_none_or(|r| q.run_id.as_deref() == Some(r)))
-            .map(|q| {
-                let asker_gone = q.status == QuestionStatus::Open && !q.asker.is_prime() && !self.asker_live(&q);
-                QuestionView { question: q, asker_gone }
-            })
-            .collect()
-    }
-
-    fn asker_live(&self, q: &Question) -> bool {
-        let (Some(r), Some(e)) = (&q.asker.run_id, &q.asker.exec_id) else { return false };
-        self.handle(r).map(|h| h.controls.lock().unwrap().contains_key(e)).unwrap_or(false)
+        self.inner.run_questions.views(scope, run_id)
     }
 
     fn load_existing_runs(&self) {
@@ -412,15 +317,8 @@ impl Engine {
                                 t.ended_at = Some(now);
                                 t.summary = "interrupted by a server restart or crash".into();
                                 a.last_turn = Some(t.clone());
-                                if let (Some(project), Some(worker)) = (run.project_id.clone(), a.worker.clone()) {
-                                    let instance = run.worktree.clone().unwrap_or_default();
-                                    let _ = self.inner.projects.update_worker(&project, &worker, |w| {
-                                        if let Some(i) = w.instances.get_mut(&instance) {
-                                            if i.last_turn.as_ref().is_some_and(|x| x.status == crate::turn::TurnState::Running) {
-                                                i.last_turn = Some(t);
-                                            }
-                                        }
-                                    });
+                                if let (Some(project), Some(worker)) = (run.project_id.as_deref(), a.worker.as_deref()) {
+                                    self.inner.projects.interrupt_worker_turn(project, worker, run.worktree.as_deref().unwrap_or_default(), t);
                                 }
                             }
                         }
@@ -534,10 +432,6 @@ impl Engine {
             .collect();
         sort_instances(&mut out);
         Ok((w, out))
-    }
-
-    fn handle(&self, run_id: &str) -> Result<Arc<RunHandle>, EngineError> {
-        self.inner.registry.handle(run_id)
     }
 
     pub(crate) fn run_registry(&self) -> &RunRegistry {
