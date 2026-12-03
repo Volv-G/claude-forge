@@ -396,9 +396,7 @@ impl Engine {
         self.inner.registry.list_runs()
     }
 
-    /// What a worker is doing and has done, per instance (busy first). `worktree`
-    /// limits it to one instance (`""` or `main`: the main workspace). Scans the
-    /// in-memory run records of the project (no disk reads).
+    /// What a worker is doing and has done, per instance (busy first); see [`crate::activity::worker_activity`].
     pub fn worker_activity(
         &self,
         project: &str,
@@ -406,37 +404,7 @@ impl Engine {
         worktree: Option<&str>,
         limit: usize,
     ) -> Result<(crate::projects::Worker, Vec<crate::activity::InstanceActivity>), EngineError> {
-        use crate::activity::{sort_instances, WorkerScan};
-        let p = self.inner.projects.get(project).ok_or_else(|| EngineError::NotFound(format!("project `{project}` not found")))?;
-        let w = p.workers.get(worker).cloned().ok_or_else(|| EngineError::NotFound(format!("worker `{worker}` not found")))?;
-        let only = worktree.map(|t| if t == "main" { "" } else { t });
-        let mut scan = WorkerScan::new(worker, Utc::now());
-        let handles = self.inner.registry.handles();
-        for h in handles {
-            let st = h.state.lock().unwrap();
-            if st.project_id.as_deref() == Some(project) && st.executions.values().any(|e| e.agent.as_ref().is_some_and(|a| a.worker.as_deref() == Some(worker))) {
-                scan.add_run(&st);
-            }
-        }
-        // The main workspace, every instance with a session, every worktree the worker owns, and any seen in runs.
-        let mut keys: Vec<String> = vec![String::new()];
-        keys.extend(w.instances.keys().cloned());
-        keys.extend(p.worktrees.values().filter(|t| t.worker == worker).map(|t| t.id()));
-        keys.extend(scan.seen());
-        let mut seen = HashSet::new();
-        keys.retain(|k| only.is_none_or(|o| o == k) && seen.insert(k.clone()));
-        let mut out: Vec<crate::activity::InstanceActivity> = keys
-            .into_iter()
-            .map(|k| {
-                let i = w.instances.get(&k);
-                let mut a = scan.instance(&k, i.and_then(|i| i.session_id.clone()), i.is_some_and(|i| i.busy), i.and_then(|i| i.last_used_at), limit);
-                a.labels = i.map(|i| i.labels.clone()).unwrap_or_default();
-                a.last_turn = i.and_then(|i| i.last_turn.clone());
-                a
-            })
-            .collect();
-        sort_instances(&mut out);
-        Ok((w, out))
+        crate::activity::worker_activity(&self.inner.projects, &self.inner.registry, project, worker, worktree, limit)
     }
 
     pub(crate) fn run_registry(&self) -> &RunRegistry {
