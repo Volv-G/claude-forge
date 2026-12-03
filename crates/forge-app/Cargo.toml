@@ -1,5 +1,5 @@
 [package]
-name = "forge-cli"
+name = "forge-app"
 description = "The `forge` command: serve the Claude Forge UI/API or run pipelines headless"
 version.workspace = true
 edition.workspace = true
@@ -10,7 +10,7 @@ name = "forge"
 path = "src/main.rs"
 
 [dependencies]
-forge-core.workspace = true
+forge-pipeline.workspace = true
 forge-engine.workspace = true
 forge-server.workspace = true
 anyhow.workspace = true

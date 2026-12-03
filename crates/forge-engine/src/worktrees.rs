@@ -221,7 +221,7 @@ pub fn validate_worktree_env(env: &indexmap::IndexMap<String, String>) -> std::r
         if k.starts_with("FORGE_") {
             return Err(format!("worktree_env: `{k}`: names starting with FORGE_ are reserved"));
         }
-        forge_core::template::render_str(v, &scope).map_err(|e| format!("worktree_env `{k}`: {e}"))?;
+        forge_pipeline::template::render_str(v, &scope).map_err(|e| format!("worktree_env `{k}`: {e}"))?;
     }
     Ok(())
 }
@@ -235,7 +235,7 @@ pub fn run_env(project: &Project, wt: &Worktree) -> std::result::Result<Vec<(Str
     }});
     let mut env = vec![("FORGE_WORKTREE".to_string(), id), ("FORGE_WORKTREE_PATH".to_string(), wt.path.clone())];
     for (k, tpl) in &project.worktree_env {
-        let v = forge_core::template::render_str(tpl, &scope).map_err(|e| format!("worktree_env `{k}`: {e}"))?;
+        let v = forge_pipeline::template::render_str(tpl, &scope).map_err(|e| format!("worktree_env `{k}`: {e}"))?;
         env.retain(|(ek, _)| ek != k);
         env.push((k.clone(), v));
     }

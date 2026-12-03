@@ -1,8 +1,8 @@
 //! Pipelines and reusable components loaded from directories of YAML/JSON files.
 
-use forge_core::validate::{validate_component, ComponentLibrary, Diagnostic};
-use forge_core::view::{graph_view, GraphView};
-use forge_core::{parse_component, ComponentSpec, InputSpec};
+use forge_pipeline::validate::{validate_component, ComponentLibrary, Diagnostic};
+use forge_pipeline::view::{graph_view, GraphView};
+use forge_pipeline::{parse_component, ComponentSpec, InputSpec};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 

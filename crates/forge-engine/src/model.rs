@@ -1,7 +1,7 @@
 //! Run-time state. These types are also the wire format of the HTTP API.
 
 use chrono::{DateTime, Utc};
-use forge_core::ComponentSpec;
+use forge_pipeline::ComponentSpec;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -58,13 +58,13 @@ pub enum ExecKind {
     Legacy,
 }
 
-impl From<forge_core::NodeKind> for ExecKind {
-    fn from(k: forge_core::NodeKind) -> Self {
+impl From<forge_pipeline::NodeKind> for ExecKind {
+    fn from(k: forge_pipeline::NodeKind) -> Self {
         match k {
-            forge_core::NodeKind::Task => ExecKind::Task,
-            forge_core::NodeKind::Agent => ExecKind::Agent,
-            forge_core::NodeKind::If => ExecKind::If,
-            forge_core::NodeKind::Any => ExecKind::Any,
+            forge_pipeline::NodeKind::Task => ExecKind::Task,
+            forge_pipeline::NodeKind::Agent => ExecKind::Agent,
+            forge_pipeline::NodeKind::If => ExecKind::If,
+            forge_pipeline::NodeKind::Any => ExecKind::Any,
         }
     }
 }
@@ -202,12 +202,12 @@ pub struct Run {
     /// The trigger that started this run (loop guard; see docs/triggers.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<crate::events::TriggerCause>,
-    #[serde(deserialize_with = "forge_core::lenient_spec")]
+    #[serde(deserialize_with = "forge_pipeline::lenient_spec")]
     pub spec: ComponentSpec,
     /// The resolved graph (nodes with ports, wires) for rendering; absent for
     /// runs recorded before graph model v2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub graph: Option<forge_core::view::GraphView>,
+    pub graph: Option<forge_pipeline::view::GraphView>,
     pub arguments: Value,
     pub workspace: String,
     pub status: RunStatus,

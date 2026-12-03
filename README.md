@@ -12,12 +12,12 @@ conditional execution, retries), extended with agent nodes and loops so that
 
 ```
 crates/
-  forge-core     spec types, wires, {{ }} templates, graph validation
+  forge-pipeline  spec types, wires, {{ }} templates, graph validation
   forge-engine   scheduler (wire-driven graphs with cycles, retries, timeouts, pause/cancel),
                  task execution, agent runtimes (claude-code), persistence,
                  projects/workers, Prime chats
   forge-server   HTTP API + SSE event streams, Prime's MCP endpoint, serves the UI
-  forge-cli      the `forge` binary
+  forge-app       the `forge` binary
 ui/              React + Vite: project chat (Prime) + React Flow run observer/controller
 examples/        pipelines/ and components/
 ```
@@ -31,15 +31,15 @@ override with `--claude-bin` or `FORGE_CLAUDE_BIN`). Examples use `bash`
 
 ```sh
 cd ui && npm install && npm run build && cd ..
-cargo run -p forge-cli -- serve            # http://127.0.0.1:7300
+cargo run -p forge-app -- serve            # http://127.0.0.1:7300
 ```
 
 Headless:
 
 ```sh
-cargo run -p forge-cli -- run hello-tasks -a name=Ada -v
-cargo run -p forge-cli -- run examples/pipelines/agent-hello.yaml -a topic="CRDTs"
-cargo run -p forge-cli -- validate my-pipeline.yaml
+cargo run -p forge-app -- run hello-tasks -a name=Ada -v
+cargo run -p forge-app -- run examples/pipelines/agent-hello.yaml -a topic="CRDTs"
+cargo run -p forge-app -- validate my-pipeline.yaml
 ```
 
 UI development: `cd ui && npm run dev` (port 5173, proxies `/api` to 7300).

@@ -71,7 +71,7 @@ nodes:
         $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
         $env:CARGO_TARGET_DIR = $env:DEPLOY_TARGET_DIR
         Set-Location $env:DEPLOY_SRC
-        Run cargo @('build', '--release', '-p', 'forge-cli')
+        Run cargo @('build', '--release', '-p', 'forge-app')
     inputs: { src: pipeline.src, target_dir: pipeline.target_dir, enabled: checkout.enabled }
   build_ui:
     task:
@@ -675,7 +675,7 @@ mod tests {
 
     #[test]
     fn embedded_pipeline_parses() {
-        let spec = forge_core::spec::parse_component(DEPLOY_PIPELINE).expect("parses");
+        let spec = forge_pipeline::spec::parse_component(DEPLOY_PIPELINE).expect("parses");
         assert_eq!(spec.name.as_deref(), Some(DEPLOY_PIPELINE_NAME));
     }
 }

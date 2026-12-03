@@ -11,12 +11,12 @@ use crate::store::Store;
 use crate::turn::{TurnCtx, TurnState, TurnStatus, Verdict, MAX_RETRIES};
 use anyhow::{anyhow, Result};
 use chrono::Utc;
-use forge_core::expr::truthy;
-use forge_core::graph::{resolve_node, InputDef, InputSource, NodeImpl, ResolvedNode};
-use forge_core::template::render_str;
-use forge_core::validate::{is_blocking, validate_component, ComponentLibrary, Diagnostic};
-use forge_core::wire::{parse_wire, resolve_path, WireRef, PIPELINE};
-use forge_core::{parse_component, AgentImpl, ComponentSpec, NodeKind, OutputSpec, TaskImpl, ValueType};
+use forge_pipeline::expr::truthy;
+use forge_pipeline::graph::{resolve_node, InputDef, InputSource, NodeImpl, ResolvedNode};
+use forge_pipeline::template::render_str;
+use forge_pipeline::validate::{is_blocking, validate_component, ComponentLibrary, Diagnostic};
+use forge_pipeline::wire::{parse_wire, resolve_path, WireRef, PIPELINE};
+use forge_pipeline::{parse_component, AgentImpl, ComponentSpec, NodeKind, OutputSpec, TaskImpl, ValueType};
 use futures::future::BoxFuture;
 use futures::FutureExt;
 use indexmap::IndexMap;
@@ -190,7 +190,7 @@ pub struct ValidationResult {
     pub spec: Option<ComponentSpec>,
     /// Resolved nodes/ports/wires for rendering (absent if a node can't be resolved).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub graph: Option<forge_core::view::GraphView>,
+    pub graph: Option<forge_pipeline::view::GraphView>,
     pub diagnostics: Vec<Diagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -521,7 +521,7 @@ impl Engine {
         match parse_component(text) {
             Ok(spec) => {
                 let diagnostics = validate_component(&spec, library.as_ref());
-                ValidationResult { graph: forge_core::view::graph_view(&spec, library.as_ref()).ok(), spec: Some(spec), diagnostics, error: None }
+                ValidationResult { graph: forge_pipeline::view::graph_view(&spec, library.as_ref()).ok(), spec: Some(spec), diagnostics, error: None }
             }
             Err(e) => ValidationResult { spec: None, graph: None, diagnostics: vec![], error: Some(e) },
         }
@@ -535,7 +535,7 @@ impl Engine {
         match parse_component(text) {
             Ok(spec) => {
                 let diagnostics = validate_component(&spec, self.inner.library.as_ref());
-                ValidationResult { graph: forge_core::view::graph_view(&spec, self.inner.library.as_ref()).ok(), spec: Some(spec), diagnostics, error: None }
+                ValidationResult { graph: forge_pipeline::view::graph_view(&spec, self.inner.library.as_ref()).ok(), spec: Some(spec), diagnostics, error: None }
             }
             Err(e) => ValidationResult { spec: None, graph: None, diagnostics: vec![], error: Some(e) },
         }
@@ -796,7 +796,7 @@ impl Engine {
             worktree: worktree.as_ref().map(|(w, _)| w.id()),
             trigger: req.trigger.clone(),
             spec: spec.clone(),
-            graph: forge_core::view::graph_view(&spec, library.as_ref()).ok(),
+            graph: forge_pipeline::view::graph_view(&spec, library.as_ref()).ok(),
             arguments: Value::Object(arguments.clone()),
             workspace: workspace.display().to_string(),
             status: RunStatus::Running,
@@ -2256,7 +2256,7 @@ async fn run_task(ctx: &RunCtx, exec_id: &str, t: &TaskImpl, declared: &[OutputS
     }
     if let Some(inputs) = scope.get("inputs").and_then(Value::as_object) {
         for (k, v) in inputs {
-            cmd.env(format!("FORGE_INPUT_{}", env_key(k)), forge_core::expr::to_display(v));
+            cmd.env(format!("FORGE_INPUT_{}", env_key(k)), forge_pipeline::expr::to_display(v));
         }
     }
     for (k, v) in &t.env {
@@ -2798,7 +2798,7 @@ pub fn anyhow_not_found(what: &str) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forge_core::validate::EmptyLibrary;
+    use forge_pipeline::validate::EmptyLibrary;
     use std::time::Duration;
 
     fn sched(yaml: &str) -> Sched {

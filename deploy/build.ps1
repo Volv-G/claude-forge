@@ -28,7 +28,7 @@ try {
     $commit = (& git rev-parse --short HEAD 2>$null)
     if ($commit -and (& git status --porcelain --untracked-files=no 2>$null)) { $commit += "+dirty" }
     Write-Host "Building forge (release), commit: $commit" -ForegroundColor Cyan
-    Invoke-Checked "cargo build" { cargo build --release -p forge-cli }
+    Invoke-Checked "cargo build" { cargo build --release -p forge-app }
 
     if (-not $SkipUi) {
         Push-Location (Join-Path $root "ui")

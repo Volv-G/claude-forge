@@ -1,5 +1,5 @@
 [package]
-name = "forge-core"
+name = "forge-pipeline"
 description = "Pipeline specification, templates and expressions for Claude Forge"
 version.workspace = true
 edition.workspace = true

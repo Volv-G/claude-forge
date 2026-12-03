@@ -932,30 +932,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
 
 [[package]]
-name = "forge-cli"
+name = "forge-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
  "clap",
- "forge-core",
  "forge-engine",
+ "forge-pipeline",
  "forge-server",
  "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "forge-core"
-version = "0.1.0"
-dependencies = [
- "indexmap",
- "serde",
- "serde_json",
- "serde_yaml",
- "thiserror",
 ]
 
 [[package]]
@@ -968,7 +957,7 @@ dependencies = [
  "chrono-tz",
  "croner",
  "fastembed",
- "forge-core",
+ "forge-pipeline",
  "futures",
  "hmac",
  "iana-time-zone",
@@ -990,6 +979,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-pipeline"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "thiserror",
+]
+
+[[package]]
 name = "forge-server"
 version = "0.1.0"
 dependencies = [
@@ -997,8 +997,8 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
- "forge-core",
  "forge-engine",
+ "forge-pipeline",
  "futures",
  "hmac",
  "indexmap",

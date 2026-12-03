@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/forge-core", "crates/forge-engine", "crates/forge-server", "crates/forge-cli"]
+members = ["crates/forge-pipeline", "crates/forge-engine", "crates/forge-server", "crates/forge-app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,7 +8,7 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
-forge-core = { path = "crates/forge-core" }
+forge-pipeline = { path = "crates/forge-pipeline" }
 forge-engine = { path = "crates/forge-engine" }
 forge-server = { path = "crates/forge-server" }
 

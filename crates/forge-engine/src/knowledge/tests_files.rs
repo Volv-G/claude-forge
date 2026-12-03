@@ -345,7 +345,7 @@ fn the_consolidate_pipeline_is_embedded_and_valid() {
     let lib = crate::library::FileLibrary { pipeline_dirs: vec![], component_dirs: vec![], builtin: true };
     let d = lib.pipeline(CONSOLIDATE_PIPELINE_NAME).expect("embedded");
     assert!(d.spec.is_some(), "{:?}", d.diagnostics);
-    assert!(!d.diagnostics.iter().any(forge_core::validate::is_blocking), "{:?}", d.diagnostics);
+    assert!(!d.diagnostics.iter().any(forge_pipeline::validate::is_blocking), "{:?}", d.diagnostics);
     assert!(lib.list_pipelines().iter().any(|p| p.name == "consolidate"));
     let spec = d.spec.unwrap();
     let inputs: Vec<&str> = spec.body.inputs.iter().map(|i| i.name.as_str()).collect();

@@ -40,7 +40,7 @@ read the project repo (it has Modify on the workspace).
    pipeline (embedded in the binary, not a project pipeline), as `forge`:
    * **checkout** - dedicated clone `data\deploy\src`, fetches `ref` from the
      project repo and resets to it; a dirty tree is refused,
-   * **build** - `cargo build --release -p forge-cli` with
+   * **build** - `cargo build --release -p forge-app` with
      `CARGO_TARGET_DIR=%USERPROFILE%\forge-target-deploy`, then
      `npm ci && npm run build` in `ui`,
    * **stage** - `forge deploy-stage` copies `forge.exe` and `ui\dist` into
@@ -65,7 +65,7 @@ read the project repo (it has Modify on the workspace).
    (`Forge redeployed: <prev> -> <commit>` / `Deploy of <commit> failed and was
    rolled back: <error>`) and sends Prime a `[forge]` message to tell the user.
 
-The commit is embedded at build time by `crates/forge-cli/build.rs`
+The commit is embedded at build time by `crates/forge-app/build.rs`
 (`git rev-parse --short HEAD`, `+dirty` if tracked files differ, `unknown`
 without git; `FORGE_COMMIT` in the environment overrides it) and shown in
 `/api/health` (`commit`, plus `self_deploy`) and the UI header.

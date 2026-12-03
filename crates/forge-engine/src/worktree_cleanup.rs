@@ -164,7 +164,7 @@ pub fn validate_templates(templates: &[String], protected: &[PathBuf], sample_wt
     let (id, name, worker) = ("wk9/nm9", "nm9", "wk9");
     let scope = scope_of(id, name, worker, &sample_wt_path.display().to_string());
     for t in templates {
-        let rendered = forge_core::template::render_str(t, &scope).map_err(|e| format!("worktree_cleanup `{t}`: {e}"))?;
+        let rendered = forge_pipeline::template::render_str(t, &scope).map_err(|e| format!("worktree_cleanup `{t}`: {e}"))?;
         check_safe(Path::new(rendered.trim()), "wk9-nm9", sample_wt_path, protected).map_err(|e| format!("worktree_cleanup `{t}`: {e}"))?;
     }
     Ok(())
@@ -177,7 +177,7 @@ pub fn expand(p: &Project, wt: &Worktree, protected: &[PathBuf]) -> (Vec<PathBuf
     let scope = scope_of(&id, &wt.name, &wt.worker, &wt.path);
     let (mut paths, mut errors) = (Vec::new(), Vec::new());
     for t in effective_templates(p) {
-        match forge_core::template::render_str(&t, &scope) {
+        match forge_pipeline::template::render_str(&t, &scope) {
             Ok(r) => {
                 let path = PathBuf::from(r.trim());
                 match check_safe(&path, &slug, Path::new(&wt.path), protected) {

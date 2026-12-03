@@ -272,7 +272,7 @@ async fn main() -> Result<()> {
                 for d in &result.diagnostics {
                     println!("{}: {}", d.path, d.message);
                 }
-                if result.diagnostics.iter().any(forge_core::validate::is_blocking) {
+                if result.diagnostics.iter().any(forge_pipeline::validate::is_blocking) {
                     std::process::exit(1);
                 }
             }

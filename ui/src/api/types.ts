@@ -1,4 +1,4 @@
-// Mirrors crates/forge-core/src/spec.rs, crates/forge-core/src/validate.rs and
+// Mirrors crates/forge-pipeline/src/spec.rs, crates/forge-pipeline/src/validate.rs and
 // crates/forge-engine/src/model.rs. serde field names / enum values are
 // snake_case as written there; `Option<T>` with skip_serializing_if becomes an
 // optional field, plain `Option<T>` may arrive as `null`.

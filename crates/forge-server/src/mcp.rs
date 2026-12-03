@@ -13,7 +13,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use forge_engine::projects::{valid_name, WorkerDefaults};
 use forge_engine::{ExecKind, LogBody, Run, RunStatus, StartRunRequest};
-use forge_core::validate::is_blocking;
+use forge_pipeline::validate::is_blocking;
 use serde_json::{json, Map, Value};
 use std::time::{Duration, Instant};
 

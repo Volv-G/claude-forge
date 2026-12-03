@@ -351,7 +351,7 @@ fn the_investigate_pipeline_is_embedded_and_valid() {
     let lib = crate::library::FileLibrary { pipeline_dirs: vec![], component_dirs: vec![], builtin: true };
     let d = lib.pipeline(INVESTIGATE_PIPELINE_NAME).expect("embedded");
     assert!(d.spec.is_some(), "{:?}", d.diagnostics);
-    assert!(!d.diagnostics.iter().any(forge_core::validate::is_blocking), "{:?}", d.diagnostics);
+    assert!(!d.diagnostics.iter().any(forge_pipeline::validate::is_blocking), "{:?}", d.diagnostics);
     assert!(lib.list_pipelines().iter().any(|p| p.name == "investigate"));
     let plain = crate::library::FileLibrary { builtin: false, ..lib };
     assert!(plain.pipeline("investigate").is_none());
