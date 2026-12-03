@@ -118,19 +118,8 @@ export function useNow(active: boolean, ms = 1000): number {
   return active ? now : Date.now();
 }
 
-export function useHashRoute(): string {
-  const [hash, setHash] = useState(() => window.location.hash || "#/");
-  useEffect(() => {
-    const on = () => setHash(window.location.hash || "#/");
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
-  return hash;
-}
-
-export function navigate(hash: string) {
-  window.location.hash = hash;
-}
+// Re-exported for callers that still import it from here.
+export { navigate } from "./nav";
 
 export function copyText(text: string) {
   void navigator.clipboard?.writeText(text).catch(() => {});

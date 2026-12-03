@@ -3,7 +3,8 @@ import { api } from "../api/client";
 import type { Role, UserInfo } from "../api/types";
 import { Modal } from "../components/ui/Modal";
 import { useAuth } from "../state/auth";
-import { fmtRelative, fmtTime, navigate } from "../util/format";
+import { fmtRelative, fmtTime } from "../util/format";
+import { navigate } from "../util/nav";
 
 const ROLES: Role[] = ["viewer", "operator", "admin"];
 const ROLE_HELP: Record<Role, string> = {

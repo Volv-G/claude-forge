@@ -5,7 +5,7 @@ import { ChatPanel } from "../components/ChatPanel";
 import { NewProjectModal, ProjectPanel } from "../components/ProjectPanel";
 import { useAuth } from "../state/auth";
 import { useChatStream } from "../state/chatState";
-import { navigate } from "../util/format";
+import { navigate } from "../util/nav";
 import { PanelResizer } from "../components/ui/PanelResizer";
 import { ViewSwitch, type MobileView } from "../components/ui/ViewSwitch";
 

@@ -10,7 +10,8 @@ import { useRunStream } from "../state/runState";
 import { useRunQuestions } from "../state/runQuestions";
 import { QuestionDialog } from "../components/QuestionDialog";
 import { useAuth } from "../state/auth";
-import { elapsed, fmtCost, navigate, useNow } from "../util/format";
+import { elapsed, fmtCost, useNow } from "../util/format";
+import { navigate } from "../util/nav";
 
 function totalCost(run: Run): number {
   let c = 0;

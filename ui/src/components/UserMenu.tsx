@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import { useAuth } from "../state/auth";
-import { navigate } from "../util/format";
+import { navigate } from "../util/nav";
 import { Modal } from "./ui/Modal";
 
 function ChangePassword({ onClose }: { onClose: () => void }) {

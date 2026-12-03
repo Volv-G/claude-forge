@@ -1,5 +1,5 @@
 import type { KeyboardEvent, MouseEvent } from "react";
-import { navigate } from "../../util/format";
+import { navigate } from "../../util/nav";
 
 /** Props that make a non-anchor row open `href`; clicks on buttons/links/inputs inside it keep their own behaviour. */
 export function rowLink(href: string, label: string) {

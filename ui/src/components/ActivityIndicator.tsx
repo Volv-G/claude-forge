@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import { activityItems, type Activity } from "../util/activity";
-import { navigate } from "../util/format";
+import { navigate } from "../util/nav";
 
 const POLL_MS = 5000;
 const ICON = { run: "▶", worker: "⚙", prime: "◆", overseer: "◈" } as const;

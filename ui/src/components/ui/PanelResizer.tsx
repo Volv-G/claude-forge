@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { clampPanelWidth, defaultPanelWidth, panelBounds } from "../../util/selection";
+import { clampPanelWidth, defaultPanelWidth, panelBounds } from "../../util/panel";
 
 /**
  * The draggable border between the chat and the projects panel. While dragging

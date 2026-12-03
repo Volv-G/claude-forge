@@ -1,15 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useNow } from "../util/format";
 import { agentText, ago, anyWorking, eventRows, isActive, type Activity } from "../pages-runtime/activity";
-
-/** Re-render every `ms` (for "3 s ago"). */
-export function useTick(ms = 1000): number {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), ms);
-    return () => clearInterval(t);
-  }, [ms]);
-  return now;
-}
 
 /**
  * Header indicators of a page: its target agents (busy / idle / queued), the newest
@@ -17,7 +8,7 @@ export function useTick(ms = 1000): number {
  * the last events and their status.
  */
 export function PageActivity({ activity }: { activity: Activity }) {
-  const now = useTick();
+  const now = useNow(true);
   const [open, setOpen] = useState(false);
   const rows = eventRows(activity, 10);
   const inflight = rows.filter((r) => isActive(r.status)).length;

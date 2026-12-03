@@ -6,9 +6,10 @@ import { TurnChip } from "../components/TurnChip";
 import { NewProjectModal } from "../components/ProjectPanel";
 import { useAuth } from "../state/auth";
 import { useOverseerStream } from "../state/overseerState";
-import { navigate, useNow } from "../util/format";
+import { useNow } from "../util/format";
+import { navigate } from "../util/nav";
 import { activityLabel, primeDot, primeLabel, questionSummary, spendLine } from "../util/overseer";
-import { clampPanelWidth } from "../util/selection";
+import { clampPanelWidth } from "../util/panel";
 import { PanelResizer } from "../components/ui/PanelResizer";
 import { ViewSwitch, type MobileView } from "../components/ui/ViewSwitch";
 

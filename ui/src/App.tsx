@@ -10,12 +10,13 @@ import { Login } from "./pages/Login";
 import { Users } from "./pages/Users";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { OverseerPage } from "./pages/OverseerPage";
-import { KnowledgePage, knowledgeRoute } from "./pages/KnowledgePage";
+import { KnowledgePage } from "./pages/KnowledgePage";
 import { AgentView } from "./components/AgentView";
 import { ActivityIndicator } from "./components/ActivityIndicator";
 import { UserMenu } from "./components/UserMenu";
 import { AuthProvider, useAuth } from "./state/auth";
-import { navigate, useHashRoute } from "./util/format";
+import { navigate, useHashRoute } from "./util/nav";
+import { parseRoute } from "./util/routes";
 import { useVisualViewportVar } from "./util/mobile";
 
 function useHealth() {
@@ -64,24 +65,8 @@ export function App() {
 
 function Shell() {
   const { me, error } = useAuth();
-  const route = useHashRoute();
-  const [path, query = ""] = route.replace(/^#/, "").split("?");
-  const params = new URLSearchParams(query);
+  const { route, path, section } = parseRoute(useHashRoute());
   let page;
-  const m = path.match(/^\/runs\/(.+)$/);
-  const pm = path.match(/^\/projects\/([^/]+)$/);
-  const am = path.match(/^\/projects\/([^/]+)\/agents\/([^/]+)$/);
-  const pg = path.match(/^\/projects\/([^/]+)\/pages\/([^/]+)$/);
-  const overseerHome = path === "" || path === "/" || path === "/overseer";
-  const section = overseerHome
-    ? "overseer"
-    : path.startsWith("/runs")
-      ? "runs"
-      : path === "/users"
-        ? "users"
-        : path === "/knowledge"
-          ? "knowledge"
-          : "projects";
   if (me === null) {
     page = error ? (
       <div className="page">
@@ -91,18 +76,37 @@ function Shell() {
       <div className="muted pad">Loading…</div>
     );
   } else if (me.auth_enabled && !me.authenticated) page = <Login />;
-  else if (path === "/users") page = <Users />;
-  else if (knowledgeRoute(path)) page = <KnowledgePage key={path} projectId={knowledgeRoute(path)!.projectId} />;
-  else if (path === "/runs/new") page = <NewRun initialPipeline={params.get("pipeline")} projectId={params.get("project")} />;
-  else if (m) {
-    const runId = decodeURIComponent(m[1]);
-    page = <RunView key={runId} runId={runId} initialFocus={params.get("focus")} initialExec={params.get("exec")} />;
+  else {
+    switch (route.kind) {
+      case "users":
+        page = <Users />;
+        break;
+      case "knowledge":
+        page = <KnowledgePage key={path} projectId={route.projectId} />;
+        break;
+      case "newRun":
+        page = <NewRun initialPipeline={route.pipeline} projectId={route.projectId} />;
+        break;
+      case "run":
+        page = <RunView key={route.runId} runId={route.runId} initialFocus={route.focus} initialExec={route.exec} />;
+        break;
+      case "page":
+        page = <PageView key={path} projectId={route.projectId} pageId={route.pageId} />;
+        break;
+      case "runs":
+        page = <RunsList />;
+        break;
+      case "agent":
+        page = <AgentView key={path} projectId={route.projectId} name={route.name} focusInstance={route.instance} />;
+        break;
+      case "overseer":
+        page = <OverseerPage />;
+        break;
+      case "projects":
+        page = <ProjectsPage projectId={route.projectId} focusPages={route.focusPages} />;
+        break;
+    }
   }
-  else if (pg) page = <PageView key={pg[1] + pg[2]} projectId={decodeURIComponent(pg[1])} pageId={decodeURIComponent(pg[2])} />;
-  else if (path === "/runs") page = <RunsList />;
-  else if (am) page = <AgentView key={am[1] + am[2]} projectId={decodeURIComponent(am[1])} name={decodeURIComponent(am[2])} focusInstance={params.get("instance")} />;
-  else if (overseerHome) page = <OverseerPage />;
-  else page = <ProjectsPage projectId={pm ? decodeURIComponent(pm[1]) : null} focusPages={params.get("section") === "pages"} />;
 
   useVisualViewportVar();
   const healthState = useHealth();

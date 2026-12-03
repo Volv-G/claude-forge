@@ -3,7 +3,8 @@ import { api } from "../api/client";
 import type { ExecStatus, RunSummary } from "../api/types";
 import { StatusPill } from "../components/common";
 import { useAuth } from "../state/auth";
-import { elapsed, fmtCost, fmtRelative, fmtTime, navigate, useNow } from "../util/format";
+import { elapsed, fmtCost, fmtRelative, fmtTime, useNow } from "../util/format";
+import { navigate } from "../util/nav";
 
 const COUNT_ORDER: ExecStatus[] = ["running", "succeeded", "failed", "pending", "skipped", "cancelled"];
 

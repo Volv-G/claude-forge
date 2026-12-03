@@ -3,7 +3,9 @@ import { api } from "../api/client";
 import type { KnowledgeHit, KnowledgeNote, KnowledgeStatus } from "../api/types";
 import { Markdown } from "../components/Markdown";
 import { useAuth } from "../state/auth";
-import { fmtRelative, navigate } from "../util/format";
+import { fmtRelative } from "../util/format";
+import { navigate } from "../util/nav";
+import { knowledgeHref, projectHref } from "../util/routes";
 import {
   DEFAULT_FILTERS,
   ageText,
@@ -54,7 +56,7 @@ export function KnowledgePage({ projectId }: { projectId: string | null }) {
   }, []);
 
   const set = (patch: Partial<KnowledgeFilters>) => setF((cur) => ({ ...cur, ...patch }));
-  const back = projectId ? `#/projects/${encodeURIComponent(projectId)}` : "#/";
+  const back = projectId ? projectHref(projectId) : "#/";
   const counts = global ? status?.global : status?.projects.find((p) => p.project === projectId)?.counts;
 
   return (
@@ -412,12 +414,6 @@ function NoteDetail({
   );
 }
 
-export function knowledgeRoute(path: string): { projectId: string | null } | null {
-  if (path === "/knowledge") return { projectId: null };
-  const m = path.match(/^\/projects\/([^/]+)\/knowledge$/);
-  return m ? { projectId: decodeURIComponent(m[1]) } : null;
-}
-
 export function openKnowledge(projectId?: string) {
-  navigate(projectId ? `#/projects/${encodeURIComponent(projectId)}/knowledge` : "#/knowledge");
+  navigate(knowledgeHref(projectId));
 }

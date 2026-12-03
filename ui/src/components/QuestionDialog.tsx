@@ -3,7 +3,7 @@ import { useAuth } from "../state/auth";
 import { useMinimizedQuestions } from "../state/minimizedQuestions";
 import { api, type QuestionBase } from "../api/client";
 import type { Question } from "../api/types";
-import { navigate } from "../util/format";
+import { navigate } from "../util/nav";
 import { isSendEnter } from "../util/enterKey";
 import { Markdown } from "./Markdown";
 import "./question.css";

@@ -6,7 +6,7 @@ import { RunCrumb } from "../components/RunCrumb";
 import { PipelineGraphView } from "../graph/PipelineGraphView";
 import { useAuth } from "../state/auth";
 import { hasRole } from "../api/types";
-import { navigate } from "../util/format";
+import { navigate } from "../util/nav";
 
 type Mode = "pipeline" | "yaml";
 

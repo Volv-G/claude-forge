@@ -2,14 +2,12 @@ import { Icon } from "./Icon";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { PageSummary } from "../api/types";
-import { fmtRelative, navigate } from "../util/format";
+import { fmtRelative } from "../util/format";
+import { navigate } from "../util/nav";
+import { pageHref } from "../util/routes";
 import { Modal } from "./ui/Modal";
 import { RowMenu } from "./ui/RowMenu";
 import "./pages.css";
-
-export function pagePath(projectId: string, pageId: string) {
-  return `#/projects/${encodeURIComponent(projectId)}/pages/${encodeURIComponent(pageId)}`;
-}
 
 export const DELETE_PAGE_CONFIRM = (title: string) =>
   `Delete the page “${title}”?\n\nIts share link stops working at once, and its shared state, events and versions are removed. This cannot be undone.`;
@@ -106,7 +104,7 @@ export function PagesSection({ projectId, canManage }: { projectId: string; canM
       {error && <div className="callout error small">{error}</div>}
       {pages?.length === 0 && <div className="muted small">None yet — ask Prime for a page (a form, a dashboard, a question box) you can share by link.</div>}
       {pages?.map((p) => (
-        <div key={p.id} className="ppage" onClick={() => navigate(pagePath(projectId, p.id))}>
+        <div key={p.id} className="ppage" onClick={() => navigate(pageHref(projectId, p.id))}>
           <div className="ppage-top">
             <Icon name="pages" size={20} />
             <span className="strong ppage-title" title={p.title}>
