@@ -102,8 +102,11 @@ these changes/additions to the body union:
   introduced by a text block `[image-1]:`. Also optional `steer` (boolean, omitted when
   false): the message was delivered into a turn that was already running (its images go
   along). `queued` in ChatStatus does not count steered messages. Forge's own notifications
-  (e.g. run finished) are always queued for the next turn.
-* `{ kind: "notice", text, level: "info" | "success" | "warning" | "error", run_id?: string }`
+  (run finished, events, answers, deploy outcome...) take the same path: steered into the
+  running turn (keeping their `[forge]` / `[event ...]` prefixes), queued for the next turn only
+  if the turn is finishing, and queued again if the turn never answered them.
+* `{ kind: "notice", text, level: "info" | "success" | "warning" | "error", run_id?: string, steer?: boolean }`
+  (`steer: true`: reports a Forge message delivered into Prime's running turn)
   — Forge progress lines: node/iteration finished, run finished, errors.
   These are the *intermediate results* the user sees without Prime spending tokens.
 * `{ kind: "run_started", run_id, pipeline, label?: string }` — Prime started a

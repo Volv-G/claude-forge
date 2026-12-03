@@ -167,6 +167,7 @@ function Notice({ entry }: { entry: NoticeEntry }) {
       <span className="chat-notice-text" onClick={() => setOpen((o) => !o)}>
         {entry.text}
       </span>
+      {entry.steer && <span className="muted tiny" title="Delivered into Prime's running turn">delivered mid-turn</span>}
       {entry.run_id && (
         <button className="link small chat-notice-open" onClick={() => openRun(entry.run_id!)}>
           open run

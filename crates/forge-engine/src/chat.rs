@@ -4,8 +4,12 @@
 //! `claude -p` invocation that resumes Prime's session, with Forge's MCP
 //! server attached so Prime can design, save and run pipelines. Messages that
 //! arrive while a turn is running *steer* it (written into the live session);
-//! only if the turn is already finishing are they queued for the next turn
-//! (as are Forge's own notifications). The transcript is appended to `<project>/chat.jsonl` as [`LogEntry`]s.
+//! only if the turn is already finishing are they queued for the next turn.
+//! Forge's own notifications (run finished, event deliveries, answers, deploy
+//! outcomes...) take the same path, keeping their `[forge]` / `[event ...]`
+//! prefixes; a steered one is shown as a `notice` entry with `steer: true`.
+//! Steered messages the turn never answered are queued again (see [`SteerTrack`]).
+//! The transcript is appended to `<project>/chat.jsonl` as [`LogEntry`]s.
 //!
 //! Runs that Prime starts are followed: node completions become
 //! `notice` entries (intermediate results, no tokens spent), and when the run
@@ -300,7 +304,12 @@ impl ProjectChat {
     }
 
     fn notice(&self, text: impl Into<String>, level: &str, run_id: Option<String>) {
-        self.append(LogBody::Notice { text: text.into(), level: level.into(), run_id });
+        self.append(LogBody::Notice { text: text.into(), level: level.into(), run_id, steer: false });
+    }
+
+    /// A notice about a Forge message that went into Prime's running turn.
+    fn steered_notice(&self, text: impl Into<String>) {
+        self.append(LogBody::Notice { text: text.into(), level: "info".into(), run_id: None, steer: true });
     }
 }
 
@@ -463,8 +472,7 @@ impl ChatManager {
     /// A message from Forge to Prime (not shown as a user message).
     pub fn notify_prime(self: &Arc<Self>, project: &str, text: String) {
         let Ok(chat) = self.chat(project) else { return };
-        chat.state.lock().unwrap().queue.push_back(Pending::Forge { text });
-        self.kick(&chat);
+        self.deliver_to_prime(&chat, text);
     }
 
     pub fn notice(&self, project: &str, text: impl Into<String>, level: &str, run_id: Option<String>) {
@@ -859,7 +867,10 @@ impl ChatManager {
     /// A message from the human's reply to Prime: starts a turn when Prime is idle;
     /// steered into the running turn when possible, else queued for the next turn.
     fn deliver_to_prime(self: &Arc<Self>, chat: &Arc<ProjectChat>, text: String) {
-        self.deliver_prime(chat, text, vec![], None);
+        let first = text.lines().next().unwrap_or("").chars().take(120).collect::<String>();
+        if self.deliver_prime(chat, text, vec![], None) == DeliveryOutcome::Steered {
+            chat.steered_notice(format!("Delivered to Prime mid-turn: {first}"));
+        }
     }
 
     /// The one delivery path to Prime for Forge-originated messages. Idle: the
@@ -1002,18 +1013,26 @@ impl ChatManager {
         let _ = chat.events.send(ChatEvent::ForgeEvent { event: ev.clone() });
         for target in &ev.targets {
             let text = ev.data.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+            let mut steered = false;
             let (line, level) = match self.deliver(&ev.project, target, AgentMessage { text, images: vec![] }, ev) {
                 Ok(DeliveryOutcome::Unsupported(why)) => {
                     self.engine.events().deliveries().failed(&ev.project, &ev.id, target);
                     (format!("Event {} to {}: not delivered ({why})", ev.r#type, target.label()), "warning")
                 }
-                Ok(o) => (format!("Event {} to {}: {}", ev.r#type, target.label(), o.describe()), "info"),
+                Ok(o) => {
+                    steered = o == DeliveryOutcome::Steered;
+                    (format!("Event {} to {}: {}", ev.r#type, target.label(), o.describe()), "info")
+                }
                 Err(e) => {
                     self.engine.events().deliveries().failed(&ev.project, &ev.id, target);
                     (format!("Event {} to {}: delivery failed ({e:#})", ev.r#type, target.label()), "warning")
                 }
             };
-            chat.notice(line, level, None);
+            if steered {
+                chat.steered_notice(line);
+            } else {
+                chat.notice(line, level, None);
+            }
         }
     }
 
@@ -1449,6 +1468,59 @@ mod tests {
         }
         assert!(started, "a turn should have started for the answer");
         assert_eq!(mgr.status(&id).queued, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn forge_notice_is_steered_queued_or_started() {
+        let (mgr, _engine, id, root) = question_env("notify");
+        let chat = mgr.chat(&id).unwrap();
+        let steered_notices = || {
+            let (_, entries) = mgr.entries(&id).unwrap();
+            entries.iter().filter(|e| matches!(&e.body, LogBody::Notice { steer: true, .. })).count()
+        };
+        let user_msgs = || mgr.entries(&id).unwrap().1.iter().filter(|e| matches!(e.body, LogBody::UserMessage { .. })).count();
+        // Busy with a live session: steered with its prefix, not queued, no user message.
+        let (tx, mut srx) = mpsc::unbounded_channel();
+        {
+            let mut st = chat.state.lock().unwrap();
+            st.busy = true;
+            st.steer = Some(tx);
+        }
+        mgr.notify_prime(&id, "[forge] run r1 finished".into());
+        let m = srx.try_recv().unwrap();
+        assert!(m.text.starts_with("[forge] run r1 finished"), "{}", m.text);
+        assert!(chat.state.lock().unwrap().queue.is_empty());
+        assert_eq!(steered_notices(), 1);
+        assert_eq!(user_msgs(), 0);
+        // Unanswered when the turn ends: queued again exactly once.
+        finish_session(&mut chat.state.lock().unwrap(), false);
+        finish_session(&mut chat.state.lock().unwrap(), false);
+        {
+            let st = chat.state.lock().unwrap();
+            assert_eq!(st.queue.len(), 1);
+            assert!(matches!(st.queue.front(), Some(Pending::Forge { text }) if text == "[forge] run r1 finished"));
+        }
+        // Turn finishing (input closed): queued once, no duplicate.
+        let (tx, mut srx) = mpsc::unbounded_channel();
+        srx.close();
+        {
+            let mut st = chat.state.lock().unwrap();
+            st.queue.clear();
+            st.steer = Some(tx);
+        }
+        mgr.notify_prime(&id, "[forge] late".into());
+        assert_eq!(chat.state.lock().unwrap().queue.len(), 1);
+        assert_eq!(steered_notices(), 1);
+        // Idle: starts a turn (queue taken by the turn loop, which can't run without a CLI here: it is busy again).
+        {
+            let mut st = chat.state.lock().unwrap();
+            st.queue.clear();
+            st.busy = false;
+            st.steer = None;
+        }
+        mgr.notify_prime(&id, "[forge] idle".into());
+        assert_eq!(steered_notices(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

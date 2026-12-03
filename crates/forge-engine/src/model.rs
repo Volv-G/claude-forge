@@ -338,6 +338,9 @@ pub enum LogBody {
         level: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_id: Option<String>,
+        /// Reports a Forge message that was steered into Prime's running turn (delivered mid-turn).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        steer: bool,
     },
     /// A run started by a project's Prime agent (project chats).
     RunStarted {

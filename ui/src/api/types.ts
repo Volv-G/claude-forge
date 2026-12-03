@@ -290,7 +290,7 @@ export type LogBody =
   | { kind: "tool_use"; id: string; name: string; input: JsonValue }
   | { kind: "tool_result"; tool_use_id: string; content: string; is_error: boolean }
   | { kind: "user_message"; text: string; author?: string; images?: ChatImage[]; steer?: boolean }
-  | { kind: "notice"; text: string; level: NoticeLevel; run_id?: string }
+  | { kind: "notice"; text: string; level: NoticeLevel; run_id?: string; steer?: boolean }
   | { kind: "run_started"; run_id: string; pipeline: string; label?: string }
   | {
       kind: "question";
