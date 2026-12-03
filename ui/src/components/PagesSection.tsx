@@ -5,8 +5,8 @@ import type { PageSummary } from "../api/types";
 import { hasRole } from "../api/types";
 import { useAuth } from "../state/auth";
 import { fmtRelative, navigate } from "../util/format";
-import { Modal } from "./Modal";
-import { RowMenu } from "./ProjectPanel";
+import { Modal } from "./ui/Modal";
+import { RowMenu } from "./ui/RowMenu";
 import "./pages.css";
 
 export function pagePath(projectId: string, pageId: string) {

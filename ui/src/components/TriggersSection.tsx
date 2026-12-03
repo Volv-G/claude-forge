@@ -5,8 +5,8 @@ import type { Trigger, TriggerHistoryEntry } from "../api/types";
 import { fmtRelative, fmtTime, navigate, useNow } from "../util/format";
 import { outcomeClass, outcomeText, SOURCE_ICON, stateLine, summarizeHistorySource, targetSummary, webhookUrl } from "../util/triggers";
 import { Copyable } from "./common";
-import { Modal } from "./Modal";
-import { RowMenu } from "./ProjectPanel";
+import { Modal } from "./ui/Modal";
+import { RowMenu } from "./ui/RowMenu";
 import { TriggerEditor } from "./TriggerEditor";
 import "./triggers.css";
 

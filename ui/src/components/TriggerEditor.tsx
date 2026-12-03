@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { Trigger, TriggerInput, TriggerSource, TriggerTarget } from "../api/types";
 import { equalsText, parseArguments, parseEquals } from "../util/triggers";
-import { Modal } from "./Modal";
+import { Modal } from "./ui/Modal";
 import type { TriggerChoices } from "./TriggersSection";
 
 type SourceKind = TriggerSource["kind"];

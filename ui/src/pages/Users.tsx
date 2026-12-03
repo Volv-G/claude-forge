@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Role, UserInfo } from "../api/types";
-import { Modal } from "../components/Modal";
+import { Modal } from "../components/ui/Modal";
 import { useAuth } from "../state/auth";
 import { fmtRelative, fmtTime, navigate } from "../util/format";
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { SessionInfo, SessionList } from "../api/types";
 import { fmtRelative } from "../util/format";
-import { Modal } from "./Modal";
+import { Modal } from "./ui/Modal";
 
 function fmtSize(b: number): string {
   return b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;

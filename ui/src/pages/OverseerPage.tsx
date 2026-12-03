@@ -10,7 +10,8 @@ import { useOverseerStream } from "../state/overseerState";
 import { navigate, useNow } from "../util/format";
 import { activityLabel, primeDot, primeLabel, questionSummary, spendLine } from "../util/overseer";
 import { clampPanelWidth } from "../util/selection";
-import { PanelResizer, ViewSwitch, type MobileView } from "./ProjectsPage";
+import { PanelResizer } from "../components/ui/PanelResizer";
+import { ViewSwitch, type MobileView } from "../components/ui/ViewSwitch";
 
 const MOBILE_VIEW_KEY = "forge.overseerMobileView";
 const PANEL_WIDTH_KEY = "forge.overseerPanelWidth";

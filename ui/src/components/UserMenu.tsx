@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import { useAuth } from "../state/auth";
 import { navigate } from "../util/format";
-import { Modal } from "./Modal";
+import { Modal } from "./ui/Modal";
 
 function ChangePassword({ onClose }: { onClose: () => void }) {
   const [current, setCurrent] = useState("");

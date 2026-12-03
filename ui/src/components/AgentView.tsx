@@ -12,7 +12,7 @@ import { PRIME_AGENT, entriesSince, execHref, instanceAnchor, instanceLabel, ite
 import { elapsed, fmtCost, fmtRelative, fmtShortTime, fmtTime, useNow } from "../util/format";
 import { Section, StatusPill } from "./common";
 import { LogView } from "./LogView";
-import { useProjectName } from "./RunCrumb";
+import { useProjectName } from "../state/projectNames";
 import "./agent.css";
 
 const TAIL = 50;
