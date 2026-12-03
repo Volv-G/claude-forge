@@ -7,6 +7,7 @@ use crate::model::*;
 use crate::process;
 use crate::runtime::claude_code::ClaudeCodeRuntime;
 use crate::runtime::{AgentError, AgentIo, AgentRequest, AgentRuntime, AgentSink};
+use crate::exec_sessions::ExecSessions;
 use crate::run_registry::{ExecControl, Persist, RunHandle, RunRegistry};
 pub use crate::run_registry::ExecIdentity;
 use crate::store::Store;
@@ -204,9 +205,8 @@ struct Inner {
     store: Store,
     library: Arc<FileLibrary>,
     runtimes: RwLock<HashMap<String, Arc<dyn AgentRuntime>>>,
-    /// `end_turn` calls of running executions (run id, execution id) -> what the agent recorded.
-    exec_ends: Mutex<HashMap<(String, String), crate::turn::EndTurn>>,
     registry: RunRegistry,
+    sessions: ExecSessions,
     agent_slots: Arc<Semaphore>,
     task_slots: Arc<Semaphore>,
     projects: Arc<ProjectStore>,
@@ -214,10 +214,6 @@ struct Inner {
     questions: Arc<QuestionStore>,
     knowledge: Arc<crate::knowledge::Knowledge>,
     events: Arc<crate::events::Events>,
-    /// Loopback base URL of Forge's MCP endpoints (set by the server); without it agent nodes get no Forge tools.
-    mcp_base: RwLock<Option<String>>,
-    /// Per-execution MCP bearer tokens -> (run id, execution id), for the lifetime of the agent session.
-    exec_tokens: Mutex<HashMap<String, (String, String)>>,
 }
 
 impl Engine {
@@ -256,16 +252,14 @@ impl Engine {
             projects,
             global,
             questions,
-            mcp_base: RwLock::new(None),
-            exec_tokens: Mutex::new(HashMap::new()),
             agent_slots: Arc::new(Semaphore::new(config.max_parallel_agents.max(1))),
             task_slots: Arc::new(Semaphore::new(config.max_parallel_tasks.max(1))),
             config,
             store,
             library,
             runtimes: RwLock::new(runtimes),
-            exec_ends: Mutex::new(HashMap::new()),
             registry,
+            sessions: ExecSessions::default(),
         });
         let weak = Arc::downgrade(&inner);
         {
@@ -319,26 +313,7 @@ impl Engine {
     /// The `end_turn` tool of an agent execution: validate and record what its turn
     /// amounts to (see docs/turns.md). The execution's session ends normally afterwards.
     pub fn end_turn_exec(&self, run_id: &str, exec_id: &str, args: &Value) -> Result<crate::turn::TurnStatus, String> {
-        let h = self.handle(run_id).map_err(|e| e.to_string())?;
-        let project = h.state.lock().unwrap().project_id.clone();
-        if !h.state.lock().unwrap().executions.contains_key(exec_id) {
-            return Err(format!("execution `{exec_id}` not found"));
-        }
-        let scope = questions::scope_key(project.as_deref(), Some(run_id));
-        let end = crate::turn::parse_end_turn(args, |given| {
-            crate::turn::find_open_question(&self.inner.questions, &scope, |q| q.asker.exec_id.as_deref() == Some(exec_id) && q.asker.run_id.as_deref() == Some(run_id), given)
-        })?;
-        self.inner.exec_ends.lock().unwrap().insert((run_id.to_string(), exec_id.to_string()), end.clone());
-        // Visible at once (the verdict of enforcement may replace it).
-        let started = Utc::now();
-        h.update_exec(exec_id, |e| {
-            if let Some(a) = e.agent.as_mut() {
-                let started = a.last_turn.as_ref().map(|t| t.started_at).unwrap_or(started);
-                a.last_turn = Some(crate::turn::TurnStatus::from_end(end.clone(), started, a.last_turn.as_ref().map(|t| t.retries).unwrap_or(0), false));
-            }
-        });
-        let stored = h.state.lock().unwrap().executions.get(exec_id).and_then(|e| e.agent.as_ref()?.last_turn.clone());
-        Ok(stored.unwrap_or_else(|| crate::turn::TurnStatus::from_end(end, started, 0, false)))
+        self.inner.sessions.end_turn(&self.inner.registry, &self.inner.questions, run_id, exec_id, args)
     }
 
     /// The event bus (see docs/events.md).
@@ -348,27 +323,18 @@ impl Engine {
 
     /// Base URL (loopback) agents use to reach Forge's MCP endpoints.
     pub fn set_mcp_base(&self, base: String) {
-        *self.inner.mcp_base.write().unwrap() = Some(base.trim_end_matches('/').to_string());
+        self.inner.sessions.set_mcp_base(base);
     }
 
     /// A new bearer token for an execution's `forge-human` MCP endpoint (valid until
     /// the agent session ends).
     pub fn issue_exec_token(&self, run_id: &str, exec_id: &str) -> String {
-        issue_exec_token(&self.inner, run_id, exec_id)
+        self.inner.sessions.issue_token(run_id, exec_id)
     }
 
     /// (run id, execution id) a per-execution MCP token belongs to.
     pub fn resolve_exec_token(&self, presented: &str) -> Option<(String, String)> {
-        let tokens = self.inner.exec_tokens.lock().unwrap();
-        // Constant-time comparison per candidate (the map is small).
-        let mut found = None;
-        for (t, v) in tokens.iter() {
-            let (a, b) = (t.as_bytes(), presented.as_bytes());
-            if a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0 {
-                found = Some(v.clone());
-            }
-        }
-        found
+        self.inner.sessions.resolve_token(presented)
     }
 
     /// Prime of a project asks the user.
@@ -2237,18 +2203,12 @@ fn knowledge_guidance(investigator: bool) -> &'static str {
     }
 }
 
-fn issue_exec_token(inner: &Inner, run_id: &str, exec_id: &str) -> String {
-    let token: String = (0..32).map(|_| format!("{:02x}", rand::random::<u8>())).collect();
-    inner.exec_tokens.lock().unwrap().insert(token.clone(), (run_id.to_string(), exec_id.to_string()));
-    token
-}
-
 /// Give an agent request its own `forge-human` MCP server (config file, token,
 /// allowed tool, guidance). Returns the config file to delete when the session
 /// ends; `None` when the server has no MCP endpoint (CLI/tests).
 fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentRequest, investigator: bool, worker: bool) -> Option<PathBuf> {
-    let base = ctx.inner.mcp_base.read().unwrap().clone()?;
-    let token = issue_exec_token(&ctx.inner, &ctx.run.id, exec_id);
+    let base = ctx.inner.sessions.mcp_base()?;
+    let token = ctx.inner.sessions.issue_token(&ctx.run.id, exec_id);
     let cfg = json!({"mcpServers": {HUMAN_MCP_SERVER: {
         "type": "http",
         "url": format!("{base}/mcp-human"),
@@ -2451,7 +2411,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
         let key = instance.clone();
         let _ = ctx.inner.projects.update_worker(project, name, |w| w.instances.entry(key).or_default().last_turn = Some(TurnStatus::running(started, false)));
     }
-    ctx.inner.exec_ends.lock().unwrap().remove(&(ctx.run.id.clone(), exec_id.to_string()));
+    ctx.inner.sessions.begin(&ctx.run.id, exec_id);
     // Every agent node can ask the human: its own MCP endpoint (loopback, per-execution
     // token) that exposes only `ask_human`.
     let mut investigator = false;
@@ -2495,7 +2455,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
                 continue;
             }
             Ok(r) if enforce && !r.is_error => {
-                turn_ctx.end = ctx.inner.exec_ends.lock().unwrap().remove(&(ctx.run.id.clone(), exec_id.to_string()));
+                turn_ctx.end = ctx.inner.sessions.take_end(&ctx.run.id, exec_id);
                 turn_ctx.tool_calls = turn_sink.calls.swap(0, Ordering::SeqCst) as u32;
                 turn_ctx.last_text = std::mem::take(&mut *turn_sink.text.lock().unwrap());
                 match turn_ctx.decide() {
@@ -2539,11 +2499,10 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
             let _ = ctx.inner.projects.update_worker(project, name, |w| w.instances.entry(key).or_default().last_turn = Some(t));
         }
     }
-    ctx.inner.exec_ends.lock().unwrap().remove(&(ctx.run.id.clone(), exec_id.to_string()));
+    ctx.inner.sessions.end(&ctx.run.id, exec_id);
     release_worker(result.as_ref().ok().and_then(|r| r.session_id.clone()));
     drop(worker_guard);
     if let Some(path) = human_mcp {
-        ctx.inner.exec_tokens.lock().unwrap().retain(|_, v| !(v.0 == ctx.run.id && v.1 == exec_id));
         let _ = std::fs::remove_file(path);
     }
     // A blocked ask_human can't outlive the session that asked it.

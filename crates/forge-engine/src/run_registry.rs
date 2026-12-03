@@ -132,14 +132,21 @@ impl RunHandle {
     }
 
     pub(crate) fn update_exec(&self, exec_id: &str, f: impl FnOnce(&mut Execution)) {
+        self.update_exec_with(exec_id, f);
+    }
+
+    /// Like [`Self::update_exec`], returning what `f` computed (under the same lock);
+    /// `None` if the execution doesn't exist.
+    pub(crate) fn update_exec_with<R>(&self, exec_id: &str, f: impl FnOnce(&mut Execution) -> R) -> Option<R> {
         let mut st = self.state.lock().unwrap();
-        let Some(e) = st.executions.get_mut(exec_id) else { return };
-        f(e);
+        let e = st.executions.get_mut(exec_id)?;
+        let out = f(e);
         let snapshot = e.clone();
         self.emit_locked(RunEvent::Execution { execution: snapshot.clone() });
         drop(st);
         self.persist_snapshot();
         self.emit_global_exec(snapshot);
+        Some(out)
     }
 
     pub(crate) fn emit_global_exec(&self, execution: Execution) {

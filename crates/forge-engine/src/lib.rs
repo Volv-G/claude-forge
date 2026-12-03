@@ -6,6 +6,7 @@ pub mod chat;
 pub mod deliveries;
 pub mod engine;
 pub mod events;
+pub mod exec_sessions;
 pub mod git;
 pub mod knowledge;
 pub mod library;
