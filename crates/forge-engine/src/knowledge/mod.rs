@@ -86,6 +86,8 @@ pub struct Knowledge {
     scopes: Mutex<HashMap<String, Arc<ScopeStore>>>,
     /// Global changes a consolidation run proposes, by run id (see `submit_global_changes`).
     proposals: Mutex<HashMap<String, Vec<Change>>>,
+    /// Held while a saved batch is read and removed, so a batch is claimed by one caller only.
+    batch_claim: Mutex<()>,
     embedder: RwLock<Option<Arc<dyn Embedder>>>,
     model: Mutex<ModelInfo>,
     fresh: fresh::Freshness,
@@ -291,6 +293,7 @@ impl Knowledge {
             projects,
             scopes: Mutex::new(HashMap::new()),
             proposals: Mutex::new(HashMap::new()),
+            batch_claim: Mutex::new(()),
             embedder: RwLock::new(None),
             model: Mutex::new(ModelInfo { state: ModelState::NotStarted, name: None, dim: None, error: None }),
             fresh: fresh::Freshness::default(),

@@ -269,13 +269,7 @@ impl Knowledge {
         guard::check_text(&title, &body, &tags).map_err(|e| anyhow!(e))?;
         let refs = Self::clean_refs(refs)?;
         // Among wiki pages only: a plain note with the same title must not hide the page.
-        let existing = db.find_all_by_norm_title(&guard::normalize_title(&title))?.into_iter().find(|n| n.status == Status::Active && is_wiki(n));
-        if existing.is_none() {
-            let pages = db.list(&ListFilter { status: Some(Status::Active), tags: vec![WIKI_TAG.to_string()], ..Default::default() })?;
-            if pages.len() >= MAX_WIKI_PAGES {
-                bail!("at most {MAX_WIKI_PAGES} wiki pages: update an existing one");
-            }
-        }
+        let existing = Self::wiki_target(&db, &title)?;
         match existing {
             Some(old) => {
                 let n = self.revise(&db, &old, title, body, tags, refs, source, Status::Active)?;
@@ -310,6 +304,19 @@ impl Knowledge {
                 Ok((n, false))
             }
         }
+    }
+
+    /// The active wiki page called `title`, if any; `Err` when a new page would exceed the cap.
+    /// Shared by `write_wiki` and `check_global_change`, so they cannot disagree.
+    fn wiki_target(db: &ScopeStore, title: &str) -> Result<Option<Note>> {
+        let existing = db.find_all_by_norm_title(&guard::normalize_title(title))?.into_iter().find(|n| n.status == Status::Active && is_wiki(n));
+        if existing.is_none() {
+            let pages = db.list(&ListFilter { status: Some(Status::Active), tags: vec![WIKI_TAG.to_string()], ..Default::default() })?;
+            if pages.len() >= MAX_WIKI_PAGES {
+                bail!("at most {MAX_WIKI_PAGES} wiki pages: update an existing one");
+            }
+        }
+        Ok(existing)
     }
 
     /// Apply one (approved) change to a scope.
@@ -358,9 +365,14 @@ impl Knowledge {
     /// `true` when `q` was such a question.
     pub(super) fn answer_proposals(&self, q: &Question, approve: bool) -> bool {
         let Some(project) = q.project.as_deref() else { return false };
+        // Read and remove under one lock: of several concurrent answers only one gets the batch.
         let path = self.proposal_path(project, &q.id);
-        let Ok(text) = std::fs::read_to_string(&path) else { return false };
-        let _ = std::fs::remove_file(&path);
+        let text = {
+            let _claim = self.batch_claim.lock().unwrap_or_else(|e| e.into_inner());
+            let Ok(text) = std::fs::read_to_string(&path) else { return false };
+            let _ = std::fs::remove_file(&path);
+            text
+        };
         let Ok(f) = serde_json::from_str::<ProposalFile>(&text) else { return true };
         if !approve {
             return true;
@@ -419,6 +431,9 @@ impl Knowledge {
                 let tags = guard::clean_tags(&tags).map_err(|e| anyhow!(e))?;
                 guard::check_text(title.trim(), body.trim(), &tags).map_err(|e| anyhow!(e))?;
                 Self::clean_refs(refs)?;
+                if let Some(db) = db.as_ref() {
+                    Self::wiki_target(db, title.trim())?;
+                }
             }
         }
         Ok(())

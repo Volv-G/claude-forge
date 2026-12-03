@@ -1,7 +1,7 @@
 //! The search index of one scope: FTS5, embeddings and the counters/feedback of notes,
 //! plus the in-memory vector index. The notes themselves are Markdown files (see
 //! `files.rs`); everything here can be deleted and rebuilt from them, except the
-//! counters. All methods block; call them from `spawn_blocking`.
+//! counters, which survive a schema bump (see `open`). All methods block; call them from `spawn_blocking`.
 
 use super::embed::dot;
 use super::files::FileStamp;
@@ -16,12 +16,25 @@ use std::sync::Mutex;
 /// Bump when the tables change: an index of another version is dropped and rebuilt.
 const INDEX_VERSION: i64 = 3;
 
+/// `ratings` is kept (its layout must stay compatible); the counters of `notes` are carried over
+/// through `counters_carry` (see `ScopeDb::open`).
 const DROP_ALL: &str = r#"
 DROP TABLE IF EXISTS notes_vocab;
 DROP TABLE IF EXISTS notes_fts;
 DROP TABLE IF EXISTS embeddings;
-DROP TABLE IF EXISTS ratings;
 DROP TABLE IF EXISTS notes;
+"#;
+
+const CARRY_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS counters_carry (
+    id TEXT PRIMARY KEY,
+    recall_count INTEGER NOT NULL DEFAULT 0,
+    last_recalled_at TEXT,
+    used INTEGER NOT NULL DEFAULT 0,
+    irrelevant INTEGER NOT NULL DEFAULT 0,
+    wrong INTEGER NOT NULL DEFAULT 0,
+    last_used_at TEXT
+);
 "#;
 
 const SCHEMA: &str = r#"
@@ -179,10 +192,18 @@ impl ScopeDb {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != INDEX_VERSION {
+            // The counters live only here: park them in `counters_carry` before the drop. An
+            // index too old to have the columns has nothing to carry.
+            conn.execute_batch(CARRY_SCHEMA)?;
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO counters_carry SELECT id, recall_count, last_recalled_at, used, irrelevant, wrong, last_used_at FROM notes WHERE recall_count > 0 OR used > 0 OR irrelevant > 0 OR wrong > 0",
+                [],
+            );
             conn.execute_batch(DROP_ALL)?;
             conn.pragma_update(None, "user_version", INDEX_VERSION)?;
         }
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(CARRY_SCHEMA)?;
         Ok(ScopeDb { scope, path: path.to_path_buf(), conn: Mutex::new(conn), vecs: Mutex::new(None) })
     }
 
@@ -279,6 +300,12 @@ impl ScopeDb {
                         stamp.len,
                     ],
                 )?;
+                // A note re-indexed after a schema bump gets its carried counters back.
+                tx.execute(
+                    "UPDATE notes SET recall_count=c.recall_count, last_recalled_at=c.last_recalled_at, used=c.used, irrelevant=c.irrelevant, wrong=c.wrong, last_used_at=c.last_used_at FROM counters_carry c WHERE notes.id = ?1 AND c.id = notes.id",
+                    params![n.id],
+                )?;
+                tx.execute("DELETE FROM counters_carry WHERE id = ?1", params![n.id])?;
                 (tx.last_insert_rowid(), true)
             }
         };
@@ -708,5 +735,26 @@ mod tests {
         assert_eq!(d.counts().unwrap().active, 0);
         put(&d, &note("n1", "a", "b"));
         assert_eq!(d.list(&ListFilter::default()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_version_bump_keeps_counters_and_ratings() {
+        let dir = std::env::temp_dir().join(format!("forge-kdb-{}", rand::random::<u64>()));
+        let path = dir.join("k.db");
+        {
+            let d = ScopeDb::open(&path, Scope::Project).unwrap();
+            put(&d, &note("n1", "a", "b"));
+            assert!(d.rate("n1", Verdict::Used, "great", "t").unwrap());
+            assert!(d.rate("n1", Verdict::Wrong, "stale", "t").unwrap());
+            d.bump_recalled(&["n1".to_string()]).unwrap();
+            d.conn().pragma_update(None, "user_version", INDEX_VERSION - 1).unwrap();
+        }
+        let d = ScopeDb::open(&path, Scope::Project).unwrap();
+        assert_eq!(d.counts().unwrap().active, 0, "the index itself was rebuilt");
+        put(&d, &note("n1", "a", "b")); // the sync re-reads the note file
+        let n = d.get("n1").unwrap().unwrap();
+        assert_eq!((n.used, n.wrong, n.recall_count), (1, 1, 1));
+        assert!(n.last_used_at.is_some() && n.last_recalled_at.is_some());
+        assert_eq!(d.rating_comments("n1", Verdict::Used).unwrap(), vec!["great".to_string()]);
     }
 }

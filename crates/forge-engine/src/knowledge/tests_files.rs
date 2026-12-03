@@ -564,3 +564,44 @@ fn confirming_a_global_note_waits_for_approval_before_clearing_wrong_reports() {
     e.k.on_question(&answer(&e, "Q2", &["Approve"], None));
     assert_eq!(wrong(&e), 0);
 }
+
+#[test]
+fn an_eleventh_wiki_page_is_refused_when_proposed_not_after_approval() {
+    let e = env(false);
+    let au = || consolidate::author_of(Some("investigator"));
+    for i in 0..MAX_WIKI_PAGES {
+        e.k.write_wiki(Scope::Global, "", &format!("Wiki: page {i}"), "body", &[], &Refs::default(), au(), Source::default()).unwrap();
+    }
+    let new_page = Change::Wiki { title: "Wiki: one too many".into(), body: "body".into(), tags: vec![], refs: Refs::default() };
+    assert!(e.k.check_global_change(&new_page).is_err(), "apply would fail, so the proposal must too");
+    // Updating an existing page is still fine.
+    let update = Change::Wiki { title: "Wiki: page 0".into(), body: "newer".into(), tags: vec![], refs: Refs::default() };
+    e.k.check_global_change(&update).unwrap();
+}
+
+#[test]
+fn a_batch_is_applied_at_most_once_even_when_answered_concurrently() {
+    let e = env(false);
+    let store = QuestionStore::new(e.projects.clone(), &e.data);
+    let author = consolidate::author_of(Some("investigator"));
+    for round in 0..8 { // below the wiki page cap
+        let (q, _) = store.ask(Some(e.project.clone()), None, Asker::prime(), &NewQuestion { question: "Approve?".into(), options: vec!["Approve".into(), "Reject".into()], ..Default::default() }).unwrap();
+        let title = format!("Wiki: round {round}");
+        let c = Change::Wiki { title: title.clone(), body: "body".into(), tags: vec![], refs: Refs::default() };
+        e.k.save_proposals(&e.project, &q.id, &[c], &author, &Source::default()).unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(6));
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let (k, q, b) = (e.k.clone(), q.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    b.wait();
+                    k.answer_proposals(&q, true)
+                })
+            })
+            .collect();
+        let claimed = handles.into_iter().map(|h| h.join().unwrap()).filter(|r| *r).count();
+        assert_eq!(claimed, 1, "round {round}: exactly one caller owns the batch");
+        let pages = e.k.list(Scope::Global, "", &ListFilter::default()).unwrap().iter().filter(|v| v.note.title == title).count();
+        assert_eq!(pages, 1, "round {round}: the page was written once");
+    }
+}
