@@ -18,3 +18,17 @@ export function clampPanelWidth(width: number, pageWidth: number): number {
 export function defaultPanelWidth(pageWidth: number): number {
   return clampPanelWidth(Math.max(320, pageWidth * 0.26), pageWidth);
 }
+
+/** The two full-height views phones switch between. */
+export type MobileView = "chat" | "project";
+
+/** A stored mobile view; anything but "project" is the chat. */
+export function parseMobileView(raw: string | null): MobileView {
+  return raw === "project" ? "project" : "chat";
+}
+
+/** A stored panel width; null (use the default) unless it is a positive number. */
+export function parsePanelWidth(raw: string | null): number | null {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}

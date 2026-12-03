@@ -1,6 +1,7 @@
 import { Icon, WorkerIcon } from "./Icon";
 import { PagesSection } from "./PagesSection";
 import { useEffect, useRef, useState } from "react";
+import { useAction } from "../state/useAction";
 import { api, ApiError } from "../api/client";
 import type { ChatStatus, PipelineDetail, Project, ProjectDetail, ProjectSummary, Worker, WorkerType, WorktreeInfo } from "../api/types";
 import { workerHasMemory, workerLastUsed } from "../api/types";
@@ -223,6 +224,7 @@ function WorkerRow({
   activeLabel?: string | null;
 }) {
   const [err, setErr] = useState<string | null>(null);
+  const { run } = useAction(setErr);
   // Which instance's labels are being edited: "" = main workspace, a worktree id, or null.
   const [editing, setEditing] = useState<string | null>(null);
   const [showRole, setShowRole] = useState(false);
@@ -248,24 +250,9 @@ function WorkerRow({
       `New worktree for ${w.name}: name (lowercase letters, digits, - _).\nIt is created from the branch checked out in the project workspace, as branch ${w.name}/<name>.`,
     )?.trim();
     if (!name) return;
-    setErr(null);
-    try {
-      await api.createWorktree(projectId, { worker: w.name, name });
-      onChanged();
-    } catch (e) {
-      setErr((e as Error).message);
-    }
+    await run(() => api.createWorktree(projectId, { worker: w.name, name }), { after: onChanged });
   };
-  const act = async (fn: () => Promise<unknown>, confirmText: string) => {
-    if (!confirm(confirmText)) return;
-    setErr(null);
-    try {
-      await fn();
-      onChanged();
-    } catch (e) {
-      setErr((e as Error).message);
-    }
-  };
+  const act = (fn: () => Promise<unknown>, confirmText: string) => run(fn, { confirmText, after: onChanged });
   return (
     <div className="worker-row">
       <div className="worker-top">
@@ -380,18 +367,15 @@ function WorkerRow({
 /** One memory per place the worker has worked: main workspace and each worktree. */
 function WorkerMemory({ projectId, w, canManage, onChanged }: { projectId: string; w: Worker; canManage: boolean; onChanged: () => void }) {
   const [err, setErr] = useState<string | null>(null);
+  const { run } = useAction(setErr);
   const entries = Object.entries(w.instances ?? {}).filter(([, i]) => i.session_id);
   if (entries.length === 0) return null;
   const reset = async (key: string) => {
     const where = key === "" ? "the main workspace" : `worktree ${key}`;
-    if (!confirm(`Reset ${w.name}'s memory in ${where}? Its next task there starts a fresh session.`)) return;
-    setErr(null);
-    try {
-      await api.resetWorker(projectId, w.name, key === "" ? "main" : key);
-      onChanged();
-    } catch (e) {
-      setErr((e as Error).message);
-    }
+    await run(() => api.resetWorker(projectId, w.name, key === "" ? "main" : key), {
+      confirmText: `Reset ${w.name}'s memory in ${where}? Its next task there starts a fresh session.`,
+      after: onChanged,
+    });
   };
   return (
     <div className="muted tiny worker-memory">
@@ -442,20 +426,9 @@ function WorktreeRow({
   onChanged: () => void;
   onError: (m: string | null) => void;
 }) {
-  const [working, setWorking] = useState(false);
+  const { working, run: act } = useAction(onError);
   const running = t.active_runs.length > 0;
-  const run = async (fn: () => Promise<unknown>) => {
-    onError(null);
-    setWorking(true);
-    try {
-      await fn();
-      onChanged();
-    } catch (e) {
-      onError((e as Error).message);
-    } finally {
-      setWorking(false);
-    }
-  };
+  const run = (fn: () => Promise<unknown>) => act(fn, { after: onChanged });
   const merge = () => {
     if (
       !confirm(
@@ -541,24 +514,12 @@ function ProjectActions({
   const { me } = useAuth();
   const isAdmin = !me?.auth_enabled || hasRole(me?.user?.role, "admin");
   const [err, setErr] = useState<string | null>(null);
-  const [working, setWorking] = useState(false);
+  const { working, run } = useAction(setErr);
   const [picking, setPicking] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const blocked = busy ? "Prime is working; stop it first" : anyRunning ? "The project has active runs" : null;
 
-  const act = async (fn: () => Promise<unknown>, after: () => void, confirmText?: string) => {
-    if (confirmText && !confirm(confirmText)) return;
-    setErr(null);
-    setWorking(true);
-    try {
-      await fn();
-      after();
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setWorking(false);
-    }
-  };
+  const act = (fn: () => Promise<unknown>, after: () => void, confirmText?: string) => run(fn, { confirmText, after });
   if (!canManage) return null;
   return (
     <div className="pactions">
@@ -669,21 +630,10 @@ function ProjectActions({
 
 /** Prime's mode ("can edit" is the default) with a toggle for users who manage projects. */
 function PrimeEditMode({ p, busy, canManage, onChanged }: { p: Project; busy: boolean; canManage: boolean; onChanged: () => void }) {
-  const [working, setWorking] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const { working, run } = useAction(setErr);
   const canEdit = p.prime.can_edit !== false;
-  const toggle = async () => {
-    setErr(null);
-    setWorking(true);
-    try {
-      await api.updateProject(p.id, { prime_can_edit: !canEdit });
-      onChanged();
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setWorking(false);
-    }
-  };
+  const toggle = () => run(() => api.updateProject(p.id, { prime_can_edit: !canEdit }), { after: onChanged });
   return (
     <>
       <span className="muted" title={canEdit ? "Prime may edit files and run commands in the workspace" : "Prime can only read the workspace"}>

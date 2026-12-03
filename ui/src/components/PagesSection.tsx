@@ -1,5 +1,7 @@
 import { Icon } from "./Icon";
 import { useEffect, useRef, useState } from "react";
+import { useAction } from "../state/useAction";
+import { usePolling } from "../state/usePolling";
 import { api } from "../api/client";
 import type { PageSummary } from "../api/types";
 import { fmtRelative } from "../util/format";
@@ -59,42 +61,31 @@ export function PagesSection({ projectId, canManage }: { projectId: string; canM
   const [error, setError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<PageSummary | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  const reload = () =>
-    api
-      .pages(projectId)
-      .then((r) => (setPages(r.pages), setError(null)))
-      .catch((e) => setError((e as Error).message));
-  const remove = async (p: PageSummary) => {
-    if (!confirm(DELETE_PAGE_CONFIRM(p.title))) return;
-    try {
-      await api.pageDelete(projectId, p.id);
-      await reload();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
+  const reload = usePolling(
+    () => api.pages(projectId),
+    {
+      onData: (r) => (setPages(r.pages), setError(null)),
+      onError: (e) => setError(e.message),
+      intervalMs: 8000,
+      onReset: () => setPages(null),
+    },
+    [projectId],
+  );
+  const { run } = useAction(setError);
+  const remove = (p: PageSummary) =>
+    run(
+      async () => {
+        await api.pageDelete(projectId, p.id);
+        await reload();
+      },
+      { confirmText: DELETE_PAGE_CONFIRM(p.title), clearError: false },
+    );
 
   // Opened through `#/projects/<id>?section=pages` (the page view's breadcrumb): bring the section into view.
   const wanted = pages !== null && /[?&]section=pages/.test(window.location.hash);
   useEffect(() => {
     if (wanted) root.current?.scrollIntoView({ block: "start" });
   }, [wanted]);
-
-  useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api
-        .pages(projectId)
-        .then((r) => alive && (setPages(r.pages), setError(null)))
-        .catch((e) => alive && setError((e as Error).message));
-    setPages(null);
-    void load();
-    const t = setInterval(load, 8000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [projectId]);
 
   return (
     <div className="pdetail-section" ref={root}>

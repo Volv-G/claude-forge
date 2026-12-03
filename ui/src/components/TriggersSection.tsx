@@ -1,5 +1,7 @@
 import { Icon } from "./Icon";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { useAction } from "../state/useAction";
+import { usePolling } from "../state/usePolling";
 import { api, ApiError } from "../api/client";
 import type { Trigger, TriggerHistoryEntry } from "../api/types";
 import { fmtRelative, fmtTime, useNow } from "../util/format";
@@ -114,20 +116,9 @@ function TriggerRow({
   onHistory: () => void;
   onSecret: (t: Trigger) => void;
 }) {
-  const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const run = async (f: () => Promise<void>) => {
-    setBusy(true);
-    setNote(null);
-    try {
-      await f();
-      onChanged();
-    } catch (e) {
-      setNote((e as ApiError).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { working: busy, run: act } = useAction(setNote);
+  const run = (f: () => Promise<void>) => act(f, { after: onChanged });
   const toggle = () => run(async () => void (await api.updateTrigger(projectId, t.id, { enabled: !t.enabled })));
   const fire = () =>
     run(async () => {
@@ -143,25 +134,16 @@ function TriggerRow({
       setNote(url);
     }
   };
-  const regenerate = () => {
-    if (!confirm(`Regenerate the secret of “${t.name}”? The old secret stops working at once.`)) return;
-    void (async () => {
-      setBusy(true);
-      try {
+  const regenerate = () =>
+    void act(
+      async () => {
         const r = await api.regenerateTriggerSecret(projectId, t.id);
         onChanged();
         onSecret(r.trigger);
-      } catch (e) {
-        setNote((e as ApiError).message);
-      } finally {
-        setBusy(false);
-      }
-    })();
-  };
-  const remove = () => {
-    if (!confirm(`Delete the trigger “${t.name}” and its history?`)) return;
-    void run(async () => void (await api.deleteTrigger(projectId, t.id)));
-  };
+      },
+      { confirmText: `Regenerate the secret of “${t.name}”? The old secret stops working at once.`, clearError: false },
+    );
+  const remove = () => void act(async () => void (await api.deleteTrigger(projectId, t.id)), { confirmText: `Delete the trigger “${t.name}” and its history?`, after: onChanged });
   const items = [
     { key: "fire", text: "Fire now", onSelect: fire, disabled: !canManage },
     { key: "pause", text: t.enabled ? "Pause" : "Resume", onSelect: toggle, disabled: !canManage },
@@ -208,21 +190,19 @@ export function TriggersSection({ projectId, canManage, archived, choices }: { p
   const [secret, setSecret] = useState<Trigger | null>(null);
   const now = useNow(true, 15000);
 
-  const load = useCallback(() => {
-    api
-      .triggers(projectId)
-      .then((r) => {
+  const load = usePolling(
+    () => api.triggers(projectId),
+    {
+      onData: (r) => {
         setList(r.triggers);
         setErr(null);
-      })
-      .catch((e: ApiError) => setErr(e.message));
-  }, [projectId]);
-  useEffect(() => {
-    setList(null);
-    load();
-    const t = setInterval(load, 15000);
-    return () => clearInterval(t);
-  }, [load]);
+      },
+      onError: (e) => setErr(e.message),
+      intervalMs: 15000,
+      onReset: () => setList(null),
+    },
+    [projectId],
+  );
 
   return (
     <div className="pdetail-section">

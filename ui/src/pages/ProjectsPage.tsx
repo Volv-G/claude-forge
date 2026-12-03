@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { ProjectDetail, ProjectSummary } from "../api/types";
 import { ChatPanel } from "../components/ChatPanel";
@@ -7,17 +7,13 @@ import { useAuth } from "../state/auth";
 import { useChatStream } from "../state/chatState";
 import { navigate } from "../util/nav";
 import { PanelResizer } from "../components/ui/PanelResizer";
-import { ViewSwitch, type MobileView } from "../components/ui/ViewSwitch";
+import { ViewSwitch } from "../components/ui/ViewSwitch";
+import { useDebouncedCallback } from "../state/useDebouncedCallback";
+import { usePersistedPanel } from "../state/usePersistedPanel";
 
 const LAST_PROJECT_KEY = "forge.lastProject";
-const PANEL_WIDTH_KEY = "forge.projectPanelWidth";
+const PANEL_KEYS = { view: "forge.mobileView", width: "forge.projectPanelWidth" };
 
-function loadPanelWidth(): number | null {
-  const n = Number(localStorage.getItem(PANEL_WIDTH_KEY));
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
-const MOBILE_VIEW_KEY = "forge.mobileView";
 function goProject(id: string, replace = false) {
   const target = `#/projects/${encodeURIComponent(id)}`;
   if (replace) {
@@ -34,24 +30,11 @@ export function ProjectsPage({ projectId, focusPages = false }: { projectId: str
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const page = useRef<HTMLDivElement>(null);
-  const [view, setViewState] = useState<MobileView>(() => (localStorage.getItem(MOBILE_VIEW_KEY) === "project" ? "project" : "chat"));
-  const setView = useCallback((v: MobileView) => {
-    localStorage.setItem(MOBILE_VIEW_KEY, v);
-    setViewState(v);
-  }, []);
+  const { page, view, setView, panelWidth, commitWidth } = usePersistedPanel(PANEL_KEYS);
   // Opened on the Pages section (the page view's breadcrumb): on mobile that is the Project view.
   useEffect(() => {
     if (focusPages) setView("project");
   }, [focusPages, projectId, setView]);
-  const [panelWidth, setPanelWidth] = useState<number | null>(loadPanelWidth);
-  const commitWidth = useCallback((w: number | null) => {
-    if (w === null) {
-      localStorage.removeItem(PANEL_WIDTH_KEY);
-      page.current?.style.removeProperty("--pp-w");
-    } else localStorage.setItem(PANEL_WIDTH_KEY, String(w));
-    setPanelWidth(w);
-  }, []);
 
   const loadProjects = useCallback(async () => {
     try {
@@ -99,15 +82,10 @@ export function ProjectsPage({ projectId, focusPages = false }: { projectId: str
   }, [projectId, loadDetail]);
 
   // Coalesce refreshes triggered by chat activity (status changes, run updates).
-  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const scheduleRefresh = useCallback(() => {
-    if (refreshTimer.current) clearTimeout(refreshTimer.current);
-    refreshTimer.current = setTimeout(() => {
-      if (projectId) void loadDetail(projectId);
-      void loadProjects();
-    }, 600);
-  }, [projectId, loadDetail, loadProjects]);
-  useEffect(() => () => void (refreshTimer.current && clearTimeout(refreshTimer.current)), []);
+  const scheduleRefresh = useDebouncedCallback(() => {
+    if (projectId) void loadDetail(projectId);
+    void loadProjects();
+  }, 600);
 
   const chat = useChatStream(projectId, scheduleRefresh);
   const project = detail?.project.id === projectId ? detail.project : null;

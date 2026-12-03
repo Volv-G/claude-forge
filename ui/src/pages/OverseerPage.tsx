@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { OVERSEER_ID, api } from "../api/client";
 import type { OverseerCard, Project } from "../api/types";
 import { ChatPanel } from "../components/ChatPanel";
@@ -11,39 +11,24 @@ import { navigate } from "../util/nav";
 import { activityLabel, primeDot, primeLabel, questionSummary, spendLine } from "../util/overseer";
 import { clampPanelWidth } from "../util/panel";
 import { PanelResizer } from "../components/ui/PanelResizer";
-import { ViewSwitch, type MobileView } from "../components/ui/ViewSwitch";
+import { ViewSwitch } from "../components/ui/ViewSwitch";
+import { useAction } from "../state/useAction";
+import { useOutsideClick } from "../state/useOutsideClick";
+import { usePersistedPanel } from "../state/usePersistedPanel";
 
-const MOBILE_VIEW_KEY = "forge.overseerMobileView";
-const PANEL_WIDTH_KEY = "forge.overseerPanelWidth";
+const PANEL_KEYS = { view: "forge.overseerMobileView", width: "forge.overseerPanelWidth" };
 
 /** The overseer's chat as a (pseudo) project, so the project chat panel can show it. */
 const OVERSEER_AS_PROJECT: Project = { id: OVERSEER_ID, name: "Overseer", workspace: "", created_at: "", prime: {}, workers: {} };
 
-function loadPanelWidth(): number | null {
-  const n = Number(localStorage.getItem(PANEL_WIDTH_KEY));
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
 function CardMenu({ card, onError }: { card: OverseerCard; onError: (m: string | null) => void }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: Event) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [open]);
-  const run = async (fn: () => Promise<unknown>, confirmText?: string) => {
+  useOutsideClick(ref, open, () => setOpen(false));
+  const { run: act } = useAction(onError);
+  const run = (fn: () => Promise<unknown>, confirmText?: string) => {
     setOpen(false);
-    if (confirmText && !confirm(confirmText)) return;
-    onError(null);
-    try {
-      await fn();
-    } catch (e) {
-      onError((e as Error).message);
-    }
+    return act(fn, { confirmText });
   };
   const busy = card.prime.busy;
   return (
@@ -158,20 +143,7 @@ export function OverseerPage() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
-  const page = useRef<HTMLDivElement>(null);
-  const [view, setViewState] = useState<MobileView>(() => (localStorage.getItem(MOBILE_VIEW_KEY) === "project" ? "project" : "chat"));
-  const setView = useCallback((v: MobileView) => {
-    localStorage.setItem(MOBILE_VIEW_KEY, v);
-    setViewState(v);
-  }, []);
-  const [panelWidth, setPanelWidth] = useState<number | null>(loadPanelWidth);
-  const commitWidth = useCallback((w: number | null) => {
-    if (w === null) {
-      localStorage.removeItem(PANEL_WIDTH_KEY);
-      page.current?.style.removeProperty("--pp-w");
-    } else localStorage.setItem(PANEL_WIDTH_KEY, String(clampPanelWidth(w, page.current?.clientWidth ?? window.innerWidth)));
-    setPanelWidth(w);
-  }, []);
+  const { page, view, setView, panelWidth, commitWidth } = usePersistedPanel(PANEL_KEYS, clampPanelWidth);
 
   const active = useMemo(() => state.cards.filter((c) => !c.archived), [state.cards]);
   const archived = useMemo(() => state.cards.filter((c) => c.archived), [state.cards]);

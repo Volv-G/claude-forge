@@ -1,4 +1,5 @@
-export type MobileView = "chat" | "project";
+import type { MobileView } from "../../util/panel";
+export type { MobileView };
 
 /** Phones show the chat and the project panel as two full-height views behind this segmented control. */
 export function ViewSwitch({ view, onChange, labels = ["Chat", "Project"] }: { view: MobileView; onChange: (v: MobileView) => void; labels?: [string, string] }) {

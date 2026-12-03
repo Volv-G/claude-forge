@@ -1,5 +1,7 @@
 import { Icon, WorkerIcon } from "./Icon";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useDebouncedCallback } from "../state/useDebouncedCallback";
+import { usePolling } from "../state/usePolling";
 import { api } from "../api/client";
 import type { ActivityItem, AgentActivity, Execution, InstanceActivity } from "../api/types";
 import { useAuth } from "../state/auth";
@@ -187,35 +189,28 @@ export function AgentView({ projectId, name, focusInstance }: { projectId: strin
   const [data, setData] = useState<AgentActivity | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [workerType, setWorkerType] = useState<string | null>(null);
-  useEffect(() => {
-    if (prime) return;
-    let alive = true;
-    api.project(projectId).then((d) => alive && setWorkerType(d.project.workers[name]?.type ?? null), () => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [projectId, name, prime]);
-  const load = useCallback(async () => {
-    try {
-      setData(await (prime ? api.primeActivity(projectId) : api.workerActivity(projectId, name)));
-      setError(null);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, [projectId, name, prime]);
-
-  useEffect(() => {
-    setData(null);
-    void load();
-  }, [load]);
+  usePolling(
+    () => api.project(projectId),
+    { onData: (d) => setWorkerType(d.project.workers[name]?.type ?? null), enabled: !prime },
+    [projectId, name, prime],
+  );
+  // Loads on mount, and every 20 s as a safety net for a missed event.
+  const load = usePolling(
+    () => (prime ? api.primeActivity(projectId) : api.workerActivity(projectId, name)),
+    {
+      onData: (d) => {
+        setData(d);
+        setError(null);
+      },
+      onError: (e) => setError(e.message),
+      intervalMs: 20000,
+      onReset: () => setData(null),
+    },
+    [projectId, name, prime],
+  );
 
   // The chat stream carries status / run / project-changed events: refetch (coalesced) when anything moved.
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const refresh = useCallback(() => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void load(), 500);
-  }, [load]);
-  useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
+  const refresh = useDebouncedCallback(() => void load(), 500);
   const chat = useChatStream(projectId, refresh);
   // A finished turn is a transcript entry, not a status event of its own.
   const lastResult = chat.entries.filter((e) => e.kind === "agent_result").length;
@@ -226,11 +221,6 @@ export function AgentView({ projectId, name, focusInstance }: { projectId: strin
       refresh();
     }
   }, [lastResult, refresh]);
-  // Safety net for a missed event.
-  useEffect(() => {
-    const t = setInterval(() => void load(), 20000);
-    return () => clearInterval(t);
-  }, [load]);
 
   const instances = data ? sortInstances(data.instances) : [];
   const anyBusy = instances.some((i) => i.busy);

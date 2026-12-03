@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useOutsideClick } from "../../state/useOutsideClick";
 
 export type MenuItem = { key: string; text: string; onSelect: () => void; danger?: boolean; disabled?: boolean };
 
@@ -7,14 +8,9 @@ export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) 
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const enabledItems = () => Array.from(box.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+  useOutsideClick(box, open, () => setOpen(false));
   useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    enabledItems()[0]?.focus();
-    return () => document.removeEventListener("mousedown", onDown);
+    if (open) enabledItems()[0]?.focus();
   }, [open]);
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === "Escape" && open) {

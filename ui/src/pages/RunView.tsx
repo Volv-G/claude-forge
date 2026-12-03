@@ -8,6 +8,7 @@ import { RunCrumb } from "../components/RunCrumb";
 import { nodeExecutions } from "../graph/values";
 import { useRunStream } from "../state/runState";
 import { useRunQuestions } from "../state/runQuestions";
+import { useAction } from "../state/useAction";
 import { QuestionDialog } from "../components/QuestionDialog";
 import { useAuth } from "../state/auth";
 import { elapsed, fmtCost, useNow } from "../util/format";
@@ -26,6 +27,11 @@ function nodeOfExec(execId: string | null | undefined): string | null {
   return m ? m[1] : execId;
 }
 
+/** Run controls report failures in a browser alert. */
+function alertError(message: string | null) {
+  if (message !== null) alert(message);
+}
+
 export function RunView({
   runId,
   initialExec,
@@ -39,6 +45,8 @@ export function RunView({
   const canControl = useAuth().can("operator");
   const run = state.run;
   const questions = useRunQuestions(runId, run);
+  const { run: runAction } = useAction(alertError);
+  const act = (fn: () => Promise<unknown>, confirmText?: string) => runAction(fn, { confirmText, clearError: false });
   const now = useNow(run?.status === "running");
 
   /** Selected graph node (null = the pipeline itself) and the activation picked in it (null = follow the latest). */
@@ -71,15 +79,6 @@ export function RunView({
 
   const running = run.status === "running" && canControl;
   const activationCount = [...groups.values()].reduce((n, l) => n + l.length, 0);
-
-  const act = async (fn: () => Promise<unknown>, confirmText?: string) => {
-    if (confirmText && !confirm(confirmText)) return;
-    try {
-      await fn();
-    } catch (e) {
-      alert((e as Error).message);
-    }
-  };
 
   return (
     <div className="runview">

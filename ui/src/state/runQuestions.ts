@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { usePolling } from "./usePolling";
 import { api } from "../api/client";
 import type { Question, Run } from "../api/types";
 
@@ -16,20 +17,15 @@ export function useRunQuestions(runId: string, run: Run | null): Question[] {
         .join("|")
     : "";
   const live = run?.status === "running";
-  const load = useCallback(() => {
-    api
-      .runQuestions(runId)
-      .then((r) => setQuestions(r.questions))
-      .catch(() => {});
-  }, [runId]);
+  const load = usePolling(
+    () => api.runQuestions(runId),
+    { onData: (r) => setQuestions(r.questions), onError: () => {}, intervalMs: 5000, immediate: false, enabled: live },
+    [runId],
+  );
   useEffect(() => {
     setQuestions([]);
   }, [runId]);
-  useEffect(load, [load, waiting, run?.status]);
-  useEffect(() => {
-    if (!live) return;
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
-  }, [live, load]);
+  // Also when a node's flag changes or the run's status changes.
+  useEffect(() => void load(), [load, runId, waiting, run?.status]);
   return questions;
 }
