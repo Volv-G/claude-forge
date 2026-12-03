@@ -170,7 +170,7 @@ pub(crate) async fn mcp_call(s: &AppState, project: Option<&str>, who: Who<'_>, 
     }
     let project = project.unwrap_or("").to_string();
     let ident = match &who {
-        Who::Exec { run_id, exec_id } => s.engine.exec_identity(run_id, exec_id),
+        Who::Exec { run_id, exec_id } => s.engine.exec_identity(run_id, exec_id).ok(),
         Who::Prime => None,
     };
     if writes {

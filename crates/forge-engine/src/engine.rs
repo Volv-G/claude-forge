@@ -118,9 +118,14 @@ impl std::fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
-impl From<anyhow::Error> for EngineError {
-    fn from(e: anyhow::Error) -> Self {
-        EngineError::Internal(e)
+
+impl From<QuestionError> for EngineError {
+    fn from(e: QuestionError) -> Self {
+        match e {
+            QuestionError::NotFound(m) => EngineError::NotFound(m),
+            QuestionError::Closed(m) => EngineError::Conflict(m),
+            QuestionError::Invalid(m) => invalid(m),
+        }
     }
 }
 
@@ -231,8 +236,8 @@ impl Engine {
     }
 
     /// Who an execution of a run is: its project, worker (if it runs as one) and
-    /// worktree. `None` if the run or execution is unknown.
-    pub fn exec_identity(&self, run_id: &str, exec_id: &str) -> Option<ExecIdentity> {
+    /// worktree. `NotFound` if the run or execution is unknown.
+    pub fn exec_identity(&self, run_id: &str, exec_id: &str) -> Result<ExecIdentity, EngineError> {
         self.inner.registry.exec_identity(run_id, exec_id)
     }
 
@@ -243,7 +248,7 @@ impl Engine {
 
     /// The `end_turn` tool of an agent execution: validate and record what its turn
     /// amounts to (see docs/turns.md). The execution's session ends normally afterwards.
-    pub fn end_turn_exec(&self, run_id: &str, exec_id: &str, args: &Value) -> Result<crate::turn::TurnStatus, String> {
+    pub fn end_turn_exec(&self, run_id: &str, exec_id: &str, args: &Value) -> Result<crate::turn::TurnStatus, EngineError> {
         self.inner.sessions.end_turn(&self.inner.registry, &self.inner.questions, run_id, exec_id, args)
     }
 

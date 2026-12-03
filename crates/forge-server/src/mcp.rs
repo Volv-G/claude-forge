@@ -816,20 +816,20 @@ async fn human_rpc(s: &AppState, run_id: &str, exec_id: &str, msg: Value) -> Opt
         "tools/list" => {
             let mut tools = vec![ask_human_def(), cancel_question_def(), end_turn_def()];
             tools.extend(pages_api::tool_defs());
-            let investigator = s.engine.exec_identity(run_id, exec_id).is_some_and(|i| i.project.as_deref().is_some_and(|p| s.engine.knowledge().is_investigator(p, i.worker.as_deref())));
+            let investigator = s.engine.exec_identity(run_id, exec_id).ok().is_some_and(|i| i.project.as_deref().is_some_and(|p| s.engine.knowledge().is_investigator(p, i.worker.as_deref())));
             tools.extend(crate::knowledge_api::tool_defs(investigator));
             Ok(json!({"tools": tools}))
         }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let project = s.engine.exec_identity(run_id, exec_id).and_then(|i| i.project);
+            let project = s.engine.exec_identity(run_id, exec_id).ok().and_then(|i| i.project);
             let out = if name == "ask_human" {
                 ask_human(s, Asking::Exec(run_id, exec_id), &args).await
             } else if name == "cancel_question" {
                 req_str(&args, "qid").and_then(|q| cancel_question(s, Asking::Exec(run_id, exec_id), q))
             } else if name == "end_turn" {
-                s.engine.end_turn_exec(run_id, exec_id, &args).map(end_turn_ack)
+                s.engine.end_turn_exec(run_id, exec_id, &args).map(end_turn_ack).map_err(|e| e.to_string())
             } else if let Some(r) = crate::knowledge_api::mcp_call(s, project.as_deref(), crate::knowledge_api::Who::Exec { run_id, exec_id }, name, &args).await {
                 r
             } else {

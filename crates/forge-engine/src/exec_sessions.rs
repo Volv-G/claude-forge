@@ -2,6 +2,7 @@
 //! bearer tokens, the loopback base URL they are used against, and the `end_turn` call
 //! the agent recorded.
 
+use crate::engine::{invalid, EngineError};
 use crate::questions::{self, QuestionStore};
 use crate::run_registry::RunRegistry;
 use crate::turn::{self, EndTurn, TurnStatus};
@@ -75,12 +76,13 @@ impl ExecSessions {
 
     /// The `end_turn` tool of an agent execution: validate and record what its turn
     /// amounts to (see docs/turns.md). The execution's session ends normally afterwards.
-    pub fn end_turn(&self, registry: &RunRegistry, questions: &QuestionStore, run_id: &str, exec_id: &str, args: &Value) -> Result<TurnStatus, String> {
-        let h = registry.handle(run_id).map_err(|e| e.to_string())?;
+    pub fn end_turn(&self, registry: &RunRegistry, questions: &QuestionStore, run_id: &str, exec_id: &str, args: &Value) -> Result<TurnStatus, EngineError> {
+        let h = registry.handle(run_id)?;
         let scope = questions::scope_key(h.project_id.as_deref(), Some(run_id));
         let end = turn::parse_end_turn(args, |given| {
             turn::find_open_question(questions, &scope, |q| q.asker.exec_id.as_deref() == Some(exec_id) && q.asker.run_id.as_deref() == Some(run_id), given)
-        })?;
+        })
+        .map_err(invalid)?;
         // One lock acquisition of the run: check the execution, record the call and make
         // it visible at once (the verdict of enforcement may replace it).
         let started = Utc::now();
@@ -96,7 +98,7 @@ impl ExecSessions {
                 None => TurnStatus::from_end(end.clone(), started, 0, false),
             }
         })
-        .ok_or_else(|| format!("execution `{exec_id}` not found"))
+        .ok_or_else(|| EngineError::NotFound(format!("execution `{exec_id}` not found")))
     }
 }
 

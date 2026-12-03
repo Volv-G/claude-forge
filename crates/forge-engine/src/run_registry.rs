@@ -264,12 +264,12 @@ impl RunRegistry {
     }
 
     /// Who an execution of a run is: its project, worker (if it runs as one) and
-    /// worktree. `None` if the run or execution is unknown.
-    pub fn exec_identity(&self, run_id: &str, exec_id: &str) -> Option<ExecIdentity> {
-        let h = self.handle(run_id).ok()?;
+    /// worktree. `NotFound` if the run or execution is unknown.
+    pub fn exec_identity(&self, run_id: &str, exec_id: &str) -> Result<ExecIdentity, EngineError> {
+        let h = self.handle(run_id)?;
         let st = h.state.lock().unwrap();
-        let e = st.executions.get(exec_id)?;
-        Some(ExecIdentity {
+        let e = st.executions.get(exec_id).ok_or_else(|| EngineError::NotFound(format!("execution `{exec_id}` not found")))?;
+        Ok(ExecIdentity {
             project: st.project_id.clone(),
             worker: e.agent.as_ref().and_then(|a| a.worker.clone()),
             worktree: st.worktree.clone().unwrap_or_default(),
