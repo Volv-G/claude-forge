@@ -1136,3 +1136,116 @@
   margin: 4px 0;
   font-size: 13px;
 }
+
+/* ---- copyable code blocks ---- */
+.md .code-block {
+  position: relative;
+  margin: 0 0 8px;
+  max-width: 100%;
+}
+.md .code-block pre {
+  margin: 0;
+  --code-lh: 18px;
+}
+.md pre code {
+  line-height: var(--code-lh, 18px);
+}
+.md pre.has-lines {
+  padding-left: 28px;
+}
+.code-gutter {
+  position: sticky;
+  left: 0;
+  display: block;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.code-line-copy {
+  position: absolute;
+  left: -22px;
+  width: 18px;
+  height: var(--code-lh);
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  font-size: 11px;
+  line-height: var(--code-lh);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.code-line-copy::before {
+  content: "\29C9";
+}
+.code-line-copy.done::before {
+  content: "\2713";
+  color: var(--accent);
+}
+.code-line-copy.error::before {
+  content: "!";
+  color: #e5534b;
+}
+.md pre:hover .code-line-copy,
+.code-line-copy:focus-visible,
+.code-line-copy.done,
+.code-line-copy.error {
+  opacity: 0.55;
+}
+.md pre .code-line-copy:hover,
+.code-line-copy:focus-visible {
+  opacity: 1;
+}
+.code-copy {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  padding: 1px 7px;
+  font-size: 11px;
+  line-height: 16px;
+  border: 1px solid var(--border-2, var(--border));
+  border-radius: 4px;
+  background: var(--bg-3);
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.code-block:hover .code-copy,
+.code-copy:focus-visible,
+.code-copy.done,
+.code-copy.error {
+  opacity: 1;
+}
+.code-copy.done {
+  color: var(--accent);
+}
+.code-copy.error {
+  color: #e5534b;
+}
+.code-copy-tip {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 4px;
+  padding: 3px 8px;
+  white-space: nowrap;
+  background: var(--bg-3);
+  border: 1px solid #e5534b;
+  border-radius: 4px;
+  color: var(--text);
+  z-index: 2;
+}
+@media (hover: none) {
+  .code-copy {
+    opacity: 1;
+  }
+  .code-line-copy {
+    opacity: 0.45;
+  }
+}

@@ -183,8 +183,12 @@ fn project_folders(dir: &Path) -> Vec<PathBuf> {
 /// newest first, filtered by `query` (workspace, title, first message, folder)
 /// and `workspace` (path prefix), truncated to `limit`.
 pub fn list_sessions(extra: &[PathBuf], query: Option<&str>, workspace: Option<&str>, limit: usize) -> SessionList {
+    list_sessions_in(search_dirs(extra), query, workspace, limit)
+}
+
+/// `list_sessions` over exactly `dirs` (the first-party store is the one under `claude_config_dir`).
+fn list_sessions_in(dirs: Vec<PathBuf>, query: Option<&str>, workspace: Option<&str>, limit: usize) -> SessionList {
     let own = claude_config_dir().map(|c| c.join("projects"));
-    let dirs = search_dirs(extra);
     let q = query.map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
     let wq = workspace.map(normalize_path).filter(|w| !w.is_empty());
     let mut all: Vec<SessionInfo> = Vec::new();
@@ -281,7 +285,7 @@ mod tests {
         std::fs::create_dir_all(&f2).unwrap();
         std::fs::write(f2.join("2bbabc3f-ff2b-41b0-98df-fd41a3a8163d.jsonl"), "{\"type\":\"summary\",\"summary\":\"S\"}\n").unwrap();
 
-        let all = list_sessions(&[root.clone()], None, None, 20);
+        let all = list_sessions_in(vec![root.clone()], None, None, 20);
         let s = all.sessions.iter().find(|s| s.session_id == sid).unwrap();
         assert_eq!(s.workspace, r"C:\Users\alice\GitHub\Demo App");
         assert!(s.workspace_exact);
@@ -291,15 +295,15 @@ mod tests {
         let o = all.sessions.iter().find(|s| s.folder == "C--tmp-other").unwrap();
         assert_eq!((o.workspace.as_str(), o.workspace_exact, o.title.as_deref()), (r"C:\tmp\other", false, Some("S")));
 
-        assert_eq!(list_sessions(&[root.clone()], None, Some("c:/users/ALICE/github/demo app/"), 20).total, 1);
-        assert_eq!(list_sessions(&[root.clone()], Some("IMPORTER"), None, 20).total, 1);
-        assert_eq!(list_sessions(&[root.clone()], Some("c--tmp"), None, 20).total, 1);
-        assert_eq!(list_sessions(&[root.clone()], None, None, 1).sessions.len(), 1);
-        let none = list_sessions(&[root.clone()], Some("zzz-nothing"), None, 20);
+        assert_eq!(list_sessions_in(vec![root.clone()], None, Some("c:/users/ALICE/github/demo app/"), 20).total, 1);
+        assert_eq!(list_sessions_in(vec![root.clone()], Some("IMPORTER"), None, 20).total, 1);
+        assert_eq!(list_sessions_in(vec![root.clone()], Some("c--tmp"), None, 20).total, 1);
+        assert_eq!(list_sessions_in(vec![root.clone()], None, None, 1).sessions.len(), 1);
+        let none = list_sessions_in(vec![root.clone()], Some("zzz-nothing"), None, 20);
         let note = none.note.unwrap();
         assert!(note.contains("grant-sessions.ps1") && note.contains(&root.display().to_string()), "{note}");
         // a single project folder as a sessions dir works too
-        assert_eq!(list_sessions(&[folder.clone()], Some("importer"), None, 20).total, 1);
+        assert_eq!(list_sessions_in(vec![folder.clone()], Some("importer"), None, 20).total, 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
