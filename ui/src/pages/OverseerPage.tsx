@@ -3,7 +3,7 @@ import { OVERSEER_ID, api } from "../api/client";
 import type { OverseerCard, Project } from "../api/types";
 import { ChatPanel } from "../components/ChatPanel";
 import { TurnChip } from "../components/TurnChip";
-import { NewProjectModal } from "../components/ProjectPanel";
+import { NewProjectModal } from "../components/project/NewProjectModal";
 import { useAuth } from "../state/auth";
 import { useOverseerStream } from "../state/overseerState";
 import { useNow } from "../util/format";

@@ -1,0 +1,109 @@
+import { Icon } from "../Icon";
+import { PagesSection } from "../PagesSection";
+import { useAuth } from "../../state/auth";
+import { fmtCost, fmtRelative } from "../../util/format";
+import { navigate } from "../../util/nav";
+import { PRIME_AGENT, agentHref } from "../../util/agents";
+import { Copyable } from "../common";
+import { TriggersSection } from "../TriggersSection";
+import { WorkersSection } from "./WorkersSection";
+import { GraphsSection } from "./GraphsSection";
+import { RunsSection } from "./RunsSection";
+import { ProjectActions } from "./ProjectActions";
+import { PrimeEditMode } from "./PrimeEditMode";
+import type { ChatStatus, ProjectDetail } from "../../api/types";
+
+export function ProjectDetails({
+  detail,
+  chat,
+  onChanged,
+  onDeleted,
+}: {
+  detail: ProjectDetail;
+  chat: ChatStatus | null;
+  onChanged: () => void;
+  onDeleted: () => void;
+}) {
+  const { canManagePrime: canManage } = useAuth();
+  const p = detail.project;
+  const status = chat ?? detail.chat;
+  const allWorkers = Object.values(p.workers);
+  const anyRunning = detail.runs.some((r) => r.status === "running");
+
+  return (
+    <div className="pdetail">
+      <div className="pdetail-section">
+        {p.archived_at && (
+          <div className="callout small">
+            Archived {fmtRelative(p.archived_at)} — read-only: no chat, no new runs.
+          </div>
+        )}
+        <ProjectActions p={p} busy={status.busy} anyRunning={anyRunning} canManage={canManage} onChanged={onChanged} onDeleted={onDeleted} />
+        {p.status && (
+          <p className="pdetail-status" title="Set by Prime: what the project is focused on / waiting for">
+            <span className="muted tiny">Status</span> {p.status}
+          </p>
+        )}
+        {p.paused_at && <p className="pdetail-desc"><span className="tag st-paused">paused</span> No new Prime turns or runs until resumed; messages queue.</p>}
+        {p.description && <p className="pdetail-desc">{p.description}</p>}
+        <div className="kv-mini">
+          <span className="muted">workspace</span>
+          <Copyable text={p.workspace} />
+          <a className="worker-link prime-link" href={agentHref(p.id, PRIME_AGENT)} title="Open: what Prime is doing and has done">
+            <Icon name="prime" size={20} /> Prime<span className="link-chev" aria-hidden="true"> ›</span>
+          </a>
+          <span>
+            {status.busy ? <span className="st-running">◐ working</span> : <span className="muted">idle</span>}
+            {status.queued > 0 && <span className="muted"> · {status.queued} queued</span>}
+            <span className="muted"> · {fmtCost(status.total_cost_usd)}</span>
+            {p.prime.model && <span className="muted"> · {p.prime.model}</span>}
+            <span className="muted"> · </span>
+            <PrimeEditMode p={p} busy={status.busy} canManage={canManage} onChanged={onChanged} />
+          </span>
+          {(p.prime.fork_from || p.prime.resumed_from) && (
+            <>
+              <span className="muted">session</span>
+              <span className="small">
+                {p.prime.fork_from ? (
+                  <span title="Prime forks this Claude Code session on its next message">
+                    continues <Copyable text={p.prime.fork_from} /> on the next message
+                  </span>
+                ) : (
+                  <span title="Prime's conversation was forked from this Claude Code session">
+                    forked from <Copyable text={p.prime.resumed_from!} />
+                  </span>
+                )}
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+
+      <PagesSection projectId={p.id} canManage={canManage} />
+
+      <WorkersSection projectId={p.id} workers={allWorkers} worktrees={detail.worktrees ?? []} canManage={canManage} onChanged={onChanged} />
+
+      <div className="pdetail-section">
+        <div className="pdetail-h">
+          <Icon name="knowledge" size={16} /> Knowledge
+          <div className="spacer" />
+          <button className="link small" onClick={() => navigate(`#/projects/${encodeURIComponent(p.id)}/knowledge`)}>
+            Open
+          </button>
+        </div>
+        <div className="muted small">Notes the investigator keeps so nobody finds the same thing out twice.</div>
+      </div>
+
+      <GraphsSection projectId={p.id} pipelines={detail.pipelines} />
+
+      <TriggersSection
+        projectId={p.id}
+        canManage={canManage}
+        archived={!!p.archived_at}
+        choices={{ pipelines: detail.pipelines.map((pl) => pl.name), workers: allWorkers.map((w) => w.name), worktrees: (detail.worktrees ?? []).map((w) => w.id) }}
+      />
+
+      <RunsSection runs={detail.runs} />
+    </div>
+  );
+}
