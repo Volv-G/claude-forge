@@ -7,7 +7,6 @@
 
 use crate::engine::{Engine, EngineError};
 use crate::git;
-use crate::model::RunStatus;
 use crate::projects::{valid_name, Project, Worktree};
 use chrono::Utc;
 use serde::Serialize;
@@ -252,11 +251,7 @@ impl Engine {
     }
 
     fn wt_active_runs(&self, project: &str, id: &str) -> Vec<String> {
-        self.list_runs()
-            .into_iter()
-            .filter(|r| r.project_id.as_deref() == Some(project) && r.worktree.as_deref() == Some(id) && r.status == RunStatus::Running)
-            .map(|r| r.id)
-            .collect()
+        self.run_registry().active_runs(project, id)
     }
 
     fn wt_status(&self, project: &Project, wt: &Worktree) -> Status {

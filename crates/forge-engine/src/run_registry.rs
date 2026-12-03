@@ -1,0 +1,468 @@
+//! The registry of runs: every run's live handle (state, events, persistence) and the
+//! controls that act on a run or on one of its executions (cancel, pause, message).
+
+use crate::engine::{invalid, EngineError, GlobalEvent};
+use crate::model::*;
+use crate::store::Store;
+use chrono::Utc;
+use indexmap::IndexMap;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio_util::sync::CancellationToken;
+
+/// Who an agent execution is (see [`RunRegistry::exec_identity`]).
+#[derive(Debug, Clone)]
+pub struct ExecIdentity {
+    pub project: Option<String>,
+    pub worker: Option<String>,
+    /// Worktree id, or empty for the main workspace.
+    pub worktree: String,
+}
+
+pub(crate) struct ExecControl {
+    pub(crate) cancel: CancellationToken,
+    pub(crate) input: Option<mpsc::UnboundedSender<crate::runtime::AgentMessage>>,
+}
+
+pub(crate) enum Persist {
+    Snapshot,
+    Log(String, LogEntry),
+    Raw(String, String),
+}
+
+pub struct RunHandle {
+    pub id: String,
+    pub(crate) project_id: Option<String>,
+    pub(crate) origin: Option<String>,
+    pub(crate) global: broadcast::Sender<GlobalEvent>,
+    pub(crate) state: Mutex<Run>,
+    pub(crate) seq: AtomicU64,
+    pub(crate) events: broadcast::Sender<EventEnvelope>,
+    pub(crate) cancel: CancellationToken,
+    pub(crate) paused_tx: watch::Sender<bool>,
+    pub(crate) controls: Mutex<HashMap<String, ExecControl>>,
+    pub(crate) persist: std::sync::mpsc::Sender<Persist>,
+}
+
+impl RunHandle {
+    pub(crate) fn new(run: Run, store: Store, global: broadcast::Sender<GlobalEvent>) -> Arc<Self> {
+        let (events, _) = broadcast::channel(8192);
+        let (paused_tx, _) = watch::channel(run.paused);
+        let (ptx, prx) = std::sync::mpsc::channel::<Persist>();
+        let handle = Arc::new(RunHandle {
+            id: run.id.clone(),
+            project_id: run.project_id.clone(),
+            origin: run.origin.clone(),
+            global,
+            state: Mutex::new(run),
+            seq: AtomicU64::new(0),
+            events,
+            cancel: CancellationToken::new(),
+            paused_tx,
+            controls: Mutex::new(HashMap::new()),
+            persist: ptx,
+        });
+        // Persistence thread: appends logs in order, coalesces snapshots.
+        let weak = Arc::downgrade(&handle);
+        let run_id = handle.id.clone();
+        std::thread::Builder::new()
+            .name(format!("persist-{run_id}"))
+            .spawn(move || {
+                while let Ok(first) = prx.recv() {
+                    let mut snapshot = false;
+                    let mut batch = vec![first];
+                    while let Ok(more) = prx.try_recv() {
+                        batch.push(more);
+                    }
+                    for m in batch {
+                        match m {
+                            Persist::Snapshot => snapshot = true,
+                            Persist::Log(exec, entry) => {
+                                if let Err(e) = store.append_log(&run_id, &exec, &entry) {
+                                    tracing::warn!("log write failed: {e}");
+                                }
+                            }
+                            Persist::Raw(exec, line) => {
+                                let _ = store.append_raw(&run_id, &exec, &line);
+                            }
+                        }
+                    }
+                    if snapshot {
+                        let Some(h) = weak.upgrade() else { break };
+                        let run = h.state.lock().unwrap().clone();
+                        drop(h);
+                        if let Err(e) = store.save_run(&run) {
+                            tracing::warn!("snapshot write failed: {e}");
+                        }
+                    }
+                }
+            })
+            .expect("spawn persistence thread");
+        handle
+    }
+
+    pub(crate) fn emit_locked(&self, event: RunEvent) {
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.events.send(EventEnvelope { seq, run_id: self.id.clone(), event });
+    }
+
+    pub(crate) fn persist_snapshot(&self) {
+        let _ = self.persist.send(Persist::Snapshot);
+    }
+
+    pub(crate) fn update_run(&self, f: impl FnOnce(&mut Run)) {
+        let mut st = self.state.lock().unwrap();
+        f(&mut st);
+        let summary = st.summary();
+        self.emit_locked(RunEvent::Run { run: summary.clone() });
+        drop(st);
+        self.persist_snapshot();
+        let _ = self.global.send(GlobalEvent::Run(summary));
+    }
+
+    pub(crate) fn insert_exec(&self, exec: Execution) {
+        let mut st = self.state.lock().unwrap();
+        st.executions.insert(exec.id.clone(), exec.clone());
+        self.emit_locked(RunEvent::Execution { execution: exec.clone() });
+        drop(st);
+        self.persist_snapshot();
+        self.emit_global_exec(exec);
+    }
+
+    pub(crate) fn update_exec(&self, exec_id: &str, f: impl FnOnce(&mut Execution)) {
+        let mut st = self.state.lock().unwrap();
+        let Some(e) = st.executions.get_mut(exec_id) else { return };
+        f(e);
+        let snapshot = e.clone();
+        self.emit_locked(RunEvent::Execution { execution: snapshot.clone() });
+        drop(st);
+        self.persist_snapshot();
+        self.emit_global_exec(snapshot);
+    }
+
+    pub(crate) fn emit_global_exec(&self, execution: Execution) {
+        if self.global.receiver_count() > 0 {
+            let _ = self.global.send(GlobalEvent::Execution {
+                run_id: self.id.clone(),
+                project_id: self.project_id.clone(),
+                origin: self.origin.clone(),
+                execution: Box::new(execution),
+            });
+        }
+    }
+
+    pub(crate) fn log(&self, exec_id: &str, body: LogBody) {
+        let st = self.state.lock().unwrap();
+        let entry = self.log_locked(&st, exec_id, body);
+        drop(st);
+        let _ = self.persist.send(Persist::Log(exec_id.to_string(), entry));
+    }
+
+    /// Emit a log entry; the caller holds the state lock (the guard proves it) and persists the returned entry.
+    fn log_locked(&self, _state: &MutexGuard<'_, Run>, exec_id: &str, body: LogBody) -> LogEntry {
+        let entry = LogEntry { seq: self.seq.load(Ordering::SeqCst) + 1, ts: Utc::now(), body };
+        self.emit_locked(RunEvent::Log { execution_id: exec_id.to_string(), entry: entry.clone() });
+        entry
+    }
+
+    /// Act on a run that is still live: "is it finished?", the root log line and `f` all
+    /// happen under one acquisition of the state lock, so a run can't finish in between.
+    /// `f` returns whether it changed the run (then the run update is emitted and persisted).
+    pub(crate) fn act_live(&self, log_text: String, f: impl FnOnce(&RunHandle, &mut Run) -> bool) -> Result<RunSummary, EngineError> {
+        let mut st = self.state.lock().unwrap();
+        if st.status.is_terminal() {
+            return Err(EngineError::Conflict("run has already finished".into()));
+        }
+        let entry = self.log_locked(&st, ROOT_EXECUTION_ID, LogBody::System { text: log_text });
+        let changed = f(self, &mut st);
+        let summary = st.summary();
+        if changed {
+            self.emit_locked(RunEvent::Run { run: summary.clone() });
+        }
+        drop(st);
+        let _ = self.persist.send(Persist::Log(ROOT_EXECUTION_ID.to_string(), entry));
+        if changed {
+            self.persist_snapshot();
+            let _ = self.global.send(GlobalEvent::Run(summary.clone()));
+        }
+        Ok(summary)
+    }
+}
+
+/// All runs the engine knows (running and finished), oldest first.
+pub struct RunRegistry {
+    runs: RwLock<IndexMap<String, Arc<RunHandle>>>,
+    store: Store,
+}
+
+impl RunRegistry {
+    pub fn new(store: Store) -> Self {
+        RunRegistry { runs: RwLock::new(IndexMap::new()), store }
+    }
+
+    pub(crate) fn insert(&self, handle: Arc<RunHandle>) {
+        self.runs.write().unwrap().insert(handle.id.clone(), handle);
+    }
+
+    /// The handle of a run, if it exists.
+    pub(crate) fn find(&self, run_id: &str) -> Option<Arc<RunHandle>> {
+        self.runs.read().unwrap().get(run_id).cloned()
+    }
+
+    pub(crate) fn handle(&self, run_id: &str) -> Result<Arc<RunHandle>, EngineError> {
+        self.find(run_id).ok_or_else(|| EngineError::NotFound(format!("run `{run_id}` not found")))
+    }
+
+    /// Every run's handle, oldest first.
+    pub(crate) fn handles(&self) -> Vec<Arc<RunHandle>> {
+        self.runs.read().unwrap().values().cloned().collect()
+    }
+
+    pub fn get_run(&self, run_id: &str) -> Result<Run, EngineError> {
+        Ok(self.handle(run_id)?.state.lock().unwrap().clone())
+    }
+
+    /// Newest first.
+    pub fn list_runs(&self) -> Vec<RunSummary> {
+        let runs = self.runs.read().unwrap();
+        runs.values().rev().map(|h| h.state.lock().unwrap().summary()).collect()
+    }
+
+    /// Ids of the runs still running in a worktree of a project.
+    pub fn active_runs(&self, project: &str, worktree: &str) -> Vec<String> {
+        let runs = self.runs.read().unwrap();
+        runs.values()
+            .rev()
+            .filter_map(|h| {
+                let st = h.state.lock().unwrap();
+                (st.project_id.as_deref() == Some(project) && st.worktree.as_deref() == Some(worktree) && st.status == RunStatus::Running).then(|| st.id.clone())
+            })
+            .collect()
+    }
+
+    /// A consistent snapshot plus a receiver for every later event.
+    pub fn subscribe(&self, run_id: &str) -> Result<(Run, u64, broadcast::Receiver<EventEnvelope>), EngineError> {
+        let h = self.handle(run_id)?;
+        let state = h.state.lock().unwrap();
+        let rx = h.events.subscribe();
+        let seq = h.seq.load(Ordering::SeqCst);
+        Ok((state.clone(), seq, rx))
+    }
+
+    pub fn read_log(&self, run_id: &str, exec_id: &str) -> Result<Vec<LogEntry>, EngineError> {
+        self.handle(run_id)?;
+        Ok(self.store.read_log(run_id, exec_id))
+    }
+
+    /// Who an execution of a run is: its project, worker (if it runs as one) and
+    /// worktree. `None` if the run or execution is unknown.
+    pub fn exec_identity(&self, run_id: &str, exec_id: &str) -> Option<ExecIdentity> {
+        let h = self.handle(run_id).ok()?;
+        let st = h.state.lock().unwrap();
+        let e = st.executions.get(exec_id)?;
+        Some(ExecIdentity {
+            project: st.project_id.clone(),
+            worker: e.agent.as_ref().and_then(|a| a.worker.clone()),
+            worktree: st.worktree.clone().unwrap_or_default(),
+        })
+    }
+
+    /// Cancel a run. Whether it is still running is decided under the same lock as the act.
+    pub fn cancel_run(&self, run_id: &str, actor: &str) -> Result<RunSummary, EngineError> {
+        let h = self.handle(run_id)?;
+        h.act_live(format!("run cancelled by {actor}"), |h, _| {
+            h.cancel.cancel();
+            // Wake a paused scheduler so it can observe the cancellation.
+            let _ = h.paused_tx.send_replace(false);
+            false
+        })
+    }
+
+    pub fn set_paused(&self, run_id: &str, paused: bool, actor: &str) -> Result<RunSummary, EngineError> {
+        let h = self.handle(run_id)?;
+        h.act_live(format!("run {} by {actor}", if paused { "paused" } else { "resumed" }), |h, run| {
+            let _ = h.paused_tx.send_replace(paused);
+            run.paused = paused;
+            true
+        })
+    }
+
+    pub fn cancel_execution(&self, run_id: &str, exec_id: &str, actor: &str) -> Result<(), EngineError> {
+        let h = self.handle(run_id)?;
+        let token = h
+            .controls
+            .lock()
+            .unwrap()
+            .get(exec_id)
+            .map(|c| c.cancel.clone())
+            .ok_or_else(|| EngineError::Conflict(format!("execution `{exec_id}` is not running")))?;
+        h.log(exec_id, LogBody::System { text: format!("cancelled by {actor}") });
+        token.cancel();
+        Ok(())
+    }
+
+    pub fn send_message(&self, run_id: &str, exec_id: &str, text: String, actor: &str) -> Result<(), EngineError> {
+        if text.trim().is_empty() {
+            return Err(invalid("message is empty"));
+        }
+        let h = self.handle(run_id)?;
+        let tx = h
+            .controls
+            .lock()
+            .unwrap()
+            .get(exec_id)
+            .and_then(|c| c.input.clone())
+            .ok_or_else(|| EngineError::Conflict(format!("execution `{exec_id}` is not a live agent session")))?;
+        h.log(exec_id, LogBody::System { text: format!("message from {actor}") });
+        tx.send(text.into()).map_err(|_| EngineError::Conflict("agent session no longer accepts input".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forge_pipeline::ComponentSpec;
+    use serde_json::Value;
+
+    struct Fixture {
+        registry: RunRegistry,
+        root: std::path::PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root); // our own unique folder
+        }
+    }
+
+    fn fixture(tag: &str) -> Fixture {
+        let root = std::env::temp_dir().join(format!("forge-registry-{tag}-{}", rand::random::<u32>()));
+        let store = Store::new(&root).unwrap();
+        Fixture { registry: RunRegistry::new(store), root }
+    }
+
+    fn add_run(f: &Fixture, id: &str, project: Option<&str>, worktree: Option<&str>) -> Arc<RunHandle> {
+        let run = Run {
+            id: id.into(),
+            pipeline_name: "p".into(),
+            label: None,
+            created_by: None,
+            project_id: project.map(Into::into),
+            origin: None,
+            worktree: worktree.map(Into::into),
+            trigger: None,
+            spec: ComponentSpec::default(),
+            graph: None,
+            arguments: Value::Null,
+            workspace: String::new(),
+            status: RunStatus::Running,
+            paused: false,
+            created_at: Utc::now(),
+            ended_at: None,
+            error: None,
+            outputs: Value::Null,
+            executions: IndexMap::new(),
+        };
+        let (global, _) = broadcast::channel(16);
+        let h = RunHandle::new(run, f.registry.store.clone(), global);
+        f.registry.insert(h.clone());
+        h
+    }
+
+    fn drain(rx: &mut broadcast::Receiver<EventEnvelope>) -> Vec<RunEvent> {
+        let mut out = vec![];
+        while let Ok(e) = rx.try_recv() {
+            out.push(e.event);
+        }
+        out
+    }
+
+    fn is_root_log(e: &RunEvent, needle: &str) -> bool {
+        matches!(e, RunEvent::Log { entry, .. } if matches!(&entry.body, LogBody::System { text } if text.contains(needle)))
+    }
+
+    #[test]
+    fn cancel_run_on_a_live_run_logs_and_cancels() {
+        let f = fixture("cancel-live");
+        let h = add_run(&f, "r1", None, None);
+        let (_, _, mut rx) = f.registry.subscribe("r1").unwrap();
+        let summary = f.registry.cancel_run("r1", "alice").unwrap();
+        assert_eq!(summary.id, "r1");
+        assert!(h.cancel.is_cancelled());
+        assert!(drain(&mut rx).iter().any(|e| is_root_log(e, "run cancelled by alice")));
+    }
+
+    #[test]
+    fn cancel_run_on_a_finished_run_changes_nothing() {
+        let f = fixture("cancel-done");
+        let h = add_run(&f, "r1", None, None);
+        h.update_run(|r| r.status = RunStatus::Succeeded);
+        let (_, _, mut rx) = f.registry.subscribe("r1").unwrap();
+        assert!(matches!(f.registry.cancel_run("r1", "alice"), Err(EngineError::Conflict(_))));
+        assert!(!h.cancel.is_cancelled());
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn set_paused_toggles_a_live_run_and_refuses_a_finished_one() {
+        let f = fixture("pause");
+        let h = add_run(&f, "r1", None, None);
+        let (_, _, mut rx) = f.registry.subscribe("r1").unwrap();
+        assert!(f.registry.set_paused("r1", true, "bob").unwrap().paused);
+        assert!(*h.paused_tx.borrow());
+        assert!(h.state.lock().unwrap().paused);
+        let events = drain(&mut rx);
+        assert!(events.iter().any(|e| is_root_log(e, "run paused by bob")));
+        assert!(events.iter().any(|e| matches!(e, RunEvent::Run { run } if run.paused)));
+        assert!(!f.registry.set_paused("r1", false, "bob").unwrap().paused);
+
+        h.update_run(|r| r.status = RunStatus::Failed);
+        let _ = drain(&mut rx);
+        assert!(matches!(f.registry.set_paused("r1", true, "bob"), Err(EngineError::Conflict(_))));
+        assert!(!h.state.lock().unwrap().paused);
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    /// A run finishing concurrently with cancel/pause: the control is either applied
+    /// before the run finished (logged ahead of the terminal update) or refused with
+    /// nothing logged at all; never logged after the run ended.
+    #[test]
+    fn controls_racing_a_finishing_run_are_all_or_nothing() {
+        let f = fixture("race");
+        for i in 0..200 {
+            let id = format!("r{i}");
+            let h = add_run(&f, &id, None, None);
+            let (_, _, mut rx) = f.registry.subscribe(&id).unwrap();
+            let finisher = {
+                let h = h.clone();
+                std::thread::spawn(move || h.update_run(|r| r.status = RunStatus::Succeeded))
+            };
+            let result = if i % 2 == 0 { f.registry.cancel_run(&id, "x").map(|_| ()) } else { f.registry.set_paused(&id, true, "x").map(|_| ()) };
+            finisher.join().unwrap();
+            let events = drain(&mut rx);
+            let log_at = events.iter().position(|e| is_root_log(e, " by x"));
+            let finished_at = events.iter().position(|e| matches!(e, RunEvent::Run { run } if run.status.is_terminal()));
+            match result {
+                Ok(()) => assert!(log_at.unwrap() < finished_at.unwrap(), "run {id}: control logged after the run finished"),
+                Err(_) => assert!(log_at.is_none(), "run {id}: refused control still logged"),
+            }
+            if i % 2 == 1 {
+                assert_eq!(h.state.lock().unwrap().paused, result.is_ok(), "run {id}: paused flag out of step with the result");
+            }
+        }
+    }
+
+    #[test]
+    fn active_runs_filters_by_project_worktree_and_status() {
+        let f = fixture("active");
+        add_run(&f, "a", Some("p"), Some("w/1"));
+        add_run(&f, "b", Some("p"), Some("w/2"));
+        add_run(&f, "c", Some("q"), Some("w/1"));
+        let done = add_run(&f, "d", Some("p"), Some("w/1"));
+        done.update_run(|r| r.status = RunStatus::Succeeded);
+        assert_eq!(f.registry.active_runs("p", "w/1"), vec!["a".to_string()]);
+        assert!(f.registry.active_runs("p", "").is_empty());
+    }
+}

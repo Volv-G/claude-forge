@@ -7,6 +7,8 @@ use crate::model::*;
 use crate::process;
 use crate::runtime::claude_code::ClaudeCodeRuntime;
 use crate::runtime::{AgentError, AgentIo, AgentRequest, AgentRuntime, AgentSink};
+use crate::run_registry::{ExecControl, Persist, RunHandle, RunRegistry};
+pub use crate::run_registry::ExecIdentity;
 use crate::store::Store;
 use crate::turn::{TurnCtx, TurnState, TurnStatus, Verdict, MAX_RETRIES};
 use anyhow::{anyhow, Result};
@@ -29,7 +31,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
-use tokio::sync::{broadcast, mpsc, watch, Semaphore};
+use tokio::sync::{broadcast, mpsc, Semaphore};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -112,7 +114,7 @@ fn on_question_changed(inner: &Arc<Inner>, q: &Question) {
         return; // the chat manager follows Prime's questions
     }
     let (Some(run_id), Some(exec_id)) = (q.asker.run_id.as_deref(), q.asker.exec_id.as_deref()) else { return };
-    let handle = inner.runs.read().unwrap().get(run_id).cloned();
+    let handle = inner.registry.find(run_id);
     if let Some(h) = &handle {
         set_awaiting(h, exec_id, inner.questions.open_blocking_for(&q.scope(), exec_id) > 0);
     }
@@ -171,18 +173,10 @@ impl From<anyhow::Error> for EngineError {
     }
 }
 
-fn invalid(message: impl Into<String>) -> EngineError {
+pub(crate) fn invalid(message: impl Into<String>) -> EngineError {
     EngineError::Invalid { message: message.into(), diagnostics: vec![] }
 }
 
-/// Who an agent execution is (see [`Engine::exec_identity`]).
-#[derive(Debug, Clone)]
-pub struct ExecIdentity {
-    pub project: Option<String>,
-    pub worker: Option<String>,
-    /// Worktree id, or empty for the main workspace.
-    pub worktree: String,
-}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ValidationResult {
@@ -212,7 +206,7 @@ struct Inner {
     runtimes: RwLock<HashMap<String, Arc<dyn AgentRuntime>>>,
     /// `end_turn` calls of running executions (run id, execution id) -> what the agent recorded.
     exec_ends: Mutex<HashMap<(String, String), crate::turn::EndTurn>>,
-    runs: RwLock<IndexMap<String, Arc<RunHandle>>>,
+    registry: RunRegistry,
     agent_slots: Arc<Semaphore>,
     task_slots: Arc<Semaphore>,
     projects: Arc<ProjectStore>,
@@ -255,6 +249,7 @@ impl Engine {
                 crate::knowledge::run_blocking(move || k.on_question(&q));
             }));
         }
+        let registry = RunRegistry::new(store.clone());
         let inner = Arc::new(Inner {
             events,
             knowledge,
@@ -270,7 +265,7 @@ impl Engine {
             library,
             runtimes: RwLock::new(runtimes),
             exec_ends: Mutex::new(HashMap::new()),
-            runs: RwLock::new(IndexMap::new()),
+            registry,
         });
         let weak = Arc::downgrade(&inner);
         {
@@ -283,7 +278,7 @@ impl Engine {
                     return;
                 }
                 let (Some(run_id), Some(exec_id)) = (q.asker.run_id.as_deref(), q.asker.exec_id.as_deref()) else { return };
-                let handle = inner.runs.read().unwrap().get(run_id).cloned();
+                let handle = inner.registry.find(run_id);
                 if let Some(h) = handle {
                     set_awaiting(&h, exec_id, waiting > 0);
                 }
@@ -313,14 +308,7 @@ impl Engine {
     /// Who an execution of a run is: its project, worker (if it runs as one) and
     /// worktree. `None` if the run or execution is unknown.
     pub fn exec_identity(&self, run_id: &str, exec_id: &str) -> Option<ExecIdentity> {
-        let h = self.handle(run_id).ok()?;
-        let st = h.state.lock().unwrap();
-        let e = st.executions.get(exec_id)?;
-        Some(ExecIdentity {
-            project: st.project_id.clone(),
-            worker: e.agent.as_ref().and_then(|a| a.worker.clone()),
-            worktree: st.worktree.clone().unwrap_or_default(),
-        })
+        self.inner.registry.exec_identity(run_id, exec_id)
     }
 
     /// Add (or replace) an agent runtime, e.g. a fake one in tests.
@@ -475,7 +463,7 @@ impl Engine {
                 let _ = self.inner.store.save_run(&run);
             }
             let handle = RunHandle::new(run, self.inner.store.clone(), self.inner.global.clone());
-            self.inner.runs.write().unwrap().insert(handle.id.clone(), handle);
+            self.inner.registry.insert(handle);
         }
     }
 
@@ -536,8 +524,7 @@ impl Engine {
     }
 
     pub fn list_runs(&self) -> Vec<RunSummary> {
-        let runs = self.inner.runs.read().unwrap();
-        runs.values().rev().map(|h| h.state.lock().unwrap().summary()).collect()
+        self.inner.registry.list_runs()
     }
 
     /// What a worker is doing and has done, per instance (busy first). `worktree`
@@ -555,7 +542,7 @@ impl Engine {
         let w = p.workers.get(worker).cloned().ok_or_else(|| EngineError::NotFound(format!("worker `{worker}` not found")))?;
         let only = worktree.map(|t| if t == "main" { "" } else { t });
         let mut scan = WorkerScan::new(worker, Utc::now());
-        let handles: Vec<Arc<RunHandle>> = self.inner.runs.read().unwrap().values().cloned().collect();
+        let handles = self.inner.registry.handles();
         for h in handles {
             let st = h.state.lock().unwrap();
             if st.project_id.as_deref() == Some(project) && st.executions.values().any(|e| e.agent.as_ref().is_some_and(|a| a.worker.as_deref() == Some(worker))) {
@@ -584,86 +571,40 @@ impl Engine {
     }
 
     fn handle(&self, run_id: &str) -> Result<Arc<RunHandle>, EngineError> {
-        self.inner
-            .runs
-            .read()
-            .unwrap()
-            .get(run_id)
-            .cloned()
-            .ok_or_else(|| EngineError::NotFound(format!("run `{run_id}` not found")))
+        self.inner.registry.handle(run_id)
+    }
+
+    pub(crate) fn run_registry(&self) -> &RunRegistry {
+        &self.inner.registry
     }
 
     pub fn get_run(&self, run_id: &str) -> Result<Run, EngineError> {
-        Ok(self.handle(run_id)?.state.lock().unwrap().clone())
+        self.inner.registry.get_run(run_id)
     }
 
     /// A consistent snapshot plus a receiver for every later event.
     pub fn subscribe(&self, run_id: &str) -> Result<(Run, u64, broadcast::Receiver<EventEnvelope>), EngineError> {
-        let h = self.handle(run_id)?;
-        let state = h.state.lock().unwrap();
-        let rx = h.events.subscribe();
-        let seq = h.seq.load(Ordering::SeqCst);
-        Ok((state.clone(), seq, rx))
+        self.inner.registry.subscribe(run_id)
     }
 
     pub fn read_log(&self, run_id: &str, exec_id: &str) -> Result<Vec<LogEntry>, EngineError> {
-        self.handle(run_id)?;
-        Ok(self.inner.store.read_log(run_id, exec_id))
+        self.inner.registry.read_log(run_id, exec_id)
     }
 
     pub fn cancel_run(&self, run_id: &str, actor: &str) -> Result<RunSummary, EngineError> {
-        let h = self.handle(run_id)?;
-        if h.state.lock().unwrap().status.is_terminal() {
-            return Err(EngineError::Conflict("run has already finished".into()));
-        }
-        h.log(ROOT_EXECUTION_ID, LogBody::System { text: format!("run cancelled by {actor}") });
-        h.cancel.cancel();
-        // Wake a paused scheduler so it can observe the cancellation.
-        let _ = h.paused_tx.send_replace(false);
-        let summary = h.state.lock().unwrap().summary();
-        Ok(summary)
+        self.inner.registry.cancel_run(run_id, actor)
     }
 
     pub fn set_paused(&self, run_id: &str, paused: bool, actor: &str) -> Result<RunSummary, EngineError> {
-        let h = self.handle(run_id)?;
-        if h.state.lock().unwrap().status.is_terminal() {
-            return Err(EngineError::Conflict("run has already finished".into()));
-        }
-        h.log(ROOT_EXECUTION_ID, LogBody::System { text: format!("run {} by {actor}", if paused { "paused" } else { "resumed" }) });
-        let _ = h.paused_tx.send_replace(paused);
-        h.update_run(|r| r.paused = paused);
-        let summary = h.state.lock().unwrap().summary();
-        Ok(summary)
+        self.inner.registry.set_paused(run_id, paused, actor)
     }
 
     pub fn cancel_execution(&self, run_id: &str, exec_id: &str, actor: &str) -> Result<(), EngineError> {
-        let h = self.handle(run_id)?;
-        let token = h
-            .controls
-            .lock()
-            .unwrap()
-            .get(exec_id)
-            .map(|c| c.cancel.clone())
-            .ok_or_else(|| EngineError::Conflict(format!("execution `{exec_id}` is not running")))?;
-        h.log(exec_id, LogBody::System { text: format!("cancelled by {actor}") });
-        token.cancel();
-        Ok(())
+        self.inner.registry.cancel_execution(run_id, exec_id, actor)
     }
 
     pub fn send_message(&self, run_id: &str, exec_id: &str, text: String, actor: &str) -> Result<(), EngineError> {
-        if text.trim().is_empty() {
-            return Err(invalid("message is empty"));
-        }
-        let h = self.handle(run_id)?;
-        let tx = h
-            .controls
-            .lock()
-            .unwrap()
-            .get(exec_id)
-            .and_then(|c| c.input.clone())
-            .ok_or_else(|| EngineError::Conflict(format!("execution `{exec_id}` is not a live agent session")))?;
-        h.log(exec_id, LogBody::System { text: format!("message from {actor}") });
-        tx.send(text.into()).map_err(|_| EngineError::Conflict("agent session no longer accepts input".into()))
+        self.inner.registry.send_message(run_id, exec_id, text, actor)
     }
 
     pub fn start_run(&self, req: StartRunRequest) -> Result<Run, EngineError> {
@@ -804,7 +745,7 @@ impl Engine {
         let handle = RunHandle::new(run.clone(), self.inner.store.clone(), self.inner.global.clone());
         handle.persist_snapshot();
         let _ = self.inner.global.send(GlobalEvent::Run(run.summary()));
-        self.inner.runs.write().unwrap().insert(id.clone(), handle.clone());
+        self.inner.registry.insert(handle.clone());
 
         let extra_env = worktree.map(|(_, env)| env).unwrap_or_default();
         let ctx = Arc::new(RunCtx { inner: self.inner.clone(), run: handle.clone(), workspace, library, extra_env });
@@ -837,151 +778,6 @@ fn coerce(v: Value, ty: Option<ValueType>) -> Value {
         },
         (Some(ValueType::Object | ValueType::Array), Value::String(s)) => serde_json::from_str(s).unwrap_or(v),
         _ => v,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Run handle: state + events + persistence
-// ---------------------------------------------------------------------------
-
-struct ExecControl {
-    cancel: CancellationToken,
-    input: Option<mpsc::UnboundedSender<crate::runtime::AgentMessage>>,
-}
-
-enum Persist {
-    Snapshot,
-    Log(String, LogEntry),
-    Raw(String, String),
-}
-
-pub struct RunHandle {
-    pub id: String,
-    project_id: Option<String>,
-    origin: Option<String>,
-    global: broadcast::Sender<GlobalEvent>,
-    state: Mutex<Run>,
-    seq: AtomicU64,
-    events: broadcast::Sender<EventEnvelope>,
-    cancel: CancellationToken,
-    paused_tx: watch::Sender<bool>,
-    controls: Mutex<HashMap<String, ExecControl>>,
-    persist: std::sync::mpsc::Sender<Persist>,
-}
-
-impl RunHandle {
-    fn new(run: Run, store: Store, global: broadcast::Sender<GlobalEvent>) -> Arc<Self> {
-        let (events, _) = broadcast::channel(8192);
-        let (paused_tx, _) = watch::channel(run.paused);
-        let (ptx, prx) = std::sync::mpsc::channel::<Persist>();
-        let handle = Arc::new(RunHandle {
-            id: run.id.clone(),
-            project_id: run.project_id.clone(),
-            origin: run.origin.clone(),
-            global,
-            state: Mutex::new(run),
-            seq: AtomicU64::new(0),
-            events,
-            cancel: CancellationToken::new(),
-            paused_tx,
-            controls: Mutex::new(HashMap::new()),
-            persist: ptx,
-        });
-        // Persistence thread: appends logs in order, coalesces snapshots.
-        let weak = Arc::downgrade(&handle);
-        let run_id = handle.id.clone();
-        std::thread::Builder::new()
-            .name(format!("persist-{run_id}"))
-            .spawn(move || {
-                while let Ok(first) = prx.recv() {
-                    let mut snapshot = false;
-                    let mut batch = vec![first];
-                    while let Ok(more) = prx.try_recv() {
-                        batch.push(more);
-                    }
-                    for m in batch {
-                        match m {
-                            Persist::Snapshot => snapshot = true,
-                            Persist::Log(exec, entry) => {
-                                if let Err(e) = store.append_log(&run_id, &exec, &entry) {
-                                    tracing::warn!("log write failed: {e}");
-                                }
-                            }
-                            Persist::Raw(exec, line) => {
-                                let _ = store.append_raw(&run_id, &exec, &line);
-                            }
-                        }
-                    }
-                    if snapshot {
-                        let Some(h) = weak.upgrade() else { break };
-                        let run = h.state.lock().unwrap().clone();
-                        drop(h);
-                        if let Err(e) = store.save_run(&run) {
-                            tracing::warn!("snapshot write failed: {e}");
-                        }
-                    }
-                }
-            })
-            .expect("spawn persistence thread");
-        handle
-    }
-
-    fn emit_locked(&self, event: RunEvent) {
-        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let _ = self.events.send(EventEnvelope { seq, run_id: self.id.clone(), event });
-    }
-
-    fn persist_snapshot(&self) {
-        let _ = self.persist.send(Persist::Snapshot);
-    }
-
-    fn update_run(&self, f: impl FnOnce(&mut Run)) {
-        let mut st = self.state.lock().unwrap();
-        f(&mut st);
-        let summary = st.summary();
-        self.emit_locked(RunEvent::Run { run: summary.clone() });
-        drop(st);
-        self.persist_snapshot();
-        let _ = self.global.send(GlobalEvent::Run(summary));
-    }
-
-    fn insert_exec(&self, exec: Execution) {
-        let mut st = self.state.lock().unwrap();
-        st.executions.insert(exec.id.clone(), exec.clone());
-        self.emit_locked(RunEvent::Execution { execution: exec.clone() });
-        drop(st);
-        self.persist_snapshot();
-        self.emit_global_exec(exec);
-    }
-
-    fn update_exec(&self, exec_id: &str, f: impl FnOnce(&mut Execution)) {
-        let mut st = self.state.lock().unwrap();
-        let Some(e) = st.executions.get_mut(exec_id) else { return };
-        f(e);
-        let snapshot = e.clone();
-        self.emit_locked(RunEvent::Execution { execution: snapshot.clone() });
-        drop(st);
-        self.persist_snapshot();
-        self.emit_global_exec(snapshot);
-    }
-
-    fn emit_global_exec(&self, execution: Execution) {
-        if self.global.receiver_count() > 0 {
-            let _ = self.global.send(GlobalEvent::Execution {
-                run_id: self.id.clone(),
-                project_id: self.project_id.clone(),
-                origin: self.origin.clone(),
-                execution: Box::new(execution),
-            });
-        }
-    }
-
-    fn log(&self, exec_id: &str, body: LogBody) {
-        let st = self.state.lock().unwrap();
-        let entry = LogEntry { seq: self.seq.load(Ordering::SeqCst) + 1, ts: Utc::now(), body };
-        self.emit_locked(RunEvent::Log { execution_id: exec_id.to_string(), entry: entry.clone() });
-        drop(st);
-        let _ = self.persist.send(Persist::Log(exec_id.to_string(), entry));
     }
 }
 
