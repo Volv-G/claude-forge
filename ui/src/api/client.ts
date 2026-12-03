@@ -259,6 +259,36 @@ function questionPath(b: QuestionBase): string {
   return "project" in b ? `api/projects/${enc(b.project)}/questions` : `api/runs/${enc(b.run)}/questions`;
 }
 
+/** The handlers of one SSE stream: raw data per named event, plus the connection state. */
+export interface SseHandlers {
+  /** Called with the `data` of each event of that name. */
+  events: Record<string, (data: string) => void>;
+  /** The stream opened (true) or errored (false); EventSource reconnects by itself. */
+  onConnection?: (connected: boolean) => void;
+}
+
+/** An SSE listener that parses the JSON payload; a bad payload (or a throwing handler) is logged and dropped. */
+function jsonEvent<T>(label: string, f: (data: T) => void): (data: string) => void {
+  return (data) => {
+    try {
+      f(JSON.parse(data) as T);
+    } catch (err) {
+      console.error(label, err);
+    }
+  };
+}
+
+/** Open an SSE stream. Returns an unsubscribe function (closes the stream). */
+export function subscribeSse(url: string, h: SseHandlers): () => void {
+  const es = new EventSource(url);
+  if (h.onConnection) {
+    es.onopen = () => h.onConnection!(true);
+    es.onerror = () => h.onConnection!(false);
+  }
+  for (const [name, f] of Object.entries(h.events)) es.addEventListener(name, (ev) => f((ev as MessageEvent<string>).data));
+  return () => es.close();
+}
+
 export interface ChatStreamHandlers {
   onSnapshot: (s: ChatSnapshot) => void;
   onEvent: (e: ChatEvent) => void;
@@ -278,25 +308,16 @@ export function subscribeChat(projectId: string, h: ChatStreamHandlers): () => v
       stop?.();
     };
   }
-  const es = new EventSource(`api/projects/${enc(projectId)}/chat/events`);
-  es.onopen = () => h.onConnection(true);
-  es.onerror = () => h.onConnection(false);
-  es.addEventListener("snapshot", (ev) => {
-    try {
-      h.onSnapshot(JSON.parse((ev as MessageEvent<string>).data) as ChatSnapshot);
-      h.onConnection(true);
-    } catch (err) {
-      console.error("bad chat snapshot", err);
-    }
+  return subscribeSse(`api/projects/${enc(projectId)}/chat/events`, {
+    onConnection: h.onConnection,
+    events: {
+      snapshot: jsonEvent<ChatSnapshot>("bad chat snapshot", (d) => {
+        h.onSnapshot(d);
+        h.onConnection(true);
+      }),
+      event: jsonEvent<ChatEvent>("bad chat event", h.onEvent),
+    },
   });
-  es.addEventListener("event", (ev) => {
-    try {
-      h.onEvent(JSON.parse((ev as MessageEvent<string>).data) as ChatEvent);
-    } catch (err) {
-      console.error("bad chat event", err);
-    }
-  });
-  return () => es.close();
 }
 
 export interface OverseerHandlers {
@@ -312,25 +333,19 @@ export interface OverseerHandlers {
 /** Subscribe to the overseer page's SSE stream. Returns an unsubscribe function. */
 export function subscribeOverseer(h: OverseerHandlers): () => void {
   if (MOCK) return () => {};
-  const es = new EventSource("api/overseer/events");
-  es.onopen = () => h.onConnection(true);
-  es.onerror = () => h.onConnection(false);
-  const on = (name: string, f: (data: any) => void) =>
-    es.addEventListener(name, (ev) => {
-      try {
-        f(JSON.parse((ev as MessageEvent<string>).data));
-      } catch (err) {
-        console.error("bad overseer event", name, err);
-      }
-    });
-  on("snapshot", (d) => {
-    h.onSnapshot(d as OverseerSnapshot);
-    h.onConnection(true);
+  const on = (name: string, f: (data: any) => void) => jsonEvent(`bad overseer event ${name}`, f);
+  return subscribeSse("api/overseer/events", {
+    onConnection: h.onConnection,
+    events: {
+      snapshot: on("snapshot", (d) => {
+        h.onSnapshot(d as OverseerSnapshot);
+        h.onConnection(true);
+      }),
+      event: on("event", (d) => h.onChat(d as ChatEvent)),
+      project: on("project", (d) => h.onProject(d.id as string, (d.card ?? null) as OverseerCard | null)),
+      question: on("question", (d) => h.onQuestion(d.question as Question)),
+    },
   });
-  on("event", (d) => h.onChat(d as ChatEvent));
-  on("project", (d) => h.onProject(d.id as string, (d.card ?? null) as OverseerCard | null));
-  on("question", (d) => h.onQuestion(d.question as Question));
-  return () => es.close();
 }
 
 export interface StreamHandlers {
@@ -352,23 +367,47 @@ export function subscribeRun(runId: string, h: StreamHandlers): () => void {
       stop?.();
     };
   }
-  const es = new EventSource(`api/runs/${enc(runId)}/events`);
-  es.onopen = () => h.onConnection(true);
-  es.onerror = () => h.onConnection(false);
-  es.addEventListener("snapshot", (ev) => {
-    try {
-      h.onSnapshot(JSON.parse((ev as MessageEvent<string>).data) as Snapshot);
-      h.onConnection(true);
-    } catch (err) {
-      console.error("bad snapshot", err);
-    }
+  return subscribeSse(`api/runs/${enc(runId)}/events`, {
+    onConnection: h.onConnection,
+    events: {
+      snapshot: jsonEvent<Snapshot>("bad snapshot", (d) => {
+        h.onSnapshot(d);
+        h.onConnection(true);
+      }),
+      event: jsonEvent<EventEnvelope>("bad event", h.onEvent),
+    },
   });
-  es.addEventListener("event", (ev) => {
-    try {
-      h.onEvent(JSON.parse((ev as MessageEvent<string>).data) as EventEnvelope);
-    } catch (err) {
-      console.error("bad event", err);
-    }
-  });
-  return () => es.close();
+}
+
+export interface PageStreamHandlers {
+  /** The page's state / source / share changed (no payload used: refetch). */
+  onChange: (what: "state" | "source" | "share") => void;
+  /** Agent activity: `name` is "activity", "agents" or "delivery"; a bad payload is ignored. */
+  onActivity: (name: string, data: unknown) => void;
+  /** A page event was sent. */
+  onEvent: (e: ForgeEvent) => void;
+  /** The page was deleted. */
+  onRevoked: () => void;
+}
+
+/** Subscribe to a page's SSE stream. Returns an unsubscribe function. */
+export function subscribePage(projectId: string, pageId: string, h: PageStreamHandlers): () => void {
+  if (MOCK) return () => {};
+  const events: SseHandlers["events"] = {
+    state: () => h.onChange("state"),
+    source: () => h.onChange("source"),
+    share: () => h.onChange("share"),
+    event: (data) => h.onEvent(JSON.parse(data) as ForgeEvent),
+    revoked: () => h.onRevoked(),
+  };
+  for (const name of ["activity", "agents", "delivery"]) {
+    events[name] = (data) => {
+      try {
+        h.onActivity(name, JSON.parse(data));
+      } catch {
+        /* ignore a bad payload */
+      }
+    };
+  }
+  return subscribeSse(`api/projects/${enc(projectId)}/pages/${enc(pageId)}/stream`, { events });
 }

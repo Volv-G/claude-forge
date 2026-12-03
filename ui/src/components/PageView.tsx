@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../api/client";
+import { api, subscribePage } from "../api/client";
 import { type ForgeEvent, type PageDetail } from "../api/types";
 import { useAuth } from "../state/auth";
 import { copyText, fmtRelative, fmtTime } from "../util/format";
@@ -54,35 +54,22 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
     setViewing(null);
     load();
     void api.pageEvents(projectId, pageId).then((r) => alive.current && setEvents(r.events)).catch(() => {});
-    const es = new EventSource(`api/projects/${encodeURIComponent(projectId)}/pages/${encodeURIComponent(pageId)}/stream`);
-    es.addEventListener("state", () => {
-      setActivity((a) => applyActivity(a, "state", null));
-      load();
+    const unsubscribe = subscribePage(projectId, pageId, {
+      onChange: (what) => {
+        if (what !== "share") setActivity((a) => applyActivity(a, what, null));
+        load();
+      },
+      onActivity: (name, data) => setActivity((a) => applyActivity(a, name, data)),
+      onEvent: (ev) => {
+        setEvents((l) => [...l.filter((x) => x.id !== ev.id), ev].slice(-50));
+        setActivity((a) => noteSent(a, ev.id, ev.type, Date.parse(ev.ts) || Date.now()));
+        load();
+      },
+      onRevoked: () => setError("This page was deleted."),
     });
-    es.addEventListener("source", () => {
-      setActivity((a) => applyActivity(a, "source", null));
-      load();
-    });
-    es.addEventListener("share", load);
-    for (const name of ["activity", "agents", "delivery"]) {
-      es.addEventListener(name, (e) => {
-        try {
-          setActivity((a) => applyActivity(a, name, JSON.parse((e as MessageEvent<string>).data)));
-        } catch {
-          /* ignore a bad payload */
-        }
-      });
-    }
-    es.addEventListener("event", (e) => {
-      const ev = JSON.parse((e as MessageEvent<string>).data) as ForgeEvent;
-      setEvents((l) => [...l.filter((x) => x.id !== ev.id), ev].slice(-50));
-      setActivity((a) => noteSent(a, ev.id, ev.type, Date.parse(ev.ts) || Date.now()));
-      load();
-    });
-    es.addEventListener("revoked", () => setError("This page was deleted."));
     return () => {
       alive.current = false;
-      es.close();
+      unsubscribe();
     };
   }, [projectId, pageId, load]);
 
