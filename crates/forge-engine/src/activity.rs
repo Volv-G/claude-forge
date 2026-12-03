@@ -3,6 +3,7 @@
 //! the run records and the Prime chat transcript; nothing here changes how agents run.
 
 use crate::model::{ExecKind, ExecStatus, Execution, LogBody, LogEntry, Run};
+use crate::turn::TurnState;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
@@ -170,41 +171,69 @@ pub fn sort_instances(v: &mut [InstanceActivity]) {
     v.sort_by(|a, b| b.busy.cmp(&a.busy).then_with(|| last(b).cmp(&last(a))).then_with(|| a.worktree.cmp(&b.worktree)));
 }
 
-/// Prime's turns from the chat transcript: a turn starts at the first user
-/// message after the previous result and ends at its `agent_result`.
+/// Prime's turns from the chat transcript. A turn ends at the `agent_result`
+/// that carries its final status; earlier results of the same turn (reprompt
+/// attempts) are folded into it. The synthetic `interrupted` marker is shown but
+/// is not an execution. A turn starts at the first user message after the
+/// previous one, or at the `started_at` of its status (Forge-started turns
+/// have no user message). A result without a status is a reprompt attempt when
+/// the turn's final result (with a status) follows before the next user message;
+/// otherwise (transcripts from before turn statuses existed) it counts as a turn.
 pub fn prime_activity(entries: &[LogEntry], busy: bool, session_id: Option<String>, now: DateTime<Utc>, limit: usize) -> InstanceActivity {
     let mut done: Vec<ActivityItem> = Vec::new();
     let mut totals = ActivityTotals::default();
     let mut start: Option<DateTime<Utc>> = None;
     let mut steps = 0u32;
-    for e in entries {
+    let (mut pending_cost, mut pending_turns) = (0.0f64, 0u32);
+    // Results without a status that are followed by their turn's final result: reprompt attempts.
+    let mut attempt = vec![false; entries.len()];
+    let mut final_follows = false;
+    for (i, e) in entries.iter().enumerate().rev() {
+        match &e.body {
+            LogBody::UserMessage { .. } => final_follows = false,
+            LogBody::AgentResult { turn: Some(_), .. } => final_follows = true,
+            LogBody::AgentResult { turn: None, is_error: false, .. } => attempt[i] = final_follows,
+            _ => {}
+        }
+    }
+    for (i, e) in entries.iter().enumerate() {
         match &e.body {
             LogBody::UserMessage { .. } => {
                 start.get_or_insert(e.ts);
             }
             LogBody::ToolUse { .. } => steps += 1,
-            LogBody::AgentResult { is_error, num_turns, cost_usd, result, subtype, .. } => {
-                totals.executions += 1;
+            LogBody::AgentResult { is_error, num_turns, cost_usd, result, subtype, turn, .. } => {
                 totals.cost_total_usd += cost_usd;
                 if e.ts.date_naive() == now.date_naive() {
                     totals.cost_today_usd += cost_usd;
+                }
+                // A reprompt attempt: folded into the turn's final result.
+                if attempt[i] {
+                    pending_cost += cost_usd;
+                    pending_turns += num_turns;
+                    continue;
+                }
+                let interrupted = turn.as_ref().is_some_and(|t| t.status == TurnState::Interrupted);
+                if !interrupted {
+                    totals.executions += 1;
                 }
                 let summary = match result.as_deref().map(|r| one_line(r, 200)).filter(|s| !s.is_empty()) {
                     Some(s) => s,
                     None if *is_error => subtype.clone(),
                     None => String::new(),
                 };
+                let started = start.take().or_else(|| turn.as_ref().map(|t| t.started_at)).unwrap_or(e.ts);
                 done.push(ActivityItem {
                     run_id: None,
                     run_label: None,
                     pipeline: None,
                     exec_id: None,
-                    status: if *is_error { "failed" } else { "succeeded" }.into(),
+                    status: if interrupted { "interrupted" } else if *is_error { "failed" } else { "succeeded" }.into(),
                     awaiting_human: false,
-                    started_at: Some(start.take().unwrap_or(e.ts)),
+                    started_at: Some(started),
                     ended_at: Some(e.ts),
-                    cost_usd: *cost_usd,
-                    turns: *num_turns,
+                    cost_usd: cost_usd + std::mem::take(&mut pending_cost),
+                    turns: num_turns + std::mem::take(&mut pending_turns),
                     steps: Some(steps),
                     summary,
                 });
@@ -359,6 +388,43 @@ mod tests {
         assert_eq!((cur.started_at, cur.steps), (Some(t(2)), Some(1)));
         assert!(prime_activity(&entries, false, None, now, 1).current.is_none());
         assert_eq!(prime_activity(&entries, false, None, now, 1).recent.len(), 1);
+    }
+
+    #[test]
+    fn prime_turns_count_forge_started_reprompt_and_recovery_turns_once() {
+        use crate::turn::TurnStatus;
+        let now = Utc::now();
+        let t = |m: i64| now - Duration::minutes(m);
+        let user = |s: &str| LogBody::UserMessage { text: s.into(), author: None, images: vec![], steer: false };
+        let tool = || LogBody::ToolUse { id: "t".into(), name: "Bash".into(), input: serde_json::Value::Null };
+        let res = |cost: f64, turn: Option<TurnStatus>, sub: &str, err: bool| LogBody::AgentResult { subtype: sub.into(), is_error: err, num_turns: 1, cost_usd: cost, result: Some("r".into()), structured_output: None, turn };
+        let fin = |started: DateTime<Utc>, state: TurnState| {
+            let mut s = TurnStatus::running(started, false);
+            s.status = state;
+            s
+        };
+        let entries = vec![
+            // user turn with one reprompt: two results, one turn
+            entry(1, t(60), user("go")),
+            entry(2, t(59), tool()),
+            entry(3, t(58), res(0.25, None, "success", false)),
+            entry(4, t(57), tool()),
+            entry(5, t(56), res(0.5, Some(fin(t(60), TurnState::Done)), "success", false)),
+            // a server restart interrupted a turn: synthetic result, not an execution
+            entry(6, t(40), res(0.0, Some(fin(t(50), TurnState::Interrupted)), "interrupted", true)),
+            // the Forge-started recovery turn has no user message
+            entry(7, t(30), tool()),
+            entry(8, t(20), res(1.0, Some(fin(t(30), TurnState::Done)), "success", false)),
+        ];
+        let a = prime_activity(&entries, false, None, now, 10);
+        assert_eq!(a.totals.executions, 2, "interrupted marker and reprompt are not executions");
+        assert!((a.totals.cost_total_usd - 1.75).abs() < 1e-9);
+        assert_eq!(a.recent.len(), 3);
+        let (newest, interrupted, first) = (&a.recent[0], &a.recent[1], &a.recent[2]);
+        assert_eq!((newest.started_at, newest.ended_at), (Some(t(30)), Some(t(20))));
+        assert_eq!(interrupted.status, "interrupted");
+        assert_eq!((first.started_at, first.status.as_str(), first.steps), (Some(t(60)), "succeeded", Some(2)));
+        assert!((first.cost_usd - 0.75).abs() < 1e-9);
     }
 }
 

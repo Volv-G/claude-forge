@@ -19,6 +19,10 @@ enum Act {
     Text(&'static str),
     Tool(&'static str),
     Call(Call),
+    /// The session is stopped (the runtime returns Cancelled).
+    Cancel,
+    /// The runtime fails.
+    Fail(&'static str),
 }
 
 /// Plays one scripted session per `run` (an empty script: a plain reply).
@@ -57,6 +61,8 @@ impl AgentRuntime for Fake {
                     }
                     Act::Tool(n) => io.sink.log(LogBody::ToolUse { id: "t".into(), name: n.into(), input: json!({}) }),
                     Act::Call(f) => f(),
+                    Act::Cancel => return Err(AgentError::Cancelled),
+                    Act::Fail(m) => return Err(AgentError::Failed(m.into())),
                 }
             }
             io.sink.log(LogBody::AgentResult { subtype: "success".into(), is_error: false, num_turns: 1, cost_usd: 0.0, result: last.clone(), structured_output: None, turn: None });
@@ -376,4 +382,34 @@ async fn plain_reply_ending_with_let_me_know_is_an_implicit_done() {
     assert_eq!(e.fake.prompts().len(), 1);
     let t = last_turn(&e, &e.project).unwrap();
     assert_eq!((t.status, t.implicit, t.retries), (TurnState::Done, true, 0));
+}
+
+#[tokio::test]
+async fn turn_outcome_comes_from_the_turn_not_from_earlier_turns() {
+    let e = env("outcome");
+    let oks = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let sink = oks.clone();
+    e.mgr.set_turn_hook(Arc::new(move |t| {
+        if t.project != OVERSEER_ID {
+            sink.lock().unwrap().push(t.ok);
+        }
+    }));
+    let scripts: Vec<(Vec<Act>, bool)> = vec![
+        (vec![Act::Text("fine")], true),
+        // stopped after a successful turn: not ok
+        (vec![Act::Cancel], false),
+        (vec![Act::Fail("boom")], false),
+        // a good turn after a failed one is ok again
+        (vec![Act::Text("fine again")], true),
+        // stopped after a good one again
+        (vec![Act::Cancel], false),
+    ];
+    for (i, (acts, _)) in scripts.into_iter().enumerate() {
+        e.fake.script(acts);
+        e.mgr.send_user(&e.project, "go", "ann", vec![]).unwrap();
+        until("turn end", || oks.lock().unwrap().len() == i + 1).await;
+    }
+    assert_eq!(*oks.lock().unwrap(), vec![true, false, false, true, false]);
+    // the stopped turn is not an error of the chat, and does not stick
+    assert!(e.mgr.status(&e.project).last_error.is_none());
 }

@@ -159,6 +159,19 @@ pub enum ChatEvent {
     ForgeEvent { event: ForgeEvent },
 }
 
+/// How one attempt (one runtime session) of a turn ended.
+#[derive(Debug, Clone, PartialEq)]
+enum AttemptOutcome {
+    /// The session ran to a result that is not an error.
+    Completed,
+    /// The session ran and failed.
+    Failed(String),
+    /// The user stopped it.
+    Cancelled,
+    /// It could not be started (project gone, no runtime, bad config).
+    NotStarted(String),
+}
+
 enum Pending {
     User { text: String, author: String, images: Vec<ChatImage> },
     Forge { text: String },
@@ -798,10 +811,10 @@ impl ChatManager {
             let mut images = self.load_images(&chat, images);
             images.extend(event_images);
             let recovery = std::mem::take(&mut chat.state.lock().unwrap().recovery_next);
-            self.run_turn(&chat, prompt, images, recovery).await;
-            let (ok, steered) = {
+            let ok = self.run_turn(&chat, prompt, images, recovery).await;
+            let steered = {
                 let mut st = chat.state.lock().unwrap();
-                (st.last_error.is_none(), std::mem::take(&mut st.overseer_steered))
+                std::mem::take(&mut st.overseer_steered)
             };
             from_overseer |= steered;
             self.engine.events().deliveries().prime_turn_ended(&chat.project_id, ok);
@@ -920,7 +933,7 @@ impl ChatManager {
     /// One turn: attempts until the agent ended it with `end_turn` (or it is
     /// clear nothing is pending), at most [turn::MAX_RETRIES] reminders. Stores the
     /// turn status (see docs/turns.md).
-    async fn run_turn(self: &Arc<Self>, chat: &Arc<ProjectChat>, prompt: String, images: Vec<PromptImage>, recovery: bool) {
+    async fn run_turn(self: &Arc<Self>, chat: &Arc<ProjectChat>, prompt: String, images: Vec<PromptImage>, recovery: bool) -> bool {
         let id = chat.project_id.clone();
         let who = if id == OVERSEER_ID { "The overseer" } else { "Prime" };
         let started = Utc::now();
@@ -928,13 +941,19 @@ impl ChatManager {
         let _ = self.primes.update(&id, |p| p.last_turn = Some(TurnStatus::running(started, recovery)));
         self.emit_status(chat);
         let (mut prompt, mut images) = (prompt, images);
-        loop {
+        let ok = loop {
             chat.state.lock().unwrap().turn.begin_attempt();
-            self.run_attempt(chat, prompt, images).await;
-            let (verdict, stopped, error, retries) = {
+            let outcome = self.run_attempt(chat, prompt, images).await;
+            let (verdict, retries) = {
                 let mut st = chat.state.lock().unwrap();
-                (st.turn.verdict.take(), st.turn.stopped, st.last_error.clone(), st.turn.retries)
+                // The one place that records how the attempt went.
+                st.last_error = match &outcome {
+                    AttemptOutcome::Failed(e) | AttemptOutcome::NotStarted(e) => Some(e.clone()),
+                    AttemptOutcome::Completed | AttemptOutcome::Cancelled => None,
+                };
+                (st.turn.verdict.take(), st.turn.retries)
             };
+            let verdict = if outcome == AttemptOutcome::Completed { verdict } else { None };
             match verdict {
                 Some(Verdict::Reprompt) => {
                     chat.state.lock().unwrap().turn.retries += 1;
@@ -946,18 +965,23 @@ impl ChatManager {
                     if t.status == TurnState::Unfinished {
                         self.on_unfinished(chat, &t);
                     }
-                    break;
+                    break true;
                 }
                 None => {
                     // Failed, stopped or could not start: no verdict from the agent.
-                    let summary = if stopped { "stopped before it finished".to_string() } else { error.unwrap_or_else(|| "the turn did not run".into()) };
+                    let summary = match outcome {
+                        AttemptOutcome::Cancelled => "stopped before it finished".to_string(),
+                        AttemptOutcome::Failed(e) | AttemptOutcome::NotStarted(e) => e,
+                        AttemptOutcome::Completed => "the turn did not run".into(),
+                    };
                     let t = TurnStatus::finished(TurnState::Unfinished, summary, started, retries, recovery);
                     let _ = self.primes.update(&id, |p| p.last_turn = Some(t));
-                    break;
+                    break false;
                 }
             }
-        }
+        };
         self.emit_status(chat);
+        ok
     }
 
     /// A turn ended without end_turn even after the reminders: tell the chat and the overseer.
@@ -1043,24 +1067,23 @@ impl ChatManager {
         }
     }
 
-    async fn run_attempt(&self, chat: &Arc<ProjectChat>, prompt: String, images: Vec<PromptImage>) {
+    async fn run_attempt(&self, chat: &Arc<ProjectChat>, prompt: String, images: Vec<PromptImage>) -> AttemptOutcome {
         let id = chat.project_id.clone();
         let overseer = id == OVERSEER_ID;
         let project = self.projects().get(&id);
         if project.is_none() && !overseer {
-            return;
+            return AttemptOutcome::NotStarted("the project no longer exists".into());
         }
         let prime = self.primes.get(&id).unwrap_or_default();
         let Some(runtime) = self.engine.agent_runtime("claude-code") else {
             chat.notice("The Claude Code CLI was not found on the server, so Prime can't run.", "error", None);
-            chat.state.lock().unwrap().last_error = Some("Claude Code CLI not found".into());
-            return;
+            return AttemptOutcome::NotStarted("Claude Code CLI not found".into());
         };
         let mcp_config = match self.write_mcp_config(&id) {
             Ok(p) => p,
             Err(e) => {
                 chat.notice(format!("{e:#}"), "error", None);
-                return;
+                return AttemptOutcome::NotStarted(format!("{e:#}"));
             }
         };
         let mut system_prompt = match &project {
@@ -1090,6 +1113,7 @@ impl ChatManager {
                 fork = true;
             }
         }
+        let mut outcome = AttemptOutcome::Completed;
         for attempt in 0..2 {
             let mut env = IndexMap::new();
             env.insert("FORGE_PROJECT".to_string(), id.clone());
@@ -1136,7 +1160,9 @@ impl ChatManager {
                     }
                     let mut st = chat.state.lock().unwrap();
                     st.total_cost += r.cost_usd;
-                    st.last_error = r.is_error.then(|| format!("{}: {}", r.subtype, r.result.clone().unwrap_or_default()));
+                    if r.is_error {
+                        outcome = AttemptOutcome::Failed(format!("{}: {}", r.subtype, r.result.clone().unwrap_or_default()));
+                    }
                     break;
                 }
                 Err(AgentError::Failed(msg)) if attempt == 0 && resume.is_some() && is_missing_session(&msg) => {
@@ -1155,16 +1181,17 @@ impl ChatManager {
                 }
                 Err(AgentError::Failed(msg)) => {
                     chat.notice(format!("{} failed: {msg}", if overseer { "The overseer" } else { "Prime" }), "error", None);
-                    chat.state.lock().unwrap().last_error = Some(msg);
+                    outcome = AttemptOutcome::Failed(msg);
                     break;
                 }
                 Err(AgentError::Cancelled) => {
-                    chat.state.lock().unwrap().turn.stopped = true;
+                    outcome = AttemptOutcome::Cancelled;
                     break;
                 }
             }
         }
         chat.state.lock().unwrap().cancel = None;
+        outcome
     }
 
     // -- ask a human ---------------------------------------------------------

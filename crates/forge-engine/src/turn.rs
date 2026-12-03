@@ -223,8 +223,6 @@ pub struct TurnCtx {
     pub end: Option<EndTurn>,
     pub tool_calls: u32,
     pub last_text: String,
-    /// The turn was stopped by the user.
-    pub stopped: bool,
     /// The sink's verdict on the attempt that just ended.
     pub verdict: Option<Verdict>,
 }
