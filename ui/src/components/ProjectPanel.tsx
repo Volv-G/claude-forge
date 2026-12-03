@@ -1,3 +1,4 @@
+import { Icon, WorkerIcon } from "./Icon";
 import { PagesSection } from "./PagesSection";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
@@ -343,6 +344,7 @@ function WorkerRow({
     <div className="worker-row">
       <div className="worker-top">
         <div className="worker-head">
+          <WorkerIcon name={w.name} type={w.type} size={24} />
           <span className={`worker-dot ${w.busy || live ? "busy" : hasMemory ? "mem" : "fresh"}`} />
           <a className="strong mono worker-name worker-link" href={agentHref(projectId, w.name)} title={`${role ? `${w.name}\n\n${role}\n\n` : ""}Open: what ${w.name} is doing and has done`}>
             {w.name}
@@ -894,7 +896,7 @@ function ProjectDetails({
           <span className="muted">workspace</span>
           <Copyable text={p.workspace} />
           <a className="worker-link prime-link" href={agentHref(p.id, PRIME_AGENT)} title="Open: what Prime is doing and has done">
-            Prime<span className="link-chev" aria-hidden="true"> ›</span>
+            <Icon name="prime" size={20} /> Prime<span className="link-chev" aria-hidden="true"> ›</span>
           </a>
           <span>
             {status.busy ? <span className="st-running">◐ working</span> : <span className="muted">idle</span>}
@@ -954,7 +956,7 @@ function ProjectDetails({
 
       <div className="pdetail-section">
         <div className="pdetail-h">
-          Knowledge
+          <Icon name="knowledge" size={16} /> Knowledge
           <div className="spacer" />
           <button className="link small" onClick={() => navigate(`#/projects/${encodeURIComponent(p.id)}/knowledge`)}>
             Open
@@ -965,7 +967,7 @@ function ProjectDetails({
 
       <div className="pdetail-section">
         <div className="pdetail-h">
-          Graphs <span className="muted">{detail.pipelines.length}</span>
+          <Icon name="pipelines" size={16} /> Graphs <span className="muted">{detail.pipelines.length}</span>
         </div>
         {detail.pipelines.length === 0 && <div className="muted small">No graphs yet — ask Prime to build one.</div>}
         {detail.pipelines.map((pl) => (
@@ -988,7 +990,7 @@ function ProjectDetails({
 
       <div className="pdetail-section">
         <div className="pdetail-h">
-          Runs <span className="muted">{detail.runs.length}</span>
+          <Icon name="runs" size={16} /> Runs <span className="muted">{detail.runs.length}</span>
           <div className="spacer" />
           {detail.runs.length > 0 && (
             <button className="link small" onClick={() => navigate("#/runs")}>

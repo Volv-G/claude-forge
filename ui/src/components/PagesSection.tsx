@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { PageSummary } from "../api/types";
@@ -104,13 +105,14 @@ export function PagesSection({ projectId }: { projectId: string }) {
   return (
     <div className="pdetail-section" ref={root}>
       <div className="pdetail-h">
-        Pages <span className="muted">{pages?.length ?? 0}</span>
+        <Icon name="pages" size={16} /> Pages <span className="muted">{pages?.length ?? 0}</span>
       </div>
       {error && <div className="callout error small">{error}</div>}
       {pages?.length === 0 && <div className="muted small">None yet — ask Prime for a page (a form, a dashboard, a question box) you can share by link.</div>}
       {pages?.map((p) => (
         <div key={p.id} className="ppage" onClick={() => navigate(pagePath(projectId, p.id))}>
           <div className="ppage-top">
+            <Icon name="pages" size={20} />
             <span className="strong ppage-title" title={p.title}>
               {p.title}
             </span>

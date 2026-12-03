@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { OVERSEER_ID, api, chatImagePath } from "../api/client";
 import { TurnChip } from "./TurnChip";
@@ -248,7 +249,10 @@ function Entry({
     case "agent_text":
       return (
         <div className="chat-prime" data-msg={entry.seq}>
-          <Markdown text={entry.text} />
+          <Icon name={projectId === OVERSEER_ID ? "overseer" : "prime"} size={24} />
+          <div className="chat-prime-body">
+            <Markdown text={entry.text} />
+          </div>
         </div>
       );
     case "agent_thinking":
@@ -671,12 +675,12 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
         <span className="chat-title">
           {isOverseer ? (
             <>
-              <span className="prime-mark">◈</span> <span className="chat-title-name">Overseer</span>
+              <Icon name="overseer" size={24} /> <span className="chat-title-name">Overseer</span>
             </>
           ) : (
             <>
               <a className="worker-link" href={agentHref(project.id, PRIME_AGENT)} title="What Prime is doing and has done">
-                <span className="prime-mark">✦</span> <span className="desk-only">Prime</span>
+                <Icon name="prime" size={24} /> <span className="desk-only">Prime</span>
               </a>
               <span className="muted desk-only"> · </span>
               <span className="muted chat-title-name">{project.name}</span>

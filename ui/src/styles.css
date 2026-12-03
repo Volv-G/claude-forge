@@ -1389,3 +1389,33 @@ textarea {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Forge icons (public/icons) */
+.ficon {
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+  border-radius: 22%;
+  object-fit: cover;
+}
+.ficon-initial {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-3, #2a2d33);
+  color: var(--text-2);
+  border: 1px solid var(--border);
+  font-weight: 700;
+  line-height: 1;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.topnav-item .ficon {
+  margin-right: 4px;
+}
+.pdetail-h .ficon {
+  margin-right: 2px;
+}

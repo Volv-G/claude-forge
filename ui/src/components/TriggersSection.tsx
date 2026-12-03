@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { Trigger, TriggerHistoryEntry } from "../api/types";
@@ -225,7 +226,7 @@ export function TriggersSection({ projectId, canManage, archived, choices }: { p
   return (
     <div className="pdetail-section">
       <div className="pdetail-h">
-        Triggers <span className="muted">{list?.length ?? ""}</span>
+        <Icon name="triggers" size={16} /> Triggers <span className="muted">{list?.length ?? ""}</span>
         <div className="spacer" />
         {canManage && !archived && (
           <button className="btn small" onClick={() => setEditing("new")}>

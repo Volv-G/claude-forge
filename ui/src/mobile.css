@@ -184,6 +184,9 @@
     margin-left: 2px;
     gap: 0;
   }
+  .topnav-item .ficon {
+    display: none;
+  }
   .topnav-item {
     padding: 8px 9px;
     min-height: 36px;

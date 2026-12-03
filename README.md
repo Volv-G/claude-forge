@@ -1,3 +1,5 @@
+<p align="center"><img src="ui/public/icons/logo-512.png" alt="Claude Forge" width="160" /></p>
+
 # Claude Forge
 
 Claude Forge is a self-hosted harness that runs [Claude Code](https://docs.anthropic.com/en/docs/claude-code)

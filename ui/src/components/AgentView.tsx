@@ -1,3 +1,4 @@
+import { Icon, WorkerIcon } from "./Icon";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { ActivityItem, AgentActivity, Execution, InstanceActivity } from "../api/types";
@@ -186,6 +187,15 @@ export function AgentView({ projectId, name, focusInstance }: { projectId: strin
   const canManage = !prime && (!me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin"));
   const [data, setData] = useState<AgentActivity | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [workerType, setWorkerType] = useState<string | null>(null);
+  useEffect(() => {
+    if (prime) return;
+    let alive = true;
+    api.project(projectId).then((d) => alive && setWorkerType(d.project.workers[name]?.type ?? null), () => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [projectId, name, prime]);
   const load = useCallback(async () => {
     try {
       setData(await (prime ? api.primeActivity(projectId) : api.workerActivity(projectId, name)));
@@ -251,7 +261,7 @@ export function AgentView({ projectId, name, focusInstance }: { projectId: strin
         <>
           <header className="agent-head">
             <span className="agent-title">
-              {prime && <span className="prime-mark">✦ </span>}
+              {prime ? <Icon name="prime" size={28} /> : <WorkerIcon name={name} type={workerType} size={28} />}{" "}
               {title}
             </span>
             {anyBusy && <span className="tag st-running">working</span>}

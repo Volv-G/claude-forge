@@ -1,3 +1,4 @@
+import { Icon } from "./components/Icon";
 import { PageView } from "./components/PageView";
 import { useEffect, useState } from "react";
 import { api, MOCK } from "./api/client";
@@ -109,21 +110,21 @@ function Shell() {
     <div className="app">
       <header className="topbar">
         <a className="brand" onClick={() => navigate("#/")}>
-          <span className="brand-mark">◆</span> <span className="brand-long">Claude </span>Forge
+          <Icon name="logo" size={24} /> <span className="brand-long">Claude </span>Forge
         </a>
         {me && (!me.auth_enabled || me.authenticated) && (
           <nav className="topnav">
             <a className={`topnav-item ${section === "overseer" ? "active" : ""}`} href="#/overseer">
-              Overseer
+              <Icon name="overseer" size={16} /> Overseer
             </a>
             <a className={`topnav-item ${section === "projects" ? "active" : ""}`} href="#/projects">
               Projects
             </a>
             <a className={`topnav-item ${section === "runs" ? "active" : ""}`} href="#/runs">
-              Runs
+              <Icon name="runs" size={16} /> Runs
             </a>
             <a className={`topnav-item ${section === "knowledge" ? "active" : ""}`} href="#/knowledge">
-              Knowledge
+              <Icon name="knowledge" size={16} /> Knowledge
             </a>
           </nav>
         )}

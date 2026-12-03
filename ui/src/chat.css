@@ -509,6 +509,16 @@
 }
 .chat-prime {
   max-width: 100%;
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.chat-prime > .ficon {
+  margin-top: 2px;
+}
+.chat-prime-body {
+  min-width: 0;
+  flex: 1;
 }
 .chat-thinking-body {
   white-space: pre-wrap;
