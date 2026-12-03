@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { useAuth } from "../state/auth";
+import { useMinimizedQuestions } from "../state/minimizedQuestions";
 import { api, type QuestionBase } from "../api/client";
 import type { Question } from "../api/types";
 import { navigate } from "../util/format";
@@ -34,15 +36,15 @@ export function QuestionDialog({
 }) {
   // Questions the overseer still decides on are not shown to the user yet.
   const open = questions.filter((q) => q.status === "open" && q.triage !== "overseer");
-  const [minimized, setMinimized] = useState(false);
+  // Minimized questions are remembered per user (see util/minimizedQuestions): the dialog
+  // only pops up while some open question has not been minimized (new, or escalated since).
+  const { me } = useAuth();
+  const mins = useMinimizedQuestions(me?.user?.username ?? "", questions);
+  const minimized = open.length > 0 && open.every((q) => mins.isMinimized(q));
   const [index, setIndex] = useState(0);
   const count = open.length;
 
-  // A new question pops the dialog back up; the index stays in range.
-  const newest = open.length ? open[open.length - 1].id : "";
-  useEffect(() => {
-    if (newest) setMinimized(false);
-  }, [newest]);
+  // The index stays in range.
   useEffect(() => {
     if (index >= count) setIndex(Math.max(0, count - 1));
   }, [count, index]);
@@ -52,7 +54,7 @@ export function QuestionDialog({
 
   if (minimized) {
     return (
-      <button className="q-pill" onClick={() => setMinimized(false)} title="Show the question">
+      <button className="q-pill" onClick={() => mins.restore(open)} title="Show the question">
         <span className="q-pill-icon">?</span>
         {count === 1 ? "1 question waiting" : `${count} questions waiting`}
       </button>
@@ -79,7 +81,7 @@ export function QuestionDialog({
             </span>
           )}
           <div className="spacer" />
-          <button className="btn ghost small" onClick={() => setMinimized(true)} title="Minimize (the question stays open)">
+          <button className="btn ghost small" onClick={() => mins.minimize(open)} title="Minimize (the question stays open)">
             ▁ Minimize
           </button>
         </div>

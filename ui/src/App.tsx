@@ -11,6 +11,7 @@ import { ProjectsPage } from "./pages/ProjectsPage";
 import { OverseerPage } from "./pages/OverseerPage";
 import { KnowledgePage, knowledgeRoute } from "./pages/KnowledgePage";
 import { AgentView } from "./components/AgentView";
+import { ActivityIndicator } from "./components/ActivityIndicator";
 import { UserMenu } from "./components/UserMenu";
 import { AuthProvider, useAuth } from "./state/auth";
 import { navigate, useHashRoute } from "./util/format";
@@ -128,6 +129,7 @@ function Shell() {
         )}
         {MOCK && <span className="mock-badge">mock data</span>}
         <div className="spacer" />
+        {me && (!me.auth_enabled || me.authenticated) && <ActivityIndicator />}
         <HealthBadge state={healthState} />
         <UserMenu extra={<HealthBadge state={healthState} />} />
       </header>

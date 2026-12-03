@@ -839,6 +839,8 @@ function ProjectDetails({
         </div>
       </div>
 
+      <PagesSection projectId={p.id} />
+
       <div className="pdetail-section">
         <div className="pdetail-h">
           Workers <span className="muted">{filter ? `${countInstances(workers)} of ${totalInstances}` : totalInstances}</span>
@@ -855,8 +857,6 @@ function ProjectDetails({
           <WorkerRow key={w.name} projectId={p.id} worktrees={worktreesAll.filter((t) => t.worker === w.name)} w={w} canManage={canManage} onChanged={onChanged} onFilter={allWorkers.length > 6 ? toggleFilter : undefined} activeLabel={filter} />
         ))}
       </div>
-
-      <PagesSection projectId={p.id} />
 
       <div className="pdetail-section">
         <div className="pdetail-h">

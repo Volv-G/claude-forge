@@ -211,6 +211,16 @@
     min-width: 200px;
     max-width: calc(100vw - 20px);
   }
+  .activity {
+    position: static;
+  }
+  .activity-pop {
+    position: fixed;
+    right: 8px;
+    left: 8px;
+    top: calc(48px + env(safe-area-inset-top));
+    max-width: none;
+  }
   .menu .health {
     display: inline-block;
     white-space: normal;

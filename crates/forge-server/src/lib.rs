@@ -203,6 +203,7 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/runs/{id}/questions", get(run_questions))
         .route("/runs/{id}/questions/{qid}/answer", post(run_answer_question))
         .route("/runs/{id}/questions/{qid}/dismiss", post(run_dismiss_question))
+        .route("/activity", get(pa::activity))
         .route("/sessions", get(oa::list_sessions_api))
         .route("/projects", get(pa::list_projects).post(pa::create_project))
         .route("/projects/{id}", get(pa::get_project).patch(pa::update_project).delete(pa::delete_project))

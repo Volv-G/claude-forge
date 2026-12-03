@@ -1318,3 +1318,74 @@ textarea {
   flex-direction: column;
   gap: 4px;
 }
+
+/* ---- global activity indicator (top bar) ---- */
+.activity {
+  position: relative;
+  display: inline-flex;
+}
+.activity-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--muted, #888);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.activity-btn:hover {
+  background: var(--bg-hover);
+}
+.activity-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.4;
+}
+.activity-btn.on {
+  color: var(--accent);
+}
+.activity-btn.on .activity-dot {
+  opacity: 1;
+  animation: activity-pulse 1.4s ease-in-out infinite;
+}
+@keyframes activity-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 currentColor; }
+  50% { box-shadow: 0 0 0 4px transparent; }
+}
+.activity-pop {
+  min-width: 240px;
+  max-width: min(360px, calc(100vw - 20px));
+  max-height: 60vh;
+  overflow: auto;
+}
+.activity-empty {
+  padding: 6px 10px;
+}
+.activity-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+}
+.activity-ico {
+  color: var(--accent);
+  width: 14px;
+  text-align: center;
+  flex: none;
+}
+.activity-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.activity-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -1,3 +1,4 @@
+import type { Activity } from "../util/activity";
 import type {
   AgentActivity,
   ChatEvent,
@@ -207,6 +208,8 @@ export const api = {
     request<{ file: string; media_type: string; url: string }>("POST", `${chatRoot(id)}/chat/images`, image),
   stopChat: (id: string) => request<{ ok: boolean }>("POST", `${chatRoot(id)}/chat/stop`),
   resetChat: (id: string) => request<{ ok: boolean }>("POST", `${chatRoot(id)}/chat/reset`),
+  /** Everything working right now (runs, busy workers, Primes, overseer). */
+  activity: () => request<Activity>("GET", "api/activity"),
   /** The overseer page's snapshot (chat, project cards, open questions). */
   overseer: () => request<OverseerSnapshot>("GET", "api/overseer"),
   pauseProject: (id: string) => request<{ ok: boolean }>("POST", `api/projects/${enc(id)}/pause`),

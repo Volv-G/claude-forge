@@ -187,6 +187,20 @@ async fn prime_status_line_and_cancel_question_tools() {
 }
 
 #[tokio::test]
+async fn activity_endpoint_is_authenticated_and_lists_nothing_when_idle() {
+    let e = env();
+    let op = Some(("op", "pw-operator-123"));
+    assert_eq!(e.http("GET", "/api/activity", None, &[], None).await.0, StatusCode::UNAUTHORIZED);
+    let (st, a) = e.http("GET", "/api/activity", op, &[], None).await;
+    assert_eq!(st, StatusCode::OK, "{a}");
+    for k in ["runs", "workers", "primes"] {
+        assert_eq!(a[k].as_array().map(|v| v.len()), Some(0), "{k}");
+    }
+    assert_eq!(a["overseer"], false);
+    e.finish();
+}
+
+#[tokio::test]
 async fn overseer_api_is_admin_only_and_mcp_is_local_with_a_token() {
     let e = env();
     let admin = Some(("admin", "pw-admin-123"));

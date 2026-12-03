@@ -34,6 +34,34 @@ fn project_runs(s: &AppState, id: &str) -> Vec<RunSummary> {
     s.engine.list_runs().into_iter().filter(|r| r.project_id.as_deref() == Some(id)).collect()
 }
 
+/// `GET /api/activity`: everything working right now (cheap, in-memory): running runs,
+/// busy worker instances and Primes mid-turn (plus the overseer for those who may use it).
+pub(crate) async fn activity(State(s): State<AppState>, Extension(p): Extension<Principal>) -> Json<Value> {
+    let projects = s.engine.projects().list();
+    let name_of = |id: &str| projects.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_else(|| id.to_string());
+    let runs: Vec<Value> = s
+        .engine
+        .list_runs()
+        .into_iter()
+        .filter(|r| r.status == RunStatus::Running)
+        .map(|r| json!({"id": r.id, "pipeline": r.pipeline_name, "label": r.label, "project": r.project_id, "project_name": r.project_id.as_deref().map(name_of), "paused": r.paused}))
+        .collect();
+    let mut workers = Vec::new();
+    let mut primes = Vec::new();
+    for pr in projects.iter().filter(|pr| pr.archived_at.is_none()) {
+        for w in pr.workers.values() {
+            for (place, _) in w.instances.iter().filter(|(_, i)| i.busy) {
+                workers.push(json!({"project": pr.id, "project_name": pr.name, "worker": w.name, "place": place}));
+            }
+        }
+        if s.chat.status(&pr.id).busy {
+            primes.push(json!({"project": pr.id, "project_name": pr.name}));
+        }
+    }
+    let overseer = p.role >= s.opts.prime_role && s.chat.status(forge_engine::chat::OVERSEER_ID).busy;
+    Json(json!({"runs": runs, "workers": workers, "primes": primes, "overseer": overseer}))
+}
+
 pub(crate) async fn list_projects(State(s): State<AppState>) -> Json<Value> {
     let runs = s.engine.list_runs();
     let out: Vec<Value> = s
