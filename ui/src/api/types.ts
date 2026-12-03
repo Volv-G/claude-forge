@@ -728,8 +728,8 @@ export interface PageSummary {
   created_by: string;
   created_at: string;
   updated_at: string;
-  /** Path of the public link, relative to the Forge root: `p/<project>/<page>/<secret>`. */
-  share_path: string;
+  /** Path of the public link, relative to the Forge root: `p/<project>/<page>/<secret>`. Only sent to users who may manage pages (operator+); absent for viewers. */
+  share_path?: string;
   last_event: string | null;
 }
 

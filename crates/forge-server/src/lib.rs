@@ -722,7 +722,11 @@ async fn get_logs(State(s): State<AppState>, Path(id): Path<String>, Query(q): Q
     Ok(Json(json!({"entries": entries})))
 }
 
-async fn run_questions(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+/// Read with the prime role, like `GET /projects/{id}/questions` (a project's questions include those of its runs); the path guard alone would let viewers read them.
+async fn run_questions(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    if p.role < s.opts.prime_role {
+        return Err(err(StatusCode::FORBIDDEN, format!("run questions require the {} role", s.opts.prime_role)));
+    }
     let scope = s.engine.run_question_scope(&id)?;
     Ok(Json(json!({"questions": projects_api::recent_questions(s.engine.question_views(&scope, Some(&id)))})))
 }

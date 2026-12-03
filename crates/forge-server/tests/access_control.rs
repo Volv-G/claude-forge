@@ -16,6 +16,7 @@ fn repo() -> PathBuf {
 }
 
 struct Ctx {
+    engine: Engine,
     app: Router,
     auth: std::sync::Arc<Auth>,
     data: PathBuf,
@@ -39,7 +40,7 @@ fn setup(tag: &str, users: &[(&str, Role)], opts: ServerOptions) -> Ctx {
     for (name, role) in users {
         auth.users.add(name, &format!("{name}-password"), *role).unwrap();
     }
-    Ctx { app: router(engine, auth.clone(), opts), auth, data }
+    Ctx { engine: engine.clone(), app: router(engine, auth.clone(), opts), auth, data }
 }
 
 struct Resp {
@@ -236,4 +237,84 @@ async fn project_create_list_update_does_not_hang() {
     let r = step("GET", "/api/health".into(), None).await;
     assert_eq!(r.status, StatusCode::OK);
     let _ = std::fs::remove_dir_all(&c.data);
+}
+
+const PAGE_SRC: &str = "export default function Page() { return <div>hi</div>; }";
+
+async fn project_with_workspace(c: &Ctx, tag: &str) -> String {
+    let ws = std::env::temp_dir().join(format!("forge-acl-ws-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&ws).unwrap();
+    let admin = basic("alice", "alice-password");
+    let r = call(&c.app, "POST", "/api/projects", &[("authorization", &admin)], Some(json!({"name": "Demo", "workspace": ws}))).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    r.body["id"].as_str().unwrap().to_string()
+}
+
+/// The page share secret lets anyone deliver events to the page's targets
+/// (Prime by default), so only users who can manage pages (operator, like
+/// rename/delete) get it from the API; viewers see the pages without a link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn page_share_link_is_only_returned_to_operators() {
+    let c = setup("share", &[("alice", Role::Admin), ("opie", Role::Operator), ("vera", Role::Viewer)], ServerOptions::default());
+    let id = project_with_workspace(&c, "share").await;
+    let op = basic("opie", "opie-password");
+    let viewer = basic("vera", "vera-password");
+    let r = call(&c.app, "POST", &format!("/api/projects/{id}/pages"), &[("authorization", &op)], Some(json!({"id": "home", "title": "Home", "source": PAGE_SRC}))).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert!(r.body["share_path"].as_str().unwrap().starts_with("p/"));
+    let list = call(&c.app, "GET", &format!("/api/projects/{id}/pages"), &[("authorization", &op)], None).await;
+    assert!(list.body["pages"][0]["share_path"].as_str().is_some(), "operators get the link");
+    let get = call(&c.app, "GET", &format!("/api/projects/{id}/pages/home"), &[("authorization", &op)], None).await;
+    assert!(get.body["share_path"].as_str().is_some());
+    let list = call(&c.app, "GET", &format!("/api/projects/{id}/pages"), &[("authorization", &viewer)], None).await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert_eq!(list.body["pages"][0]["id"], json!("home"));
+    assert!(list.body["pages"][0].get("share_path").is_none(), "{:?}", list.body);
+    let get = call(&c.app, "GET", &format!("/api/projects/{id}/pages/home"), &[("authorization", &viewer)], None).await;
+    assert_eq!(get.status, StatusCode::OK);
+    assert!(get.body.get("share_path").is_none(), "{:?}", get.body);
+    let _ = std::fs::remove_dir_all(&c.data);
+}
+
+/// The open questions in the chat snapshot are the same data as
+/// `GET /projects/{id}/questions`, which needs the prime role.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_events_snapshot_hides_questions_below_prime_role() {
+    use futures::StreamExt;
+    let c = setup("chatq", &[("alice", Role::Admin), ("opie", Role::Operator)], ServerOptions::default());
+    let id = project_with_workspace(&c, "chatq").await;
+    let nq = forge_engine::questions::NewQuestion { question: "Which?".into(), allow_free_text: true, direct: true, ..Default::default() };
+    c.engine.questions().ask(Some(id.clone()), None, forge_engine::questions::Asker::prime(), &nq).unwrap();
+    let snapshot_questions = |user: &'static str| {
+        let app = c.app.clone();
+        let uri = format!("/api/projects/{id}/chat/events");
+        async move {
+            let req = Request::builder().uri(uri).header(header::AUTHORIZATION, basic(user, &format!("{user}-password"))).body(Body::empty()).unwrap();
+            let res = app.oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let mut stream = res.into_body().into_data_stream();
+            let chunk = stream.next().await.unwrap().unwrap();
+            let text = String::from_utf8_lossy(&chunk).to_string();
+            let data = text.lines().find_map(|l| l.strip_prefix("data:")).unwrap().trim().to_string();
+            serde_json::from_str::<Value>(&data).unwrap()["questions"].as_array().unwrap().len()
+        }
+    };
+    assert_eq!(snapshot_questions("alice").await, 1, "prime role sees the question");
+    assert_eq!(snapshot_questions("opie").await, 0, "below the prime role the snapshot has no questions");
+    let _ = std::fs::remove_dir_all(&c.data);
+}
+
+/// Run questions are read with the same role as answering project questions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_questions_need_prime_role() {
+    let c = setup("runq", &[("alice", Role::Admin), ("opie", Role::Operator), ("vera", Role::Viewer)], ServerOptions::default());
+    let get = |user: &'static str| call_as(&c, user, "/api/runs/nope/questions");
+    assert_eq!(get("vera").await, StatusCode::FORBIDDEN);
+    assert_eq!(get("opie").await, StatusCode::FORBIDDEN);
+    assert_eq!(get("alice").await, StatusCode::NOT_FOUND, "prime role passes the guard (the run does not exist)");
+    let _ = std::fs::remove_dir_all(&c.data);
+}
+
+async fn call_as(c: &Ctx, user: &str, path: &str) -> StatusCode {
+    call(&c.app, "GET", path, &[("authorization", &basic(user, &format!("{user}-password")))], None).await.status
 }

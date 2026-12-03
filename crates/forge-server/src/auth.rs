@@ -171,11 +171,13 @@ fn write_json_atomic(path: &Path, value: &impl Serialize) -> std::io::Result<()>
 pub struct UserStore {
     path: PathBuf,
     cache: Mutex<(Option<std::time::SystemTime>, Vec<User>)>,
+    /// Held across every load-modify-save so concurrent mutations can't lose updates.
+    write: Mutex<()>,
 }
 
 impl UserStore {
     pub fn open(data_dir: &Path) -> Self {
-        UserStore { path: data_dir.join("users.json"), cache: Mutex::new((None, vec![])) }
+        UserStore { path: data_dir.join("users.json"), cache: Mutex::new((None, vec![])), write: Mutex::new(()) }
     }
 
     pub fn path(&self) -> &Path {
@@ -227,6 +229,7 @@ impl UserStore {
     }
 
     pub fn add(&self, username: &str, password: &str, role: Role) -> Result<UserInfo, String> {
+        let _w = self.write.lock().unwrap();
         validate_username(username)?;
         validate_password(password)?;
         let mut users = self.load();
@@ -253,6 +256,7 @@ impl UserStore {
         if let Some(pw) = password {
             validate_password(pw)?;
         }
+        let _w = self.write.lock().unwrap();
         let mut users = self.load();
         let user = users
             .iter_mut()
@@ -276,6 +280,7 @@ impl UserStore {
     }
 
     pub fn remove(&self, username: &str) -> Result<(), String> {
+        let _w = self.write.lock().unwrap();
         let mut users = self.load();
         let before = users.len();
         users.retain(|u| !u.username.eq_ignore_ascii_case(username));
@@ -289,6 +294,7 @@ impl UserStore {
     }
 
     fn touch_login(&self, username: &str) {
+        let _w = self.write.lock().unwrap();
         let mut users = self.load();
         if let Some(u) = users.iter_mut().find(|u| u.username.eq_ignore_ascii_case(username)) {
             u.last_login = Some(Utc::now());
@@ -434,7 +440,10 @@ pub struct Auth {
     pub require: bool,
     /// Force the `Secure` cookie attribute (otherwise inferred from the request).
     pub secure_cookies: bool,
-    basic_cache: Mutex<HashMap<String, (String, DateTime<Utc>)>>,
+    /// key -> (username, password hash it was verified against, expiry). A hit is only
+    /// valid while the user's stored hash is unchanged, so password changes (also
+    /// via `forge user`), removal and disabling take effect immediately.
+    basic_cache: Mutex<HashMap<String, (String, String, DateTime<Utc>)>>,
 }
 
 pub enum Identify {
@@ -526,9 +535,14 @@ impl Auth {
     fn basic(&self, b64: &str) -> Identify {
         let key = sha256_hex(b64.as_bytes());
         let now = Utc::now();
-        if let Some((user, exp)) = self.basic_cache.lock().unwrap().get(&key).cloned() {
+        let cached = self.basic_cache.lock().unwrap().get(&key).cloned();
+        if let Some((user, hash, exp)) = cached {
             if exp > now {
-                return self.principal_for(&user, AuthMethod::Basic).map(Identify::Ok).unwrap_or(Identify::Unauthenticated);
+                let still_valid = self.users.get(&user).is_some_and(|u| !u.disabled && u.password_hash == hash);
+                if still_valid {
+                    return self.principal_for(&user, AuthMethod::Basic).map(Identify::Ok).unwrap_or(Identify::Unauthenticated);
+                }
+                self.basic_cache.lock().unwrap().remove(&key);
             }
         }
         let Some((user, pw)) = STANDARD.decode(b64).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|s| {
@@ -544,8 +558,8 @@ impl Auth {
             Some(u) => {
                 self.limiter.record(&user, None, true);
                 let mut cache = self.basic_cache.lock().unwrap();
-                cache.retain(|_, (_, e)| *e > now);
-                cache.insert(key, (u.username.clone(), now + Duration::minutes(5)));
+                cache.retain(|_, (_, _, e)| *e > now);
+                cache.insert(key, (u.username.clone(), u.password_hash.clone(), now + Duration::minutes(5)));
                 Identify::Ok(Principal { username: u.username, role: u.role, method: AuthMethod::Basic })
             }
             None => {
@@ -629,6 +643,72 @@ mod tests {
         assert!(store.authenticate("alice", "nope").is_none());
         store.update("bob", None, None, Some(true)).unwrap();
         assert!(store.authenticate("bob", "password2").is_none(), "disabled users can't log in");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_demotions_never_leave_zero_admins() {
+        for round in 0..20 {
+            let dir = std::env::temp_dir().join(format!("forge-auth-race-{}-{round}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let store = Arc::new(UserStore::open(&dir));
+            store.add("alice", "password1", Role::Admin).unwrap();
+            store.add("bob", "password2", Role::Admin).unwrap();
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let handles: Vec<_> = [("alice", "bob"), ("bob", "alice")]
+                .into_iter()
+                .map(|(me, _)| {
+                    let (store, barrier) = (store.clone(), barrier.clone());
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        store.update(me, Some(Role::Viewer), None, None).is_ok()
+                    })
+                })
+                .collect();
+            let ok = handles.into_iter().map(|h| h.join().unwrap()).filter(|b| *b).count();
+            assert_eq!(ok, 1, "exactly one demotion may succeed (round {round})");
+            assert!(store.list().iter().any(|u| u.role == Role::Admin && !u.disabled), "an admin must remain");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn concurrent_adds_lose_no_users() {
+        let dir = std::env::temp_dir().join(format!("forge-auth-adds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(UserStore::open(&dir));
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let store = store.clone();
+                std::thread::spawn(move || store.add(&format!("user{i}"), "password1", Role::Viewer).unwrap())
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(store.list().len(), 8);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn basic_credentials_stop_working_after_password_change_or_removal() {
+        let dir = std::env::temp_dir().join(format!("forge-auth-basic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let auth = Auth::new(&dir, false, false);
+        auth.users.add("root", "password1", Role::Admin).unwrap();
+        auth.users.add("bob", "password2", Role::Viewer).unwrap();
+        let header = |pw: &str| {
+            let mut h = axum::http::HeaderMap::new();
+            h.insert("authorization", format!("Basic {}", STANDARD.encode(format!("bob:{pw}"))).parse().unwrap());
+            h
+        };
+        assert!(matches!(auth.identify(&header("password2")), Identify::Ok(_)));
+        assert!(matches!(auth.identify(&header("password2")), Identify::Ok(_)), "cached");
+        auth.users.update("bob", None, Some("password3"), None).unwrap();
+        assert!(matches!(auth.identify(&header("password2")), Identify::Unauthenticated), "old password must stop working");
+        assert!(matches!(auth.identify(&header("password3")), Identify::Ok(_)));
+        auth.users.remove("bob").unwrap();
+        assert!(matches!(auth.identify(&header("password3")), Identify::Unauthenticated));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

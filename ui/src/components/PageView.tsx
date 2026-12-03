@@ -137,9 +137,11 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
   }
   if (!page) return <div className="muted pad">Loading…</div>;
 
-  const url = shareUrl(page.share_path);
+  // The server only sends the share link to users who may manage the page (operator+).
+  const url = page.share_path ? shareUrl(page.share_path) : null;
   const sidePanel = (
     <aside className="pv-side">
+      {url && (
       <div className="pv-sec">
         <div className="pdetail-h">Share link</div>
         <div className="muted small">Anyone with this link can open the page (no login).</div>
@@ -164,6 +166,7 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
         </div>
         <div className="muted tiny">Events go to: {page.targets.map((t) => (typeof t === "string" ? t : `worker:${t.worker}`)).join(", ") || "nobody"}</div>
       </div>
+      )}
 
       <div className="pv-sec">
         <div className="pdetail-h">
@@ -268,6 +271,7 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
         />
       )}
       <div className={`pv-body${drawer ? " drawer-open" : ""}`}>
+        {url ? (
         <iframe
           key={page.share_path}
           className="pv-frame"
@@ -276,6 +280,9 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
           sandbox="allow-scripts allow-forms allow-popups"
           referrerPolicy="no-referrer"
         />
+        ) : (
+          <div className="callout">Viewing this page needs the operator role.</div>
+        )}
         {drawer && sidePanel}
       </div>
     </div>

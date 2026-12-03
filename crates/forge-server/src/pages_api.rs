@@ -376,10 +376,22 @@ fn summary(info: &PageInfo, project: &str, last_event: Option<chrono::DateTime<c
     })
 }
 
-pub(crate) async fn list_pages(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+/// The share secret authorizes sending events to the page's targets (Prime by default),
+/// so the API only reveals it to users who may manage pages: the same role as rename/delete
+/// (operator, see `required_role`). Guests use the link; viewers just don't get to read it.
+fn strip_share_unless_manager(v: &mut Value, p: &crate::auth::Principal) {
+    if p.role < crate::auth::Role::Operator {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("share_path");
+        }
+    }
+}
+
+pub(crate) async fn list_pages(State(s): State<AppState>, axum::Extension(p): axum::Extension<crate::auth::Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     require_project(&s, &id)?;
     let last = s.pages.last_events(&id);
-    let pages: Vec<Value> = s.pages.list(&id).iter().map(|p| summary(p, &id, last.get(&p.id).copied())).collect();
+    let mut pages: Vec<Value> = s.pages.list(&id).iter().map(|pg| summary(pg, &id, last.get(&pg.id).copied())).collect();
+    pages.iter_mut().for_each(|v| strip_share_unless_manager(v, &p));
     Ok(Json(json!({"pages": pages})))
 }
 
@@ -393,9 +405,11 @@ fn full(s: &AppState, project: &str, page: &str) -> ApiResult<Value> {
     Ok(v)
 }
 
-pub(crate) async fn get_page(State(s): State<AppState>, Path((id, page)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+pub(crate) async fn get_page(State(s): State<AppState>, axum::Extension(p): axum::Extension<crate::auth::Principal>, Path((id, page)): Path<(String, String)>) -> ApiResult<Json<Value>> {
     require_project(&s, &id)?;
-    Ok(Json(full(&s, &id, &page)?))
+    let mut v = full(&s, &id, &page)?;
+    strip_share_unless_manager(&mut v, &p);
+    Ok(Json(v))
 }
 
 #[derive(Deserialize)]

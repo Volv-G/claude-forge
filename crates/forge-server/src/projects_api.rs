@@ -683,24 +683,30 @@ pub(crate) async fn reset_chat(State(s): State<AppState>, Extension(p): Extensio
 struct ChatSse {
     s: AppState,
     id: String,
+    with_questions: bool,
     rx: tokio::sync::broadcast::Receiver<ChatEvent>,
     pending: Option<Event>,
 }
 
-fn chat_snapshot(s: &AppState, id: &str) -> Option<(Event, tokio::sync::broadcast::Receiver<ChatEvent>)> {
+/// `with_questions`: the questions are the same data as `GET /projects/{id}/questions`, which
+/// needs the prime role; the chat stream itself stays viewer-readable, so below that role the
+/// snapshot carries none.
+fn chat_snapshot(s: &AppState, id: &str, with_questions: bool) -> Option<(Event, tokio::sync::broadcast::Receiver<ChatEvent>)> {
     let (seq, entries, status, rx) = s.chat.subscribe(id).ok()?;
     let runs = project_runs(s, id);
-    let questions = recent_questions(s.engine.question_views(id, None));
+    let questions = if with_questions { recent_questions(s.engine.question_views(id, None)) } else { Vec::new() };
     let data = json!({"seq": seq, "entries": entries, "status": status, "runs": runs, "questions": questions});
     Some((Event::default().event("snapshot").data(data.to_string()), rx))
 }
 
 pub(crate) async fn chat_events(
     State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
     Path(id): Path<String>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    let (snapshot, rx) = chat_snapshot(&s, &id).ok_or_else(|| not_found(&id))?;
-    let st = ChatSse { s, id, rx, pending: Some(snapshot) };
+    let with_questions = p.role >= s.opts.prime_role;
+    let (snapshot, rx) = chat_snapshot(&s, &id, with_questions).ok_or_else(|| not_found(&id))?;
+    let st = ChatSse { s, id, with_questions, rx, pending: Some(snapshot) };
     let stream = futures::stream::unfold(st, |mut st| async move {
         if let Some(ev) = st.pending.take() {
             return Some((Ok(ev), st));
@@ -711,7 +717,7 @@ pub(crate) async fn chat_events(
                 Some((Ok(Event::default().event("event").data(data)), st))
             }
             Err(RecvError::Lagged(_)) => {
-                let (snapshot, rx) = chat_snapshot(&st.s, &st.id)?;
+                let (snapshot, rx) = chat_snapshot(&st.s, &st.id, st.with_questions)?;
                 st.rx = rx;
                 Some((Ok(snapshot), st))
             }
