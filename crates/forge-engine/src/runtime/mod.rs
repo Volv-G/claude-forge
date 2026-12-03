@@ -61,6 +61,8 @@ pub struct AgentResult {
     pub structured_output: Option<Value>,
     pub cost_usd: f64,
     pub num_turns: u32,
+    /// Input tokens of the last model call (an estimate of the context size), when reported.
+    pub context_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone)]

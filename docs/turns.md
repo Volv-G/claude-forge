@@ -74,3 +74,21 @@ Prime, the overseer and the default worker guidance say: always finish a turn wi
 `end_turn`; never end after announcing a step without doing it (do it, or end_turn
 blocked/waiting with why); keep heavy operations sequential (never deploy in
 parallel with builds/tests).
+
+## Compacting a chat's context
+
+`POST /api/projects/{id}/chat/compact` (prime role; overseer: `/api/overseer/chat/compact`, admin) with an optional
+one-line `{instructions}` compacts the agent's Claude Code session so a long-running Prime can shed context without
+losing the conversation. It is UI/REST only: Prime has no MCP tool for compacting itself.
+
+- Claude Code handles the `/compact [instructions]` slash command in headless stream-json mode (it emits a
+  `compact_boundary` system event, logged as "context compacted"). Forge runs it as its own turn: the prompt is
+  `/compact <instructions>` on the resumed session. Claude Code is not available in every test environment, so this
+  relies on documented Claude Code behaviour; if a Claude Code version rejects it, the chat shows "Compaction failed"
+  with the error and nothing changes.
+- Offered only when idle: refused (409) while a turn runs or messages are queued, or when there is no conversation yet.
+  Messages sent during the compaction queue and start the next turn afterwards.
+- It has no `end_turn` and does not change `last_turn`. The transcript keeps everything; notices say it started and
+  "Context compacted ... Result: ...".
+- `ChatStatus.context_tokens` is the input (incl. cache) of the last model call of the latest turn, an approximation of the
+  context size (unknown after a restart, a reset or a compaction); `compacting` is true while the compact turn runs.

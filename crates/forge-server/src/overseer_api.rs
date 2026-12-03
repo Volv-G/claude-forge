@@ -76,6 +76,14 @@ pub(crate) async fn reset_chat(State(s): State<AppState>, Extension(p): Extensio
     Ok(Json(json!({"ok": true})))
 }
 
+/// `POST /overseer/chat/compact` (admin): compact the overseer's session.
+pub(crate) async fn compact_chat(State(s): State<AppState>, Extension(p): Extension<Principal>, body: Bytes) -> ApiResult<Json<Value>> {
+    require_admin(&s, &p)?;
+    let instructions = pa::parse_compact_body(&body)?;
+    s.chat.compact(OVERSEER_ID, instructions.as_deref(), &p.username).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
+    Ok(Json(json!({"ok": true})))
+}
+
 pub(crate) async fn upload_image(State(s): State<AppState>, Extension(p): Extension<Principal>, body: Bytes) -> ApiResult<Json<Value>> {
     require_admin(&s, &p)?;
     if body.len() > forge_engine::chat::MAX_IMAGE_BYTES {

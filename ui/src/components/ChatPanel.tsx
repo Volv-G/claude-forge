@@ -9,6 +9,7 @@ import { useAuth } from "../state/auth";
 import { elapsed, fmtCost, fmtShortTime, fmtTime, navigate, useNow } from "../util/format";
 import { useIsMobile } from "../util/mobile";
 import { PRIME_AGENT, agentHref } from "../util/agents";
+import { contextLabel } from "../util/context";
 import { groupNotices, worstLevel } from "../util/notices";
 import type { ChatItem, NoticeEntry } from "../util/notices";
 import { StatusPill } from "./common";
@@ -657,6 +658,17 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
       () => api.resetChat(project.id),
       isOverseer ? "Start a new conversation with the overseer? It will forget this conversation (the projects are unaffected)." : "Start a new conversation with Prime? It will forget this conversation (workers keep their memory).",
     );
+  // Compacting is its own turn: offered only while idle, with an optional one-line focus.
+  const compactChat = () => {
+    const focus = window.prompt(
+      `Compact ${who}'s context: it summarizes the conversation and continues with a shorter context (the transcript here stays).\n\nOptional focus, e.g. "keep the open run ids and decisions" (leave empty for a plain compact):`,
+      "",
+    );
+    if (focus === null) return;
+    void act(() => api.compactChat(project.id, focus.trim().replace(/\s+/g, " ")));
+  };
+  const compactTitle = status?.busy ? `${status.compacting ? "Compacting…" : `Compact when ${who} is idle`}` : "Compact the context (the conversation continues, shorter)";
+  const ctx = contextLabel(status?.context_tokens);
   const cost = status && status.total_cost_usd > 0 ? fmtCost(status.total_cost_usd) : null;
   const items = mobile ? groupNotices(chat.entries) : chat.entries.map((entry): ChatItem => ({ type: "entry", entry }));
 
@@ -698,10 +710,20 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
             {cost}
           </span>
         )}
+        {ctx && (
+          <span className={`muted small desk-only ${ctx.hint ? "ctx-hint" : ""}`} title={`Approximate size of ${who}'s context (input of its last model call)${ctx.hint ? ": large, consider compacting" : ""}`}>
+            {ctx.text}
+          </span>
+        )}
         <div className="spacer" />
         {canChat && status?.busy && (
           <button className="btn danger small chat-stop" aria-label="Stop" onClick={() => act(() => api.stopChat(project.id))}>
             ■<span className="desk-only"> Stop</span>
+          </button>
+        )}
+        {canChat && !archived && (
+          <button className="btn ghost small desk-only" disabled={!!status?.busy || !status?.session_id} title={compactTitle} onClick={compactChat}>
+            Compact
           </button>
         )}
         {canChat && !archived && (
@@ -722,6 +744,20 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
           {menuOpen && (
             <div className="menu">
               <div className="menu-info">Cost: {cost ?? "$0.00"}</div>
+              {ctx && <div className="menu-info">Context: {ctx.text}</div>}
+              {canChat && !archived && (
+                <button
+                  className="menu-item"
+                  disabled={!!status?.busy || !status?.session_id}
+                  title={compactTitle}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    compactChat();
+                  }}
+                >
+                  Compact context
+                </button>
+              )}
               {canChat && !archived && (
                 <button
                   className="menu-item"

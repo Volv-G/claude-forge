@@ -23,6 +23,8 @@ enum Act {
     Cancel,
     /// The runtime fails.
     Fail(&'static str),
+    /// Claude Code reports a compaction (`compact_boundary`).
+    Compacted,
 }
 
 /// Plays one scripted session per `run` (an empty script: a plain reply).
@@ -61,6 +63,7 @@ impl AgentRuntime for Fake {
                     }
                     Act::Tool(n) => io.sink.log(LogBody::ToolUse { id: "t".into(), name: n.into(), input: json!({}) }),
                     Act::Call(f) => f(),
+                    Act::Compacted => io.sink.log(LogBody::System { text: "context compacted".into() }),
                     Act::Cancel => return Err(AgentError::Cancelled),
                     Act::Fail(m) => return Err(AgentError::Failed(m.into())),
                 }
@@ -412,4 +415,55 @@ async fn turn_outcome_comes_from_the_turn_not_from_earlier_turns() {
     assert_eq!(*oks.lock().unwrap(), vec![true, false, false, true, false]);
     // the stopped turn is not an error of the chat, and does not stick
     assert!(e.mgr.status(&e.project).last_error.is_none());
+}
+
+#[tokio::test]
+async fn compact_sends_the_slash_command_as_its_own_turn_without_touching_the_turn_status() {
+    let e = env("compact");
+    // nothing to compact before the first conversation
+    assert!(e.mgr.compact(&e.project, None, "ann").unwrap_err().to_string().contains("no conversation"));
+    e.fake.script(vec![Act::Text("Hello! How can I help?")]);
+    e.mgr.send_user(&e.project, "hi", "ann", vec![]).unwrap();
+    until("turn end", || finished(&e, &e.project)).await;
+    let before = last_turn(&e, &e.project).unwrap();
+    assert!(e.mgr.compact(&e.project, Some("a\nb"), "ann").is_err(), "one line only");
+
+    e.fake.script(vec![Act::Compacted, Act::Text("Compacted.")]);
+    e.mgr.compact(&e.project, Some("  keep the run ids "), "ann").unwrap();
+    assert!(e.mgr.status(&e.project).busy);
+    assert!(e.mgr.compact(&e.project, None, "ann").is_err(), "refused while busy");
+    until("compaction end", || !e.mgr.status(&e.project).busy).await;
+    assert_eq!(e.fake.prompts(), ["[ann] hi", "/compact keep the run ids"]);
+    // no end_turn reminder, no new turn status
+    assert_eq!(last_turn(&e, &e.project), Some(before));
+    let st = e.mgr.status(&e.project);
+    assert!(!st.compacting && st.last_error.is_none());
+    let (_, entries) = e.mgr.entries(&e.project).unwrap();
+    let notices: Vec<String> = entries.iter().filter_map(|x| if let LogBody::Notice { text, .. } = &x.body { Some(text.clone()) } else { None }).collect();
+    assert!(notices.iter().any(|n| n.contains("started compacting Prime's context (focus: keep the run ids)")), "{notices:?}");
+    assert!(notices.iter().any(|n| n.starts_with("Context compacted (ann)") && n.contains("Compacted.")), "{notices:?}");
+    // a message sent afterwards is a normal turn in the same session
+    e.mgr.send_user(&e.project, "next", "ann", vec![]).unwrap();
+    until("next turn", || e.fake.prompts().len() == 3 && finished(&e, &e.project)).await;
+    assert_eq!(e.mgr.primes().get(&e.project).unwrap().session_id.as_deref(), Some("sess-1"));
+}
+
+#[tokio::test]
+async fn compact_is_refused_while_the_chat_is_busy() {
+    let e = env("compact-busy");
+    e.fake.script(vec![Act::Text("ok")]);
+    e.mgr.send_user(&e.project, "hi", "ann", vec![]).unwrap();
+    until("turn end", || finished(&e, &e.project)).await;
+    e.mgr.hold_for_test(&e.project);
+    let err = e.mgr.compact(&e.project, None, "ann").unwrap_err().to_string();
+    assert!(err.contains("is working"), "{err}");
+}
+
+#[test]
+fn context_size_counts_cached_input_tokens() {
+    use crate::runtime::claude_code::context_tokens_of;
+    let u = json!({"input_tokens": 5, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 20, "output_tokens": 9});
+    assert_eq!(context_tokens_of(Some(&u)), Some(1025));
+    assert_eq!(context_tokens_of(Some(&json!({}))), None);
+    assert_eq!(context_tokens_of(None), None);
 }

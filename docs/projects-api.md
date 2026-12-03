@@ -249,6 +249,7 @@ GET    /api/projects/{id}/chat/images/{file} -> the image (viewer)  `file` must 
           `Cache-Control: private, max-age=31536000, immutable`.
 POST   /api/projects/{id}/chat/stop          -> { ok }           (prime_role)  stop the current turn
 POST   /api/projects/{id}/chat/reset         -> { ok }           (prime_role)  start a new Prime conversation
+POST   /api/projects/{id}/chat/compact       {instructions?} -> { ok }  (prime_role)  compact Prime's context (409 while busy / no conversation); /api/overseer/chat/compact is the admin twin
 POST   /api/projects/{id}/pause | /resume    -> { ok }           (prime_role)  paused: no new Prime turns or runs (messages queue); `paused_at`, `status` (Prime's status line) are on the project
 GET    /api/overseer, POST /api/overseer/chat ... the overseer chat and project cards: see docs/overseer.md
 

@@ -767,6 +767,24 @@ pub(crate) async fn reset_chat(State(s): State<AppState>, Extension(p): Extensio
     Ok(Json(json!({"ok": true})))
 }
 
+#[derive(Deserialize, Default)]
+pub(crate) struct CompactBody {
+    /// Optional focus for the summary (`/compact <instructions>`).
+    #[serde(default)]
+    pub instructions: Option<String>,
+}
+
+/// `POST /projects/{id}/chat/compact`: compact Prime's Claude Code session (UI only; Prime has no tool for it).
+pub(crate) async fn compact_chat(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>, body: axum::body::Bytes) -> ApiResult<Json<Value>> {
+    require_prime_role(&s, &p)?;
+    if s.engine.projects().get(&id).is_none() {
+        return Err(not_found(&id));
+    }
+    let instructions = parse_compact_body(&body)?;
+    s.chat.compact(&id, instructions.as_deref(), &p.username).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
+    Ok(Json(json!({"ok": true})))
+}
+
 struct ChatSse {
     s: AppState,
     id: String,
@@ -986,4 +1004,13 @@ pub(crate) fn note(s: String) -> String {
     } else {
         format!("; {s}")
     }
+}
+
+/// The optional body of a compact request: empty, or `{"instructions": "..."}`.
+pub(crate) fn parse_compact_body(body: &[u8]) -> ApiResult<Option<String>> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let b: CompactBody = serde_json::from_slice(body).map_err(|e| err(StatusCode::BAD_REQUEST, format!("invalid body: {e}")))?;
+    Ok(b.instructions)
 }

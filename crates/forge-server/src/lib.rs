@@ -226,6 +226,7 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/overseer/chat", post(oa::post_chat))
         .route("/overseer/chat/stop", post(oa::stop_chat))
         .route("/overseer/chat/reset", post(oa::reset_chat))
+        .route("/overseer/chat/compact", post(oa::compact_chat))
         .route("/overseer/chat/images", post(oa::upload_image).layer(axum::extract::DefaultBodyLimit::max(forge_engine::chat::MAX_IMAGE_BYTES + 64 * 1024)))
         .route("/overseer/chat/images/{file}", get(oa::get_image))
         .route("/overseer/questions/{qid}/answer", post(oa::answer_question))
@@ -261,6 +262,7 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/projects/{id}/questions/{qid}/answer", post(pa::answer_question))
         .route("/projects/{id}/questions/{qid}/dismiss", post(pa::dismiss_question))
         .route("/projects/{id}/chat/reset", post(pa::reset_chat))
+        .route("/projects/{id}/chat/compact", post(pa::compact_chat))
         .route(
             "/projects/{id}/prime/session",
             post(pa::import_prime_session).layer(axum::extract::DefaultBodyLimit::max(pa::MAX_SESSION_BYTES)),

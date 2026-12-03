@@ -191,6 +191,14 @@ fn user_message_with_images(text: &str, images: &[PromptImage]) -> String {
     json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
 }
 
+/// The context size a model call implies: its input tokens, cached ones included.
+pub(crate) fn context_tokens_of(usage: Option<&Value>) -> Option<u64> {
+    let u = usage?;
+    let get = |k: &str| u.get(k).and_then(Value::as_u64);
+    let total = get("input_tokens").unwrap_or(0) + get("cache_read_input_tokens").unwrap_or(0) + get("cache_creation_input_tokens").unwrap_or(0);
+    (total > 0).then_some(total)
+}
+
 fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
@@ -330,6 +338,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
             let mut reader = BufReader::new(stdout);
             let mut buf = Vec::new();
             let mut last_result: Option<AgentResult> = None;
+            let mut last_context: Option<u64> = None;
             let mut session_id = new_session_id.clone().or(req.resume.clone());
             let mut input_open = true;
 
@@ -408,6 +417,9 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                 }
                             }
                             Some("assistant") => {
+                                if let Some(t) = context_tokens_of(ev.pointer("/message/usage")) {
+                                    last_context = Some(t);
+                                }
                                 let blocks = ev.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
                                 for b in blocks {
                                     match b.get("type").and_then(Value::as_str) {
@@ -456,6 +468,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     structured_output: ev.get("structured_output").cloned().filter(|v| !v.is_null()),
                                     cost_usd: ev.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0),
                                     num_turns: ev.get("num_turns").and_then(Value::as_u64).unwrap_or(0) as u32,
+                                    context_tokens: last_context.take(),
                                 };
                                 sink.log(LogBody::AgentResult {
                                     subtype: r.subtype.clone(),

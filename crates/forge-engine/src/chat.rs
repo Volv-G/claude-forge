@@ -143,6 +143,13 @@ pub struct ChatStatus {
     /// How the latest turn ended (see docs/turns.md).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_turn: Option<TurnStatus>,
+    /// Approximate size of the agent's context (tokens): the input of the last
+    /// model call of its latest turn. Unknown after a restart, a reset or a compaction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    /// A `/compact` turn is running.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compacting: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -329,6 +336,10 @@ struct ChatState {
     cancel: Option<CancellationToken>,
     total_cost: f64,
     last_error: Option<String>,
+    /// The running turn is a `/compact` turn (it has no `end_turn` and no verdict).
+    compacting: bool,
+    /// See [`ChatStatus::context_tokens`].
+    context_tokens: Option<u64>,
 }
 
 /// One project's chat: transcript, live events and Prime's turn state.
@@ -525,7 +536,16 @@ impl ChatManager {
             Err(_) => return ChatStatus { session_id, last_turn, ..Default::default() },
         };
         let st = chat.state.lock().unwrap();
-        ChatStatus { busy: st.busy, queued: st.queue.len(), session_id, total_cost_usd: st.total_cost, last_error: st.last_error.clone(), last_turn }
+        ChatStatus {
+            busy: st.busy,
+            queued: st.queue.len(),
+            session_id,
+            total_cost_usd: st.total_cost,
+            last_error: st.last_error.clone(),
+            last_turn,
+            context_tokens: st.context_tokens,
+            compacting: st.compacting,
+        }
     }
 
     /// Busy/idle (and queued messages) of event targets, for a page's activity header.
@@ -707,9 +727,95 @@ impl ChatManager {
         let chat = self.chat(project)?;
         let who = if project == OVERSEER_ID { "The overseer" } else { "Prime" };
         chat.notice(format!("New conversation started by {actor}: {who} no longer remembers the messages above."), "info", None);
-        chat.state.lock().unwrap().last_error = None;
+        {
+            let mut st = chat.state.lock().unwrap();
+            st.last_error = None;
+            st.context_tokens = None;
+        }
         self.emit_status(&chat);
         Ok(())
+    }
+
+    /// Compact the chat's Claude Code session: a turn whose prompt is the
+    /// `/compact` slash command (with optional focus `instructions`), which Claude
+    /// Code handles in headless stream-json mode (it emits a `compact_boundary`
+    /// event, logged as "context compacted"). The conversation and the transcript
+    /// stay; the agent's context shrinks.
+    ///
+    /// Only offered when the chat is idle with nothing queued: a compaction is
+    /// its own turn and must not be mixed with other messages or race a running
+    /// turn that is using the session. Messages that arrive while it runs queue
+    /// as usual and start the next turn afterwards.
+    pub fn compact(self: &Arc<Self>, project: &str, instructions: Option<&str>, actor: &str) -> Result<()> {
+        let chat = self.chat(project)?;
+        anyhow::ensure!(
+            self.projects().get(project).is_none_or(|p| p.archived_at.is_none()),
+            "the project is archived; restore it to compact Prime's context"
+        );
+        let who = if project == OVERSEER_ID { "the overseer" } else { "Prime" };
+        anyhow::ensure!(self.primes.get(project).is_some_and(|p| p.session_id.is_some()), "{who} has no conversation to compact yet");
+        let instructions = instructions.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(i) = instructions {
+            anyhow::ensure!(i.len() <= 2000 && !i.contains('\n'), "the focus instructions must be one line of at most 2000 characters");
+        }
+        {
+            let mut st = chat.state.lock().unwrap();
+            anyhow::ensure!(!st.busy && st.queue.is_empty(), "{who} is working; compact when it is idle (or stop it first)");
+            st.busy = true;
+            st.compacting = true;
+        }
+        chat.notice(
+            format!("{actor} started compacting {who}'s context{}.", instructions.map(|i| format!(" (focus: {})", truncate(i, 200))).unwrap_or_default()),
+            "info",
+            None,
+        );
+        let prompt = match instructions {
+            Some(i) => format!("/compact {i}"),
+            None => "/compact".to_string(),
+        };
+        let (this, actor) = (self.clone(), actor.to_string());
+        tokio::spawn(async move {
+            this.run_compact(&chat, prompt, &actor).await;
+            // Whatever queued meanwhile runs now (busy is still set by `compact`).
+            this.turn_loop(chat).await;
+        });
+        Ok(())
+    }
+
+    async fn run_compact(&self, chat: &Arc<ProjectChat>, prompt: String, actor: &str) {
+        let who = if chat.project_id == OVERSEER_ID { "The overseer" } else { "Prime" };
+        let log_from = chat.entries.lock().unwrap().len();
+        chat.state.lock().unwrap().turn = TurnCtx::default();
+        self.emit_status(chat);
+        let outcome = self.run_attempt(chat, prompt, Vec::new()).await;
+        let (detail, compacted) = {
+            let entries = chat.entries.lock().unwrap();
+            let detail = entries.iter().skip(log_from).rev().find_map(|e| match &e.body {
+                LogBody::AgentResult { result: Some(r), .. } if !r.trim().is_empty() => Some(truncate(r.trim(), 500)),
+                _ => None,
+            });
+            let compacted = entries.iter().skip(log_from).any(|e| matches!(&e.body, LogBody::System { text } if text == "context compacted"));
+            (detail, compacted)
+        };
+        {
+            let mut st = chat.state.lock().unwrap();
+            st.compacting = false;
+            st.last_error = match &outcome {
+                AttemptOutcome::Failed(e) | AttemptOutcome::NotStarted(e) => Some(e.clone()),
+                _ => None,
+            };
+            if outcome == AttemptOutcome::Completed {
+                st.context_tokens = None;
+            }
+        }
+        let result = detail.map(|d| format!(" Result: {d}")).unwrap_or_default();
+        match outcome {
+            AttemptOutcome::Completed if compacted => chat.notice(format!("Context compacted ({actor}): {who} keeps the conversation with a shorter context.{result}"), "info", None),
+            AttemptOutcome::Completed => chat.notice(format!("Compaction ended without a compaction event; the context may be unchanged.{result}"), "warning", None),
+            AttemptOutcome::Cancelled => chat.notice("Compaction was stopped.", "warning", None),
+            AttemptOutcome::Failed(e) | AttemptOutcome::NotStarted(e) => chat.notice(format!("Compaction failed: {e}"), "error", None),
+        }
+        self.emit_status(chat);
     }
 
     /// Where a chat image is stored: `<project>/images/<file>`.
@@ -1099,7 +1205,8 @@ impl ChatManager {
         {
             // Auto-recall: notes of the knowledge base that fit this turn's messages.
             let (p, text) = (id.clone(), prompt.clone());
-            if let Some(found) = self.engine.knowledge().run(move |k| k.auto_recall(&p, &text)).await {
+            let compacting = chat.state.lock().unwrap().compacting;
+            if let Some(found) = if compacting { None } else { self.engine.knowledge().run(move |k| k.auto_recall(&p, &text)).await } {
                 system_prompt.push_str("\n\n");
                 system_prompt.push_str(&found.block);
                 let ids: Vec<&str> = found.ids.iter().map(|i| i.get(..8).unwrap_or(i)).collect();
@@ -1164,6 +1271,9 @@ impl ChatManager {
                     }
                     let mut st = chat.state.lock().unwrap();
                     st.total_cost += r.cost_usd;
+                    if r.context_tokens.is_some() {
+                        st.context_tokens = r.context_tokens;
+                    }
                     if r.is_error {
                         outcome = AttemptOutcome::Failed(format!("{}: {}", r.subtype, r.result.clone().unwrap_or_default()));
                     }
@@ -1335,19 +1445,50 @@ impl ChatManager {
         cause: Option<crate::events::TriggerCause>,
         created_by: Option<String>,
     ) -> Result<crate::model::Run> {
+        self.start_worker_run_with_outputs(project, worker, worktree, prompt, label, cause, created_by, Vec::new(), None, false)
+    }
+
+    /// [`ChatManager::start_worker_run`] with declared structured `outputs` (the
+    /// node's outputs, also the run's outputs) and an `origin` for the run list
+    /// (default: `trigger` / `event`). With `create_from_type`, a worker that doesn't exist yet is
+    /// accepted when it is named like a built-in worker type: the node creates
+    /// it from the type (any other unknown name is refused).
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_worker_run_with_outputs(
+        &self,
+        project: &str,
+        worker: &str,
+        worktree: Option<&str>,
+        prompt: String,
+        label: Option<String>,
+        cause: Option<crate::events::TriggerCause>,
+        created_by: Option<String>,
+        outputs: Vec<forge_pipeline::OutputSpec>,
+        origin: Option<&str>,
+        create_from_type: bool,
+    ) -> Result<crate::model::Run> {
         let p = self.engine.projects().get(project).with_context(|| format!("project `{project}` not found"))?;
-        anyhow::ensure!(p.workers.contains_key(worker), "worker `{worker}` not found in project `{project}`");
+        anyhow::ensure!(
+            p.workers.contains_key(worker) || (create_from_type && crate::worker_types::worker_type(worker).is_some()),
+            "worker `{worker}` not found in project `{project}` (define it with define_worker, or use a built-in type name: {})",
+            crate::worker_types::type_ids()
+        );
         if let Some(w) = worktree {
             anyhow::ensure!(p.worktrees.contains_key(w), "worktree `{w}` not found in project `{project}`");
         }
         anyhow::ensure!(crate::projects::valid_name(worker), "invalid worker name `{worker}`");
         // The message travels as a pipeline input so its text is never parsed as a template.
-        let spec = json!({
+        let mut spec = json!({
             "name": "worker-turn",
             "description": format!("One turn of worker `{worker}`"),
             "inputs": [{"name": "message", "type": "string"}],
             "nodes": {"turn": {"agent": {"worker": worker, "prompt": "{{ inputs.message }}"}, "inputs": {"message": "pipeline.message"}}},
         });
+        if !outputs.is_empty() {
+            let wires: serde_json::Map<String, Value> = outputs.iter().map(|o| (o.name.clone(), Value::String(format!("turn.{}", o.name)))).collect();
+            spec["nodes"]["turn"]["outputs"] = serde_json::to_value(&outputs)?;
+            spec["output_values"] = Value::Object(wires);
+        }
         let mut arguments = serde_json::Map::new();
         arguments.insert("message".into(), Value::String(prompt));
         let label = label.unwrap_or_else(|| format!("worker {worker}"));
@@ -1360,7 +1501,7 @@ impl ChatManager {
                 project: Some(project.to_string()),
                 worktree: worktree.map(String::from),
                 created_by,
-                origin: Some(if cause.is_some() { "trigger" } else { "event" }.into()),
+                origin: Some(origin.unwrap_or(if cause.is_some() { "trigger" } else { "event" }).into()),
                 trigger: cause,
                 ..Default::default()
             })
@@ -1557,7 +1698,7 @@ impl AgentSink for ChatSink {
             LogBody::AgentResult { is_error, turn, .. } => {
                 let mut st = self.chat.state.lock().unwrap();
                 st.track.on_result();
-                if !*is_error {
+                if !*is_error && !st.compacting {
                     let verdict = st.turn.decide();
                     if let Verdict::Final(t) = &verdict {
                         *turn = Some(t.clone());
@@ -1659,6 +1800,18 @@ mod tests {
 
     fn queued_users(st: &ChatState) -> usize {
         st.queue.iter().filter(|p| matches!(p, Pending::User { .. })).count()
+    }
+
+    #[test]
+    fn prompts_tell_prime_to_delegate_and_overseer_stays_consistent() {
+        assert!(PRIME_PROMPT.contains("run_worker"));
+        assert!(PRIME_PROMPT.contains("## Delegate, don't do"));
+        assert!(PRIME_PROMPT.contains("keep your own context lean"));
+        // run_worker is also in the tools list
+        let tools = PRIME_PROMPT.split("## Tools (Forge MCP)").nth(1).unwrap();
+        assert!(tools.contains("`run_worker`"));
+        assert!(OVERSEER_PROMPT.contains("delegates"));
+        assert!(OVERSEER_PROMPT.contains("run_worker"));
     }
 
     #[test]

@@ -134,6 +134,7 @@ impl Ctx {
                 .await
             }
             "start_run" => self.start_run(a),
+            "run_worker" => self.run_worker(a),
             "consolidate_now" => self.consolidate_now(a),
             "list_runs" => self.list_runs(a.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize),
             "get_run" => self.get_run(req_str(a, "run_id")?),
@@ -562,6 +563,42 @@ impl Ctx {
             "pipeline": run.pipeline_name,
             "status": "running",
             "note": "Progress is posted to the chat; you'll get a [forge] message when it finishes.",
+        }))
+    }
+
+    /// `run_worker`: a one-node run of a worker with `prompt` (see
+    /// `ChatManager::start_worker_run_with_outputs`). A busy worker's run waits for it.
+    fn run_worker(&self, a: &Value) -> ToolOut {
+        let (worker, prompt) = (req_str(a, "worker")?.trim(), req_str(a, "prompt")?);
+        if prompt.trim().is_empty() {
+            return Err("`prompt` is empty".into());
+        }
+        let worktree = match opt_str(a, "worktree") {
+            None | Some("") | Some("main") => None,
+            Some(w) => Some(w),
+        };
+        let outputs: Vec<forge_pipeline::OutputSpec> = match a.get("outputs") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("`outputs` must be a list of {{name, type, description?, optional?}}: {e}"))?,
+        };
+        let busy = self.s.engine.projects().is_instance_busy(&self.project, worker, worktree.unwrap_or(""));
+        let label = format!("worker {worker}: {}", prompt.trim().lines().next().unwrap_or("").chars().take(60).collect::<String>());
+        let run = self
+            .s
+            .chat
+            .start_worker_run_with_outputs(&self.project, worker, worktree, prompt.to_string(), Some(label), None, Some("Prime".into()), outputs, Some("prime"), true)
+            .map_err(|e| format!("{e:#}"))?;
+        tracing::info!("Prime ({}) started worker run {} ({worker})", self.project, run.id);
+        Ok(json!({
+            "run_id": run.id,
+            "worker": worker,
+            "worktree": worktree,
+            "status": if busy { "queued" } else { "running" },
+            "note": if busy {
+                "The worker is busy in another run: this one waits for it and starts when it is free. You'll get a [forge] message when it finishes."
+            } else {
+                "You'll get a [forge] message when it finishes; get_run shows the worker's result and outputs."
+            },
         }))
     }
 
@@ -1139,6 +1176,17 @@ pub(crate) fn tool_list(self_deploy: bool) -> Vec<Value> {
             }),
             &[],
         ),
+        tool(
+            "run_worker",
+            "Delegate one task to a worker without writing a pipeline: starts a one-node run in which `worker` (with its memory for that place) handles `prompt`. Returns the run id immediately; the result arrives as a [forge] message and via get_run. Use it for investigations, file sweeps, analyses, edits and other one-off work instead of doing them yourself. `worker` may be a built-in type name (e.g. coder, reviewer) that isn't defined yet: it is created from the type. If the worker is busy the run waits for it.",
+            json!({
+                "worker": s("worker name (or built-in type name)"),
+                "prompt": s("the task, self-contained: the worker doesn't see this chat"),
+                "worktree": s("optional worktree id (<worker>/<name>) or \"main\": where the worker works; default the main workspace"),
+                "outputs": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"type": "string", "enum": ["any", "string", "number", "integer", "boolean", "object", "array"]}, "description": {"type": "string"}, "optional": {"type": "boolean"}}, "required": ["name"]}, "description": "optional structured outputs the worker must return (shown in get_run outputs)"},
+            }),
+            &["worker", "prompt"],
+        ),
         tool("list_runs", "List this project's recent runs.", json!({"limit": {"type": "integer"}}), &[]),
         tool("get_run", "Status, outputs and per-node results of a run.", json!({"run_id": s("run id")}), &["run_id"]),
         tool(
@@ -1296,6 +1344,44 @@ mod self_deploy_tests {
         let v = c.s.engine.validate_in_project(Some("demo"), crate::deploy::DEPLOY_PIPELINE);
         assert!(v.error.is_none(), "{:?}", v.error);
         assert!(!v.diagnostics.iter().any(is_blocking), "{:?}", v.diagnostics);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn run_worker_starts_a_one_node_run_of_the_worker() {
+        let (c, dir) = ctx(false);
+        assert!(tool_list(false).iter().any(|t| t["name"] == "run_worker"));
+        c.call("define_worker", &json!({"name": "scout", "role": "r"})).await.unwrap();
+        let out = c
+            .call("run_worker", &json!({"worker": "scout", "prompt": "look at {{ inputs.x }} please", "outputs": [{"name": "files", "type": "array"}]}))
+            .await
+            .unwrap();
+        let run = c.s.engine.get_run(out["run_id"].as_str().unwrap()).unwrap();
+        assert_eq!(out["worker"], "scout");
+        assert_eq!(run.project_id.as_deref(), Some("demo"));
+        assert_eq!(run.origin.as_deref(), Some("prime"));
+        let node = &run.spec.body.nodes["turn"];
+        assert_eq!(node.agent.as_ref().unwrap().worker.as_deref(), Some("scout"));
+        // The prompt travels as an input (never parsed as a template) and the outputs are declared.
+        assert_eq!(run.arguments["message"], "look at {{ inputs.x }} please");
+        assert_eq!(node.outputs.len(), 1);
+        assert!(run.spec.body.output_values.contains_key("files"));
+        let _ = c.call("cancel_run", &json!({"run_id": run.id})).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn run_worker_accepts_builtin_type_names_and_rejects_other_unknown_workers() {
+        let (c, dir) = ctx(false);
+        let e = c.call("run_worker", &json!({"worker": "nobody", "prompt": "x"})).await.unwrap_err();
+        assert!(e.contains("not found") && e.contains("built-in"), "{e}");
+        assert!(c.call("run_worker", &json!({"worker": "coder", "prompt": "  "})).await.is_err());
+        assert!(c.call("run_worker", &json!({"worker": "coder"})).await.is_err());
+        assert!(c.call("run_worker", &json!({"worker": "coder", "prompt": "x", "worktree": "coder/none"})).await.is_err());
+        assert!(c.call("run_worker", &json!({"worker": "coder", "prompt": "x", "outputs": "files"})).await.is_err());
+        let out = c.call("run_worker", &json!({"worker": "coder", "prompt": "x"})).await.unwrap();
+        assert_eq!(out["status"], "running");
+        let _ = c.call("cancel_run", &json!({"run_id": out["run_id"]})).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 

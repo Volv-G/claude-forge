@@ -1306,3 +1306,5 @@ a.tag.turn-chip {
 .tag-warn {
   color: var(--warn, #d9a400);
 }
+
+.ctx-hint { color: var(--warn, #c77d00); }

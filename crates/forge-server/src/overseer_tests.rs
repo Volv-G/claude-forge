@@ -211,6 +211,7 @@ async fn overseer_api_is_admin_only_and_mcp_is_local_with_a_token() {
     assert_eq!(e.http("POST", "/api/overseer/chat", op, &[], Some(json!({"text": "hi"}))).await.0, StatusCode::FORBIDDEN);
     assert_eq!(e.http("POST", "/api/overseer/chat/stop", op, &[], None).await.0, StatusCode::FORBIDDEN);
     assert_eq!(e.http("POST", "/api/overseer/chat/reset", op, &[], None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(e.http("POST", "/api/overseer/chat/compact", op, &[], None).await.0, StatusCode::FORBIDDEN);
     assert_eq!(e.http("POST", "/api/projects/demo/pause", op, &[], None).await.0, StatusCode::FORBIDDEN);
     let (st, snap) = e.http("GET", "/api/overseer", admin, &[], None).await;
     assert_eq!(st, StatusCode::OK, "{snap}");

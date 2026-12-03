@@ -581,6 +581,10 @@ export interface ChatStatus {
   total_cost_usd: number;
   last_error?: string;
   last_turn?: TurnStatus;
+  /** Approximate size of the agent's context in tokens (unknown after a restart, reset or compaction). */
+  context_tokens?: number;
+  /** A /compact turn is running. */
+  compacting?: boolean;
 }
 
 export interface ProjectDetail {

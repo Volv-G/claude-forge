@@ -213,6 +213,8 @@ export const api = {
     request<{ file: string; media_type: string; url: string }>("POST", `${chatRoot(id)}/chat/images`, image),
   stopChat: (id: string) => request<{ ok: boolean }>("POST", `${chatRoot(id)}/chat/stop`),
   resetChat: (id: string) => request<{ ok: boolean }>("POST", `${chatRoot(id)}/chat/reset`),
+  /** Compact the agent's Claude Code session (only when idle); `instructions` = optional one-line focus. */
+  compactChat: (id: string, instructions?: string) => request<{ ok: boolean }>("POST", `${chatRoot(id)}/chat/compact`, instructions ? { instructions } : {}),
   /** Everything working right now (runs, busy workers, Primes, overseer). */
   activity: () => request<Activity>("GET", "api/activity"),
   /** The overseer page's snapshot (chat, project cards, open questions). */
