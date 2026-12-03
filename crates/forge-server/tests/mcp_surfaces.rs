@@ -1,0 +1,232 @@
+//! The three MCP endpoints (Prime `/mcp/{project}`, overseer `/mcp/overseer`,
+//! per-execution `/mcp-human`): the exact tool-name sets of `tools/list`, and
+//! the response shape of a single request and of a one-element batch.
+//!
+//! Documents CURRENT behaviour. Notably the endpoints differ: Prime answers a
+//! one-element batch with an array, the other two answer it with a single
+//! object (they only keep an array for batches of other sizes).
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use common::*;
+use forge_engine::{ExecKind, StartRunRequest};
+use forge_server::ServerOptions;
+use serde_json::{json, Value};
+use std::time::Duration;
+use tower::ServiceExt;
+
+async fn post(c: &Ctx, path: &str, token: &str, body: Value) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let res = c.app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+fn list_req(id: u64) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"})
+}
+
+fn sorted_names(tools: &Value) -> Vec<String> {
+    let mut names: Vec<String> = tools.as_array().expect("tools array").iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    names.sort();
+    names
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+/// The result of one `tools/list` response, checking the JSON-RPC envelope.
+fn tools_of(resp: &Value, id: u64) -> Vec<String> {
+    assert_eq!(resp["jsonrpc"], json!("2.0"), "{resp}");
+    assert_eq!(resp["id"], json!(id), "{resp}");
+    assert!(resp.get("error").is_none(), "{resp}");
+    let tools = &resp["result"]["tools"];
+    for t in tools.as_array().unwrap() {
+        assert!(t["name"].is_string() && t["description"].is_string() && t["inputSchema"].is_object(), "{t}");
+    }
+    sorted_names(tools)
+}
+
+/// Check the single and one-element-batch shapes; `batch_is_array` says
+/// whether the endpoint answers a one-element batch with an array.
+async fn check_shapes(c: &Ctx, path: &str, token: &str, expected: &[String], batch_is_array: bool) {
+    let (st, single) = post(c, path, token, list_req(7)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(single.is_object(), "single request answers with an object: {single}");
+    assert_eq!(tools_of(&single, 7), expected, "{path}");
+
+    let (st, batch) = post(c, path, token, json!([list_req(8)])).await;
+    assert_eq!(st, StatusCode::OK);
+    if batch_is_array {
+        let items = batch.as_array().unwrap_or_else(|| panic!("{path}: one-element batch answers with an array: {batch}"));
+        assert_eq!(items.len(), 1);
+        assert_eq!(tools_of(&items[0], 8), expected, "{path}");
+    } else {
+        assert!(batch.is_object(), "{path}: one-element batch answers with an object: {batch}");
+        assert_eq!(tools_of(&batch, 8), expected, "{path}");
+    }
+
+    // A two-element batch is an array on every endpoint.
+    let (st, two) = post(c, path, token, json!([list_req(1), list_req(2)])).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(two.as_array().map(Vec::len), Some(2), "{path}: {two}");
+
+    // A notification (no id) gets 202 and no body.
+    let (st, _) = post(c, path, token, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{path}");
+
+    // Bad token.
+    let (st, _) = post(c, path, "not-the-token", list_req(1)).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{path}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prime_endpoint() {
+    let c = setup("mcp-prime", &[], ServerOptions::default());
+    let ws = c.data.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    c.engine.projects().create("Demo", None, &ws, None).unwrap();
+    let token = c.chat.token("demo");
+    let expected = names(PRIME_TOOLS);
+    check_shapes(&c, "/mcp/demo", &token, &expected, true).await;
+    let _ = std::fs::remove_dir_all(&c.data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn overseer_endpoint() {
+    let c = setup("mcp-overseer", &[], ServerOptions::default());
+    let token = c.chat.token(forge_engine::chat::OVERSEER_ID);
+    let expected = names(OVERSEER_TOOLS);
+    check_shapes(&c, "/mcp/overseer", &token, &expected, false).await;
+    let _ = std::fs::remove_dir_all(&c.data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_human_endpoint() {
+    let c = setup("mcp-human", &[], ServerOptions::default());
+    let ws = c.data.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    c.engine.projects().create("Demo", None, &ws, None).unwrap();
+    // A running run (one slow task) whose execution plays the agent.
+    let yaml = "name: slow\nnodes:\n  wait:\n    task:\n      command: [\"powershell\", \"-NoProfile\", \"-Command\", \"Start-Sleep -Seconds 60\"]\n";
+    let run = c.engine.start_run(StartRunRequest { yaml: Some(yaml.into()), project: Some("demo".into()), ..Default::default() }).unwrap();
+    let exec_id = loop {
+        let r = c.engine.get_run(&run.id).unwrap();
+        if let Some(e) = r.executions.values().find(|e| e.kind != ExecKind::Pipeline) {
+            break e.id.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let token = c.engine.issue_exec_token(&run.id, &exec_id);
+    let expected = names(HUMAN_TOOLS);
+    check_shapes(&c, "/mcp-human", &token, &expected, false).await;
+    let _ = c.engine.cancel_run(&run.id, "test");
+    let _ = std::fs::remove_dir_all(&c.data);
+}
+
+const PRIME_TOOLS: &[&str] = &[
+    "abandon_worktree",
+    "ask_human",
+    "cancel_question",
+    "cancel_run",
+    "consolidate_now",
+    "create_page",
+    "create_trigger",
+    "create_worktree",
+    "define_worker",
+    "delete_page",
+    "delete_pipeline",
+    "delete_trigger",
+    "delete_worker",
+    "emit_event",
+    "end_turn",
+    "fire_trigger",
+    "get_logs",
+    "get_note",
+    "get_page",
+    "get_pipeline",
+    "get_run",
+    "label_worker",
+    "list_events",
+    "list_notes",
+    "list_pages",
+    "list_pipelines",
+    "list_runs",
+    "list_sessions",
+    "list_triggers",
+    "list_workers",
+    "list_worktrees",
+    "merge_worktree",
+    "page_events",
+    "patch_page_state",
+    "rate_note",
+    "recall",
+    "remove_worktree",
+    "reset_worker",
+    "rollback_page",
+    "run_worker",
+    "save_pipeline",
+    "send_to_agent",
+    "set_status",
+    "share_page",
+    "start_run",
+    "trigger_history",
+    "update_page_source",
+    "update_project",
+    "update_trigger",
+    "validate_pipeline",
+    "wait_for_run",
+];
+
+const OVERSEER_TOOLS: &[&str] = &[
+    "answer_question",
+    "archive_project",
+    "ask_human",
+    "attach_session",
+    "cancel_question",
+    "cancel_run",
+    "create_project",
+    "end_turn",
+    "escalate_question",
+    "list_projects",
+    "list_questions",
+    "list_sessions",
+    "pause_project",
+    "project_status",
+    "recall",
+    "reset_prime",
+    "resume_project",
+    "send_to_project",
+    "set_prime",
+    "stop_prime",
+    "unarchive_project",
+];
+
+const HUMAN_TOOLS: &[&str] = &[
+    "ask_human",
+    "cancel_question",
+    "create_page",
+    "delete_page",
+    "end_turn",
+    "get_note",
+    "get_page",
+    "list_notes",
+    "list_pages",
+    "page_events",
+    "patch_page_state",
+    "rate_note",
+    "recall",
+    "rollback_page",
+    "share_page",
+    "update_page_source",
+];

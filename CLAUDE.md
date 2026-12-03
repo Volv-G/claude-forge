@@ -38,6 +38,15 @@ Never make a lower crate depend on a higher one.
 - UI, in `ui/`: `npm test` and `npm run build`.
 - Docs-only changes need no build.
 
+### Tests (convention)
+
+- **Unit tests of private items:** `#[cfg(test)] mod tests;` with the tests in `<module>/tests.rs`, inside the module's
+  directory once it has one, or an inline `mod tests { … }` for small modules.
+- **Integration tests through the public API:** `crates/<crate>/tests/*.rs`; shared helpers in `tests/common/mod.rs`.
+- **No `include!`.** No `_v2` names: files are named by topic. No `#[path]` siblings in `src/` once the module has a directory.
+- Server safety nets: `forge-server/tests/route_policy.rs` (status of every `/api` route per role) and
+  `tests/mcp_surfaces.rs` (tool sets and response shapes of the three MCP endpoints). A new route or MCP tool needs a row there.
+
 ## Conventions
 
 - Tests may delete only directories they created themselves (a unique subfolder), never a shared root such as the temp dir.

@@ -155,7 +155,7 @@ pub fn router(engine: Engine, auth: Arc<Auth>, opts: ServerOptions) -> Router {
     router_with(engine, auth, opts, chat)
 }
 
-fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<ChatManager>) -> Router {
+pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<ChatManager>) -> Router {
     use projects_api as pa;
     use knowledge_api as ka;
     use triggers_api as ta;

@@ -1,84 +1,14 @@
 //! HTTP-level access-control tests.
 
+mod common;
+
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use axum::Router;
-use base64::Engine as _;
-use forge_engine::{Engine, EngineConfig};
-use forge_server::auth::{Auth, Role};
-use forge_server::{router, ServerOptions};
+use common::*;
+use forge_server::auth::Role;
+use forge_server::ServerOptions;
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use tower::ServiceExt;
-
-fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
-}
-
-struct Ctx {
-    engine: Engine,
-    app: Router,
-    auth: std::sync::Arc<Auth>,
-    data: PathBuf,
-}
-
-fn setup(tag: &str, users: &[(&str, Role)], opts: ServerOptions) -> Ctx {
-    let data = std::env::temp_dir().join(format!("forge-acl-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&data);
-    let engine = Engine::new(EngineConfig {
-        data_dir: data.clone(),
-        pipeline_dirs: vec![repo().join("examples").join("pipelines")],
-        component_dirs: vec![repo().join("examples").join("components")],
-        claude_bin: None,
-        max_parallel_agents: 1,
-        max_parallel_tasks: 2,
-        strip_api_key: true,
-        default_workspace: std::env::temp_dir(),
-    })
-    .unwrap();
-    let auth = Auth::new(&data, opts.require_auth, false);
-    for (name, role) in users {
-        auth.users.add(name, &format!("{name}-password"), *role).unwrap();
-    }
-    Ctx { engine: engine.clone(), app: router(engine, auth.clone(), opts), auth, data }
-}
-
-struct Resp {
-    status: StatusCode,
-    cookie: Option<String>,
-    body: Value,
-}
-
-async fn call(app: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: Option<Value>) -> Resp {
-    let mut req = Request::builder().method(method).uri(path);
-    for (k, v) in headers {
-        req = req.header(*k, *v);
-    }
-    let req = match body {
-        Some(b) => req.header(header::CONTENT_TYPE, "application/json").body(Body::from(b.to_string())),
-        None => req.body(Body::empty()),
-    }
-    .unwrap();
-    let res = app.clone().oneshot(req).await.unwrap();
-    let status = res.status();
-    let cookie = res
-        .headers()
-        .get(header::SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .map(|c| c.split(';').next().unwrap().to_string());
-    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
-    Resp { status, cookie, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
-}
-
-async fn login(app: &Router, user: &str) -> String {
-    let r = call(app, "POST", "/api/auth/login", &[], Some(json!({"username": user, "password": format!("{user}-password")}))).await;
-    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    r.cookie.expect("session cookie")
-}
-
-fn basic(user: &str, pw: &str) -> String {
-    format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pw}")))
-}
 
 #[tokio::test]
 async fn open_mode_allows_local_but_refuses_proxied_requests() {
