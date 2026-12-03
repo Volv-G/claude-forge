@@ -8,6 +8,9 @@
 //! under the project's workspace; Prime then resumes it with `--fork-session`,
 //! which leaves the imported copy (and the original) untouched.
 
+mod discovery;
+pub use discovery::*;
+
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 

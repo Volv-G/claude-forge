@@ -973,6 +973,7 @@ dependencies = [
  "hmac",
  "iana-time-zone",
  "indexmap",
+ "memchr",
  "rand 0.8.8",
  "regex",
  "rusqlite",

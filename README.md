@@ -241,6 +241,7 @@ runs; graphs open on their own pages as before.
   the service (`-Remove` undoes it). **Security:** anything running as the
   service account (Prime, workers, agents) can then read every transcript in
   that folder. The readable folders are shown in the new-project form.
+  *find session…* (and the overseer / Prime tool `list_sessions`, `GET /api/sessions`) searches those folders by workspace, title or first message; see docs/overseer.md §7.
 * **Archive** makes a project read-only (no chat, no new runs) and moves it to
   the collapsed *Archived* list; **delete** (admin) removes it from Forge,
   keeping its folder on the server as `projects/.deleted-<id>-<time>`.

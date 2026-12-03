@@ -39,6 +39,7 @@ the reverse proxy.
   `attach_session(id, session_id)`, `pause_project(id, cancel_runs?)`,
   `resume_project`, `cancel_run(project, run_id)`
 - projects: `create_project`, `archive_project`, `unarchive_project`
+- sessions: `list_sessions(query?, workspace?, limit?)` finds restorable Claude Code sessions (see below)
 - knowledge: `recall` across all projects and global
 - questions: `list_questions`, `answer_question`, `escalate_question`
 - `ask_human`, `cancel_question` for its own questions to the user
@@ -89,3 +90,27 @@ Never triaged (go straight to the user): global knowledge approvals, consolidati
 approvals, anything asked with `direct: true` (Prime's prompt: use it for approvals and
 manual steps) or with a `Done…` option. `cancel_question(qid)` lets any agent withdraw
 its own open question.
+
+## 7. Finding sessions to restore
+
+`list_sessions(query?, workspace?, limit = 20)` (also on Prime's MCP endpoint, and
+`GET /api/sessions?q=&workspace=&limit=` for admins) scans the session stores the server
+can read: the service account's `~/.claude/projects/*/*.jsonl` (`CLAUDE_CONFIG_DIR`
+respected) and every `--sessions-dir` (a projects root with sub-folders, or one project
+folder). Newest first, each hit has `session_id`, `folder`, `workspace` (the real `cwd`
+from the transcript; decoded from the folder name, `workspace_exact: false`, when absent),
+`title` (latest `ai-title`/`summary`), `first_user_message` (~200 chars, command/meta/tool
+lines skipped), `last_modified`, `size_bytes`, `message_count` (user + assistant entries),
+`store` (`account` or the sessions dir) and `path`.
+
+`query` is a case-insensitive substring of workspace, title, first message or folder;
+`workspace` is a case-insensitive path prefix (`/` and `\` equivalent, spaces fine).
+Transcripts are streamed (messages are counted by substring, only the head and the title
+lines are parsed) and results are cached by path, mtime and size. An empty result lists
+the folders searched and says that sessions in other users' profiles only appear after
+`deploy\grant-sessions.ps1 -Folder <folder>`.
+
+To restore: pass the id to `create_project(name, workspace, resume_session)`, to
+`attach_session(id, session_id)`, or pick it in the UI ("find session…" in the new-project
+form, which also fills the workspace, and next to "attach session…" in a project). Prime
+then continues a fork of it (`fork_from` / `resumed_from` are set).

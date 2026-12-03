@@ -229,3 +229,75 @@ async fn overseer_api_is_admin_only_and_mcp_is_local_with_a_token() {
     assert!(v["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "send_to_project"));
     e.finish();
 }
+
+#[tokio::test]
+async fn list_sessions_finds_a_session_that_restores_through_every_path() {
+    let mut e = env();
+    // The server account's own store and a --sessions-dir, both temp dirs of this test.
+    let cfg = e.dir.join("claude-cfg");
+    let shared = e.dir.join("shared-sessions");
+    let ws_src = e.dir.join("Demo App");
+    std::fs::create_dir_all(&ws_src).unwrap();
+    let folder = shared.join(forge_engine::sessions::project_dir_name(&ws_src));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(cfg.join("projects")).unwrap();
+    std::env::set_var("CLAUDE_CONFIG_DIR", &cfg);
+    let mut o = (*e.s.opts).clone();
+    o.session_dirs = vec![shared.clone()];
+    e.s.opts = Arc::new(o);
+    let app_opts = (*e.s.opts).clone();
+    e.app = crate::router_with(e.s.engine.clone(), e.s.auth.clone(), app_opts, e.s.chat.clone());
+
+    let sid = "3c1f0a52-7d44-4e0b-9a61-5b8e2f9d7c10";
+    let cwd = ws_src.display().to_string().replace('\\', "\\\\");
+    let lines = [
+        r#"{"type":"file-history-snapshot","messageId":"m0","snapshot":{}}"#.to_string(),
+        format!(r#"{{"parentUuid":null,"isSidechain":false,"type":"user","cwd":"{cwd}","sessionId":"{sid}","version":"2.0.1","message":{{"role":"user","content":"Add a recipe importer"}}}}"#),
+        format!(r#"{{"type":"assistant","cwd":"{cwd}","sessionId":"{sid}","message":{{"role":"assistant","content":[{{"type":"text","text":"On it"}}]}}}}"#),
+        format!(r#"{{"type":"ai-title","sessionId":"{sid}","aiTitle":"Recipe importer"}}"#),
+    ];
+    let transcript = lines.join("\n") + "\n";
+    std::fs::write(folder.join(format!("{sid}.jsonl")), &transcript).unwrap();
+
+    // overseer tool
+    let found = e.call("list_sessions", json!({"query": "importer"})).await.unwrap();
+    assert_eq!(found["total"], 1, "{found}");
+    let hit = &found["sessions"][0];
+    assert_eq!((hit["session_id"].as_str(), hit["title"].as_str(), hit["first_user_message"].as_str(), hit["message_count"].as_u64()), (Some(sid), Some("Recipe importer"), Some("Add a recipe importer"), Some(2)));
+    assert_eq!(hit["workspace"].as_str().unwrap(), ws_src.display().to_string());
+    // workspace prefix with spaces and mixed separators
+    let by_ws = e.call("list_sessions", json!({"workspace": ws_src.display().to_string().replace('\\', "/").to_uppercase()})).await.unwrap();
+    assert_eq!(by_ws["total"], 1);
+    // Prime tool: same output
+    let ctx = crate::mcp::Ctx { s: e.s.clone(), project: "demo".into() };
+    assert!(crate::mcp::tool_names().contains(&"list_sessions".to_string()));
+    let pr = ctx.call("list_sessions", &json!({"query": "importer"})).await.unwrap();
+    assert_eq!(pr["sessions"][0]["session_id"], sid);
+    // nothing found: says where it looked and how to grant access
+    let none = e.call("list_sessions", json!({"query": "no-such-thing"})).await.unwrap();
+    let note = none["note"].as_str().unwrap();
+    assert!(note.contains("grant-sessions.ps1") && note.contains(&shared.display().to_string()), "{note}");
+    // REST
+    let (st, rest) = e.http("GET", "/api/sessions?q=importer&limit=5", Some(("admin", "pw-admin-123")), &[], None).await;
+    assert_eq!((st, rest["sessions"][0]["session_id"].as_str()), (StatusCode::OK, Some(sid)), "{rest}");
+    assert_eq!(e.http("GET", "/api/sessions", Some(("op", "pw-operator-123")), &[], None).await.0, StatusCode::FORBIDDEN);
+
+    // overseer create_project with the found session: Prime forks it
+    let made = e.call("create_project", json!({"name": "Restored", "workspace": ws_src.display().to_string(), "resume_session": sid})).await.unwrap();
+    let p = e.s.engine.projects().get(made["id"].as_str().unwrap()).unwrap();
+    assert_eq!((p.prime.fork_from.as_deref(), p.prime.resumed_from.as_deref()), (Some(sid), Some(sid)));
+    // overseer attach_session onto another project (workspace differs from the source's)
+    let ws2 = e.dir.join("ws-attach");
+    std::fs::create_dir_all(&ws2).unwrap();
+    let other = e.call("create_project", json!({"name": "Attach", "workspace": ws2.display().to_string()})).await.unwrap();
+    let oid = other["id"].as_str().unwrap().to_string();
+    assert!(e.s.engine.projects().get(&oid).unwrap().prime.fork_from.is_none());
+    e.call("attach_session", json!({"id": oid, "session_id": sid})).await.unwrap();
+    let p = e.s.engine.projects().get(&oid).unwrap();
+    assert_eq!((p.prime.fork_from.as_deref(), p.prime.resumed_from.as_deref()), (Some(sid), Some(sid)));
+    // REST create_project (the UI / Prime-side path)
+    let (st, body) = e.http("POST", "/api/projects", Some(("admin", "pw-admin-123")), &[], Some(json!({"name": "ViaRest", "workspace": ws_src.display().to_string(), "resume": sid}))).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    assert_eq!((body["prime"]["fork_from"].as_str(), body["prime"]["resumed_from"].as_str()), (Some(sid), Some(sid)));
+    e.finish();
+}

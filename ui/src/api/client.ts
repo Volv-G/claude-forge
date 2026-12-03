@@ -14,6 +14,7 @@ import type {
   KnowledgeStatus,
   PageDetail,
   PageSummary,
+  SessionList,
   Health,
   LogEntry,
   PipelineDetail,
@@ -145,6 +146,7 @@ export const api = {
   /** Upload a Claude Code transcript (.jsonl) for Prime to continue. */
   importPrimeSession: (id: string, file: Blob) =>
     request<{ ok: boolean; session_id: string }>("POST", `api/projects/${enc(id)}/prime/session`, file),
+  listSessions: (q: string, limit = 20) => request<SessionList>("GET", `api/sessions?q=${enc(q)}&limit=${limit}`),
   /** Attach a session the server can read itself (by id), no upload. */
   importPrimeSessionById: (id: string, sessionId: string) =>
     request<{ ok: boolean; session_id: string }>("POST", `api/projects/${enc(id)}/prime/session?session=${enc(sessionId)}`),

@@ -854,3 +854,25 @@ export interface KnowledgeStatus {
   global: KnowledgeCounts | null;
   projects: { project: string; counts: KnowledgeCounts }[];
 }
+
+/** A Claude Code session the server can read (GET /api/sessions). */
+export interface SessionInfo {
+  session_id: string;
+  folder: string;
+  workspace: string;
+  workspace_exact: boolean;
+  title?: string | null;
+  first_user_message?: string | null;
+  last_modified?: string | null;
+  size_bytes: number;
+  message_count: number;
+  store: string;
+  path: string;
+}
+
+export interface SessionList {
+  sessions: SessionInfo[];
+  total: number;
+  searched: string[];
+  note?: string;
+}

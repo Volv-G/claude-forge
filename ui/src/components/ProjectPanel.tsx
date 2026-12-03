@@ -12,6 +12,7 @@ import { Copyable, Diagnostics, StatusPill } from "./common";
 import { PipelineGraphView } from "../graph/PipelineGraphView";
 import { Modal } from "./Modal";
 import { TriggersSection } from "./TriggersSection";
+import { SessionPicker } from "./SessionPicker";
 
 export function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: string) => void }) {
   const { me } = useAuth();
@@ -20,6 +21,7 @@ export function NewProjectModal({ onClose, onCreated }: { onClose: () => void; o
   const [workspace, setWorkspace] = useState("");
   const [resume, setResume] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const roots = me?.policy?.workspace_roots ?? [];
@@ -113,6 +115,9 @@ export function NewProjectModal({ onClose, onCreated }: { onClose: () => void; o
               clear this and use Choose File below.
             </span>
           )}
+          <button type="button" className="link small" disabled={!!file} onClick={() => setPicking(true)}>
+            find session…
+          </button>
           <input type="file" accept=".jsonl,application/x-ndjson" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           {file && <span className="muted tiny">Uploads {file.name} ({(file.size / 1048576).toFixed(1)} MB) after creating the project.</span>}
         </label>
@@ -126,6 +131,17 @@ export function NewProjectModal({ onClose, onCreated }: { onClose: () => void; o
           </button>
         </div>
       </div>
+      {picking && (
+        <SessionPicker
+          onClose={() => setPicking(false)}
+          onPick={(s) => {
+            setResume(s.session_id);
+            setWorkspace(s.workspace);
+            if (!name.trim()) setName(s.title || "");
+            setPicking(false);
+          }}
+        />
+      )}
     </Modal>
   );
 }
@@ -581,6 +597,7 @@ function ProjectActions({
   const isAdmin = !me?.auth_enabled || hasRole(me?.user?.role, "admin");
   const [err, setErr] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
+  const [picking, setPicking] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const blocked = busy ? "Prime is working; stop it first" : anyRunning ? "The project has active runs" : null;
 
@@ -626,6 +643,22 @@ function ProjectActions({
           >
             attach session…
           </button>
+          <button className="link small" disabled={working || busy} onClick={() => setPicking(true)}>
+            find session…
+          </button>
+          {picking && (
+            <SessionPicker
+              onClose={() => setPicking(false)}
+              onPick={(s) => {
+                setPicking(false);
+                void act(
+                  () => api.importPrimeSessionById(p.id, s.session_id),
+                  onChanged,
+                  `Attach session ${s.title || s.session_id} (${s.workspace})? Prime's next message continues it${p.prime.session_id ? " and forgets its current conversation" : ""}.`,
+                );
+              }}
+            />
+          )}
           <input
             ref={fileRef}
             type="file"

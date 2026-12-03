@@ -144,6 +144,7 @@ impl Ctx {
             "ask_human" => ask_human(&self.s, Asking::Prime(&self.project), a).await,
             "cancel_question" => cancel_question(&self.s, Asking::Prime(&self.project), req_str(a, "qid")?),
             "set_status" => self.set_status(a),
+            "list_sessions" => crate::overseer_api::list_sessions_call(&self.s, a).await,
             "list_events" => self.list_events(a),
             "emit_event" => self.emit_event(a),
             other if crate::knowledge_api::READ_TOOLS.contains(&other) || crate::knowledge_api::WRITE_TOOLS.contains(&other) => {
@@ -1082,6 +1083,7 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
         json!({"text": {"type": "string", "description": "e.g. `Fixing flaky login tests; waiting for CI`"}}),
         &["text"],
     ));
+    tools.push(crate::overseer_api::list_sessions_def());
     tools.extend(event_tool_defs());
     tools.extend(crate::knowledge_api::tool_defs(false));
     tools.push(tool(
