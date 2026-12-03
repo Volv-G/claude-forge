@@ -1272,3 +1272,27 @@ a.tag.turn-chip {
   border-color: var(--c-failed, #c0453b);
   color: var(--c-failed, #c0453b);
 }
+
+.worker-types {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.worker-type {
+  display: block;
+  padding: 6px 8px;
+  border: 1px solid var(--border, #444);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.worker-type.sel {
+  border-color: var(--accent, #4a8cff);
+}
+.worker-type input {
+  margin-right: 6px;
+}
+.tag-warn {
+  color: var(--warn, #d9a400);
+}

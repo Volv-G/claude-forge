@@ -15,8 +15,12 @@ per-project bearer token, not for browsers).
 ```ts
 interface Worker {
   name: string;
-  role: string;                 // appended system prompt
-  model?: string;
+  role: string;                 // appended system prompt (typed worker: only the EXTRA instructions)
+  kind?: "investigator";        // the one capability marker code checks
+  type?: string;                // built-in worker type (docs/design/builtin-workers.md); absent = custom worker
+  resolved?: { role: string; model?: string; permission_mode?: string; allowed_tools: string[]; disallowed_tools: string[] };
+                                // REST/MCP only: effective definition = template + overrides + project.worker_context
+  model?: string;               // typed worker: undefined = the type's default (same for the fields below)
   permission_mode?: string;
   allowed_tools: string[];
   disallowed_tools: string[];
@@ -68,6 +72,7 @@ interface Project {
   worktree_env?: Record<string, string>;  // env for runs in a worktree; templates over {{ worktree.id|name|worker|slug|path }}
   worktree_cleanup?: string[];            // folders deleted with a worktree; default: the CARGO_TARGET_DIR template
   worktrees_dir?: string;                 // absolute root for NEW worktrees (<dir>/<project>/<worker>/<name>); PATCH "" clears; see docs/worktrees.md
+  worker_context?: string;                // rules added to EVERY worker's prompt (max 4000 chars). Readable by all signed-in users and in run logs: no secrets. PATCH "" clears; MCP update_project takes it too
   git_identity?: { name: string; email: string };  // committer for commits Forge makes (merge_worktree rebase); unset = repo config, branch tip author, then Claude Forge <forge@localhost>
   archived_at?: string;         // archived = read-only: chat and new runs are refused (409)
 }
@@ -180,6 +185,13 @@ PATCH  /api/projects/{id}/workers/{name} {labels: string[], worktree?: string} -
           "main" = the main workspace; the instance entry is created if it has no session yet) ([] clears them) and emits a "workers" project change.
           Labels are normalised: trimmed, empties dropped, duplicates removed case-insensitively (first
           spelling kept); at most 12, each 1-40 characters, no control characters.
+GET    /api/worker-types -> WorkerType[]     (any signed-in user) {id, display_name, summary, role, model?, permission_mode?, allowed_tools, disallowed_tools, kind?}
+POST   /api/projects/{id}/workers {name, type, role?} -> Worker (201)  (prime_role; 400 bad name or unknown type, 409 exists)
+          adds a worker linked to a built-in type; `role` = extra instructions. GET /api/projects/{id} and
+          these responses add `resolved` to each worker. MCP `define_worker(name, type?, role?, kind?, ...)`: `type`
+          omitted keeps the type, `""` detaches (role required); `kind` omitted = the type's kind (typed), kept
+          (detach) or none (custom). Re-linking a custom investigator to a type without that kind clears the kind
+          (the reply carries a `warning`).
 DELETE /api/projects/{id}/workers/{name}     -> {ok}                         (prime_role; 409 while it owns worktrees)
 
 MCP (Prime): `create_worktree(worker, name, base?, labels?)` labels the new instance; `label_worker {name, labels, worktree?}`

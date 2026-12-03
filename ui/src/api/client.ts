@@ -38,6 +38,7 @@ import type {
   UserInfo,
   ValidateResponse,
   Worker,
+  WorkerType,
   WorktreeInfo,
 } from "./types";
 import { plainErrorMessage } from "../util/httpError";
@@ -164,6 +165,10 @@ export const api = {
   pageEvents: (id: string, page: string) => request<{ events: ForgeEvent[] }>("GET", `api/projects/${enc(id)}/pages/${enc(page)}/events`),
   projectPipeline: (id: string, name: string) =>
     request<PipelineDetail>("GET", `api/projects/${enc(id)}/pipelines/${enc(name)}`),
+  workerTypes: () => request<WorkerType[]>("GET", "api/worker-types"),
+  /** Add a worker linked to a built-in type; `role` = extra instructions. */
+  addWorker: (id: string, body: { name: string; type: string; role?: string }) =>
+    request<Worker>("POST", `api/projects/${enc(id)}/workers`, body),
   /** `worktree`: a worktree id or "main" to reset one memory; omitted resets all of them. */
   resetWorker: (id: string, name: string, worktree?: string) =>
     request<Worker>("POST", `api/projects/${enc(id)}/workers/${enc(name)}/reset${worktree === undefined ? "" : `?worktree=${enc(worktree)}`}`),

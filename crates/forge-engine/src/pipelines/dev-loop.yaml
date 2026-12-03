@@ -1,0 +1,148 @@
+name: dev-loop
+description: >
+  Coder implements; a review arm (reviewer agent) and a test arm (the test
+  command, run as a plain task, no agent) check every change in parallel and
+  each loops back into the same coder through `work` until the reviewer
+  approves and the tests pass on the same version. An agent only picks the
+  test command when none is given.
+inputs:
+  - { name: task, type: string, description: "What to build or fix" }
+  - name: test_command
+    type: string
+    description: "Shell command (bash) that exits 0 when tests pass; empty = let an agent pick one"
+    default: ""
+nodes:
+  given_cmd:
+    display_name: "test command given?"
+    if:
+      shell: bash
+      env: { CMD: "{{ inputs.cmd }}" }
+      script: |
+        if [ -n "$(printf '%s' "$CMD" | tr -d '[:space:]')" ]; then echo true > "$FORGE_OUTPUT_PRIMARY"; else echo false > "$FORGE_OUTPUT_PRIMARY"; fi
+        printf '%s' "$CMD" > "$FORGE_OUTPUT_COMMAND"
+    inputs:
+      cmd: { from: pipeline.test_command, required: false, default: "" }
+    outputs:
+      - { name: primary, type: boolean }
+      - { name: command, type: string }
+  find_cmd:
+    display_name: "pick test command (agent)"
+    agent:
+      model: haiku
+      allowed_tools: [Read, Glob, Grep]
+      disallowed_tools: [Edit, Write, NotebookEdit, Bash]
+      prompt: |
+        Look at this repository and decide the single bash command that builds it and runs its full test suite, exiting 0 only when everything passes.
+        Do not run the tests. Return just the command.
+    inputs:
+      enabled: given_cmd.negative
+    outputs:
+      - { name: command, type: string }
+  cmd:
+    display_name: "test command"
+    any: { max_activations: 1 }
+    inputs:
+      given: given_cmd.command
+      found: find_cmd.command
+  work:
+    any: { max_activations: 8 }
+    inputs:
+      start: pipeline.task
+      review: needs_fix.comments
+      tests: tests_red.report
+  code:
+    agent:
+      worker: coder
+      prompt: |
+        Task: {{ inputs.task }}
+        Round {{ inputs.round }}. Input from `{{ inputs.source }}`:
+        {{ inputs.feedback }}
+        If the input is from `start`, it is the task itself: implement it. Otherwise it is
+        feedback from the reviewer (`review`) or the test run (`tests`, the tail of its output): address it.
+        Before finishing, run (bash): {{ inputs.test_command }}
+    inputs:
+      task: pipeline.task
+      feedback: work.value
+      source: work.source
+      round: work.count
+      test_command: cmd.value
+  review:
+    agent:
+      worker: reviewer
+      prompt: |
+        Review the current uncommitted changes (git diff / git status) for this task:
+        {{ inputs.task }}
+        The coder says: {{ inputs.summary }}
+        Approve only if they are correct, complete and focused. If not, list concrete fixes.
+        (The tests are run separately; you may run them too with: {{ inputs.test_command }})
+    inputs:
+      task: pipeline.task
+      summary: code.result
+      test_command: cmd.value
+    outputs:
+      - { name: approved, type: boolean }
+      - { name: comments, type: string }
+  tests:
+    display_name: "run tests"
+    task:
+      shell: bash
+      allow_failure: true
+      env: { CMD: "{{ inputs.cmd }}" }
+      script: |
+        mkdir -p "${USERPROFILE:-$HOME}/forge-test-logs"; out="${USERPROFILE:-$HOME}/forge-test-logs/$(date +%Y%m%d-%H%M%S)-$$.log"
+        ( eval "$CMD" ) > "$out" 2>&1
+        code=$?
+        if [ $code -eq 0 ]; then echo true > "$FORGE_OUTPUT_PASSED"; else echo false > "$FORGE_OUTPUT_PASSED"; fi
+        { echo "exit code $code; last lines of output:"; tail -n 120 "$out"; } > "$FORGE_OUTPUT_REPORT"
+        tail -n 30 "$out"
+        rm -f "$out"
+        exit $code
+    inputs:
+      cmd: cmd.value
+      after: code.result
+    outputs:
+      - { name: passed, type: boolean }
+      - { name: report, type: string }
+  needs_fix:
+    display_name: "review: needs fix?"
+    if:
+      shell: bash
+      env: { APPROVED: "{{ inputs.approved }}", COMMENTS: "{{ inputs.comments }}" }
+      script: |
+        if [ "$APPROVED" = "true" ]; then echo false > "$FORGE_OUTPUT_PRIMARY"; else echo true > "$FORGE_OUTPUT_PRIMARY"; fi
+        printf '%s' "$COMMENTS" > "$FORGE_OUTPUT_COMMENTS"
+    inputs:
+      approved: review.approved
+      comments: review.comments
+    outputs:
+      - { name: primary, type: boolean }
+      - { name: comments, type: string }
+  tests_red:
+    display_name: "tests: red?"
+    if:
+      shell: bash
+      env: { PASSED: "{{ inputs.passed }}", REPORT: "{{ inputs.report }}" }
+      script: |
+        if [ "$PASSED" = "true" ]; then echo false > "$FORGE_OUTPUT_PRIMARY"; else echo true > "$FORGE_OUTPUT_PRIMARY"; fi
+        printf '%s' "$REPORT" > "$FORGE_OUTPUT_REPORT"
+    inputs:
+      passed: tests.passed
+      report: tests.report
+    outputs:
+      - { name: primary, type: boolean }
+      - { name: report, type: string }
+  done:
+    display_name: "approved + green?"
+    if:
+      shell: bash
+      script: echo true > "$FORGE_OUTPUT_PRIMARY"
+    inputs:
+      approved: needs_fix.negative
+      green: tests_red.negative
+    outputs:
+      - { name: primary, type: boolean }
+output_values:
+  done: done.primary
+  rounds: work.count
+  review: review.comments
+  tests: tests.report

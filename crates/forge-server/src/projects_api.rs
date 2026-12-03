@@ -207,7 +207,7 @@ pub(crate) async fn get_project(State(s): State<AppState>, Path(id): Path<String
         tokio::task::spawn_blocking(move || e.worktree_infos(&pid, None).unwrap_or_default()).await.unwrap_or_default()
     };
     Ok(Json(json!({
-        "project": project,
+        "project": forge_engine::worker_types::project_json(&project),
         "worktrees": worktrees,
         "pipelines": pipelines,
         "runs": project_runs(&s, &id),
@@ -246,6 +246,10 @@ pub(crate) struct ProjectPatch {
     /// Knowledge base settings `{auto_recall?, k?}`.
     #[serde(default)]
     knowledge: Option<Value>,
+    /// Rules added to every worker's prompt (max 4000 chars; empty clears). Readable by every
+    /// signed-in user: no secrets.
+    #[serde(default)]
+    worker_context: Option<String>,
 }
 
 /// Parse `{auto_recall?: bool, k?: 1..=10}`.
@@ -304,6 +308,10 @@ pub(crate) async fn update_project(
         Some(v) => Some(knowledge_from_json(v).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
         None => None,
     };
+    let worker_context = match &b.worker_context {
+        Some(c) => Some(forge_engine::projects::normalize_worker_context(c).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
+        None => None,
+    };
     let edit_change = b.prime_can_edit.filter(|e| *e != current.prime.can_edit);
     if b.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
         return Err(err(StatusCode::BAD_REQUEST, "name can't be empty"));
@@ -339,6 +347,9 @@ pub(crate) async fn update_project(
             if let Some(g) = git_identity {
                 proj.git_identity = g;
             }
+            if let Some(c) = worker_context {
+                proj.worker_context = c;
+            }
             if let Some((a, k)) = knowledge {
                 if let Some(a) = a {
                     proj.knowledge.auto_recall = a;
@@ -358,7 +369,7 @@ pub(crate) async fn update_project(
         let text = if e { format!("{} allowed Prime to edit the workspace", p.username) } else { format!("{} made Prime read-only", p.username) };
         s.chat.notice(&id, text, "info", None);
     }
-    Ok(Json(serde_json::to_value(project).unwrap_or_default()))
+    Ok(Json(forge_engine::worker_types::project_json(&project)))
 }
 
 pub(crate) async fn delete_project(
@@ -458,6 +469,54 @@ pub(crate) async fn reset_worker(
     };
     s.chat.notice(&id, format!("{} reset worker `{name}`{what}: it starts with a fresh memory", p.username), "info", None);
     Ok(Json(serde_json::to_value(w).unwrap_or_default()))
+}
+
+/// The built-in worker types (any signed-in user).
+pub(crate) async fn worker_types() -> Json<Value> {
+    Json(forge_engine::worker_types::types_json())
+}
+
+#[derive(Deserialize)]
+pub(crate) struct NewWorker {
+    name: String,
+    #[serde(rename = "type")]
+    worker_type: String,
+    /// Extra instructions on top of the type's role.
+    #[serde(default)]
+    role: Option<String>,
+}
+
+/// `POST /api/projects/{id}/workers {name, type, role?}`: add a worker from a built-in type.
+pub(crate) async fn create_worker(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+    Json(b): Json<NewWorker>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    require_prime_role(&s, &p)?;
+    let projects = s.engine.projects();
+    let Some(pr) = projects.get(&id) else {
+        return Err(not_found(&id));
+    };
+    let name = b.name.trim();
+    if !forge_engine::projects::valid_name(name) {
+        return Err(err(StatusCode::BAD_REQUEST, "worker name must be lowercase letters, digits, `-` or `_`"));
+    }
+    if b.worker_type.trim().is_empty() || forge_engine::worker_types::worker_type(b.worker_type.trim()).is_none() {
+        return Err(err(StatusCode::BAD_REQUEST, forge_engine::worker_types::unknown_type_error(b.worker_type.trim())));
+    }
+    if pr.workers.contains_key(name) {
+        return Err(err(StatusCode::CONFLICT, format!("worker `{name}` already exists")));
+    }
+    let def = forge_engine::projects::WorkerDefaults {
+        role: b.role.unwrap_or_default().trim().to_string(),
+        worker_type: Some(b.worker_type.trim().to_string()),
+        ..Default::default()
+    };
+    let w = projects.define_worker(&id, def, name).map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    s.chat.notice(&id, format!("{} added worker `{name}` (type `{}`)", p.username, b.worker_type.trim()), "info", None);
+    let pr = projects.get(&id).ok_or_else(|| not_found(&id))?;
+    Ok((StatusCode::CREATED, Json(forge_engine::worker_types::worker_json(&w, &pr))))
 }
 
 #[derive(Deserialize)]

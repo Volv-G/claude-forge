@@ -857,12 +857,16 @@ impl ChatManager {
         if let Some(d) = &project.description {
             s.push_str(&format!("- description: {d}\n"));
         }
+        s.push_str("- built-in worker types (define_worker(name, type)):\n");
+        for t in crate::worker_types::WORKER_TYPES {
+            s.push_str(&format!("  - `{}`: {}\n", t.id, t.summary));
+        }
         if project.workers.is_empty() {
             s.push_str("- workers: none defined yet\n");
         } else {
             s.push_str("- workers:\n");
             for w in project.workers.values() {
-                let role = w.role.lines().next().unwrap_or("").chars().take(160).collect::<String>();
+                let role = crate::worker_types::summary_line(w).chars().take(240).collect::<String>();
                 let memory = if w.has_memory() { "has memory" } else { "fresh" };
                 let fmt_labels = |id: &str| match w.instances.get(id) {
                     Some(i) if !i.labels.is_empty() => format!(" [{}]", i.labels.join(", ")),
@@ -2114,6 +2118,27 @@ mod tests {
         engine.events().deliveries().prime_turn_started(&id);
         engine.events().deliveries().prime_turn_ended(&id, true);
         assert_eq!(status()[1].1, DeliveryStatus::Done);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn prime_prompt_lists_builtin_types_and_typed_worker_lines() {
+        use crate::projects::WorkerDefaults;
+        let (mgr, engine, id, root) = question_env("types-prompt");
+        let store = engine.projects();
+        store.define_worker(&id, WorkerDefaults { worker_type: Some("auditor".into()), role: "Your area: ui/\nmore".into(), ..Default::default() }, "audit-ui").unwrap();
+        store.define_worker(&id, WorkerDefaults { worker_type: Some("reviewer".into()), ..Default::default() }, "reviewer").unwrap();
+        store.define_worker(&id, WorkerDefaults { role: "custom first line\nsecond".into(), ..Default::default() }, "legacy").unwrap();
+        let s = mgr.system_prompt(&store.get(&id).unwrap());
+        let section = &s[s.find("## This project").unwrap()..];
+        for t in crate::worker_types::WORKER_TYPES {
+            assert!(section.contains(&format!("`{}`: {}", t.id, t.summary)), "{}", t.id);
+        }
+        let a = crate::worker_types::worker_type("auditor").unwrap().summary;
+        assert!(section.contains(&format!("`audit-ui` (fresh): auditor: {a} — Your area: ui/\n")), "{section}");
+        let r = crate::worker_types::worker_type("reviewer").unwrap().summary;
+        assert!(section.contains(&format!("`reviewer` (fresh): reviewer: {r}\n")), "{section}");
+        assert!(section.contains("`legacy` (fresh): custom first line\n"), "{section}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

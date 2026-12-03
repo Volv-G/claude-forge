@@ -2,7 +2,7 @@ name: consolidate
 description: >
   Tidy one scope of the knowledge base ("dreaming"): merge near-duplicate notes,
   re-verify notes that are stale or were reported wrong, and maintain a few topic
-  wiki pages. Needs a worker of kind `investigator`. Meant to run on a schedule
+  wiki pages. Needs an investigator worker (created from the built-in type if missing). Meant to run on a schedule
   (a trigger with a schedule source and this pipeline as target); global changes are
   proposed to the user in one batched question.
 inputs:

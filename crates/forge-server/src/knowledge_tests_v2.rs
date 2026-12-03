@@ -115,6 +115,8 @@ async fn consolidation_tools_are_for_the_investigator_and_global_changes_make_on
 async fn consolidate_now_starts_the_pipeline_for_prime() {
     let e = env().await;
     let c = Ctx { s: e.s.clone(), project: "demo".into() };
+    // A worker named `investigator` that isn't one: refused (a missing one would be created from the type).
+    c.call("define_worker", &json!({"name": "investigator", "type": "coder"})).await.unwrap();
     let err = c.call("consolidate_now", &json!({})).await.unwrap_err();
     assert!(err.contains("define_worker"), "{err}");
     assert!(c.call("consolidate_now", &json!({"scope": "other"})).await.unwrap_err().contains("scope"));

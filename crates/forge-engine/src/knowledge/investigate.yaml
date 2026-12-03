@@ -1,8 +1,8 @@
 name: investigate
 description: >
   Answer a question about the project from the knowledge base, or investigate it
-  (code, git history, logs, the web) and record what was learned. Needs a worker
-  of kind `investigator` (define_worker with kind: investigator).
+  (code, git history, logs, the web) and record what was learned. Needs an investigator worker
+  (created from the built-in type if missing).
 inputs:
   - name: question
     type: string

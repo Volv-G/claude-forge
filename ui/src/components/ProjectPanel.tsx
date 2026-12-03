@@ -1,7 +1,7 @@
 import { PagesSection } from "./PagesSection";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { ChatStatus, PipelineDetail, Project, ProjectDetail, ProjectSummary, Worker, WorktreeInfo } from "../api/types";
+import type { ChatStatus, PipelineDetail, Project, ProjectDetail, ProjectSummary, Worker, WorkerType, WorktreeInfo } from "../api/types";
 import { workerHasMemory, workerLastUsed } from "../api/types";
 import { InstanceLabels, LabelChip } from "./Labels";
 import { useAuth } from "../state/auth";
@@ -11,6 +11,7 @@ import { PRIME_AGENT, activeFilter, agentHref, allInstanceLabels, filterWorkers,
 import { Copyable, Diagnostics, StatusPill } from "./common";
 import { PipelineGraphView } from "../graph/PipelineGraphView";
 import { Modal } from "./Modal";
+import { overrideLines, suggestWorkerName, typeBadge } from "../util/workerTypes";
 import { TriggersSection } from "./TriggersSection";
 import { SessionPicker } from "./SessionPicker";
 
@@ -283,9 +284,11 @@ function WorkerRow({
   onFilter,
   activeLabel,
   worktrees,
+  types,
 }: {
   projectId: string;
   worktrees: WorktreeInfo[];
+  types: WorkerType[];
   w: Worker;
   canManage: boolean;
   onChanged: () => void;
@@ -296,6 +299,10 @@ function WorkerRow({
   // Which instance's labels are being edited: "" = main workspace, a worktree id, or null.
   const [editing, setEditing] = useState<string | null>(null);
   const [showRole, setShowRole] = useState(false);
+  // What the worker actually runs with: the type's role + project rules + its extras.
+  const role = w.resolved?.role ?? w.role;
+  const badge = typeBadge(w, types);
+  const overrides = overrideLines(w, types);
   const hasMemory = workerHasMemory(w);
   const lastUsed = workerLastUsed(w);
   const live = workerStatusLine(w);
@@ -337,23 +344,28 @@ function WorkerRow({
       <div className="worker-top">
         <div className="worker-head">
           <span className={`worker-dot ${w.busy || live ? "busy" : hasMemory ? "mem" : "fresh"}`} />
-          <a className="strong mono worker-name worker-link" href={agentHref(projectId, w.name)} title={`${w.role ? `${w.name}\n\n${w.role}\n\n` : ""}Open: what ${w.name} is doing and has done`}>
+          <a className="strong mono worker-name worker-link" href={agentHref(projectId, w.name)} title={`${role ? `${w.name}\n\n${role}\n\n` : ""}Open: what ${w.name} is doing and has done`}>
             {w.name}
             <span className="link-chev" aria-hidden="true"> ›</span>
           </a>
           <span className="muted small" title="Instances of this role: the main workspace and each worktree">
             {workersSummary(w, keys)}
           </span>
-          {w.model && <span className="muted small">{w.model}</span>}
+          {badge && (
+            <span className={`tag ${badge.unknown ? "tag-warn" : ""}`} title={w.type ? (badge.unknown ? `Type \`${w.type}\` is not known to this Forge: the worker runs with its own role only` : `Linked to the built-in worker type \`${w.type}\`: role, model, permissions and tools come from it unless overridden`) : undefined}>
+              {badge.text}
+            </span>
+          )}
+          {(w.resolved?.model ?? w.model) && <span className="muted small">{w.resolved?.model ?? w.model}</span>}
           <span className={`tag ${hasMemory ? "tag-mem" : ""}`} title={live?.tooltip ?? (hasMemory ? "has a session in at least one place (see below)" : "no session yet")}>
             {live?.short ?? (w.busy ? "working" : hasMemory ? "has memory" : "fresh")}
           </span>
         </div>
-        {(canManage || w.role) && (
+        {(canManage || role) && (
           <RowMenu
             label={`Actions for ${w.name}`}
             items={[
-              ...(w.role ? [{ key: "role", text: showRole ? "hide role" : "show role", onSelect: () => setShowRole((v) => !v) }] : []),
+              ...(role ? [{ key: "role", text: showRole ? "hide role" : "show role", onSelect: () => setShowRole((v) => !v) }] : []),
               ...(canManage
                 ? [
                     ...(mainLabels.length === 0 && editing !== "" ? [{ key: "labels", text: "label main workspace", onSelect: () => setEditing("") }] : []),
@@ -375,10 +387,15 @@ function WorkerRow({
           />
         )}
       </div>
-      {w.role && showRole && <div className="worker-role muted small">{w.role}</div>}
+      {role && showRole && <div className="worker-role muted small">{role}</div>}
+      {overrides.length > 0 && (
+        <div className="muted tiny" title="Project-level overrides of the built-in type">
+          overrides: {overrides.join(" · ")}
+        </div>
+      )}
       <div className="muted tiny">
-        {w.permission_mode && <span>{w.permission_mode} · </span>}
-        {w.allowed_tools.length > 0 && <span>{w.allowed_tools.join(", ")} · </span>}
+        {(w.resolved?.permission_mode ?? w.permission_mode) && <span>{w.resolved?.permission_mode ?? w.permission_mode} · </span>}
+        {(w.resolved?.allowed_tools ?? w.allowed_tools).length > 0 && <span>{(w.resolved?.allowed_tools ?? w.allowed_tools).join(", ")} · </span>}
         <span title={lastUsed ? fmtTime(lastUsed) : undefined}>last used {lastUsed ? fmtRelative(lastUsed) : "never"}</span>
       </div>
       <WorkerMemory projectId={projectId} w={w} canManage={canManage} onChanged={onChanged} />
@@ -762,6 +779,64 @@ function PrimeEditMode({ p, busy, canManage, onChanged }: { p: Project; busy: bo
   );
 }
 
+/** Pick a built-in worker type, name the worker and optionally add extra instructions. */
+function AddWorkerModal({ projectId, types, existing, onClose, onAdded }: { projectId: string; types: WorkerType[]; existing: string[]; onClose: () => void; onAdded: () => void }) {
+  const [typeId, setTypeId] = useState(types[0]?.id ?? "");
+  const [name, setName] = useState(() => suggestWorkerName(types[0]?.id ?? "worker", existing));
+  const [role, setRole] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const pick = (id: string) => {
+    setTypeId(id);
+    setName(suggestWorkerName(id, existing));
+  };
+  const submit = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.addWorker(projectId, { name: name.trim(), type: typeId, role: role.trim() || undefined });
+      onAdded();
+      onClose();
+    } catch (e) {
+      setErr((e as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title="Add worker" onClose={onClose}>
+      <div className="muted small">A worker linked to a built-in type: its role, model and tools come from the type.</div>
+      <div className="worker-types" role="radiogroup" aria-label="Worker type">
+        {types.map((t) => (
+          <label key={t.id} className={`worker-type ${t.id === typeId ? "sel" : ""}`}>
+            <input type="radio" name="worker-type" checked={t.id === typeId} onChange={() => pick(t.id)} />
+            <span className="strong">{t.display_name}</span> <span className="small">{t.summary}</span>
+            <div className="muted tiny">
+              {[t.model, t.permission_mode, t.allowed_tools.length ? t.allowed_tools.join(", ") : null].filter(Boolean).join(" · ")}
+            </div>
+          </label>
+        ))}
+      </div>
+      <label className="small">
+        name
+        <input aria-label="Worker name" value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label className="small">
+        extra instructions (optional)
+        <textarea aria-label="Extra instructions" rows={3} value={role} onChange={(e) => setRole(e.target.value)} placeholder="e.g. Your area: ui/" />
+      </label>
+      {err && <div className="callout error small">{err}</div>}
+      <div className="pv-row">
+        <button className="btn primary small" disabled={busy || !name.trim() || !typeId} onClick={() => void submit()}>
+          Add
+        </button>
+        <button className="btn small" onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 function ProjectDetails({
   detail,
   chat,
@@ -776,6 +851,15 @@ function ProjectDetails({
   const { me } = useAuth();
   const canManage = !me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin");
   const [pipeline, setPipeline] = useState<string | null>(null);
+  const [types, setTypes] = useState<WorkerType[]>([]);
+  const [addingWorker, setAddingWorker] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    api.workerTypes().then((t) => !cancelled && setTypes(t), () => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const p = detail.project;
   const status = chat ?? detail.chat;
   const [labelFilter, setLabelFilter] = useState<string | null>(null);
@@ -844,6 +928,14 @@ function ProjectDetails({
       <div className="pdetail-section">
         <div className="pdetail-h">
           Workers <span className="muted">{filter ? `${countInstances(workers)} of ${totalInstances}` : totalInstances}</span>
+          {canManage && types.length > 0 && (
+            <>
+              <div className="spacer" />
+              <button className="link small" onClick={() => setAddingWorker(true)}>
+                + add
+              </button>
+            </>
+          )}
         </div>
         {allWorkers.length > 6 && allLabels.length > 0 && (
           <div className="label-filter">
@@ -852,11 +944,13 @@ function ProjectDetails({
             ))}
           </div>
         )}
-        {allWorkers.length === 0 && <div className="muted small">None yet. Prime defines permanent workers (e.g. coder, reviewer) when a workflow needs them.</div>}
+        {allWorkers.length === 0 && <div className="muted small">None yet. Built-in pipelines create the workers they need; or add one.</div>}
         {workers.map((w) => (
-          <WorkerRow key={w.name} projectId={p.id} worktrees={worktreesAll.filter((t) => t.worker === w.name)} w={w} canManage={canManage} onChanged={onChanged} onFilter={allWorkers.length > 6 ? toggleFilter : undefined} activeLabel={filter} />
+          <WorkerRow key={w.name} projectId={p.id} types={types} worktrees={worktreesAll.filter((t) => t.worker === w.name)} w={w} canManage={canManage} onChanged={onChanged} onFilter={allWorkers.length > 6 ? toggleFilter : undefined} activeLabel={filter} />
         ))}
       </div>
+
+      {addingWorker && <AddWorkerModal projectId={p.id} types={types} existing={allWorkers.map((w) => w.name)} onClose={() => setAddingWorker(false)} onAdded={onChanged} />}
 
       <div className="pdetail-section">
         <div className="pdetail-h">

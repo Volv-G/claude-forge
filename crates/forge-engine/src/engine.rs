@@ -2087,6 +2087,14 @@ const HUMAN_GUIDANCE: &str = "You can ask the human with the `ask_human` tool (m
 
 /// Knowledge tools every agent node has on its forge-human endpoint.
 pub const KNOWLEDGE_TOOLS: &[&str] = &["recall", "get_note", "list_notes", "rate_note"];
+/// The worker's resolved role, followed by the node's own `system_prompt` when that differs.
+fn worker_system_prompt(role: &str, node_prompt: Option<String>) -> String {
+    match node_prompt {
+        Some(extra) if extra.trim() != role.trim() => format!("{role}\n\n{extra}"),
+        _ => role.to_string(),
+    }
+}
+
 /// Added for investigator workers.
 pub const INVESTIGATOR_TOOLS: &[&str] = &["remember", "promote", "update_note", "consolidation_candidates", "merge_notes", "archive_note", "confirm_note", "write_wiki_page", "submit_global_changes"];
 
@@ -2205,16 +2213,27 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
             return Outcome::failed(Value::Null, format!("node uses worker `{name}` but the run has no project"));
         };
         let projects = ctx.inner.projects.clone();
-        let defaults = WorkerDefaults {
-            kind: None,
-            role: a.system_prompt.clone().unwrap_or_default(),
-            model: a.model.clone(),
-            permission_mode: a.permission_mode.clone(),
-            allowed_tools: a.allowed_tools.clone(),
-            disallowed_tools: a.disallowed_tools.clone(),
+        // A missing worker named like a built-in type is created from it (linked, template defaults;
+        // the node's own system_prompt, model and tools still apply to this node by the precedence below).
+        let defaults = if crate::worker_types::worker_type(name).is_some() {
+            WorkerDefaults { worker_type: Some(name.clone()), ..Default::default() }
+        } else {
+            WorkerDefaults {
+                kind: None,
+                worker_type: None,
+                role: a.system_prompt.clone().unwrap_or_default(),
+                model: a.model.clone(),
+                permission_mode: a.permission_mode.clone(),
+                allowed_tools: a.allowed_tools.clone(),
+                disallowed_tools: a.disallowed_tools.clone(),
+            }
         };
+        let from_type = defaults.worker_type.is_some() && !projects.get(&project).is_some_and(|p| p.workers.contains_key(name));
         if let Err(e) = projects.ensure_worker(&project, name, defaults) {
             return Outcome::failed(Value::Null, format!("worker `{name}`: {e:#}"));
+        }
+        if from_type {
+            sink.system(format!("created worker `{name}` from the built-in type"));
         }
         let instance = ctx.run.state.lock().unwrap().worktree.clone().unwrap_or_default();
         let lock = projects.worker_lock(&project, name, &instance);
@@ -2232,19 +2251,20 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
         let Some(w) = projects.get(&project).and_then(|p| p.workers.get(name).cloned()) else {
             return Outcome::failed(Value::Null, format!("worker `{name}` was removed"));
         };
-        if !w.role.trim().is_empty() {
-            req.system_prompt = Some(match req.system_prompt.take() {
-                Some(extra) if extra.trim() != w.role.trim() => format!("{}\n\n{}", w.role, extra),
-                _ => w.role.clone(),
-            });
+        let resolved = match projects.get(&project) {
+            Some(p) => crate::worker_types::resolve(&w, &p),
+            None => return Outcome::failed(Value::Null, format!("project `{project}` was removed")),
+        };
+        if !resolved.role.trim().is_empty() {
+            req.system_prompt = Some(worker_system_prompt(&resolved.role, req.system_prompt.take()));
         }
-        req.model = req.model.take().or(w.model.clone());
-        req.permission_mode = req.permission_mode.take().or(w.permission_mode.clone());
+        req.model = req.model.take().or(resolved.model);
+        req.permission_mode = req.permission_mode.take().or(resolved.permission_mode);
         if req.allowed_tools.is_empty() {
-            req.allowed_tools = w.allowed_tools.clone();
+            req.allowed_tools = resolved.allowed_tools;
         }
         if req.disallowed_tools.is_empty() {
-            req.disallowed_tools = w.disallowed_tools.clone();
+            req.disallowed_tools = resolved.disallowed_tools;
         }
         let inst = w.instances.get(&instance).cloned().unwrap_or_default();
         // Messages that arrived while the worker was away (human answers to its questions).
@@ -2453,6 +2473,21 @@ mod tests {
     use super::*;
     use forge_pipeline::validate::EmptyLibrary;
     use std::time::Duration;
+
+    #[test]
+    fn node_system_prompt_is_appended_to_the_template_role() {
+        use crate::projects::{Project, Worker};
+        let p: Project = serde_json::from_value(json!({"id": "demo", "name": "demo", "workspace": "/w", "created_at": "2026-01-01T00:00:00Z"})).unwrap();
+        // A worker created lazily from the `coder` type has an empty own role.
+        let w = Worker::blank("coder");
+        let mut w = w;
+        w.worker_type = Some("coder".into());
+        let role = crate::worker_types::resolve(&w, &p).role;
+        let composed = worker_system_prompt(&role, Some("node text".into()));
+        assert!(composed.starts_with("You are a coder") && composed.ends_with("\n\nnode text"), "{composed}");
+        assert_eq!(worker_system_prompt("same", Some(" same ".into())), "same");
+        assert_eq!(worker_system_prompt("r", None), "r");
+    }
 
     fn sched(yaml: &str) -> Sched {
         let spec = parse_component(yaml).unwrap();

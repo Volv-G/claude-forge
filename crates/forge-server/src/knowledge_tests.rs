@@ -287,3 +287,61 @@ async fn define_worker_kind_and_project_settings() {
 }
 
 include!("knowledge_tests_v2.rs");
+
+#[tokio::test(flavor = "multi_thread")]
+async fn builtin_worker_types_over_mcp_and_rest() {
+    let e = env().await;
+    let c = Ctx { s: e.s.clone(), project: "demo".into() };
+    let worker = |n: &str| e.s.engine.projects().get("demo").unwrap().workers[n].clone();
+    // Schema: `type` enum is the registry, `role` is not required.
+    let defs = crate::mcp::tool_list(false);
+    let d = defs.iter().find(|t| t["name"] == "define_worker").unwrap();
+    let ids: Vec<&str> = forge_engine::worker_types::WORKER_TYPES.iter().map(|t| t.id).collect();
+    assert_eq!(d["inputSchema"]["properties"]["type"]["enum"], json!(ids));
+    assert_eq!(d["inputSchema"]["required"], json!(["name"]));
+    // Typed without role; role required without a type.
+    let r = c.call("define_worker", &json!({"name": "coder", "type": "coder"})).await.unwrap();
+    assert_eq!(r["type"], "coder");
+    assert!(c.call("define_worker", &json!({"name": "x"})).await.unwrap_err().contains("`role` is required"));
+    assert!(c.call("define_worker", &json!({"name": "x", "type": "nope"})).await.unwrap_err().contains("unknown worker type"));
+    assert!(c.call("define_worker", &json!({"name": "coder", "type": "", "role": " "})).await.unwrap_err().contains("`role` is required"));
+    // type omitted keeps the type.
+    c.call("define_worker", &json!({"name": "coder", "permission_mode": "bypassPermissions"})).await.unwrap();
+    assert_eq!(worker("coder").worker_type.as_deref(), Some("coder"));
+    // list_workers shows type and resolved.
+    let l = c.call("list_workers", &json!({})).await.unwrap();
+    let w = &l["workers"][0];
+    assert_eq!(w["type"], "coder");
+    assert_eq!(w["resolved"]["permission_mode"], "bypassPermissions");
+    assert_eq!(w["resolved"]["model"], "sonnet");
+    // Typed investigator keeps its kind when re-defined without kind.
+    c.call("define_worker", &json!({"name": "investigator", "type": "investigator"})).await.unwrap();
+    c.call("define_worker", &json!({"name": "investigator", "permission_mode": "bypassPermissions"})).await.unwrap();
+    assert_eq!(worker("investigator").kind.as_deref(), Some("investigator"));
+    // A custom investigator linked to another type without kind loses it, and the response says so.
+    c.call("define_worker", &json!({"name": "scout", "role": "r", "kind": "investigator"})).await.unwrap();
+    let r = c.call("define_worker", &json!({"name": "scout", "type": "coder"})).await.unwrap();
+    assert!(worker("scout").kind.is_none());
+    assert!(r["warning"].as_str().unwrap().contains("no longer one"), "{r}");
+    // worker_context via MCP and REST.
+    c.call("update_project", &json!({"worker_context": "never touch port 1"})).await.unwrap();
+    assert_eq!(e.s.engine.projects().get("demo").unwrap().worker_context.as_deref(), Some("never touch port 1"));
+    let (st, v) = e.http("PATCH", "/api/projects/demo", None, Some(json!({"worker_context": "x".repeat(4001)}))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    let (st, v) = e.http("GET", "/api/projects/demo", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(v["project"]["workers"]["coder"]["resolved"]["role"].as_str().unwrap().contains("## This project\nnever touch port 1"));
+    // REST: types list, add from a type.
+    let (st, v) = e.http("GET", "/api/worker-types", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v.as_array().unwrap().len(), 6);
+    assert!(v[0]["role"].as_str().unwrap().len() > 100 && v[0]["id"] == "coder");
+    let (st, v) = e.http("POST", "/api/projects/demo/workers", None, Some(json!({"name": "audit-ui", "type": "auditor", "role": "Your area: ui/"}))).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(v["type"], "auditor");
+    assert_eq!(v["resolved"]["model"], "opus");
+    assert_eq!(e.http("POST", "/api/projects/demo/workers", None, Some(json!({"name": "audit-ui", "type": "auditor"}))).await.0, StatusCode::CONFLICT);
+    assert_eq!(e.http("POST", "/api/projects/demo/workers", None, Some(json!({"name": "a", "type": "nope"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(e.http("POST", "/api/projects/demo/workers", None, Some(json!({"name": "Bad Name", "type": "coder"}))).await.0, StatusCode::BAD_REQUEST);
+    e.finish();
+}

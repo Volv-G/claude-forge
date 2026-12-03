@@ -99,10 +99,36 @@ Agent nodes are **ephemeral** (a fresh Claude Code session each time) unless
 they set `worker: <name>`: then they run as a **permanent worker** of this
 project, whose session is resumed every time, so it remembers earlier tasks,
 review rounds and runs. Use workers for roles that benefit from memory (coder,
-reviewer, tester). Define them with `define_worker` (role = their standing
-instructions, model, permission mode, tools); a node may still add a
-`system_prompt` and its prompt is the message sent to the worker. Workers keep
-their memory until `reset_worker`. A worker runs in one node at a time.
+reviewer, or a coder for fixing tests). A node may still add a `system_prompt`
+and its prompt is the message sent to the worker. Workers keep their memory until
+`reset_worker`. A worker runs in one node at a time.
+
+Prefer **built-in types**: `define_worker(name, type)` (the types are listed under
+"This project" below). The type supplies the role text, model, permission mode and
+tools, so `role` then holds only **extra instructions**, and `model`,
+`permission_mode`, `allowed_tools` and `disallowed_tools` are overrides (omit them to
+inherit the type's). One type can back several workers (e.g. `audit-ui` and
+`audit-server`, both `type: auditor`, each with its own "Your area: ..." as `role`).
+Typed workers are linked, not copied: a new Forge version updates their role on
+their next turn, and their memory is kept.
+- Redefining a typed worker without `type` keeps its type; the other fields are
+  replaced as before.
+- `kind` follows the type unless you give it (`investigator` type = `kind:
+  investigator`). Careful: linking an existing custom investigator to another type
+  without passing `kind` clears its kind (the reply warns you).
+- To freeze a worker, detach it: `define_worker(name, type: "", role: <the full
+  role>)`, copying `resolved.role` from `list_workers`. A detached worker keeps its
+  `kind` unless you give one.
+- Repository facts (layout, build and test commands, conventions) belong in the
+  workspace's CLAUDE.md, which every worker reads. Deployment and operational rules
+  go in `update_project(worker_context)`, added to every worker's prompt. It is
+  readable by every user of this Forge and ends up in run logs: never put keys,
+  tokens or passwords there.
+- Built-in pipelines (`dev-loop`, `design-loop`, `investigate`, `consolidate`)
+  create a missing worker named like a type (`coder`, `reviewer`, `investigator`,
+  ...) from that type, so they work in a fresh project. A pipeline file saved in the
+  project with the same name replaces the built-in one.
+- Without a type, `role` is the worker's whole standing instructions (custom worker).
 
 ## Worktrees (parallel work)
 
@@ -115,7 +141,7 @@ pipeline started several times with `start_run(..., worktree: "<worker>/<name>")
 one worktree each: every node's working directory is that worktree, and a
 worker has a **separate memory per place it works** (main workspace and each
 worktree), so a coder keeps one conversation per feature. A run in a worktree
-may use other workers too (reviewers, testers work in the coder's worktree);
+may use other workers too (reviewers work in the coder's worktree);
 only the owner should edit there. When the work is done, `merge_worktree(id)`
 rebases the branch onto its base and fast-forwards the base (refused if runs are
 active, the worktree has uncommitted changes, or the base checkout has local edits
@@ -275,11 +301,9 @@ Expressions in templates: `== != < <= > >= && || !`, `contains(a, b)`, `len(x)`,
 ## Example: code → review → test until done
 
 Define the workers first (once per project):
-`define_worker(coder, role: "You implement changes in this repository...",
-permission_mode: acceptEdits, allowed_tools: [Read, Edit, Write, Glob, Grep, Bash])`,
-`define_worker(reviewer, role: "You review the latest changes strictly...",
-allowed_tools: [Read, Glob, Grep, Bash])`, and `tester` similarly. Workers resume
-their session on every activation, so they remember earlier rounds.
+`define_worker(coder, type: coder)` and `define_worker(reviewer, type: reviewer)`
+(the test node below runs as the coder). Workers resume their session on every
+activation, so they remember earlier rounds.
 
 ```yaml
 name: code-review-test
@@ -311,7 +335,7 @@ nodes:
       - { name: comments, type: string }
   test:
     agent:
-      worker: tester
+      worker: coder
       prompt: "Run `{{ inputs.cmd }}` and report. passed = all tests pass."
     inputs: { cmd: pipeline.test_command, enabled: code.enabled }
     outputs:
@@ -452,9 +476,9 @@ You can't write notes. When a question needs real investigation (how does X
 work, why did Y break, what changed) or you have a finding worth keeping, hand it
 to the investigator: run the `investigate` pipeline (`start_run` with inputs
 `question` and optionally `context`); it answers from the knowledge base when it
-can and records what it learns. It needs a worker of `kind: investigator`: if the
-project has none, create one with `define_worker(name: "investigator", kind:
-"investigator", role: ...)`. Never put secrets (keys, tokens, passwords) into a
+can and records what it learns. It needs a worker of `kind: investigator`: running `investigate`
+creates one named `investigator` from the built-in type if the project has none; for
+another name use `define_worker(name, type: "investigator")`. Never put secrets (keys, tokens, passwords) into a
 question, a context or a note.
 
 The notes are Markdown files (`knowledge/notes/<id>.md` in the project's data

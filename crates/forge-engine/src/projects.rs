@@ -23,6 +23,11 @@ pub struct Worker {
     /// Role marker: `investigator` is the only kind of worker that writes the knowledge base.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// Built-in type this worker is linked to (see worker_types.rs); `None` = custom worker.
+    /// For a typed worker `role` holds only extra instructions and the other fields are
+    /// overrides on top of the template.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub worker_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,11 +81,12 @@ pub struct WorkerInstance {
 }
 
 impl Worker {
-    fn blank(name: &str) -> Worker {
+    pub(crate) fn blank(name: &str) -> Worker {
         Worker {
             name: name.to_string(),
             role: String::new(),
             kind: None,
+            worker_type: None,
             model: None,
             permission_mode: None,
             allowed_tools: vec![],
@@ -217,6 +223,22 @@ pub struct Project {
     /// Knowledge base settings (auto-recall).
     #[serde(default)]
     pub knowledge: crate::knowledge::KnowledgeConfig,
+    /// Deployment/operational rules added to every worker's prompt (max [MAX_WORKER_CONTEXT_CHARS]).
+    /// Readable by every user of this Forge and part of the run logs: never put keys, tokens
+    /// or passwords here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_context: Option<String>,
+}
+
+pub const MAX_WORKER_CONTEXT_CHARS: usize = 4000;
+
+/// Validate a `worker_context` value: trimmed; empty = clear (`None`).
+pub fn normalize_worker_context(v: &str) -> std::result::Result<Option<String>, String> {
+    let v = v.trim();
+    if v.chars().count() > MAX_WORKER_CONTEXT_CHARS {
+        return Err(format!("worker_context is too long (max {MAX_WORKER_CONTEXT_CHARS} characters)"));
+    }
+    Ok(if v.is_empty() { None } else { Some(v.to_string()) })
 }
 
 /// Is `kind` a worker kind Forge knows (`None`/empty = a plain worker)?
@@ -226,6 +248,27 @@ pub fn normalize_kind(kind: Option<&str>) -> std::result::Result<Option<String>,
         Some(crate::knowledge::KIND_INVESTIGATOR) => Ok(Some(crate::knowledge::KIND_INVESTIGATOR.to_string())),
         Some(other) => Err(format!("unknown worker kind `{other}` (the only kind is `investigator`; omit it for a plain worker)")),
     }
+}
+
+/// `Some(id)` of a known built-in type (error for an unknown one); `None`/empty = no type.
+fn check_type(t: Option<&str>) -> Result<Option<String>> {
+    match t.map(str::trim).filter(|t| !t.is_empty()) {
+        None => Ok(None),
+        Some(id) if crate::worker_types::worker_type(id).is_some() => Ok(Some(id.to_string())),
+        Some(id) => Err(anyhow::anyhow!(crate::worker_types::unknown_type_error(id))),
+    }
+}
+
+/// The `kind` a worker gets when its definition is written (the table in docs/design/builtin-workers.md 3.3).
+fn resolve_kind(given: Option<&str>, new_type: Option<&str>, current: Option<&str>, detach: bool) -> Result<Option<String>> {
+    if let Some(k) = given {
+        return normalize_kind(Some(k)).map_err(anyhow::Error::msg);
+    }
+    Ok(match new_type.and_then(crate::worker_types::worker_type) {
+        Some(t) => t.kind.map(str::to_string),
+        None if detach => current.map(str::to_string),
+        None => None,
+    })
 }
 
 /// A git identity (`Name <email>`), passed per command, never written to a git config.
@@ -271,11 +314,15 @@ impl GitIdentity {
     }
 }
 
-/// Defaults for a worker created implicitly by the first node that uses it.
+/// A worker definition to store (implicitly created by a node, or `define_worker`).
 #[derive(Debug, Clone, Default)]
 pub struct WorkerDefaults {
+    /// Typed worker: extra instructions; custom worker: the whole role.
     pub role: String,
+    /// `None` = not given (see [ProjectStore::define_worker]), `Some("")` = none, `Some("investigator")`.
     pub kind: Option<String>,
+    /// `None` = not given (keep the current type), `Some("")` = detach, `Some(id)` = link to a built-in type.
+    pub worker_type: Option<String>,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
     pub allowed_tools: Vec<String>,
@@ -474,6 +521,7 @@ impl ProjectStore {
             cleanup_pending: Vec::new(),
             git_identity: None,
             knowledge: Default::default(),
+            worker_context: None,
         };
         self.save(&p)?;
         projects.insert(id, p.clone());
@@ -575,13 +623,17 @@ impl ProjectStore {
         Ok(removed)
     }
 
-    /// Get a worker, creating it from `defaults` if it doesn't exist yet.
+    /// Get a worker, creating it from `defaults` if it doesn't exist yet. A typed new worker
+    /// (`defaults.worker_type = Some(id)`) gets the template's `kind` unless `defaults.kind` is given.
     pub fn ensure_worker(&self, project: &str, name: &str, defaults: WorkerDefaults) -> Result<Worker> {
         anyhow::ensure!(valid_name(name), "worker name must be lowercase letters, digits, `-` or `_`");
+        let wtype = check_type(defaults.worker_type.as_deref())?;
+        let kind = resolve_kind(defaults.kind.as_deref(), wtype.as_deref(), None, false)?;
         let p = self.update(project, |p| {
             p.workers.entry(name.to_string()).or_insert_with(|| Worker {
                 role: defaults.role,
-                kind: defaults.kind,
+                kind,
+                worker_type: wtype,
                 model: defaults.model,
                 permission_mode: defaults.permission_mode,
                 allowed_tools: defaults.allowed_tools,
@@ -593,18 +645,33 @@ impl ProjectStore {
     }
 
     /// Create or redefine a worker. Its memory (session) is kept.
+    ///
+    /// `type`: omitted keeps the current type, `""` detaches (custom worker), an id links.
+    /// `kind` when omitted: a typed worker gets the template's kind, a detached worker keeps its
+    /// current kind, a custom worker has none; when given (`""` = none) it always wins.
     pub fn define_worker(&self, project: &str, def: WorkerDefaults, name: &str) -> Result<Worker> {
         anyhow::ensure!(valid_name(name), "worker name must be lowercase letters, digits, `-` or `_`");
+        let wtype_given = check_type(def.worker_type.as_deref())?;
+        let detach = def.worker_type.as_deref() == Some("");
+        let mut err = None;
         let p = self.update(project, |p| {
             let w = p.workers.entry(name.to_string()).or_insert_with(|| Worker::blank(name));
+            let new_type = if detach { None } else { wtype_given.or_else(|| w.worker_type.clone()) };
+            match resolve_kind(def.kind.as_deref(), new_type.as_deref(), w.kind.as_deref(), detach) {
+                Ok(k) => w.kind = k,
+                Err(e) => {
+                    err = Some(e);
+                    return;
+                }
+            }
+            w.worker_type = new_type;
             w.role = def.role;
-            w.kind = def.kind;
             w.model = def.model;
             w.permission_mode = def.permission_mode;
             w.allowed_tools = def.allowed_tools;
             w.disallowed_tools = def.disallowed_tools;
         })?;
-        Ok(p.workers[name].clone())
+        err.map_or_else(|| Ok(p.workers[name].clone()), Err)
     }
 
     /// Replace the labels of one instance (`worktree` is a worktree id or `""` for the
@@ -1044,5 +1111,105 @@ mod tests {
         store.update("demo", |p| p.archived_at = Some(Utc::now())).unwrap();
         assert_eq!(rx.try_recv().unwrap(), ev("settings"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn typed(t: &str) -> WorkerDefaults {
+        WorkerDefaults { worker_type: Some(t.into()), ..Default::default() }
+    }
+
+    fn store_with_project() -> (ProjectStore, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("forge-proj-test-{}", rand::random::<u32>()));
+        let store = ProjectStore::open(&dir).unwrap();
+        store.create("Demo", None, &dir, None).unwrap();
+        (store, dir)
+    }
+
+    #[test]
+    fn define_worker_type_semantics() {
+        let (store, dir) = store_with_project();
+        // type given: linked, template defaults stay empty on the worker.
+        let w = store.define_worker("demo", typed("coder"), "coder").unwrap();
+        assert_eq!(w.worker_type.as_deref(), Some("coder"));
+        assert!(w.role.is_empty() && w.model.is_none() && w.allowed_tools.is_empty());
+        assert!(store.define_worker("demo", typed("nope"), "x").unwrap_err().to_string().contains("unknown worker type \"nope\" (built-in types: coder, reviewer"));
+        // type omitted keeps the type; the rest is replaced (override).
+        let w = store.define_worker("demo", WorkerDefaults { role: "extra".into(), permission_mode: Some("bypassPermissions".into()), ..Default::default() }, "coder").unwrap();
+        assert_eq!(w.worker_type.as_deref(), Some("coder"));
+        assert_eq!((w.role.as_str(), w.permission_mode.as_deref()), ("extra", Some("bypassPermissions")));
+        // detach: custom worker with the given role.
+        let w = store.define_worker("demo", WorkerDefaults { worker_type: Some(String::new()), role: "full role".into(), ..Default::default() }, "coder").unwrap();
+        assert!(w.worker_type.is_none());
+        assert_eq!(w.role, "full role");
+        // Memory is kept across all of it.
+        store.update_worker("demo", "coder", |w| w.instances.entry(String::new()).or_default().session_id = Some("s".into())).unwrap();
+        let w = store.define_worker("demo", typed("coder"), "coder").unwrap();
+        assert!(w.has_memory());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kind_on_redefinition_follows_the_table() {
+        let (store, dir) = store_with_project();
+        let kind = |n: &str| store.get("demo").unwrap().workers[n].kind.clone();
+        let inv = Some("investigator".to_string());
+        // typed, kind omitted: the template's kind (investigator -> investigator, others none).
+        store.define_worker("demo", typed("investigator"), "investigator").unwrap();
+        assert_eq!(kind("investigator"), inv);
+        // Re-defining a typed investigator without kind (migration step 3) keeps it.
+        store.define_worker("demo", WorkerDefaults { permission_mode: Some("bypassPermissions".into()), ..Default::default() }, "investigator").unwrap();
+        assert_eq!(kind("investigator"), inv);
+        store.define_worker("demo", WorkerDefaults { worker_type: Some("investigator".into()), permission_mode: Some("bypassPermissions".into()), ..Default::default() }, "investigator").unwrap();
+        assert_eq!(kind("investigator"), inv);
+        // explicit "" clears it on a typed worker.
+        store.define_worker("demo", WorkerDefaults { kind: Some(String::new()), ..Default::default() }, "investigator").unwrap();
+        assert_eq!(kind("investigator"), None);
+        store.define_worker("demo", typed("investigator"), "investigator").unwrap();
+        // detach without kind keeps it; with kind the given value wins.
+        store.define_worker("demo", WorkerDefaults { worker_type: Some(String::new()), role: "r".into(), ..Default::default() }, "investigator").unwrap();
+        assert_eq!(kind("investigator"), inv);
+        store.define_worker("demo", WorkerDefaults { worker_type: Some(String::new()), role: "r".into(), kind: Some(String::new()), ..Default::default() }, "investigator").unwrap();
+        assert_eq!(kind("investigator"), None);
+        // custom (never typed): kind omitted = none, as before; given = given.
+        store.define_worker("demo", WorkerDefaults { role: "r".into(), kind: inv.clone(), ..Default::default() }, "scout").unwrap();
+        assert_eq!(kind("scout"), inv);
+        store.define_worker("demo", WorkerDefaults { role: "r2".into(), ..Default::default() }, "scout").unwrap();
+        assert_eq!(kind("scout"), None);
+        // linking a custom worker to coder without kind: none; linking a custom investigator to
+        // a non-investigator type without kind clears it (given kind keeps it).
+        store.define_worker("demo", WorkerDefaults { role: "r".into(), kind: inv.clone(), ..Default::default() }, "scout").unwrap();
+        store.define_worker("demo", WorkerDefaults { worker_type: Some("coder".into()), kind: inv.clone(), ..Default::default() }, "scout").unwrap();
+        assert_eq!(kind("scout"), inv);
+        store.define_worker("demo", typed("coder"), "scout").unwrap();
+        assert_eq!(kind("scout"), None);
+        store.define_worker("demo", WorkerDefaults { role: "r".into(), ..Default::default() }, "plain").unwrap();
+        store.define_worker("demo", typed("coder"), "plain").unwrap();
+        assert_eq!(kind("plain"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_worker_from_a_type_name() {
+        let (store, dir) = store_with_project();
+        let w = store.ensure_worker("demo", "investigator", typed("investigator")).unwrap();
+        assert_eq!((w.worker_type.as_deref(), w.kind.as_deref()), (Some("investigator"), Some("investigator")));
+        assert!(w.role.is_empty());
+        let w = store.ensure_worker("demo", "coder", typed("coder")).unwrap();
+        assert_eq!((w.worker_type.as_deref(), w.kind.as_deref()), (Some("coder"), None));
+        // An existing worker is never touched.
+        let w = store.ensure_worker("demo", "coder", WorkerDefaults { role: "other".into(), ..Default::default() }).unwrap();
+        assert_eq!(w.worker_type.as_deref(), Some("coder"));
+        assert!(w.role.is_empty());
+        // Round-trips through project.json as "type".
+        let again = ProjectStore::open(&dir).unwrap();
+        assert_eq!(again.get("demo").unwrap().workers["coder"].worker_type.as_deref(), Some("coder"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worker_context_is_validated() {
+        assert_eq!(normalize_worker_context("  rules ").unwrap().as_deref(), Some("rules"));
+        assert_eq!(normalize_worker_context("  ").unwrap(), None);
+        assert!(normalize_worker_context(&"x".repeat(MAX_WORKER_CONTEXT_CHARS + 1)).is_err());
+        assert!(normalize_worker_context(&"x".repeat(MAX_WORKER_CONTEXT_CHARS)).is_ok());
     }
 }

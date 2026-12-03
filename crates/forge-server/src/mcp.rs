@@ -238,7 +238,7 @@ impl Ctx {
         let workers: Vec<Value> = p
             .workers
             .values()
-            .map(worker_json)
+            .map(|w| worker_json(w, &p))
             .collect();
         Ok(json!({"workers": workers}))
     }
@@ -251,18 +251,58 @@ impl Ctx {
         if a.get("labels").is_some() {
             return Err("define_worker no longer takes `labels`: labels belong to worker instances. Use label_worker(name, labels, worktree?) or create_worktree(..., labels)".into());
         }
-        let kind = forge_engine::projects::normalize_kind(opt_str(a, "kind"))?;
+        // `kind` and `type` distinguish "omitted" from "" (none / detach).
+        let given = |k: &str| match a.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.trim().to_string())),
+            Some(_) => Err(format!("`{k}` must be a string")),
+        };
+        let kind = given("kind")?;
+        let wtype = given("type")?;
+        if let Some(k) = &kind {
+            forge_engine::projects::normalize_kind(Some(k))?;
+        }
+        let role = opt_str(a, "role").unwrap_or("").to_string();
+        let projects = self.s.engine.projects();
+        let before = projects.get(&self.project).and_then(|p| p.workers.get(name).cloned());
+        let typed_after = match wtype.as_deref() {
+            Some("") => false,
+            Some(_) => true,
+            None => before.as_ref().is_some_and(|w| w.worker_type.is_some()),
+        };
+        if !typed_after && role.trim().is_empty() {
+            return Err("`role` is required for a worker without a type (give `type` to use a built-in type; then `role` is optional extra instructions)".into());
+        }
         let def = WorkerDefaults {
-            role: opt_str(a, "role").unwrap_or("").to_string(),
+            role,
             kind,
+            worker_type: wtype,
             model: opt_str(a, "model").map(String::from),
             permission_mode: opt_str(a, "permission_mode").map(String::from),
             allowed_tools: list("allowed_tools"),
             disallowed_tools: list("disallowed_tools"),
         };
-        let w = self.s.engine.projects().define_worker(&self.project, def, name).map_err(|e| format!("{e:#}"))?;
-        self.s.chat.notice(&self.project, format!("Prime defined worker `{name}`"), "info", None);
-        Ok(json!({"worker": w.name, "has_memory": w.has_memory()}))
+        let kind_given = def.kind.is_some();
+        let w = projects.define_worker(&self.project, def, name).map_err(|e| format!("{e:#}"))?;
+        let mut out = json!({"worker": w.name, "type": w.worker_type, "kind": w.kind, "has_memory": w.has_memory()});
+        let mut text = format!("Prime defined worker `{name}`");
+        if let Some(t) = &w.worker_type {
+            text.push_str(&format!(" (type `{t}`)"));
+        }
+        // Linking a custom investigator to another type without `kind` clears the kind
+        // (docs/design/builtin-workers.md 3.3): say so.
+        let lost = !kind_given && before.as_ref().is_some_and(|b| b.kind.as_deref() == Some(forge_engine::knowledge::KIND_INVESTIGATOR)) && w.kind.is_none();
+        if lost {
+            let warn = format!(
+                "`{name}` was an investigator and is no longer one: its kind was cleared because `kind` was not given and the type `{}` has none. Pass kind: \"investigator\" to keep it (investigate/consolidate need an investigator).",
+                w.worker_type.as_deref().unwrap_or("")
+            );
+            out["warning"] = json!(warn);
+            self.s.chat.notice(&self.project, format!("{text}. Warning: {warn}"), "warning", None);
+        } else {
+            self.s.chat.notice(&self.project, text, "info", None);
+        }
+        Ok(out)
     }
 
     /// Set the labels of one instance of a worker (a worktree, or the main workspace).
@@ -338,8 +378,13 @@ impl Ctx {
             None | Some(Value::Null) => None,
             Some(v) => Some(crate::projects_api::knowledge_from_json(v)?),
         };
-        if model.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() {
-            return Err("give at least one of prime_model, worktree_env, worktree_cleanup, worktrees_dir, description, git_identity, knowledge".into());
+        let worker_context = match a.get("worker_context") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(c)) => Some(forge_engine::projects::normalize_worker_context(c)?),
+            Some(_) => return Err("`worker_context` must be a string".into()),
+        };
+        if model.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() && worker_context.is_none() {
+            return Err("give at least one of prime_model, worktree_env, worktree_cleanup, worktrees_dir, description, git_identity, knowledge, worker_context".into());
         }
         let project = self
             .s
@@ -364,6 +409,9 @@ impl Ctx {
                 if let Some(g) = git_identity {
                     p.git_identity = g;
                 }
+                if let Some(c) = worker_context {
+                    p.worker_context = c;
+                }
                 if let Some((a, k)) = knowledge {
                     if let Some(a) = a {
                         p.knowledge.auto_recall = a;
@@ -375,7 +423,7 @@ impl Ctx {
             })
             .map_err(|e| format!("{e:#}"))?;
         self.s.chat.notice(&self.project, "Prime updated the project settings", "info", None);
-        Ok(json!({"prime_model": project.prime.model, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity}))
+        Ok(json!({"prime_model": project.prime.model, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity, "worker_context": project.worker_context}))
     }
 
     /// Build the requested ref in a clean checkout, stage it and trigger the privileged
@@ -856,9 +904,9 @@ async fn human_rpc(s: &AppState, run_id: &str, exec_id: &str, msg: Value) -> Opt
     })
 }
 
-fn worker_json(w: &forge_engine::projects::Worker) -> Value {
+fn worker_json(w: &forge_engine::projects::Worker, p: &forge_engine::projects::Project) -> Value {
     json!({
-        "name": w.name, "role": w.role, "kind": w.kind, "model": w.model, "permission_mode": w.permission_mode,
+        "name": w.name, "role": w.role, "kind": w.kind, "type": w.worker_type, "resolved": forge_engine::worker_types::resolve(w, p), "model": w.model, "permission_mode": w.permission_mode,
         "allowed_tools": w.allowed_tools, "disallowed_tools": w.disallowed_tools,
         "has_memory": w.has_memory(), "busy": w.busy, "last_used_at": w.last_used_at(),
         "memory": w.instances.iter().map(|(k, i)| json!({
@@ -869,6 +917,15 @@ fn worker_json(w: &forge_engine::projects::Worker) -> Value {
 }
 
 /// Instance id from a `worktree` argument: omitted, `""` or `main` is the main workspace.
+fn worker_type_enum() -> Vec<&'static str> {
+    forge_engine::worker_types::WORKER_TYPES.iter().map(|t| t.id).collect()
+}
+
+fn worker_type_description() -> String {
+    let list = forge_engine::worker_types::WORKER_TYPES.iter().map(|t| format!("{}: {}", t.id, t.summary)).collect::<Vec<_>>().join("; ");
+    format!("optional built-in worker type to link the worker to ({list}). Omitted = keep the current type; \"\" = detach (custom worker, `role` is the full role)")
+}
+
 fn instance_id(w: Option<&str>) -> String {
     match w.map(str::trim) {
         None | Some("") | Some("main") => String::new(),
@@ -974,7 +1031,7 @@ pub(crate) fn tool(name: &str, description: &str, properties: Value, required: &
     })
 }
 
-fn tool_list(self_deploy: bool) -> Vec<Value> {
+pub(crate) fn tool_list(self_deploy: bool) -> Vec<Value> {
     let s = |d: &str| json!({"type": "string", "description": d});
     let mut tools = vec![
         tool("list_pipelines", "List this project's pipelines and the shared library pipelines (name, description, inputs, problems).", json!({}), &[]),
@@ -1004,23 +1061,25 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
                 "worktree_cleanup": {"type": "array", "items": {"type": "string"}, "description": "folders (absolute path templates containing {{ worktree.slug }}, e.g. the worktree's CARGO_TARGET_DIR) that Forge deletes when a worktree is merged or removed; REPLACES the list, [] turns it off. Default when unset: the CARGO_TARGET_DIR template of worktree_env. Paths that are, or contain, the worktree, the data folder, the workspace or the user profile are refused"},
                 "git_identity": {"type": "object", "properties": {"name": {"type": "string"}, "email": {"type": "string"}}, "description": "committer identity {name, email} for commits Forge makes (rebase in merge_worktree); {} clears it. Default: the repo's git config, then the branch tip author, then Claude Forge <forge@localhost>"},
                 "description": s("project description (empty clears it)"),
+                "worker_context": s("deployment/operational rules added to EVERY worker's prompt (max 4000 chars; empty clears it). Readable by every user of this Forge and part of the run logs: never put keys, tokens or passwords here"),
                 "knowledge": {"type": "object", "properties": {"auto_recall": {"type": "boolean"}, "k": {"type": "integer"}}, "description": "knowledge base settings: auto_recall (default true: relevant notes are added to every agent prompt and Prime turn) and k (notes per prompt, 1-10, default 3)"},
             }),
             &[],
         ),
         tool(
             "define_worker",
-            "Create or redefine a permanent worker (keeps its memory). Agent nodes use it with `worker: <name>`.",
+            "Create or redefine a permanent worker (keeps its memory). Agent nodes use it with `worker: <name>`. Prefer define_worker(name, type) with a built-in type: role, model, permissions and tools come from the type and `role` is only extra instructions. Redefining replaces every field (extras and overrides) but keeps the type unless `type` is given; `type: \"\"` detaches (then `role` is the full role: copy resolved.role from list_workers).",
             json!({
                 "name": s("lowercase name, e.g. coder"),
-                "kind": s("optional role marker: `investigator` = the worker that records knowledge (remember/promote) and is used by the `investigate` pipeline"),
-                "role": s("standing instructions (system prompt) for the worker"),
+                "type": {"type": "string", "enum": worker_type_enum(), "description": worker_type_description()},
+                "kind": s("optional role marker: `investigator` = the worker that records knowledge (remember/promote) and is used by the `investigate` pipeline. Omitted = the type's kind (typed worker) or unchanged (type: \"\" detach); \"\" = none. Linking an existing investigator to a type without that kind clears it unless you pass kind: \"investigator\""),
+                "role": s("standing instructions (system prompt) for the worker. Required without a type; with a type it is only EXTRA instructions appended to the template role (e.g. an auditor's \"Your area: ...\")"),
                 "model": s("e.g. sonnet, opus, haiku (optional)"),
                 "permission_mode": s("default | acceptEdits | plan | bypassPermissions (optional)"),
                 "allowed_tools": {"type": "array", "items": {"type": "string"}, "description": "e.g. [Read, Edit, Write, Glob, Grep, Bash]"},
                 "disallowed_tools": {"type": "array", "items": {"type": "string"}},
             }),
-            &["name", "role"],
+            &["name"],
         ),
         tool(
             "label_worker",
@@ -1185,7 +1244,8 @@ mod label_tests {
         let def = forge_engine::projects::WorkerDefaults { role: "r".into(), ..Default::default() };
         store.define_worker("demo", def, "coder").unwrap();
         let w = store.set_instance_labels("demo", "coder", "", &["ui".to_string(), "UI".to_string()]).unwrap();
-        let j = worker_json(&w);
+        let p = store.get("demo").unwrap();
+        let j = worker_json(&w, &p);
         assert!(j.get("labels").is_none());
         assert_eq!(j["memory"][0]["labels"], json!(["ui"]));
         assert_eq!(j["memory"][0]["worktree"], "main");

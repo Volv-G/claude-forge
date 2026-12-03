@@ -63,12 +63,14 @@ pub fn check_run_preconditions(pipeline: &str, inline: bool, arguments: &serde_j
         return Ok(());
     }
     let worker = arguments.get("worker").and_then(Value::as_str).unwrap_or("investigator");
-    let ok = project.is_some_and(|p| p.workers.get(worker).is_some_and(|w| w.kind.as_deref() == Some(KIND_INVESTIGATOR)));
-    if ok {
-        return Ok(());
+    match project.map(|p| p.workers.get(worker)) {
+        Some(Some(w)) if w.kind.as_deref() == Some(KIND_INVESTIGATOR) => return Ok(()),
+        // Missing and named like the built-in type: the run creates it from the type.
+        Some(None) if worker == KIND_INVESTIGATOR => return Ok(()),
+        _ => {}
     }
     Err(format!(
-        "this project has no investigator worker `{worker}`: create it first, e.g. define_worker(name: \"{worker}\", kind: \"investigator\", role: \"You find things out and record what you learn in the knowledge base.\")"
+        "this project has no investigator worker `{worker}`: create it first, e.g. define_worker(name: \"{worker}\", type: \"investigator\")"
     ))
 }
 

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub struct FileLibrary {
     pub pipeline_dirs: Vec<PathBuf>,
     pub component_dirs: Vec<PathBuf>,
-    /// Also offer the pipelines embedded in Forge (`investigate`).
+    /// Also offer the pipelines embedded in Forge (`investigate`, `consolidate`, `dev-loop`, `design-loop`).
     pub builtin: bool,
 }
 
@@ -18,6 +18,8 @@ pub struct FileLibrary {
 pub const BUILTIN_PIPELINES: &[(&str, &str)] = &[
     (crate::knowledge::INVESTIGATE_PIPELINE_NAME, crate::knowledge::INVESTIGATE_PIPELINE),
     (crate::knowledge::CONSOLIDATE_PIPELINE_NAME, crate::knowledge::CONSOLIDATE_PIPELINE),
+    ("dev-loop", include_str!("pipelines/dev-loop.yaml")),
+    ("design-loop", include_str!("pipelines/design-loop.yaml")),
 ];
 
 #[derive(Debug, Clone, Serialize)]

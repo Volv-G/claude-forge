@@ -23,6 +23,7 @@ pub mod runtime;
 pub mod store;
 pub mod triggers;
 pub mod turn;
+pub mod worker_types;
 #[cfg(test)]
 mod turn_tests;
 pub mod worktree_cleanup;

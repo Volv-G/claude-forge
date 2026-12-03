@@ -208,6 +208,8 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/projects", get(pa::list_projects).post(pa::create_project))
         .route("/projects/{id}", get(pa::get_project).patch(pa::update_project).delete(pa::delete_project))
         .route("/projects/{id}/pipelines/{name}", get(pa::get_project_pipeline))
+        .route("/worker-types", get(pa::worker_types))
+        .route("/projects/{id}/workers", post(pa::create_worker))
         .route("/projects/{id}/workers/{name}", axum::routing::delete(pa::delete_worker).patch(pa::patch_worker))
         .route("/projects/{id}/workers/{name}/reset", post(pa::reset_worker))
         .route("/projects/{id}/workers/{name}/activity", get(pa::worker_activity))

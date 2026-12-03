@@ -383,3 +383,41 @@ fn knowledge_pipelines_need_an_investigator_worker_to_start() {
     args.insert("worker".into(), "scout".into());
     assert!(check_run_preconditions(INVESTIGATE_PIPELINE_NAME, false, &args, None).unwrap_err().contains("`scout`"));
 }
+
+#[test]
+fn a_missing_investigator_named_like_the_type_can_be_created_by_the_run() {
+    use crate::projects::{Project, Worker};
+    let none = serde_json::Map::new();
+    let mut p: Project = serde_json::from_value(serde_json::json!({"id": "demo", "name": "demo", "workspace": "/w", "created_at": "2026-01-01T00:00:00Z"})).unwrap();
+    // Missing and named `investigator`: passes (the run creates it from the type).
+    assert!(check_run_preconditions(INVESTIGATE_PIPELINE_NAME, false, &none, Some(&p)).is_ok());
+    // Missing with another name: refused, with the type hint.
+    let mut args = serde_json::Map::new();
+    args.insert("worker".into(), "scout".into());
+    let e = check_run_preconditions(INVESTIGATE_PIPELINE_NAME, false, &args, Some(&p)).unwrap_err();
+    assert!(e.contains("type: \"investigator\""), "{e}");
+    // An existing worker of that name that isn't an investigator: refused.
+    let w: Worker = serde_json::from_value(serde_json::json!({"name": "investigator", "role": "x", "created_at": "2026-01-01T00:00:00Z"})).unwrap();
+    p.workers.insert("investigator".into(), w);
+    assert!(check_run_preconditions(INVESTIGATE_PIPELINE_NAME, false, &none, Some(&p)).is_err());
+    p.workers.get_mut("investigator").unwrap().kind = Some(KIND_INVESTIGATOR.into());
+    assert!(check_run_preconditions(INVESTIGATE_PIPELINE_NAME, false, &none, Some(&p)).is_ok());
+}
+
+#[test]
+fn all_builtin_pipelines_are_embedded_and_valid() {
+    let lib = crate::library::FileLibrary { pipeline_dirs: vec![], component_dirs: vec![], builtin: true };
+    for name in ["investigate", "consolidate", "dev-loop", "design-loop"] {
+        let d = lib.pipeline(name).unwrap_or_else(|| panic!("{name} embedded"));
+        assert!(d.spec.is_some(), "{name}: {:?}", d.diagnostics);
+        assert!(!d.diagnostics.iter().any(forge_pipeline::validate::is_blocking), "{name}: {:?}", d.diagnostics);
+    }
+    // Built-in workers named in the pipelines are built-in types.
+    for (name, yaml) in crate::library::BUILTIN_PIPELINES {
+        for line in yaml.lines().filter_map(|l| l.trim().strip_prefix("worker: ")) {
+            if !line.contains("{{") && !line.starts_with("pipeline.") {
+                assert!(crate::worker_types::worker_type(line.trim()).is_some(), "{name}: worker {line}");
+            }
+        }
+    }
+}

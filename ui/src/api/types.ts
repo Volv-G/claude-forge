@@ -442,9 +442,35 @@ export interface Snapshot {
 
 // ------------------------------------------- projects / Prime (docs/projects-api.md)
 
+/** A built-in worker type (GET /api/worker-types). */
+export interface WorkerType {
+  id: string;
+  display_name: string;
+  summary: string;
+  role: string;
+  model?: string | null;
+  permission_mode?: string | null;
+  allowed_tools: string[];
+  disallowed_tools: string[];
+  kind?: string | null;
+}
+
+/** A worker's effective definition: template + overrides + the project's worker_context. */
+export interface ResolvedWorker {
+  role: string;
+  model?: string | null;
+  permission_mode?: string | null;
+  allowed_tools: string[];
+  disallowed_tools: string[];
+}
+
 export interface Worker {
   name: string;
+  /** Custom worker: the whole role. Typed worker: only the extra instructions. */
   role: string;
+  /** Built-in type the worker is linked to; absent = custom worker. */
+  type?: string;
+  resolved?: ResolvedWorker;
   model?: string;
   permission_mode?: string;
   allowed_tools: string[];
