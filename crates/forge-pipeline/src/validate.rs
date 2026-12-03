@@ -10,24 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
-/// Resolves `component: <name>` references.
-pub trait ComponentLibrary: Send + Sync {
-    fn get(&self, name: &str) -> Option<ComponentSpec>;
-}
-
-/// A library with no components.
-pub struct EmptyLibrary;
-impl ComponentLibrary for EmptyLibrary {
-    fn get(&self, _: &str) -> Option<ComponentSpec> {
-        None
-    }
-}
-
-impl ComponentLibrary for HashMap<String, ComponentSpec> {
-    fn get(&self, name: &str) -> Option<ComponentSpec> {
-        HashMap::get(self, name).cloned()
-    }
-}
+pub use crate::library::{ComponentLibrary, EmptyLibrary};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Diagnostic {

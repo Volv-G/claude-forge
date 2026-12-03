@@ -4,7 +4,7 @@
 
 use crate::graph::{resolve_node, InputSource, NodeImpl, ResolvedNode};
 use crate::spec::{ComponentSpec, InputSpec, NodeKind, ValueType};
-use crate::validate::ComponentLibrary;
+use crate::library::ComponentLibrary;
 use crate::wire::{parse_wire, render_path};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

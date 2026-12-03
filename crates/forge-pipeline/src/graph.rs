@@ -1,8 +1,8 @@
 //! Resolving nodes: which implementation, which inputs (and where they come
 //! from), which outputs. Shared by validation and the engine.
 
-use crate::spec::{builtin_outputs, AgentImpl, AnyImpl, ImplRef, InputWire, NodeKind, NodeSpec, OutputSpec, TaskImpl, ValueType};
-use crate::validate::ComponentLibrary;
+use crate::spec::{builtin_outputs, AgentImpl, AnyImpl, ImplRef, InputWire, NodeImplRef, NodeKind, NodeSpec, OutputSpec, TaskImpl, ValueType};
+use crate::library::ComponentLibrary;
 use crate::wire::{parse_wire, WireRef};
 use serde_json::Value;
 
@@ -79,12 +79,8 @@ fn def_from(name: &str, w: &InputWire, ty: ValueType) -> Result<InputDef, String
 
 /// Resolve a node of a graph (inline implementation or library component).
 pub fn resolve_node(node: &NodeSpec, lib: &dyn ComponentLibrary) -> Result<ResolvedNode, String> {
-    let inline = [node.task.is_some(), node.agent.is_some(), node.if_.is_some(), node.any.is_some()].iter().filter(|b| **b).count();
-    let (kind, imp, declared, comp_inputs): (NodeKind, NodeImpl, Vec<OutputSpec>, Option<Vec<crate::spec::InputSpec>>) = match &node.component {
-        Some(name) => {
-            if inline > 0 {
-                return Err("a node takes either `component` or an inline implementation, not both".into());
-            }
+    let (kind, imp, declared, comp_inputs): (NodeKind, NodeImpl, Vec<OutputSpec>, Option<Vec<crate::spec::InputSpec>>) = match node.implementation()? {
+        NodeImplRef::Component(name) => {
             if !node.outputs.is_empty() {
                 return Err("a component node takes its outputs from the component; remove `outputs`".into());
             }
@@ -98,24 +94,16 @@ pub fn resolve_node(node: &NodeSpec, lib: &dyn ComponentLibrary) -> Result<Resol
             };
             (kind, imp, c.body.outputs.clone(), Some(c.body.inputs.clone()))
         }
-        None => {
-            if inline == 0 {
-                return Err("no implementation: give one of `task`, `agent`, `if`, `any` or `component`".into());
-            }
-            if inline > 1 {
-                return Err("more than one implementation given; use exactly one of `task`, `agent`, `if`, `any`, `component`".into());
-            }
+        inline => {
             if !node.arguments.is_empty() {
                 return Err("`arguments` is only for component nodes; use `inputs`".into());
             }
-            let (kind, imp) = if let Some(t) = &node.task {
-                (NodeKind::Task, NodeImpl::Task(t.clone()))
-            } else if let Some(a) = &node.agent {
-                (NodeKind::Agent, NodeImpl::Agent(a.clone()))
-            } else if let Some(t) = &node.if_ {
-                (NodeKind::If, NodeImpl::If(t.clone()))
-            } else {
-                (NodeKind::Any, NodeImpl::Any(node.any.clone().unwrap()))
+            let (kind, imp) = match inline {
+                NodeImplRef::Task(t) => (NodeKind::Task, NodeImpl::Task(t.clone())),
+                NodeImplRef::Agent(a) => (NodeKind::Agent, NodeImpl::Agent(a.clone())),
+                NodeImplRef::If(t) => (NodeKind::If, NodeImpl::If(t.clone())),
+                NodeImplRef::Any(a) => (NodeKind::Any, NodeImpl::Any(a.clone())),
+                NodeImplRef::Component(_) => unreachable!(),
             };
             (kind, imp, node.outputs.clone(), None)
         }

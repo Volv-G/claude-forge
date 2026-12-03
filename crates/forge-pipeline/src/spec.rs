@@ -303,6 +303,48 @@ pub struct NodeSpec {
     pub description: Option<String>,
 }
 
+/// The implementation a graph node names (see [`NodeSpec::implementation`]).
+pub enum NodeImplRef<'a> {
+    Component(&'a str),
+    Task(&'a TaskImpl),
+    Agent(&'a AgentImpl),
+    If(&'a TaskImpl),
+    Any(&'a AnyImpl),
+}
+
+impl NodeSpec {
+    /// The one implementation of this node: a library component or exactly one
+    /// inline `task`/`agent`/`if`/`any`. The error says what is wrong.
+    pub fn implementation(&self) -> Result<NodeImplRef<'_>, String> {
+        let mut inline: Vec<NodeImplRef<'_>> = Vec::new();
+        if let Some(t) = &self.task {
+            inline.push(NodeImplRef::Task(t));
+        }
+        if let Some(a) = &self.agent {
+            inline.push(NodeImplRef::Agent(a));
+        }
+        if let Some(t) = &self.if_ {
+            inline.push(NodeImplRef::If(t));
+        }
+        if let Some(a) = &self.any {
+            inline.push(NodeImplRef::Any(a));
+        }
+        match &self.component {
+            Some(name) => {
+                if !inline.is_empty() {
+                    return Err("a node takes either `component` or an inline implementation, not both".into());
+                }
+                Ok(NodeImplRef::Component(name))
+            }
+            None => match inline.len() {
+                0 => Err("no implementation: give one of `task`, `agent`, `if`, `any` or `component`".into()),
+                1 => Ok(inline.pop().unwrap()),
+                _ => Err("more than one implementation given; use exactly one of `task`, `agent`, `if`, `any`, `component`".into()),
+            },
+        }
+    }
+}
+
 /// The kind of a node (a component resolves to the kind of its implementation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
