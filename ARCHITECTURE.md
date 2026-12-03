@@ -1,0 +1,381 @@
+# Architecture
+
+An overview for contributors. It says where things live and how they fit
+together; the design docs in [`docs/`](docs) have the details and are linked
+rather than repeated. File names are given instead of line numbers, which rot.
+
+## 1. Crates and dependency direction
+
+```
+forge-pipeline  <-  forge-engine  <-  forge-server  <-  forge-app  (the `forge` binary)
+                                                          ui/      (separate; talks HTTP/SSE to forge-server)
+```
+
+| crate | role | no dependency on |
+|---|---|---|
+| `forge-pipeline` | Pure data and logic: pipeline/component specs (`spec.rs`), wire syntax (`wire.rs`), node resolution (`graph.rs`), static validation (`validate.rs`), `{{ }}` templates and expressions (`template.rs`, `expr.rs`), a UI-friendly graph view (`view.rs`). No I/O, no async. | everything else |
+| `forge-engine` | The runtime: runs and the scheduler, task/agent execution, the Claude Code runtime, projects/workers/worktrees, Prime and overseer chats, questions, events, triggers, pages, knowledge base, file persistence. No HTTP. | axum, the server |
+| `forge-server` | HTTP API (axum) with SSE streams, auth, the MCP endpoints agents call back into, public page/webhook endpoints, self-deploy support. Thin: it validates, authorizes and calls into the engine. | the CLI |
+| `forge-app` | The `forge` CLI (clap): `serve`, `run`, `validate`, `user`, `deploy-stage`. Builds `EngineConfig` and `ServerOptions` from flags. `build.rs` embeds the git commit. | |
+| `ui/` | React + Vite single-page app (run observer built on React Flow, project chat, pages runtime). Built to `ui/dist`, which `forge serve` serves. Mock data in `ui/src/mock` for UI-only work. | |
+
+Rule of thumb: policy about *who may do what* lives in `forge-server` (`auth.rs`
+and the handlers); everything about *what happens* lives in `forge-engine`, so the
+engine is testable without HTTP (see `crates/forge-engine/tests/`) and the CLI
+`forge run` needs no server.
+
+## 2. Runtime pieces
+
+### Engine and the run registry
+
+`Engine` (`forge-engine/src/engine.rs`) is a cheap `Clone` handle around a shared
+`Inner`. It owns the services below and exposes the control/observe API the server
+and CLI use.
+
+```
+Engine
+ ├─ Store            file persistence of runs (store.rs)
+ ├─ FileLibrary      pipelines + components from directories (library.rs)
+ ├─ RunRegistry      live handles of all runs and controls on them (run_registry.rs)
+ ├─ RunQuestions     asker/answer plumbing between runs and the question store (run_questions.rs)
+ ├─ ExecSessions     per-execution MCP tokens + recorded end_turn (exec_sessions.rs)
+ ├─ ProjectStore     projects, workers, worktrees (projects.rs, worktrees.rs)
+ ├─ QuestionStore    "ask a human" questions (questions.rs)
+ ├─ Events           the event bus (events.rs)
+ ├─ Knowledge        notes + search (knowledge/)
+ ├─ agent runtimes   name -> Arc<dyn AgentRuntime> ("claude-code")
+ └─ semaphores       agent_slots (--max-agents), task_slots (--max-tasks)
+```
+
+* **`RunRegistry`** holds one `RunHandle` per run: the `Run` state (`model.rs`,
+  also the API wire format), a sequence counter, a broadcast channel of
+  `EventEnvelope`s (what SSE streams read), the pause flag, the run's
+  cancellation token, per-execution controls (cancel token + input channel for
+  follow-up messages) and a persistence channel. Persistence is a dedicated
+  thread fed through `Persist::{Snapshot, Log, Raw}`, so the scheduler never blocks
+  on disk. Cancel/pause/message/`exec_identity` live here.
+* **`Engine::start_run`** = `plan_run` (resolve pipeline, validate, coerce
+  inputs, check project/role preconditions, pick workspace or worktree: no side
+  effects) + `launch` (build the `Run`, persist, register, `tokio::spawn(drive_run)`).
+  A `RunPlan` is the checked product of the first half.
+* On startup `load_existing_runs` reloads persisted runs; anything that was
+  running is marked failed ("interrupted: the server stopped") and its live
+  executions are cancelled.
+
+### The scheduler (`Sched`) and `drive_run`
+
+`drive_run` (engine.rs) is one tokio task per run. It builds a `Sched` from the
+spec and loops:
+
+1. `Sched::plan` decides for every node, in a canonical topological order, whether
+   it is *ready*, *waiting*, *skipped* or *finished*, against one snapshot. The
+   model is wire-driven: each output value carries a **stamp** (which loop
+   iteration/"wave" produced it) and a sequence number; a node runs when an input
+   is newer than what it last consumed, all inputs belong to the same wave, and no
+   upstream node is running or about to act.
+2. `Sched::fire` begins an **activation** (`<node>#<n>`), creating an `Execution`
+   and spawning `exec_node` on a `JoinSet`.
+3. `any` nodes (`plan_any`) fire on each fresh non-skipped arrival and count
+   activations (`max_activations` guard, `exhausted` output); firing supersedes
+   in-flight activations from older rounds.
+4. When a task finishes, `complete`/`publish` write its outputs (or skipped
+   outputs on failure) and the loop plans again. The run ends when nothing is ready
+   or running; pausing only stops new starts.
+
+Semantics: [docs/graph-model.md](docs/graph-model.md). The scheduler's unit
+tests are at the bottom of `engine.rs`; end-to-end ones in
+`forge-engine/tests/pipelines.rs`.
+
+### `exec_node`, `run_task`, `run_agent`
+
+`exec_node` renders inputs and dispatches on node kind (`run_impl`):
+
+* **`run_task`**: renders the script/command, spawns it via `process.rs`
+  (process-tree kill on cancel, Windows/Unix variants), pumps stdout/stderr into
+  the execution log, reads declared outputs from files named by
+  `FORGE_OUTPUT_<NAME>`, honours `allow_failure`, retries and timeouts. `if` nodes
+  reuse it. It waits for a `task_slots` permit.
+* **`run_agent`**: builds an `AgentRequest` (prompt, tools, permission mode,
+  output JSON schema), waits for an `agent_slots` permit and drives the runtime.
+  For a **worker** node it additionally takes the worker's per-(worker, worktree)
+  lock (waiting if busy), merges the worker's stored role/model/tools as
+  defaults, resumes its stored session id and `cwd`, injects messages that arrived
+  while it was away, and writes the new session id back afterwards. It registers a
+  per-execution `forge-human` MCP server (`register_human_mcp`) so the agent has
+  `ask_human`, `end_turn` and the knowledge tools, and enforces the turn-status
+  rules ([docs/turns.md](docs/turns.md)) for workers.
+* **`any`** has no body; the scheduler handles it.
+
+### `ExecSessions`
+
+`exec_sessions.rs`: what lives as long as one agent execution's session: the
+loopback MCP base URL, **per-execution bearer tokens** (`issue_token` ->
+`resolve_token`, constant-time compare, revoked in `end`) and the `end_turn` call
+the agent recorded (`end_turn` validates it against the run registry and question
+store; the scheduler `take_end`s it when the session finishes).
+
+### The Claude Code runtime
+
+`runtime/mod.rs` defines the `AgentRuntime` trait and request/result/sink types;
+`runtime/claude_code.rs` implements it by running `claude -p` with
+`--input-format/--output-format stream-json`: the prompt and follow-up messages
+are stream-json user messages on stdin, the transcript is parsed from stdout into
+log entries, new sessions get a pre-assigned `--session-id`, and
+`--json-schema` yields structured output. `detect` finds the binary (`PATH`,
+`~/.local/bin`, editor extensions). By default `ANTHROPIC_API_KEY` is stripped
+from the environment so Claude Code uses its own login. Other harnesses could be
+registered through `Engine::register_runtime`; tests use fake runtimes.
+
+### ChatManager, Prime and the overseer
+
+`chat.rs` (`ChatManager`) runs the **project chats**. One `ProjectChat` per
+project (plus one for the overseer, id `_overseer`) holds the transcript
+(`<project>/chat.jsonl`), a pending-message queue and turn state.
+
+* A user message or Forge notification enters through `send_user` /
+  `notify_prime` / `deliver`. `route_user` decides: **steer** (write it into the live
+  session) if a turn is running, else queue.
+* `turn_loop` drains the queue into a prompt and calls `run_turn` ->
+  `run_attempt`: a `claude -p` invocation resuming Prime's session with Prime's
+  MCP config (`mcp.json`, bearer token) and a fixed tool list. Transcript events are
+  appended to the chat and broadcast as `ChatEvent`s (SSE).
+* `watch_runs` follows runs Prime started (node completions become notices; the
+  final status becomes a `[forge]` message); `watch_events` and `watch_projects`
+  feed event deliveries and project changes in.
+* `turn.rs` implements **turn status and keep-going enforcement**: a turn that
+  ends without `end_turn` is re-prompted (max 2 retries), then marked
+  `unfinished`; turns running at shutdown are marked `interrupted` and re-prompted
+  once at startup (`recover_interrupted`). See [docs/turns.md](docs/turns.md).
+* The **overseer** (`overseer.rs`, prompt in `overseer_prompt.md`) is the same
+  machinery with kind overseer: it gets project cards, coalesced events and
+  question triage, and its own MCP endpoint. See [docs/overseer.md](docs/overseer.md).
+* Prime's standing instructions are `prime_prompt.md`.
+
+### Questions ("ask a human")
+
+`questions.rs` (`QuestionStore`) keeps questions per scope as append-only
+`questions.jsonl` (last line per id wins): per project, per run, and for the
+overseer. Observers fire on state changes (the knowledge base listens for global-note
+approvals). `run_questions.rs` (`RunQuestions`) adds what only runs know: which
+execution asked, whether the asker is still alive, the "waiting for you" flag on the
+node, and delivery of answers to **non-blocking** askers as messages. Blocking
+askers hold an open tool call (`Pending`) that is completed by the answer.
+See [docs/ask-human.md](docs/ask-human.md).
+
+### Projects, workers and worktrees
+
+`projects.rs` (`ProjectStore`): `project.json` per project (workspace, Prime info,
+workers with per-instance session memory, git identity, knowledge config, ...),
+the project's own pipelines, change notifications. `worktrees.rs` creates git
+worktrees owned by workers (`<worker>/<name>` on its own branch), merges them
+(rebase + fast-forward) and removes them; `worktree_cleanup.rs` deletes
+per-worktree build folders; `git.rs` wraps the git CLI with timeouts. Everything
+there is blocking and called through `spawn_blocking`. See
+[docs/worktrees.md](docs/worktrees.md). `sessions.rs` / `sessions/discovery.rs`
+import existing Claude Code transcripts so a Prime can fork one.
+
+### The event bus
+
+`events.rs` (`Events`): a persisted, broadcast **`ForgeEvent`** stream shared by
+producers (runs, questions, schedules, webhooks, pages, agents) and consumers
+(triggers, pages, UIs, Prime). `publish` persists and broadcasts; `deliveries.rs`
+tracks what happened to events sent to targets (`sent` -> `delivered` -> `working` ->
+`done`). Contract: [docs/events.md](docs/events.md).
+
+### Triggers
+
+`triggers.rs`: per-project `triggers.json` plus per-trigger history. Three kinds:
+schedules (cron / `every 15m`, driven by a timer task), webhooks (the public
+`POST /hooks/{project}/{trigger}` in `forge-server/triggers_api.rs`, secret
+and optional GitHub signature), and event reactions (a subscriber on the bus with
+filters). A fired trigger starts a run or messages Prime/a worker through
+`ChatManager::deliver` / `start_worker_run`, with a loop guard (`cause.depth`).
+See [docs/triggers.md](docs/triggers.md).
+
+### Pages
+
+`pages.rs`: agent-written React pages per project (`page.json`, `v<N>.tsx`
+versions, `state.json`), secret share links, per-IP rate limits and connection
+caps. `forge-server/pages_api.rs` serves them publicly under `/p/{project}/{page}/{secret}`
+(sandboxed by CSP; `page.html` is the shell) and to the UI/MCP under
+`/api/projects/{id}/pages`. Page events go onto the event bus. The in-browser
+runtime is `ui/src/pages-runtime` (built by `vite.pages.config.ts`).
+See [docs/pages.md](docs/pages.md).
+
+### Knowledge base
+
+`knowledge/`: Markdown notes are the source of truth (`files.rs`, atomic writes),
+with a rebuildable per-scope SQLite index (`store.rs`: FTS5 + embeddings +
+counters), hybrid search with a local ONNX embedder (`embed.rs`),
+secret/size guard (`guard.rs`), freshness against git (`fresh.rs`) and scheduled
+consolidation through an embedded investigator pipeline (`consolidate.rs`,
+`*.yaml`). Two scopes: global and per project. Only *investigator* workers write.
+See [docs/knowledge.md](docs/knowledge.md).
+
+### Auth, MCP and REST (`forge-server`)
+
+* `lib.rs`: `serve`/`router` assemble the axum app: `/api/...` REST + SSE, the MCP
+  routes, public routes, static UI. Middleware identifies the caller and enforces
+  roles (`auth.rs`: users in `users.json`, PBKDF2, sessions in `sessions.json`,
+  `viewer < operator < admin`, CSRF header, login lockout, "came through a proxy"
+  detection).
+* MCP (Streamable HTTP, JSON responses): `/mcp/{project}` for Prime (`mcp.rs`),
+  `/mcp/overseer` (`overseer_api.rs`), `/mcp-human` for pipeline agents and
+  workers (per-execution token). All **loopback only** and bearer-token
+  protected; tools are scoped to the caller's project/execution. Tool
+  implementations call straight into `Engine`/`ChatManager`.
+* Handlers by area: `projects_api.rs`, `overseer_api.rs`, `pages_api.rs`,
+  `triggers_api.rs`, `knowledge_api.rs`. API reference:
+  [docs/projects-api.md](docs/projects-api.md).
+* `deploy.rs`: the server-side half of self-deploy (see §4).
+
+## 3. Data on disk
+
+Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
+
+```
+<data-dir>/
+  users.json                      users + PBKDF2 hashes (auth.rs)
+  sessions.json                   login sessions
+  runs/<run-id>/
+    run.json                      latest snapshot of the Run (written atomically)
+    logs/<exec>.jsonl             log entries per execution
+    raw/<exec>.jsonl              raw agent runtime output
+    work/<exec>/                  task working/output files
+    questions.jsonl               questions asked in this run
+  projects/<project-id>/
+    project.json                  workspace, Prime info, workers (+ instances), settings
+    chat.jsonl                    Prime chat transcript
+    mcp.json                      Prime's MCP config (carries its token)
+    pipelines/*.yaml              the project's pipelines
+    questions.jsonl               project-level questions
+    triggers.json, triggers/<id>.jsonl   triggers and their history
+    events.jsonl (+ events.N.jsonl rotations)   the event bus log (events.rs)
+    pages/<page>/                 page.json, v<N>.tsx, state.json
+    images/                       uploaded chat images
+    knowledge/                    project notes (notes/<id>.md) + search index
+    worktrees/<worker>/<name>/    git worktrees (or under the project's worktrees_dir)
+  overseer/                       overseer chat, state.json, questions.jsonl
+  knowledge/                      global notes + index
+  models/                         local embedding model (FORGE_KNOWLEDGE_MODEL_DIR)
+  deploy/                         self-deploy checkout, last.json, deploy.log (Windows)
+```
+
+Deleted projects are renamed `projects/.deleted-<id>-<time>`, not removed. The
+exact set of files per component is documented at the top of its module.
+
+## 4. Key flows
+
+### A user message to Prime
+
+```mermaid
+sequenceDiagram
+    participant UI
+    participant S as forge-server (projects_api)
+    participant C as ChatManager
+    participant R as claude -p (Prime)
+    participant M as /mcp/{project}
+    participant E as Engine
+    UI->>S: POST /api/projects/{id}/chat (role >= prime_role)
+    S->>C: send_user(project, text, author, images)
+    alt a turn is running
+        C->>R: steer: write into the live session
+    else idle
+        C->>C: queue; turn_loop starts a turn
+        C->>R: claude -p --resume <prime session> (+ MCP config)
+    end
+    R->>M: tool calls (save_pipeline, start_run, ...) with bearer token
+    M->>E: plan_run / launch ...
+    R-->>C: stream-json transcript -> chat.jsonl + SSE to UI
+    R->>M: end_turn(status, summary)
+    C->>C: turn.rs: accept, or re-prompt up to 2x, else `unfinished`
+```
+
+### Starting a pipeline run
+
+1. `POST /api/runs` (REST), an MCP `start_run`, a trigger or `forge run` builds a
+   `StartRunRequest`.
+2. `Engine::plan_run`: load the pipeline (project pipelines shadow the library),
+   validate it (`forge-pipeline`), coerce arguments to the declared input types,
+   check that `worker:` nodes have a project, resolve the workspace (default,
+   allowed `--workspace-root`, or a worktree id) and `worktree_env`.
+3. `Engine::launch`: create the root `Execution` and `Run`, `RunHandle::new`
+   (persists the first snapshot), publish `GlobalEvent::Run`, register it in the
+   `RunRegistry`, `tokio::spawn(drive_run)`.
+4. `drive_run` loops over `Sched` (above); each node activation runs in
+   `exec_node`; events go to the run's broadcast channel; the persistence thread
+   writes `run.json`/logs. SSE clients receive `snapshot` then `event`s.
+5. `finish_run` sets the final status and emits the run's last events. For project
+   runs `ChatManager::watch_runs` then publishes `run.finished` / `run.failed` /
+   `run.cancelled` on the event bus (which can fire triggers) and sends Prime its
+   `[forge]` outcome message.
+
+### An agent node with a worker
+
+1. `run_agent` sees `worker: coder`: `ensure_worker` (creates it from the node's
+   defaults on first use), takes `worker_lock(project, coder, worktree)`.
+2. The worker's stored role/model/tools fill in what the node left unset; its
+   stored session id for this worktree instance becomes `--resume`; pending
+   messages are prepended to the prompt.
+3. `register_human_mcp` issues a token (`ExecSessions`) and writes an MCP config
+   for `/mcp-human`; the agent session starts (after an `agent_slots` permit).
+4. The agent works in the workspace/worktree, may call `ask_human`, knowledge tools
+   and finally `end_turn`; the turn rules re-prompt it in the same session if it
+   stops early.
+5. The new session id and `last_used_at` are saved on the worker instance, the lock
+   is released, the structured output becomes the node's outputs, and the token is
+   revoked.
+
+### `ask_human`
+
+```mermaid
+sequenceDiagram
+    participant A as Agent (MCP /mcp-human, /mcp/{project}, /mcp/overseer)
+    participant Q as QuestionStore
+    participant RQ as RunQuestions
+    participant UI
+    A->>Q: ask_human(question, choices, blocking?)
+    Q->>Q: append to questions.jsonl, publish question.* event
+    Q-->>UI: SSE (dialog) / overseer triage
+    alt blocking
+        Note over A: tool call stays open (Pending)
+    else non-blocking
+        Note over A: agent continues / ends turn (waiting_for_human)
+    end
+    UI->>Q: answer or dismiss (+explanation)
+    Q->>RQ: observers: clear "waiting for you" flag
+    Q-->>A: complete Pending, or deliver as a message to the asker
+```
+
+### Self-deploy (Windows)
+
+Details and the security model: [docs/self-deploy.md](docs/self-deploy.md).
+
+1. Prime calls `deploy_forge(ref)` (only with `--self-deploy`); `deploy.rs` checks
+   the guard (no deploy running, no other active work unless `force`).
+2. The built-in `forge-deploy` pipeline runs as the service account: checkout of
+   `ref` into `<data>/deploy/src`, `cargo build --release -p forge-app`,
+   `npm ci && npm run build`, then `forge deploy-stage` copies `forge.exe` + `ui/dist` to the
+   staging folder and writes `manifest.json` (sha256 of every file) last.
+3. The last step triggers the Scheduled Task `ClaudeForge Deploy` (the service
+   account may only *run* it).
+4. `deploy/self-deploy/apply-staged.ps1` runs as SYSTEM: validates the manifest,
+   copies and re-verifies the files, stops the service, backs up the previous
+   version, swaps in the new one, starts the service and polls `/api/health` for the
+   expected commit; on failure it rolls back. It writes `last.json`.
+5. After the restart the server reads `last.json` and tells the requesting project's
+   Prime/chat what happened.
+
+## 5. Conventions worth knowing
+
+* **Blocking work off the async threads**: git, SQLite, embedding, file scans use
+  `spawn_blocking` (the knowledge base exposes `run_blocking`).
+* **Atomic file writes** (temp file + rename) for `run.json`, `project.json`, notes.
+* **Wire types are model types**: `forge-engine/src/model.rs` types are serialized
+  directly to the API; UI mirrors in `ui/src/api/types.ts`.
+* **Tests**: unit tests sit beside the code; end-to-end engine tests in
+  `crates/forge-engine/tests/` use deterministic task nodes (and fake agent runtimes in
+  `turn_tests.rs`); server tests drive the axum router directly
+  (`crates/forge-server/tests/`).
+* **No behaviour in docs without a code reference**: when you change a flow above,
+  update this file and the linked design doc.

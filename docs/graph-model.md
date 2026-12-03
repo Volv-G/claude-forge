@@ -200,3 +200,45 @@ task:
 
 Used as `lint: { component: run-command, arguments: { command: pipeline.cmd } }`.
 Pipelines (graphs) cannot be used as components.
+
+## Node options, templates and expressions
+
+(Reference moved here from the README.)
+
+**Task options:** `shell` (`bash`, `sh`, `powershell`, `pwsh`, `cmd`, `python`,
+`node`, or an argv prefix) + `script`, or `command: [argv]`; `cwd`, `env`,
+`stdin`, `allow_failure` (a non-zero exit does not fail the node, handy for test
+steps inside loops). Declared outputs are read from files written to
+`{{ outputs.<name> }}` / `$FORGE_OUTPUT_<NAME>` (JSON-parsed when possible).
+
+**Agent options:** `prompt`, `system_prompt` (appended), `model`, `effort`,
+`permission_mode`, `allowed_tools`, `disallowed_tools`, `cwd`, `resume`
+(continue a session; empty means a new one), `fork`, `max_turns`,
+`max_budget_usd`, `env`, `extra_args`, `worker`. Headless sessions deny anything
+that would need an interactive permission prompt, so grant what the agent needs
+with `permission_mode` / `allowed_tools`. Declared outputs come from structured
+output (`--json-schema`).
+
+**Node options:** `inputs`, `outputs` (declared), `retries`, `timeout_secs`,
+`display_name`, `component: <name>` (use a library component instead of an inline
+body; its inputs are given as `arguments`).
+
+**Templates.** Strings may contain `{{ expr }}`. A string that is exactly one
+`{{ }}` keeps the value's type (arrays, objects and numbers pass through). Scope:
+
+* `inputs.*`: the node's own inputs, with JSON paths (`inputs.x.items[0]`)
+* `run.id`, `run.workspace`, `node.id`, `node.workdir`, `outputs.<name>` (task output paths)
+
+Other nodes cannot be referenced from templates: wire the value into an input.
+`{{{{` produces a literal `{{`.
+
+**Expressions:** `== != < <= > >= && || !`, parentheses, literals, and
+`contains(a, b)`, `len(x)`, `empty(x)`, `default(x, fallback)`, `tail(text, n)`,
+`trim`, `lower`, `upper`, `json`. Missing paths are `null`. Comparisons are
+lenient about `"0" == 0` and `"true" == true`. Source: `crates/forge-pipeline/src/expr.rs`.
+
+**Run controls.** Pausing a run stops new nodes from starting; running ones
+finish. Cancelling kills running processes (the whole process tree) and stops
+the run; cancelling a single node fails just that node. A live agent node can
+receive follow-up messages (UI message box or
+`POST /api/runs/{id}/executions/message`).
