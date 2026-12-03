@@ -1,0 +1,48 @@
+# CLAUDE.md
+
+Guidance for agents working on this repository. For the full overview read `ARCHITECTURE.md`; `README.md` covers usage.
+
+## What this is
+
+Claude Forge is a local orchestrator for coding agents. It runs agent workers (Claude Code and other runtimes) through
+declarative pipelines (graphs of agent, command and control nodes) in git worktrees, keeps run state and events, lets agents
+ask the human questions, and serves a web UI plus an HTTP/MCP API. It ships as a single `forge` binary with the UI embedded.
+
+## Crates (dependency direction: left is depended on by right)
+
+`forge-pipeline` <- `forge-engine` <- `forge-server` <- `forge-app`, plus `ui/`.
+
+- `crates/forge-pipeline`: the pipeline language (spec, graph, expressions, templates, validation, wire/view types). Pure: no I/O.
+- `crates/forge-engine`: runs, runtimes, worktrees, stores, questions, knowledge, triggers, overseer, Prime chat.
+- `crates/forge-server`: HTTP API, auth, MCP endpoints, pages, deploy; wraps the engine.
+- `crates/forge-app`: the `forge` binary (`main.rs`): wiring, CLI, serving.
+- `ui/`: React + Vite front end (`ui/src`, tests in `ui/tests`).
+
+Never make a lower crate depend on a higher one.
+
+## Where things live (`crates/forge-engine/src`)
+
+- `run_registry.rs`: every run's live handle (state, events, persistence) and the controls on runs and executions.
+- `exec_sessions.rs`: per-execution MCP tokens and the `end_turn` call an agent recorded.
+- `run_questions.rs`: questions that runs, Prime and the overseer ask the human; answer delivery.
+- `worker_types.rs` + `worker_types/*.md`: built-in worker types and their role texts (coder, reviewer, ...).
+- `prime_prompt.md`, `overseer_prompt.md`: system prompts for Prime and the overseer.
+- `process.rs`: spawning and killing child processes.
+- `runtime/`: agent runtimes (e.g. `claude_code.rs`). `worktrees.rs`: git worktree handling.
+- `docs/*.md`: design docs per subsystem (turns, events, worktrees, triggers, pages, knowledge, ...); `docs/design/` for larger designs.
+
+## Testing
+
+- Rust: `cargo test --workspace` (and `cargo build --workspace`).
+- UI, in `ui/`: `npm test` and `npm run build`.
+- Docs-only changes need no build.
+
+## Conventions
+
+- Tests may delete only directories they created themselves (a unique subfolder), never a shared root such as the temp dir.
+- Windows is the primary platform. Kill process trees only through `process.rs` (job objects / `taskkill /PID <pid> /T /F`),
+  never by image name.
+- Don't add dependencies lightly (Rust crates or npm packages); prefer the standard library and what is already used.
+- Keep role and prompt texts of built-in worker types project-agnostic: no paths, ports, accounts or tooling specific to one
+  project. Project-specific rules belong in the project's `worker_context` setting.
+- Keep changes focused; follow the existing style. Don't put machine-specific deployment details in this repository.
