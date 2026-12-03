@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { ProjectDetail, ProjectSummary } from "../api/types";
-import { hasRole } from "../api/types";
 import { ChatPanel } from "../components/ChatPanel";
 import { NewProjectModal, ProjectPanel } from "../components/ProjectPanel";
 import { useAuth } from "../state/auth";
@@ -29,8 +28,7 @@ function goProject(id: string, replace = false) {
 
 /** Main entry point: chat with the selected project's Prime (left), projects (right). */
 export function ProjectsPage({ projectId, focusPages = false }: { projectId: string | null; focusPages?: boolean }) {
-  const { me } = useAuth();
-  const canCreate = !me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin");
+  const { canManagePrime: canCreate } = useAuth();
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [detail, setDetail] = useState<ProjectDetail | null>(null);

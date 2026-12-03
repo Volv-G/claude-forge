@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
-import { hasRole } from "../api/types";
 import type { KnowledgeHit, KnowledgeNote, KnowledgeStatus } from "../api/types";
 import { Markdown } from "../components/Markdown";
 import { useAuth } from "../state/auth";
@@ -26,8 +25,7 @@ const STATUSES = ["active", "pending_approval", "rejected", "archived", "superse
 
 /** The knowledge base of a project (`projectId`) or the global one (null): docs/knowledge.md. */
 export function KnowledgePage({ projectId }: { projectId: string | null }) {
-  const { me } = useAuth();
-  const canManage = !me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin");
+  const { canManagePrime: canManage } = useAuth();
   const global = projectId === null;
   const [f, setF] = useState<KnowledgeFilters>({ ...DEFAULT_FILTERS, scope: global ? "global" : "project" });
   const [notes, setNotes] = useState<KnowledgeHit[] | null>(null);

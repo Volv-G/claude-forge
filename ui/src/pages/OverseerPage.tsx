@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OVERSEER_ID, api } from "../api/client";
 import type { OverseerCard, Project } from "../api/types";
-import { hasRole } from "../api/types";
 import { ChatPanel } from "../components/ChatPanel";
 import { TurnChip } from "../components/TurnChip";
 import { NewProjectModal } from "../components/ProjectPanel";
@@ -152,8 +151,7 @@ function ProjectCard({ card, now, onError }: { card: OverseerCard; now: number; 
 
 /** Home page: the overseer chat (left) and one card per project (right). */
 export function OverseerPage() {
-  const { me } = useAuth();
-  const allowed = !me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin");
+  const { canManagePrime: allowed, primeRole } = useAuth();
   const state = useOverseerStream();
   const now = useNow(true, 30000);
   const [creating, setCreating] = useState(false);
@@ -181,7 +179,7 @@ export function OverseerPage() {
   if (!allowed) {
     return (
       <div className="page">
-        <div className="callout">The overseer requires the {me?.policy?.prime_role ?? "admin"} role. Projects are under “Projects”.</div>
+        <div className="callout">The overseer requires the {primeRole} role. Projects are under “Projects”.</div>
       </div>
     );
   }

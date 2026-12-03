@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
-import { hasRole, type ForgeEvent, type PageDetail } from "../api/types";
+import { type ForgeEvent, type PageDetail } from "../api/types";
 import { useAuth } from "../state/auth";
 import { copyText, fmtRelative, fmtTime, navigate } from "../util/format";
 import { DELETE_PAGE_CONFIRM, RenamePageModal } from "./PagesSection";
@@ -35,8 +35,7 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
   const [viewing, setViewing] = useState<{ version: number; source: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [renaming, setRenaming] = useState(false);
-  const { me } = useAuth();
-  const canManage = !me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin");
+  const { canManagePrime: canManage } = useAuth();
   const alive = useRef(true);
 
   const load = useCallback(() => {

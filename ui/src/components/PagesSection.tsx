@@ -2,8 +2,6 @@ import { Icon } from "./Icon";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { PageSummary } from "../api/types";
-import { hasRole } from "../api/types";
-import { useAuth } from "../state/auth";
 import { fmtRelative, navigate } from "../util/format";
 import { Modal } from "./ui/Modal";
 import { RowMenu } from "./ui/RowMenu";
@@ -58,9 +56,7 @@ export function RenamePageModal({ title, onClose, onSave }: { title: string; onC
 }
 
 /** Project panel section: the project's interactive pages (docs/pages.md). */
-export function PagesSection({ projectId }: { projectId: string }) {
-  const { me } = useAuth();
-  const canManage = !me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin");
+export function PagesSection({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const [pages, setPages] = useState<PageSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<PageSummary | null>(null);

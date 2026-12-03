@@ -2,7 +2,6 @@ import { Icon, WorkerIcon } from "./Icon";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { ActivityItem, AgentActivity, Execution, InstanceActivity } from "../api/types";
-import { hasRole } from "../api/types";
 import { useAuth } from "../state/auth";
 import { InstanceLabels } from "./Labels";
 import { TurnChip } from "./TurnChip";
@@ -183,8 +182,8 @@ function InstanceCard({
 export function AgentView({ projectId, name, focusInstance }: { projectId: string; name: string; focusInstance?: string | null }) {
   const prime = name === PRIME_AGENT;
   const project = useProjectName(projectId);
-  const { me } = useAuth();
-  const canManage = !prime && (!me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin"));
+  const { canManagePrime } = useAuth();
+  const canManage = !prime && canManagePrime;
   const [data, setData] = useState<AgentActivity | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [workerType, setWorkerType] = useState<string | null>(null);

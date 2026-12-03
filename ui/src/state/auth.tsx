@@ -11,6 +11,10 @@ interface AuthState {
   logout: () => Promise<void>;
   /** True when the current user has at least `min`. Always true when auth is off. */
   can: (min: Role) => boolean;
+  /** The role Prime, pages and project management require (`policy.prime_role`, default admin). */
+  primeRole: Role;
+  /** True when the user may manage projects, pages and triggers (always true when auth is off). */
+  canManagePrime: boolean;
 }
 
 const Ctx = createContext<AuthState | null>(null);
@@ -48,7 +52,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const can = useCallback((min: Role) => !!me && (!me.auth_enabled || hasRole(me.user?.role, min)), [me]);
 
-  return <Ctx.Provider value={{ me, error, reload, logout, can }}>{children}</Ctx.Provider>;
+  const primeRole: Role = me?.policy?.prime_role ?? "admin";
+  const canManagePrime = !me?.auth_enabled || hasRole(me?.user?.role, primeRole);
+
+  return <Ctx.Provider value={{ me, error, reload, logout, can, primeRole, canManagePrime }}>{children}</Ctx.Provider>;
 }
 
 export function useAuth(): AuthState {

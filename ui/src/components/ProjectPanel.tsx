@@ -775,8 +775,7 @@ function ProjectDetails({
   onChanged: () => void;
   onDeleted: () => void;
 }) {
-  const { me } = useAuth();
-  const canManage = !me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin");
+  const { canManagePrime: canManage } = useAuth();
   const [pipeline, setPipeline] = useState<string | null>(null);
   const [types, setTypes] = useState<WorkerType[]>([]);
   const [addingWorker, setAddingWorker] = useState(false);
@@ -850,7 +849,7 @@ function ProjectDetails({
         </div>
       </div>
 
-      <PagesSection projectId={p.id} />
+      <PagesSection projectId={p.id} canManage={canManage} />
 
       <div className="pdetail-section">
         <div className="pdetail-h">
