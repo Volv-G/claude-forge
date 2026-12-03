@@ -83,7 +83,7 @@ impl ClaudeCodeRuntime {
         best.map(|(_, p)| p)
     }
 
-    fn build_args(req: &AgentRequest, new_session_id: Option<&str>) -> Vec<String> {
+    fn build_args(req: &AgentRequest, new_session_id: Option<&str>, prompt_file: Option<&Path>) -> Vec<String> {
         let mut args: Vec<String> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
             .iter()
             .map(|s| s.to_string())
@@ -107,8 +107,10 @@ impl ClaudeCodeRuntime {
         opt("--model", &req.model);
         opt("--effort", &req.effort);
         opt("--permission-mode", &req.permission_mode);
-        opt("--append-system-prompt", &req.system_prompt);
         opt("--name", &req.session_name);
+        if let Some(f) = prompt_file {
+            args.extend(["--append-system-prompt-file".into(), f.display().to_string()]);
+        }
         if !req.allowed_tools.is_empty() {
             args.push("--allowedTools".into());
             args.push(req.allowed_tools.join(","));
@@ -134,6 +136,44 @@ impl ClaudeCodeRuntime {
         }
         args.extend(req.extra_args.iter().cloned());
         args
+    }
+}
+
+/// Windows rejects command lines over 32,767 chars (os error 206); stay below.
+const MAX_COMMAND_LINE: usize = 30_000;
+
+/// Fail clearly (naming the biggest argument's flag) if the command line would
+/// be too long to spawn.
+fn check_command_line(bin: &Path, args: &[String]) -> Result<(), String> {
+    let total: usize = bin.as_os_str().len() + args.iter().map(|a| a.len() + 3).sum::<usize>();
+    if total <= MAX_COMMAND_LINE {
+        return Ok(());
+    }
+    let (i, big) = args.iter().enumerate().max_by_key(|(_, a)| a.len()).unwrap();
+    let name = if i > 0 { args[i - 1].as_str() } else { big.as_str() };
+    let name: String = name.chars().take(40).collect();
+    Err(format!(
+        "command line too long ({total} chars, limit {MAX_COMMAND_LINE}); largest argument is the value of `{name}` ({} chars)",
+        big.len()
+    ))
+}
+
+/// A system-prompt file that is removed when dropped (session end, error, cancel).
+struct PromptFile(PathBuf);
+
+impl PromptFile {
+    /// Writes `text` as UTF-8 (no BOM) to a unique file under `dir`.
+    fn create(dir: &Path, text: &str) -> std::io::Result<PromptFile> {
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join(format!("forge-system-prompt-{}.md", uuid::Uuid::new_v4()));
+        std::fs::write(&path, text.as_bytes())?;
+        Ok(PromptFile(path))
+    }
+}
+
+impl Drop for PromptFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -192,7 +232,16 @@ impl AgentRuntime for ClaudeCodeRuntime {
         async move {
             let AgentIo { sink, mut input, cancel } = io;
             let new_session_id = req.resume.is_none().then(|| uuid::Uuid::new_v4().to_string());
-            let args = Self::build_args(&req, new_session_id.as_deref());
+            // The system prompt can be huge: pass it as a file, not an argument.
+            let prompt_file = match req.system_prompt.as_ref().filter(|p| !p.trim().is_empty()) {
+                Some(text) => Some(
+                    PromptFile::create(&std::env::temp_dir().join("forge-prompts"), text)
+                        .map_err(|e| AgentError::Failed(format!("failed to write system prompt file: {e}")))?,
+                ),
+                None => None,
+            };
+            let args = Self::build_args(&req, new_session_id.as_deref(), prompt_file.as_ref().map(|f| f.0.as_path()));
+            check_command_line(&self.bin, &args).map_err(AgentError::Failed)?;
 
             let mut cmd = process::command(&self.bin);
             cmd.args(&args)
@@ -522,13 +571,42 @@ mod tests {
             output_schema: Some(json!({"type": "object"})),
             ..Default::default()
         };
-        let a = ClaudeCodeRuntime::build_args(&req, Some("abc"));
+        let a = ClaudeCodeRuntime::build_args(&req, Some("abc"), Some(Path::new("/tmp/p.md")));
         assert!(a.windows(2).any(|w| w == ["--session-id", "abc"]));
         assert!(a.windows(2).any(|w| w == ["--allowedTools", "Read,Bash(git *)"]));
         assert!(a.contains(&"--json-schema".to_string()));
+        assert!(a.windows(2).any(|w| w == ["--append-system-prompt-file", "/tmp/p.md"]));
+        assert!(!a.contains(&"--append-system-prompt".to_string()));
         let req = AgentRequest { resume: Some("s1".into()), fork: true, ..Default::default() };
-        let a = ClaudeCodeRuntime::build_args(&req, None);
+        let a = ClaudeCodeRuntime::build_args(&req, None, None);
+        assert!(!a.contains(&"--append-system-prompt-file".to_string()));
         assert!(a.windows(3).any(|w| w == ["--resume", "s1", "--fork-session"]));
+    }
+
+    #[test]
+    fn huge_system_prompt_goes_to_file_and_is_cleaned_up() {
+        let dir = std::env::temp_dir().join(format!("forge-test-{}", uuid::Uuid::new_v4()));
+        let text = "é".repeat(60_000); // > 100 KB
+        let pf = PromptFile::create(&dir, &text).unwrap();
+        let bytes = std::fs::read(&pf.0).unwrap();
+        assert!(bytes.len() > 100_000);
+        assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert_eq!(String::from_utf8(bytes).unwrap(), text);
+        let req = AgentRequest { system_prompt: Some(text), ..Default::default() };
+        let a = ClaudeCodeRuntime::build_args(&req, Some("abc"), Some(&pf.0));
+        assert!(a.iter().map(|s| s.len()).sum::<usize>() < 1_000);
+        check_command_line(Path::new("claude.exe"), &a).unwrap();
+        let path = pf.0.clone();
+        drop(pf);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlong_command_line_is_rejected_naming_the_argument() {
+        let args = vec!["--allowedTools".to_string(), "x".repeat(40_000)];
+        let e = check_command_line(Path::new("claude.exe"), &args).unwrap_err();
+        assert!(e.contains("--allowedTools"), "{e}");
     }
 
     #[test]
