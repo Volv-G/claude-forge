@@ -22,7 +22,7 @@ function loadPanelWidth(): number | null {
  * it only writes a CSS variable on the page (no React re-render of the chat);
  * the width is committed on release.
  */
-function PanelResizer({ page, width, onCommit }: { page: React.RefObject<HTMLDivElement | null>; width: number | null; onCommit: (w: number | null) => void }) {
+export function PanelResizer({ page, width, onCommit }: { page: React.RefObject<HTMLDivElement | null>; width: number | null; onCommit: (w: number | null) => void }) {
   const [dragging, setDragging] = useState(false);
   const moved = useRef(false);
   const pageW = () => page.current?.clientWidth ?? window.innerWidth;
@@ -96,15 +96,15 @@ function PanelResizer({ page, width, onCommit }: { page: React.RefObject<HTMLDiv
 }
 
 const MOBILE_VIEW_KEY = "forge.mobileView";
-type MobileView = "chat" | "project";
+export type MobileView = "chat" | "project";
 
 /** Phones show the chat and the project panel as two full-height views behind this segmented control. */
-function ViewSwitch({ view, onChange }: { view: MobileView; onChange: (v: MobileView) => void }) {
+export function ViewSwitch({ view, onChange, labels = ["Chat", "Project"] }: { view: MobileView; onChange: (v: MobileView) => void; labels?: [string, string] }) {
   return (
     <div className="view-switch mob-only" role="tablist" aria-label="View">
       {(["chat", "project"] as const).map((v) => (
         <button key={v} role="tab" aria-selected={view === v} className={view === v ? "active" : ""} onClick={() => onChange(v)}>
-          {v === "chat" ? "Chat" : "Project"}
+          {v === "chat" ? labels[0] : labels[1]}
         </button>
       ))}
     </div>
@@ -258,7 +258,7 @@ export function ProjectsPage({ projectId, focusPages = false }: { projectId: str
         }}
         onDeleted={() => {
           localStorage.removeItem(LAST_PROJECT_KEY);
-          void loadProjects().then(() => navigate("#/"));
+          void loadProjects().then(() => navigate("#/projects"));
         }}
         loadError={loadError}
       />

@@ -178,6 +178,12 @@ pub struct Project {
     /// Archived projects are read-only: no chat, no new runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<DateTime<Utc>>,
+    /// Paused: no new Prime turns and no new runs (messages queue). See docs/overseer.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<DateTime<Utc>>,
+    /// What the project is focused on / waiting for (set by Prime, at most [MAX_STATUS_CHARS]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
     /// Git worktrees by id (`<worker>/<name>`).
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub worktrees: IndexMap<String, Worktree>,
@@ -265,6 +271,11 @@ pub struct WorkerDefaults {
     pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
 }
+
+pub const MAX_STATUS_CHARS: usize = 140;
+
+/// Ids that can't be project ids (routes of their own).
+pub const RESERVED_IDS: &[&str] = &["overseer"];
 
 pub const MAX_LABELS: usize = 12;
 pub const MAX_LABEL_CHARS: usize = 40;
@@ -429,7 +440,7 @@ impl ProjectStore {
         let base = slugify(name);
         let mut id = base.clone();
         let mut n = 2;
-        while projects.contains_key(&id) || self.dir(&id).exists() {
+        while projects.contains_key(&id) || self.dir(&id).exists() || RESERVED_IDS.contains(&id.as_str()) {
             id = format!("{base}-{n}");
             n += 1;
         }
@@ -443,6 +454,8 @@ impl ProjectStore {
             prime: PrimeInfo::default(),
             workers: IndexMap::new(),
             archived_at: None,
+            paused_at: None,
+            status: None,
             worktrees: IndexMap::new(),
             created_branches: Vec::new(),
             worktree_env: IndexMap::new(),
@@ -472,6 +485,10 @@ impl ProjectStore {
                 "workers"
             } else if p.worktrees != before.worktrees {
                 "worktrees"
+            } else if p.paused_at.is_some() != before.paused_at.is_some() {
+                "paused"
+            } else if p.status != before.status {
+                "status"
             } else {
                 "settings"
             });
@@ -482,6 +499,14 @@ impl ProjectStore {
             self.notify(id, r);
         }
         Ok(self.with_runtime_state(p))
+    }
+
+    /// Set the status line (empty clears it). At most [MAX_STATUS_CHARS] characters.
+    pub fn set_status(&self, id: &str, text: &str) -> Result<Project> {
+        let text = text.trim();
+        anyhow::ensure!(text.chars().count() <= MAX_STATUS_CHARS, "the status is longer than {MAX_STATUS_CHARS} characters");
+        anyhow::ensure!(!text.contains(['\n', '\r']), "the status must be a single line");
+        self.update(id, |p| p.status = Some(text.to_string()).filter(|t| !t.is_empty()))
     }
 
     /// Remove a project from the index; its directory is renamed (kept on disk).

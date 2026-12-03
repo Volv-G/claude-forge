@@ -47,6 +47,7 @@ async fn env() -> Env {
         pages: forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone()),
         engine: engine.clone(),
         opts: Arc::new(crate::ServerOptions::default()),
+        overseer: forge_engine::overseer::Overseer::new(chat.clone()),
     };
     let app = crate::router_with(engine.clone(), s.auth.clone(), crate::ServerOptions::default(), chat);
     let yaml = "name: slow\nnodes:\n  wait:\n    task:\n      command: [\"powershell\", \"-NoProfile\", \"-Command\", \"Start-Sleep -Seconds 60\"]\n";

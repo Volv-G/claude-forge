@@ -316,6 +316,7 @@ async fn finish_write(s: &AppState, run_id: &str, exec_id: &str, project: &str, 
             allow_free_text: true,
             context: Some(context),
             wait: false,
+            direct: true,
         };
         let (question, _) = s.engine.ask_human_exec(run_id, exec_id, &q).map_err(|e| e.to_string())?;
         let (id, qid, pr) = (n.id.clone(), question.id.clone(), project.to_string());
@@ -608,6 +609,7 @@ async fn consolidation_call(s: &AppState, run_id: &str, exec_id: &str, project: 
                 allow_free_text: true,
                 context: Some(context),
                 wait: false,
+                direct: true,
             };
             let (question, _) = s.engine.ask_human_exec(run_id, exec_id, &q).map_err(|e| e.to_string())?;
             let (qid, pr, scope_q) = (question.id.clone(), project.clone(), question.scope());

@@ -4,6 +4,8 @@ import type {
   ChatSnapshot,
   ChatStatus,
   CreateProjectRequest,
+  OverseerCard,
+  OverseerSnapshot,
   Diagnostic,
   EventEnvelope,
   ForgeEvent,
@@ -194,14 +196,18 @@ export const api = {
     request<{ outcome: TriggerOutcome }>("POST", `api/projects/${enc(id)}/triggers/${enc(tid)}/fire`, payload === undefined ? {} : { payload }),
   regenerateTriggerSecret: (id: string, tid: string) => request<{ trigger: Trigger }>("POST", `api/projects/${enc(id)}/triggers/${enc(tid)}/secret`),
   triggerHistory: (id: string, tid: string) => request<{ history: TriggerHistoryEntry[] }>("GET", `api/projects/${enc(id)}/triggers/${enc(tid)}/history?limit=100`),
-  chat: (id: string) => request<{ seq: number; entries: LogEntry[]; status: ChatStatus }>("GET", `api/projects/${enc(id)}/chat`),
+  chat: (id: string) => request<{ seq: number; entries: LogEntry[]; status: ChatStatus }>("GET", `${chatRoot(id)}/chat`),
   sendChat: (id: string, text: string, images?: Array<{ label: string; file: string }>) =>
-    request<{ ok: boolean; queued: boolean; steered: boolean }>("POST", `api/projects/${enc(id)}/chat`, images?.length ? { text, images } : { text }),
+    request<{ ok: boolean; queued: boolean; steered: boolean }>("POST", `${chatRoot(id)}/chat`, images?.length ? { text, images } : { text }),
   /** Upload an image for the chat (raw bytes); `url` is relative (`api/...`). */
   uploadChatImage: (id: string, image: Blob) =>
-    request<{ file: string; media_type: string; url: string }>("POST", `api/projects/${enc(id)}/chat/images`, image),
-  stopChat: (id: string) => request<{ ok: boolean }>("POST", `api/projects/${enc(id)}/chat/stop`),
-  resetChat: (id: string) => request<{ ok: boolean }>("POST", `api/projects/${enc(id)}/chat/reset`),
+    request<{ file: string; media_type: string; url: string }>("POST", `${chatRoot(id)}/chat/images`, image),
+  stopChat: (id: string) => request<{ ok: boolean }>("POST", `${chatRoot(id)}/chat/stop`),
+  resetChat: (id: string) => request<{ ok: boolean }>("POST", `${chatRoot(id)}/chat/reset`),
+  /** The overseer page's snapshot (chat, project cards, open questions). */
+  overseer: () => request<OverseerSnapshot>("GET", "api/overseer"),
+  pauseProject: (id: string) => request<{ ok: boolean }>("POST", `api/projects/${enc(id)}/pause`),
+  resumeProject: (id: string) => request<{ ok: boolean }>("POST", `api/projects/${enc(id)}/resume`),
   /** Questions agents asked the user: open ones and the recent resolved ones. */
   projectQuestions: (id: string) => request<{ questions: Question[] }>("GET", `api/projects/${enc(id)}/questions`),
   runQuestions: (runId: string) => request<{ questions: Question[] }>("GET", `api/runs/${enc(runId)}/questions`),
@@ -220,9 +226,23 @@ export const api = {
 };
 
 /** Where a question is answered: a project's (`{project}`) or a run's (`{run}`) endpoints. */
-export type QuestionBase = { project: string } | { run: string };
+export type QuestionBase = { project: string } | { run: string } | { overseer: true };
+
+/** The chat id of the overseer (a pseudo project: its chat endpoints live under api/overseer). */
+export const OVERSEER_ID = "_overseer";
+
+/** Root of a chat's endpoints: `api/projects/<id>`, or `api/overseer` for the overseer's chat. */
+function chatRoot(id: string): string {
+  return id === OVERSEER_ID ? "api/overseer" : `api/projects/${enc(id)}`;
+}
+
+/** Where chat images are served from (relative URL). */
+export function chatImagePath(id: string, file: string): string {
+  return `${chatRoot(id)}/chat/images/${enc(file)}`;
+}
 
 function questionPath(b: QuestionBase): string {
+  if ("overseer" in b) return "api/overseer/questions";
   return "project" in b ? `api/projects/${enc(b.project)}/questions` : `api/runs/${enc(b.run)}/questions`;
 }
 
@@ -263,6 +283,40 @@ export function subscribeChat(projectId: string, h: ChatStreamHandlers): () => v
       console.error("bad chat event", err);
     }
   });
+  return () => es.close();
+}
+
+export interface OverseerHandlers {
+  onSnapshot: (s: OverseerSnapshot) => void;
+  /** An event of the overseer's own chat (entries, status, questions). */
+  onChat: (e: ChatEvent) => void;
+  /** A project's card changed (null: the project is gone). */
+  onProject: (id: string, card: OverseerCard | null) => void;
+  onQuestion: (q: Question) => void;
+  onConnection: (connected: boolean) => void;
+}
+
+/** Subscribe to the overseer page's SSE stream. Returns an unsubscribe function. */
+export function subscribeOverseer(h: OverseerHandlers): () => void {
+  if (MOCK) return () => {};
+  const es = new EventSource("api/overseer/events");
+  es.onopen = () => h.onConnection(true);
+  es.onerror = () => h.onConnection(false);
+  const on = (name: string, f: (data: any) => void) =>
+    es.addEventListener(name, (ev) => {
+      try {
+        f(JSON.parse((ev as MessageEvent<string>).data));
+      } catch (err) {
+        console.error("bad overseer event", name, err);
+      }
+    });
+  on("snapshot", (d) => {
+    h.onSnapshot(d as OverseerSnapshot);
+    h.onConnection(true);
+  });
+  on("event", (d) => h.onChat(d as ChatEvent));
+  on("project", (d) => h.onProject(d.id as string, (d.card ?? null) as OverseerCard | null));
+  on("question", (d) => h.onQuestion(d.question as Question));
   return () => es.close();
 }
 

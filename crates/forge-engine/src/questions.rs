@@ -21,6 +21,13 @@ pub const MAX_QUESTION_CHARS: usize = 20_000;
 pub const MAX_OPTIONS: usize = 30;
 pub const MAX_OPTION_CHARS: usize = 500;
 
+/// Scope of the overseer's own questions (<data>/overseer/questions.jsonl).
+pub const OVERSEER_SCOPE: &str = "_overseer";
+/// Question::triage while the overseer decides (hidden from the user).
+pub const TRIAGE_OVERSEER: &str = "overseer";
+/// Question::triage once the overseer passed it on to the user.
+pub const TRIAGE_ESCALATED: &str = "escalated";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QuestionStatus {
@@ -106,9 +113,23 @@ pub struct Question {
     /// Why the user dismissed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explanation: Option<String>,
+    /// Must reach the user directly: never routed to the overseer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
+    /// "overseer" (the overseer decides first; hidden from the user) or "escalated" (passed on to the user).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triage: Option<String>,
+    /// The overseer's note when it escalated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalation_note: Option<String>,
 }
 
 impl Question {
+    /// Waiting for the overseer's decision (not shown to the user yet).
+    pub fn with_overseer(&self) -> bool {
+        self.status == QuestionStatus::Open && self.triage.as_deref() == Some(TRIAGE_OVERSEER)
+    }
+
     pub fn scope(&self) -> String {
         scope_key(self.project.as_deref(), self.run_id.as_deref())
     }
@@ -132,6 +153,8 @@ pub struct NewQuestion {
     pub allow_free_text: bool,
     pub context: Option<String>,
     pub wait: bool,
+    /// Skip the overseer: the user must see it (approvals, manual steps).
+    pub direct: bool,
 }
 
 /// The user's reply.
@@ -250,6 +273,9 @@ pub struct QuestionStore {
     inner: Mutex<Inner>,
     observers: Mutex<Vec<Observer>>,
     pre_hooks: Mutex<Vec<PreHook>>,
+    /// Is the overseer able to triage right now? (unset: nothing is triaged)
+    triage_gate: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
+    overseer_dir: PathBuf,
 }
 
 /// Held by a blocking asker; dropping it before the answer arrived (the tool
@@ -293,6 +319,9 @@ fn unreachable_question(id: &str) -> Question {
         resolved_by: None,
         answer: None,
         explanation: None,
+        direct: false,
+        triage: None,
+        escalation_note: None,
     }
 }
 
@@ -306,7 +335,21 @@ impl Drop for Pending {
 
 impl QuestionStore {
     pub fn new(projects: Arc<ProjectStore>, data_dir: &std::path::Path) -> Arc<Self> {
-        Arc::new(QuestionStore { projects, runs_dir: data_dir.join("runs"), inner: Mutex::new(Inner::default()), observers: Mutex::new(vec![]), pre_hooks: Mutex::new(vec![]) })
+        Arc::new(QuestionStore { projects, runs_dir: data_dir.join("runs"), inner: Mutex::new(Inner::default()), observers: Mutex::new(vec![]), pre_hooks: Mutex::new(vec![]), triage_gate: Mutex::new(None), overseer_dir: data_dir.join("overseer") })
+    }
+
+    /// Route project questions to the overseer first while gate says it can take them.
+    pub fn set_triage_gate(&self, gate: Arc<dyn Fn() -> bool + Send + Sync>) {
+        *self.triage_gate.lock().unwrap() = Some(gate);
+    }
+
+    fn triage_now(&self, project: Option<&str>, n: &NewQuestion) -> bool {
+        let Some(project) = project else { return false };
+        if n.direct || project == OVERSEER_SCOPE || n.options.iter().any(|o| o.trim_start().to_ascii_lowercase().starts_with("done")) {
+            return false;
+        }
+        let gate = self.triage_gate.lock().unwrap().clone();
+        gate.is_some_and(|g| g())
     }
 
     pub fn add_observer(&self, o: Observer) {
@@ -341,6 +384,9 @@ impl QuestionStore {
     }
 
     fn path(&self, scope: &str) -> PathBuf {
+        if scope == OVERSEER_SCOPE {
+            return self.overseer_dir.join("questions.jsonl");
+        }
         match scope.strip_prefix("run:") {
             Some(run) => self.runs_dir.join(run).join("questions.jsonl"),
             None => self.projects.dir(scope).join("questions.jsonl"),
@@ -411,6 +457,7 @@ impl QuestionStore {
         let n = validate_new(n)?;
         let run_id = if asker.is_prime() { None } else { run_id };
         let scope = scope_key(project.as_deref(), run_id.as_deref());
+        let triage = self.triage_now(project.as_deref(), &n);
         let (q, rx) = self.with_scope(&scope, |inner, s| {
             let next = inner.loaded.get(s).map(|l| l.iter().filter_map(|q| q.id.strip_prefix('Q').and_then(|n| n.parse::<u64>().ok())).max().unwrap_or(0)).unwrap_or(0) + 1;
             let q = Question {
@@ -430,6 +477,9 @@ impl QuestionStore {
                 resolved_by: None,
                 answer: None,
                 explanation: None,
+                direct: n.direct,
+                triage: triage.then(|| TRIAGE_OVERSEER.to_string()),
+                escalation_note: None,
             };
             let rx = n.wait.then(|| {
                 let (tx, rx) = oneshot::channel();
@@ -490,6 +540,36 @@ impl QuestionStore {
         })
     }
 
+    /// The overseer passes a question it is deciding on to the user, with a note.
+    pub fn escalate(&self, scope: &str, id: &str, note: &str) -> Result<Question, QuestionError> {
+        let q = self.with_scope(scope, |inner, s| {
+            let list = inner.loaded.get_mut(s).unwrap();
+            let q = list.iter_mut().find(|q| q.id == id).ok_or_else(|| QuestionError::NotFound(format!("question `{id}` not found")))?;
+            if q.status != QuestionStatus::Open {
+                return Err(QuestionError::Closed(format!("question `{id}` is already {}", status_word(q.status))));
+            }
+            if q.triage.as_deref() != Some(TRIAGE_OVERSEER) {
+                return Err(invalid(format!("question `{id}` is not waiting for the overseer")));
+            }
+            q.triage = Some(TRIAGE_ESCALATED.to_string());
+            q.escalation_note = Some(note.trim().to_string()).filter(|n| !n.is_empty());
+            let q = q.clone();
+            self.persist(&q);
+            Ok(q)
+        })?;
+        self.notify(&q);
+        Ok(q)
+    }
+
+    /// Every open question (all projects and the overseer's own), oldest first.
+    pub fn open_all(&self) -> Vec<Question> {
+        let mut scopes: Vec<String> = self.projects.list().into_iter().map(|p| p.id).collect();
+        scopes.push(OVERSEER_SCOPE.to_string());
+        let mut out: Vec<Question> = scopes.iter().flat_map(|s| self.list(s)).filter(|q| q.status == QuestionStatus::Open).collect();
+        out.sort_by_key(|q| q.created_at);
+        out
+    }
+
     pub fn cancel(&self, scope: &str, id: &str) -> Result<Question, QuestionError> {
         self.close(scope, id, |q| {
             q.status = QuestionStatus::Cancelled;
@@ -541,7 +621,7 @@ mod tests {
     }
 
     fn nq(options: &[&str], multiple: bool, free: bool, wait: bool) -> NewQuestion {
-        NewQuestion { question: "Which?".into(), options: options.iter().map(|s| s.to_string()).collect(), multiple, allow_free_text: free, context: None, wait }
+        NewQuestion { question: "Which?".into(), options: options.iter().map(|s| s.to_string()).collect(), multiple, allow_free_text: free, context: None, wait, direct: false }
     }
 
     fn agent(run: &str, exec: &str) -> Asker {

@@ -58,6 +58,8 @@ pub(crate) async fn list_projects(State(s): State<AppState>) -> Json<Value> {
                 "active_runs": mine.iter().filter(|r| r.status == RunStatus::Running).count(),
                 "prime_busy": status.busy,
                 "archived_at": p.archived_at,
+                "paused_at": p.paused_at,
+                "status": p.status,
                 "last_activity": last_chat.into_iter().chain(last_run).max(),
             })
         })
@@ -574,17 +576,17 @@ pub(crate) async fn get_chat(State(s): State<AppState>, Path(id): Path<String>) 
 
 #[derive(Deserialize)]
 pub(crate) struct ChatImageRef {
-    label: String,
-    file: String,
+    pub(crate) label: String,
+    pub(crate) file: String,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct ChatBody {
     #[serde(default)]
-    text: String,
+    pub(crate) text: String,
     /// Images uploaded with `POST .../chat/images`; the text refers to them as `[label]`.
     #[serde(default)]
-    images: Vec<ChatImageRef>,
+    pub(crate) images: Vec<ChatImageRef>,
 }
 
 /// Uploads are capped a little above the image limit so the handler can give a clear error.

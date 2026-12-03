@@ -18,6 +18,7 @@ pub mod auth;
 pub mod deploy;
 mod knowledge_api;
 mod mcp;
+mod overseer_api;
 mod pages_api;
 mod projects_api;
 mod triggers_api;
@@ -99,6 +100,7 @@ pub(crate) struct AppState {
     chat: Arc<ChatManager>,
     pages: Arc<forge_engine::pages::Pages>,
     triggers: Arc<forge_engine::triggers::Triggers>,
+    overseer: Arc<forge_engine::overseer::Overseer>,
 }
 
 // ---------------------------------------------------------------------------
@@ -154,6 +156,7 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
     use projects_api as pa;
     use knowledge_api as ka;
     use triggers_api as ta;
+    use overseer_api as oa;
     // Fix stale worktree state left by a previous run (never deletes unmerged work).
     if let Ok(h) = tokio::runtime::Handle::try_current() {
         let e = engine.clone();
@@ -172,7 +175,8 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
     }
     let pages = forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone());
     let triggers = forge_engine::triggers::Triggers::start(engine.clone(), chat.clone());
-    let state = AppState { engine, auth, opts: Arc::new(opts.clone()), chat, pages, triggers };
+    let overseer = forge_engine::overseer::Overseer::new(chat.clone());
+    let state = AppState { engine, auth, opts: Arc::new(opts.clone()), chat, pages, triggers, overseer };
     let api = Router::new()
         .route("/health", get(health))
         .route("/auth/me", get(me))
@@ -208,6 +212,17 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/projects/{id}/worktrees/{worker}/{name}/merge", post(pa::merge_worktree))
         .route("/projects/{id}/chat", get(pa::get_chat).post(pa::post_chat))
         .route("/projects/{id}/chat/events", get(pa::chat_events))
+        .route("/projects/{id}/pause", post(oa::pause_project))
+        .route("/projects/{id}/resume", post(oa::resume_project))
+        .route("/overseer", get(oa::get_overseer))
+        .route("/overseer/events", get(oa::events))
+        .route("/overseer/chat", post(oa::post_chat))
+        .route("/overseer/chat/stop", post(oa::stop_chat))
+        .route("/overseer/chat/reset", post(oa::reset_chat))
+        .route("/overseer/chat/images", post(oa::upload_image).layer(axum::extract::DefaultBodyLimit::max(forge_engine::chat::MAX_IMAGE_BYTES + 64 * 1024)))
+        .route("/overseer/chat/images/{file}", get(oa::get_image))
+        .route("/overseer/questions/{qid}/answer", post(oa::answer_question))
+        .route("/overseer/questions/{qid}/dismiss", post(oa::dismiss_question))
         .route("/projects/{id}/events", get(pa::list_events))
         .route("/projects/{id}/pages", get(pages_api::list_pages).post(pages_api::create_page))
         .route("/projects/{id}/pages/{page}", get(pages_api::get_page).delete(pages_api::delete_page))
@@ -248,6 +263,7 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
 
     // Prime's MCP endpoint: outside /api (own bearer-token auth, loopback only).
     let mcp = Router::new()
+        .route("/mcp/overseer", post(overseer_api::mcp_post).get(mcp::mcp_get))
         .route("/mcp/{project}", post(mcp::mcp_post).get(mcp::mcp_get))
         // Per-execution endpoint of pipeline agent nodes: `ask_human` and the page tools.
         .route("/mcp-human", post(mcp::mcp_human_post).get(mcp::mcp_get))
@@ -354,6 +370,8 @@ fn required_role(method: &Method, path: &str) -> Option<Role> {
         "/health" | "/auth/me" | "/auth/login" | "/auth/logout" => None,
         "/auth/password" => Some(Role::Viewer),
         p if p == "/users" || p.starts_with("/users/") => Some(Role::Admin),
+        // The overseer checks the prime role itself (it is admin-only by default, even to read).
+        p if p == "/overseer" || p.starts_with("/overseer/") => Some(Role::Operator),
         _ if matches!(*method, Method::GET | Method::HEAD) => Some(Role::Viewer),
         _ => Some(Role::Operator),
     }

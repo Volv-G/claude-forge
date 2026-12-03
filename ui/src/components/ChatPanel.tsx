@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api/client";
+import { OVERSEER_ID, api, chatImagePath } from "../api/client";
 import type { ChatImage, ChatStatus, ExecStatus, JsonValue, LogEntry, NoticeLevel, Project, RunSummary } from "../api/types";
 import { hasRole } from "../api/types";
 import type { ChatState } from "../state/chatState";
@@ -23,6 +23,7 @@ type ToolResult = Extract<LogEntry, { kind: "tool_result" }>;
 /** Strip the MCP prefix: `mcp__forge__start_run` → `start_run`, `mcp__x__y` → `x.y`. */
 function toolName(name: string): string {
   if (name.startsWith("mcp__forge__")) return name.slice("mcp__forge__".length);
+  if (name.startsWith("mcp__overseer__")) return name.slice("mcp__overseer__".length);
   const m = name.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/);
   return m ? `${m[1]}.${m[2]}` : name;
 }
@@ -126,7 +127,7 @@ function RunCard({ runId, pipeline, label, run }: { runId: string; pipeline: str
 
 /** The URL of a chat image (relative, so it works under any prefix like /forge/). */
 export function chatImageUrl(projectId: string, file: string): string {
-  return `api/projects/${encodeURIComponent(projectId)}/chat/images/${encodeURIComponent(file)}`;
+  return chatImagePath(projectId, file);
 }
 
 /**
@@ -167,7 +168,7 @@ function Notice({ entry }: { entry: NoticeEntry }) {
       <span className="chat-notice-text" onClick={() => setOpen((o) => !o)}>
         {entry.text}
       </span>
-      {entry.steer && <span className="muted tiny" title="Delivered into Prime's running turn">delivered mid-turn</span>}
+      {entry.steer && <span className="muted tiny" title="Delivered into the running turn">delivered mid-turn</span>}
       {entry.run_id && (
         <button className="link small chat-notice-open" onClick={() => openRun(entry.run_id!)}>
           open run
@@ -235,7 +236,7 @@ function Entry({
           <div className="chat-user-meta muted tiny">
             {entry.author ?? "you"} · <Time ts={entry.ts} />
             {entry.steer && (
-              <span className="chat-steer-tag" title="Delivered into the turn Prime was already working on"> · steered</span>
+              <span className="chat-steer-tag" title="Delivered into the turn that was already running"> · steered</span>
             )}
           </div>
           <div className="chat-bubble" data-msg={entry.seq}>
@@ -310,6 +311,7 @@ function Composer({
   /** Filled with a function that quotes markdown into the draft (null while the composer is unavailable). */
   quoteRef: React.RefObject<((md: string) => void) | null>;
 }) {
+  const who = projectId === OVERSEER_ID ? "the overseer" : "Prime";
   const [text, setText] = useState("");
   const [images, setImages] = useState<Attached[]>([]);
   const [sending, setSending] = useState(false);
@@ -550,11 +552,11 @@ function Composer({
           placeholder={
             mobile
               ? status?.busy
-                ? "Steer Prime…"
-                : "Message Prime…"
+                ? `Steer ${who}…`
+                : `Message ${who}…`
               : status?.busy
-                ? "Prime is working — your message will be delivered into the current turn…"
-                : "Message Prime…  (Enter to send, Shift+Enter for a new line; paste or drop images)"
+                ? `${who} is working — your message will be delivered into the current turn…`
+                : `Message ${who}…  (Enter to send, Shift+Enter for a new line; paste or drop images)`
           }
           onChange={(e) => {
             textRef.current = e.target.value;
@@ -602,6 +604,8 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
   const canChat = !me?.auth_enabled || hasRole(me?.user?.role, roleNeeded);
   const status = chat.status;
   const archived = !!project.archived_at;
+  const isOverseer = project.id === OVERSEER_ID;
+  const who = isOverseer ? "the overseer" : "Prime";
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const [actionErr, setActionErr] = useState<string | null>(null);
@@ -644,7 +648,10 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
   };
 
   const resetChat = () =>
-    act(() => api.resetChat(project.id), "Start a new conversation with Prime? It will forget this conversation (workers keep their memory).");
+    act(
+      () => api.resetChat(project.id),
+      isOverseer ? "Start a new conversation with the overseer? It will forget this conversation (the projects are unaffected)." : "Start a new conversation with Prime? It will forget this conversation (workers keep their memory).",
+    );
   const cost = status && status.total_cost_usd > 0 ? fmtCost(status.total_cost_usd) : null;
   const items = mobile ? groupNotices(chat.entries) : chat.entries.map((entry): ChatItem => ({ type: "entry", entry }));
 
@@ -661,18 +668,27 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
     <div className="chat">
       <div className="chat-head">
         <span className="chat-title">
-          <a className="worker-link" href={agentHref(project.id, PRIME_AGENT)} title="What Prime is doing and has done">
-            <span className="prime-mark">✦</span> <span className="desk-only">Prime</span>
-          </a>
-          <span className="muted desk-only"> · </span>
-          <span className="muted chat-title-name">{project.name}</span>
+          {isOverseer ? (
+            <>
+              <span className="prime-mark">◈</span> <span className="chat-title-name">Overseer</span>
+            </>
+          ) : (
+            <>
+              <a className="worker-link" href={agentHref(project.id, PRIME_AGENT)} title="What Prime is doing and has done">
+                <span className="prime-mark">✦</span> <span className="desk-only">Prime</span>
+              </a>
+              <span className="muted desk-only"> · </span>
+              <span className="muted chat-title-name">{project.name}</span>
+            </>
+          )}
         </span>
         {archived && <span className="tag">archived</span>}
+        {project.paused_at && <span className="tag st-paused" title="Paused: no new Prime turns or runs; messages queue">paused</span>}
         <span className={`conn ${chat.connected ? "on" : "off"}`} title={chat.connected ? "Live" : "Disconnected — retrying"}>
           ●
         </span>
         {cost && (
-          <span className="muted small desk-only" title="Prime's own cost (all turns)">
+          <span className="muted small desk-only" title={`Cost of ${who} (all turns)`}>
             {cost}
           </span>
         )}
@@ -686,7 +702,7 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
           <button
             className="btn ghost small desk-only"
             disabled={!!status?.busy}
-            title={status?.busy ? "Stop Prime first" : "Start a new Prime conversation (history stays visible)"}
+            title={status?.busy ? `Stop ${who} first` : "Start a new conversation (history stays visible)"}
             onClick={() => void resetChat()}
           >
             New conversation
@@ -699,12 +715,12 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
           </button>
           {menuOpen && (
             <div className="menu">
-              <div className="menu-info">Prime cost: {cost ?? "$0.00"}</div>
+              <div className="menu-info">Cost: {cost ?? "$0.00"}</div>
               {canChat && !archived && (
                 <button
                   className="menu-item"
                   disabled={!!status?.busy}
-                  title={status?.busy ? "Stop Prime first" : undefined}
+                  title={status?.busy ? `Stop ${who} first` : undefined}
                   onClick={() => {
                     setMenuOpen(false);
                     void resetChat();
@@ -732,16 +748,32 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
           {!chat.loaded && <div className="muted pad">Connecting…</div>}
           {chat.loaded && chat.entries.length === 0 && (
             <div className="chat-empty">
-              <div className="chat-empty-title">Talk to Prime</div>
-              <p className="muted">
-                Prime runs this project. Describe what you want and it designs a workflow, runs it with ephemeral or permanent
-                worker agents, and reports progress here.
-              </p>
-              <ul className="muted small">
-                <li>“Build a coder → reviewer → tester loop that implements the TODOs in src/, until review and tests are green.”</li>
-                <li>“Run the test suite nightly-style and summarize failures.”</li>
-                <li>“What workflows and workers does this project have?”</li>
-              </ul>
+              <div className="chat-empty-title">{isOverseer ? "Talk to the overseer" : "Talk to Prime"}</div>
+              {isOverseer ? (
+                <>
+                  <p className="muted">
+                    The overseer watches all your projects and dispatches work to their Primes. It answers the questions projects ask when
+                    it can, and passes the rest on to you.
+                  </p>
+                  <ul className="muted small">
+                    <li>“What is going on in all my projects?”</li>
+                    <li>“Tell webshop to fix the failing checkout tests, and docs to update the changelog.”</li>
+                    <li>“Pause everything except api until I say otherwise.”</li>
+                  </ul>
+                </>
+              ) : (
+                <>
+                  <p className="muted">
+                    Prime runs this project. Describe what you want and it designs a workflow, runs it with ephemeral or permanent
+                    worker agents, and reports progress here.
+                  </p>
+                  <ul className="muted small">
+                    <li>“Build a coder → reviewer → tester loop that implements the TODOs in src/, until review and tests are green.”</li>
+                    <li>“Run the test suite nightly-style and summarize failures.”</li>
+                    <li>“What workflows and workers does this project have?”</li>
+                  </ul>
+                </>
+              )}
             </div>
           )}
           {items.map((it) =>
@@ -758,7 +790,7 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
                 <i />
                 <i />
               </span>
-              Prime is working…
+              {isOverseer ? "The overseer" : "Prime"} is working…
               {status.queued > 0 && <span className="muted small"> · {status.queued} queued</span>}
             </div>
           )}
@@ -767,7 +799,12 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
       </div>
       <Composer projectId={project.id} status={status} canChat={canChat} roleNeeded={roleNeeded} archived={archived} quoteRef={quoteRef} />
       <SelectionMenu sourceOf={sourceOf} onQuote={(md) => quoteRef.current?.(md)} canQuote={canChat && !archived} />
-      <QuestionDialog questions={chat.questions} base={{ project: project.id }} canAnswer={canChat} />
+      <QuestionDialog
+        questions={chat.questions}
+        base={isOverseer ? (q) => (q.project && q.project !== OVERSEER_ID ? { project: q.project } : { overseer: true }) : { project: project.id }}
+        canAnswer={canChat}
+        showProject={isOverseer}
+      />
     </div>
   );
 }

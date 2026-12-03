@@ -18,7 +18,7 @@
 use crate::engine::{Engine, GlobalEvent};
 use crate::events::{DeliveryOutcome, ForgeEvent, Target};
 use crate::model::{AgentInfo, ChatImage, ExecKind, ExecStatus, Execution, LogBody, LogEntry, RunStatus, RunSummary};
-use crate::projects::{Project, ProjectStore};
+use crate::projects::{PrimeInfo, Project, ProjectStore};
 use crate::runtime::{AgentError, AgentIo, AgentMessage, AgentRequest, AgentSink, PromptImage};
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -35,6 +35,15 @@ use tokio_util::sync::CancellationToken;
 
 /// Prime's standing instructions (appended to Claude Code's system prompt).
 pub const PRIME_PROMPT: &str = include_str!("prime_prompt.md");
+
+/// Chat id of the overseer (see docs/overseer.md). Not a valid project id, so it never clashes.
+pub const OVERSEER_ID: &str = "_overseer";
+
+/// The overseer's standing instructions.
+pub const OVERSEER_PROMPT: &str = include_str!("overseer_prompt.md");
+
+/// The overseer's tools: its own MCP server and read-only access to the default workspace.
+const OVERSEER_TOOLS: &[&str] = &["mcp__overseer", "Read", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite"];
 
 /// Tools Prime may use without a prompt: Forge's MCP server and read-only
 /// workspace access. Everything else is denied (headless).
@@ -58,6 +67,60 @@ fn prime_access(can_edit: bool) -> (Vec<String>, Option<String>) {
         (tools, None)
     }
 }
+
+/// Prime settings of a chat: a project's [PrimeInfo], or the overseer's (its own
+/// file under <data>/overseer). The one place that differs between chat kinds
+/// for session ids and the model.
+pub struct PrimeStore {
+    projects: Arc<ProjectStore>,
+    overseer_path: PathBuf,
+    overseer: Mutex<PrimeInfo>,
+}
+
+impl PrimeStore {
+    fn open(projects: Arc<ProjectStore>, data_dir: &Path) -> Arc<Self> {
+        let overseer_path = data_dir.join("overseer").join("state.json");
+        let info = std::fs::read_to_string(&overseer_path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<PrimeInfo>(&t).ok())
+            .unwrap_or(PrimeInfo { can_edit: false, ..Default::default() });
+        Arc::new(PrimeStore { projects, overseer_path, overseer: Mutex::new(info) })
+    }
+
+    pub fn get(&self, id: &str) -> Option<PrimeInfo> {
+        if id == OVERSEER_ID {
+            return Some(self.overseer.lock().unwrap().clone());
+        }
+        self.projects.get(id).map(|p| p.prime)
+    }
+
+    pub fn update(&self, id: &str, f: impl FnOnce(&mut PrimeInfo)) -> Result<()> {
+        if id == OVERSEER_ID {
+            let mut info = self.overseer.lock().unwrap();
+            f(&mut info);
+            if let Some(dir) = self.overseer_path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&self.overseer_path, serde_json::to_vec_pretty(&*info)?)?;
+            return Ok(());
+        }
+        self.projects.update(id, |p| f(&mut p.prime)).map(|_| ())
+    }
+}
+
+/// What a finished Prime turn reports to whoever is interested (the overseer).
+#[derive(Debug, Clone)]
+pub struct TurnEnd {
+    /// Chat id: a project id, or [OVERSEER_ID].
+    pub project: String,
+    /// The turn handled a message written by the overseer.
+    pub from_overseer: bool,
+    /// The last thing the agent said.
+    pub reply: String,
+    pub ok: bool,
+}
+
+pub type TurnHook = Arc<dyn Fn(TurnEnd) + Send + Sync>;
 
 /// Public, minimal activity of an event target (`working` / `idle`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -162,6 +225,7 @@ fn route_user(st: &mut ChatState, text: &str, author: &str, images: &[ChatImage]
         if let Some(tx) = &st.steer {
             if tx.send(AgentMessage { text: steer_line(author, text), images: loaded }).is_ok() {
                 st.track.sent.push_back(SteerMsg { text: text.to_string(), author: author.to_string(), images: images.to_vec(), forge: false, event: None });
+                st.overseer_steered |= author == "overseer";
                 return Delivery::Steered;
             }
             st.steer = None;
@@ -238,6 +302,8 @@ struct ChatState {
     /// Input of the running Prime turn (set only while a session is live).
     steer: Option<mpsc::UnboundedSender<AgentMessage>>,
     track: SteerTrack,
+    /// A message by the overseer was steered into the running turn.
+    overseer_steered: bool,
     /// Steered events whose turn ended before it answered them (their deliveries go back to queued).
     requeued_events: Vec<String>,
     cancel: Option<CancellationToken>,
@@ -318,6 +384,10 @@ pub struct ChatManager {
     chats: Mutex<HashMap<String, Arc<ProjectChat>>>,
     mcp_base: RwLock<Option<String>>,
     tokens: Mutex<HashMap<String, String>>,
+    primes: Arc<PrimeStore>,
+    turn_hook: RwLock<Option<TurnHook>>,
+    /// Ids of chats whose status changed (the overseer page follows all of them).
+    status_tx: broadcast::Sender<String>,
     /// Runs / executions already reported (so repeated updates don't repeat notices).
     notified: Mutex<HashSet<String>>,
 }
@@ -326,10 +396,13 @@ impl ChatManager {
     /// Create the manager and start following engine events. Needs a Tokio runtime.
     pub fn new(engine: Engine) -> Arc<Self> {
         let mgr = Arc::new(ChatManager {
-            engine,
+            engine: engine.clone(),
             chats: Mutex::new(HashMap::new()),
             mcp_base: RwLock::new(None),
             tokens: Mutex::new(HashMap::new()),
+            primes: PrimeStore::open(engine.projects().clone(), &engine.config().data_dir),
+            turn_hook: RwLock::new(None),
+            status_tx: broadcast::channel(256).0,
             notified: Mutex::new(HashSet::new()),
         });
         let weak = Arc::downgrade(&mgr);
@@ -347,6 +420,42 @@ impl ChatManager {
 
     fn projects(&self) -> &Arc<ProjectStore> {
         self.engine.projects()
+    }
+
+    pub fn primes(&self) -> &Arc<PrimeStore> {
+        &self.primes
+    }
+
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    /// Called when a turn ends (see [TurnEnd]).
+    pub fn set_turn_hook(&self, hook: TurnHook) {
+        *self.turn_hook.write().unwrap() = Some(hook);
+    }
+
+    /// Chat ids whose status changed.
+    pub fn subscribe_status(&self) -> broadcast::Receiver<String> {
+        self.status_tx.subscribe()
+    }
+
+    /// Is the Prime/overseer runtime there (Claude Code found, MCP endpoint known)?
+    pub fn can_run_turns(&self) -> bool {
+        self.mcp_base.read().unwrap().is_some() && self.engine.agent_runtime("claude-code").is_some()
+    }
+
+    /// Where a chat keeps its files: a project's folder, or <data>/overseer.
+    fn dir_of(&self, id: &str) -> PathBuf {
+        if id == OVERSEER_ID {
+            self.engine.config().data_dir.join("overseer")
+        } else {
+            self.projects().dir(id)
+        }
+    }
+
+    fn exists(&self, id: &str) -> bool {
+        id == OVERSEER_ID || self.projects().get(id).is_some()
     }
 
     /// Base URL Prime uses to reach Forge's MCP endpoint, e.g. `http://127.0.0.1:7300`.
@@ -372,18 +481,19 @@ impl ChatManager {
 
     /// The chat of an existing project (loaded on first use).
     pub fn chat(&self, project: &str) -> Result<Arc<ProjectChat>> {
-        anyhow::ensure!(self.projects().get(project).is_some(), "project `{project}` not found");
+        anyhow::ensure!(self.exists(project), "project `{project}` not found");
         let mut chats = self.chats.lock().unwrap();
         if let Some(c) = chats.get(project) {
             return Ok(c.clone());
         }
-        let chat = Arc::new(ProjectChat::load(project, &self.projects().chat_log_path(project)));
+        let log = if project == OVERSEER_ID { self.dir_of(project).join("overseer.jsonl") } else { self.projects().chat_log_path(project) };
+        let chat = Arc::new(ProjectChat::load(project, &log));
         chats.insert(project.to_string(), chat.clone());
         Ok(chat)
     }
 
     pub fn status(&self, project: &str) -> ChatStatus {
-        let session_id = self.projects().get(project).and_then(|p| p.prime.session_id);
+        let session_id = self.primes.get(project).and_then(|p| p.session_id);
         // Bind first: a guard in the `match` scrutinee would live through the
         // arms, and `chat()` (which loads the transcript) locks `chats` again.
         let loaded = self.chats.lock().unwrap().get(project).cloned();
@@ -416,6 +526,7 @@ impl ChatManager {
     fn emit_status(&self, chat: &ProjectChat) {
         let status = self.status(&chat.project_id);
         let _ = chat.events.send(ChatEvent::Status { status });
+        let _ = self.status_tx.send(chat.project_id.clone());
     }
 
     /// Transcript + status + live events (subscribe before reading so nothing is missed).
@@ -469,6 +580,61 @@ impl ChatManager {
         Ok(delivery)
     }
 
+    /// Pause or resume a project: a paused one starts no Prime turns and no runs
+    /// (messages stay queued); resuming starts the queued turn.
+    pub fn set_paused(self: &Arc<Self>, project: &str, paused: bool, actor: &str) -> Result<()> {
+        let was = self.projects().get(project).with_context(|| format!("project `{project}` not found"))?.paused_at.is_some();
+        if was == paused {
+            return Ok(());
+        }
+        self.projects().update(project, |p| p.paused_at = paused.then(Utc::now))?;
+        let chat = self.chat(project)?;
+        chat.notice(if paused { format!("Project paused by {actor}: no new Prime turns or runs until it is resumed") } else { format!("Project resumed by {actor}") }, "info", None);
+        self.kick(&chat);
+        Ok(())
+    }
+
+    /// Spend (USD) of Prime's turns in this chat: (today, last 7 days, total).
+    pub fn spend(&self, project: &str) -> (f64, f64, f64) {
+        let Ok(chat) = self.chat(project) else { return (0.0, 0.0, 0.0) };
+        let now = Utc::now();
+        let (day, week) = (now - chrono::Duration::hours(24), now - chrono::Duration::days(7));
+        let entries = chat.entries.lock().unwrap();
+        let (mut d, mut w, mut t) = (0.0, 0.0, 0.0);
+        for e in entries.iter() {
+            if let LogBody::AgentResult { cost_usd, .. } = &e.body {
+                t += cost_usd;
+                if e.ts >= week {
+                    w += cost_usd;
+                }
+                if e.ts >= day {
+                    d += cost_usd;
+                }
+            }
+        }
+        (d, w, t)
+    }
+
+    /// A message from Forge to the overseer: same path as notices to Prime
+    /// (steered into a running turn, else queued, else it starts a turn).
+    pub fn notify_overseer(self: &Arc<Self>, text: String) {
+        let Ok(chat) = self.chat(OVERSEER_ID) else { return };
+        self.deliver_to_prime(&chat, text);
+    }
+
+    /// Tests: mark a chat busy without a live session, so messages queue and no turn starts.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&self, id: &str) {
+        self.chat(id).unwrap().state.lock().unwrap().busy = true;
+    }
+
+    /// Time of the chat's newest transcript entry.
+    pub fn last_entry_at(&self, project: &str) -> Option<chrono::DateTime<Utc>> {
+        let chat = self.chat(project).ok()?;
+        let entries = chat.entries.lock().unwrap();
+        entries.last().map(|e| e.ts)
+    }
+
     /// A message from Forge to Prime (not shown as a user message).
     pub fn notify_prime(self: &Arc<Self>, project: &str, text: String) {
         let Ok(chat) = self.chat(project) else { return };
@@ -511,13 +677,14 @@ impl ChatManager {
     /// Start a new Prime conversation (the transcript stays, Prime forgets it).
     pub fn reset(&self, project: &str, actor: &str) -> Result<()> {
         self.stop(project, actor)?;
-        self.projects().update(project, |p| {
-            p.prime.session_id = None;
-            p.prime.fork_from = None;
-            p.prime.resumed_from = None;
+        self.primes.update(project, |p| {
+            p.session_id = None;
+            p.fork_from = None;
+            p.resumed_from = None;
         })?;
         let chat = self.chat(project)?;
-        chat.notice(format!("New conversation started by {actor}: Prime no longer remembers the messages above."), "info", None);
+        let who = if project == OVERSEER_ID { "The overseer" } else { "Prime" };
+        chat.notice(format!("New conversation started by {actor}: {who} no longer remembers the messages above."), "info", None);
         chat.state.lock().unwrap().last_error = None;
         self.emit_status(&chat);
         Ok(())
@@ -525,13 +692,13 @@ impl ChatManager {
 
     /// Where a chat image is stored: `<project>/images/<file>`.
     pub fn image_path(&self, project: &str, file: &str) -> PathBuf {
-        self.projects().dir(project).join("images").join(file)
+        self.dir_of(project).join("images").join(file)
     }
 
     /// Store an uploaded image for the project's chat. The type comes from the
     /// bytes, not from what the client claimed. Returns (file, media type).
     pub fn save_image(&self, project: &str, bytes: &[u8]) -> Result<(String, String)> {
-        anyhow::ensure!(self.projects().get(project).is_some(), "project `{project}` not found");
+        anyhow::ensure!(self.exists(project), "project `{project}` not found");
         anyhow::ensure!(!bytes.is_empty(), "the image is empty");
         anyhow::ensure!(bytes.len() <= MAX_IMAGE_BYTES, "the image is larger than {} MB", MAX_IMAGE_BYTES / (1024 * 1024));
         let (media, ext) = sniff_image(bytes).context("not a PNG, JPEG, GIF or WebP image")?;
@@ -555,10 +722,10 @@ impl ChatManager {
     pub fn resume_from(&self, project: &str, session_id: &str, actor: &str) -> Result<()> {
         anyhow::ensure!(!self.status(project).busy, "Prime is working; stop it first");
         let sid = session_id.to_string();
-        self.projects().update(project, |p| {
-            p.prime.session_id = None;
-            p.prime.fork_from = Some(sid.clone());
-            p.prime.resumed_from = Some(sid.clone());
+        self.primes.update(project, |p| {
+            p.session_id = None;
+            p.fork_from = Some(sid.clone());
+            p.resumed_from = Some(sid.clone());
         })?;
         let chat = self.chat(project)?;
         chat.notice(
@@ -573,7 +740,9 @@ impl ChatManager {
     fn kick(self: &Arc<Self>, chat: &Arc<ProjectChat>) {
         {
             let mut st = chat.state.lock().unwrap();
-            if st.busy || st.queue.is_empty() {
+            // A paused project keeps its messages queued until it is resumed.
+            let paused = self.projects().get(&chat.project_id).is_some_and(|p| p.paused_at.is_some());
+            if st.busy || st.queue.is_empty() || paused {
                 drop(st);
                 self.emit_status(chat);
                 return;
@@ -593,10 +762,12 @@ impl ChatManager {
                     st.cancel = None;
                     break;
                 }
-                let batch = st.queue.drain(..).collect();
+                let batch: Vec<Pending> = st.queue.drain(..).collect();
                 self.engine.events().deliveries().prime_turn_started(&chat.project_id);
                 batch
             };
+            let mut from_overseer = batch.iter().any(|p| matches!(p, Pending::User { author, .. } if author == "overseer"));
+            let log_from = chat.entries.lock().unwrap().len();
             self.emit_status(&chat);
             let mut images = Vec::new();
             let mut event_images = Vec::new();
@@ -618,8 +789,20 @@ impl ChatManager {
             let mut images = self.load_images(&chat, images);
             images.extend(event_images);
             self.run_turn(&chat, prompt, images).await;
-            let ok = chat.state.lock().unwrap().last_error.is_none();
+            let (ok, steered) = {
+                let mut st = chat.state.lock().unwrap();
+                (st.last_error.is_none(), std::mem::take(&mut st.overseer_steered))
+            };
+            from_overseer |= steered;
             self.engine.events().deliveries().prime_turn_ended(&chat.project_id, ok);
+            let hook = self.turn_hook.read().unwrap().clone();
+            if let Some(hook) = hook {
+                let reply = chat.entries.lock().unwrap().iter().skip(log_from).rev().find_map(|e| match &e.body {
+                    LogBody::AgentText { text } if !text.trim().is_empty() => Some(text.clone()),
+                    _ => None,
+                });
+                hook(TurnEnd { project: chat.project_id.clone(), from_overseer, reply: reply.unwrap_or_default(), ok });
+            }
         }
         self.emit_status(&chat);
     }
@@ -699,25 +882,39 @@ impl ChatManager {
         s
     }
 
+    fn overseer_prompt(&self) -> String {
+        let mut s = String::from(OVERSEER_PROMPT);
+        s.push_str(&format!("\n\n## Now\n\n- date: {}\n", Utc::now().format("%Y-%m-%d")));
+        s
+    }
+
     fn write_mcp_config(&self, project: &str) -> Result<PathBuf> {
         let base = self.mcp_base.read().unwrap().clone().context("Prime needs the Forge server: its MCP endpoint is not available")?;
         let cfg = json!({
             "mcpServers": {
-                "forge": {
+                (if project == OVERSEER_ID { "overseer" } else { "forge" }): {
                     "type": "http",
-                    "url": format!("{base}/mcp/{project}"),
+                    "url": format!("{base}/mcp/{}", if project == OVERSEER_ID { "overseer" } else { project }),
                     "headers": { "Authorization": format!("Bearer {}", self.token(project)) }
                 }
             }
         });
-        let path = self.projects().dir(project).join("mcp.json");
+        let path = self.dir_of(project).join("mcp.json");
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         std::fs::write(&path, serde_json::to_vec_pretty(&cfg)?)?;
         Ok(path)
     }
 
     async fn run_turn(&self, chat: &Arc<ProjectChat>, prompt: String, images: Vec<PromptImage>) {
         let id = chat.project_id.clone();
-        let Some(project) = self.projects().get(&id) else { return };
+        let overseer = id == OVERSEER_ID;
+        let project = self.projects().get(&id);
+        if project.is_none() && !overseer {
+            return;
+        }
+        let prime = self.primes.get(&id).unwrap_or_default();
         let Some(runtime) = self.engine.agent_runtime("claude-code") else {
             chat.notice("The Claude Code CLI was not found on the server, so Prime can't run.", "error", None);
             chat.state.lock().unwrap().last_error = Some("Claude Code CLI not found".into());
@@ -730,7 +927,12 @@ impl ChatManager {
                 return;
             }
         };
-        let mut system_prompt = self.system_prompt(&project);
+        let mut system_prompt = match &project {
+            Some(project) => self.system_prompt(project),
+            None => self.overseer_prompt(),
+        };
+        let cwd = project.as_ref().map(|p| PathBuf::from(&p.workspace)).unwrap_or_else(|| self.engine.config().default_workspace.clone());
+        let who = if overseer { "the overseer" } else { "Prime" };
         {
             // Auto-recall: notes of the knowledge base that fit this turn's messages.
             let (p, text) = (id.clone(), prompt.clone());
@@ -738,16 +940,16 @@ impl ChatManager {
                 system_prompt.push_str("\n\n");
                 system_prompt.push_str(&found.block);
                 let ids: Vec<&str> = found.ids.iter().map(|i| i.get(..8).unwrap_or(i)).collect();
-                chat.notice(format!("Recalled {} knowledge note(s) for Prime: {}", ids.len(), ids.join(", ")), "info", None);
+                chat.notice(format!("Recalled {} knowledge note(s) for {who}: {}", ids.len(), ids.join(", ")), "info", None);
             }
         }
         let cancel = CancellationToken::new();
         chat.state.lock().unwrap().cancel = Some(cancel.clone());
-        let mut resume = project.prime.session_id.clone();
+        let mut resume = prime.session_id.clone();
         // No conversation yet but an imported session: fork it.
         let mut fork = false;
         if resume.is_none() {
-            if let Some(src) = project.prime.fork_from.clone() {
+            if let Some(src) = prime.fork_from.clone() {
                 resume = Some(src);
                 fork = true;
             }
@@ -755,23 +957,24 @@ impl ChatManager {
         for attempt in 0..2 {
             let mut env = IndexMap::new();
             env.insert("FORGE_PROJECT".to_string(), id.clone());
-            let (allowed_tools, permission_mode) = prime_access(project.prime.can_edit);
+            let (allowed_tools, permission_mode) =
+                if overseer { (OVERSEER_TOOLS.iter().map(|s| s.to_string()).collect(), None) } else { prime_access(prime.can_edit) };
             let req = AgentRequest {
                 prompt: prompt.clone(),
                 images: images.clone(),
                 system_prompt: Some(system_prompt.clone()),
-                model: project.prime.model.clone(),
+                model: prime.model.clone(),
                 allowed_tools,
                 permission_mode,
-                cwd: PathBuf::from(&project.workspace),
+                cwd: cwd.clone(),
                 resume: resume.clone(),
                 fork,
                 env,
                 extra_args: vec!["--mcp-config".into(), mcp_config.display().to_string(), "--strict-mcp-config".into()],
-                session_name: Some(format!("forge prime {id}")),
+                session_name: Some(if overseer { "forge overseer".to_string() } else { format!("forge prime {id}") }),
                 ..Default::default()
             };
-            let sink = Arc::new(ChatSink { chat: chat.clone(), projects: self.projects().clone(), project: id.clone(), info: Mutex::new(AgentInfo::default()) });
+            let sink = Arc::new(ChatSink { chat: chat.clone(), primes: self.primes.clone(), project: id.clone(), info: Mutex::new(AgentInfo::default()) });
             let (tx, rx) = mpsc::unbounded_channel();
             {
                 let mut st = chat.state.lock().unwrap();
@@ -790,9 +993,9 @@ impl ChatManager {
             match result {
                 Ok(r) => {
                     if let Some(sid) = r.session_id.clone() {
-                        let _ = self.projects().update(&id, |p| {
-                            p.prime.session_id = Some(sid);
-                            p.prime.fork_from = None;
+                        let _ = self.primes.update(&id, |p| {
+                            p.session_id = Some(sid);
+                            p.fork_from = None;
                         });
                     }
                     let mut st = chat.state.lock().unwrap();
@@ -807,15 +1010,15 @@ impl ChatManager {
                         "Prime's previous session no longer exists; starting a new conversation."
                     };
                     chat.notice(text, "warning", None);
-                    let _ = self.projects().update(&id, |p| {
-                        p.prime.session_id = None;
-                        p.prime.fork_from = None;
+                    let _ = self.primes.update(&id, |p| {
+                        p.session_id = None;
+                        p.fork_from = None;
                     });
                     resume = None;
                     fork = false;
                 }
                 Err(AgentError::Failed(msg)) => {
-                    chat.notice(format!("Prime failed: {msg}"), "error", None);
+                    chat.notice(format!("{} failed: {msg}", if overseer { "The overseer" } else { "Prime" }), "error", None);
                     chat.state.lock().unwrap().last_error = Some(msg);
                     break;
                 }
@@ -869,7 +1072,7 @@ impl ChatManager {
     fn deliver_to_prime(self: &Arc<Self>, chat: &Arc<ProjectChat>, text: String) {
         let first = text.lines().next().unwrap_or("").chars().take(120).collect::<String>();
         if self.deliver_prime(chat, text, vec![], None) == DeliveryOutcome::Steered {
-            chat.steered_notice(format!("Delivered to Prime mid-turn: {first}"));
+            chat.steered_notice(format!("Delivered to {} mid-turn: {first}", if chat.project_id == OVERSEER_ID { "the overseer" } else { "Prime" }));
         }
     }
 
@@ -1144,7 +1347,7 @@ impl ChatManager {
 /// Reports Prime's transcript into its chat.
 struct ChatSink {
     chat: Arc<ProjectChat>,
-    projects: Arc<ProjectStore>,
+    primes: Arc<PrimeStore>,
     project: String,
     info: Mutex<AgentInfo>,
 }
@@ -1176,7 +1379,7 @@ impl AgentSink for ChatSink {
         if info.session_id != before {
             if let Some(id) = info.session_id.clone() {
                 // Save as soon as it is known, so a crash mid-turn keeps the conversation.
-                let _ = self.projects.update(&self.project, |p| p.prime.session_id = Some(id));
+                let _ = self.primes.update(&self.project, |p| p.session_id = Some(id));
             }
         }
     }
@@ -1468,6 +1671,71 @@ mod tests {
         }
         assert!(started, "a turn should have started for the answer");
         assert_eq!(mgr.status(&id).queued, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn overseer_chat_lifecycle_send_steer_stop_reset() {
+        let (mgr, _engine, _id, root) = question_env("overseer-chat");
+        let chat = mgr.chat(OVERSEER_ID).unwrap();
+        // The overseer's files live under <data>/overseer, not in a project.
+        assert!(root.join("data").join("overseer").is_dir());
+        // Idle: a user message starts a turn (which fails to spawn the fake binary).
+        assert_eq!(mgr.send_user(OVERSEER_ID, "hello", "ann", vec![]).unwrap(), Delivery::Started);
+        let mut failed = false;
+        for _ in 0..100 {
+            if mgr.entries(OVERSEER_ID).unwrap().1.iter().any(|e| matches!(&e.body, LogBody::Notice { text, .. } if text.starts_with("The overseer failed"))) {
+                failed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(failed, "the overseer turn should have run");
+        assert!(root.join("data").join("overseer").join("overseer.jsonl").is_file());
+        assert!(!mgr.status(OVERSEER_ID).busy);
+        // Busy with a live session: a user message steers; a Forge message is steered with a notice.
+        let (tx, mut srx) = mpsc::unbounded_channel();
+        {
+            let mut st = chat.state.lock().unwrap();
+            st.busy = true;
+            st.steer = Some(tx);
+        }
+        assert_eq!(mgr.send_user(OVERSEER_ID, "also this", "ann", vec![]).unwrap(), Delivery::Steered);
+        assert!(srx.try_recv().unwrap().text.starts_with("[ann] (sent while you were working)"));
+        mgr.notify_overseer("[project demo] run r1 succeeded".into());
+        assert!(srx.try_recv().unwrap().text.starts_with("[project demo] run r1 succeeded"));
+        assert!(mgr.entries(OVERSEER_ID).unwrap().1.iter().any(|e| matches!(&e.body, LogBody::Notice { text, steer: true, .. } if text.contains("the overseer"))));
+        // Stop cancels and clears.
+        mgr.stop(OVERSEER_ID, "ann").unwrap();
+        assert!(chat.state.lock().unwrap().steer.is_none());
+        // Reset forgets the session (kept in the overseer's own state file).
+        chat.state.lock().unwrap().busy = false;
+        mgr.primes().update(OVERSEER_ID, |p| p.session_id = Some("abc".into())).unwrap();
+        assert_eq!(mgr.status(OVERSEER_ID).session_id.as_deref(), Some("abc"));
+        assert!(root.join("data").join("overseer").join("state.json").is_file());
+        mgr.reset(OVERSEER_ID, "ann").unwrap();
+        assert_eq!(mgr.status(OVERSEER_ID).session_id, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn paused_project_queues_messages_and_refuses_runs_until_resumed() {
+        let (mgr, engine, id, root) = question_env("paused");
+        mgr.set_paused(&id, true, "ann").unwrap();
+        assert_eq!(mgr.send_user(&id, "work", "ann", vec![]).unwrap(), Delivery::Started);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let st = mgr.status(&id);
+        assert!((st.busy, st.queued) == (false, 1), "no turn while paused: {st:?}");
+        let err = engine.start_run(crate::StartRunRequest { yaml: Some("name: x\nnodes:\n  a:\n    task:\n      command: [echo, hi]\n".into()), project: Some(id.clone()), ..Default::default() }).unwrap_err();
+        assert!(err.to_string().contains("paused"), "{err}");
+        mgr.set_paused(&id, false, "ann").unwrap();
+        for _ in 0..100 {
+            if mgr.status(&id).queued == 0 && !mgr.status(&id).busy {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(mgr.status(&id).queued, 0, "resuming starts the queued turn");
         let _ = std::fs::remove_dir_all(&root);
     }
 

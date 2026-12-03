@@ -502,6 +502,10 @@ export interface Project {
   worktree_cleanup?: string[];
   /** Archived projects are read-only (no chat, no new runs). */
   archived_at?: string;
+  /** Paused: no new Prime turns and no new runs (messages queue). */
+  paused_at?: string;
+  /** One-line status set by Prime (what the project is focused on / waiting for). */
+  status?: string;
   /** Knowledge base settings. */
   knowledge?: { auto_recall: boolean; k: number };
 }
@@ -519,6 +523,8 @@ export interface ProjectSummary {
   prime_busy: boolean;
   last_activity?: string;
   archived_at?: string;
+  paused_at?: string;
+  status?: string;
 }
 
 export interface ChatStatus {
@@ -600,6 +606,45 @@ export interface Question {
   explanation?: string;
   /** Open question whose asking node is gone (e.g. after a restart). */
   asker_gone?: boolean;
+  /** Goes straight to the user (never triaged by the overseer). */
+  direct?: boolean;
+  /** \`overseer\`: the overseer decides first (hidden from the user); \`escalated\`: passed on to the user. */
+  triage?: "overseer" | "escalated";
+  /** The overseer's note when it escalated. */
+  escalation_note?: string;
+}
+
+// ---- the overseer (docs/overseer.md) ----
+
+export interface OverseerCard {
+  id: string;
+  name: string;
+  description?: string;
+  workspace: string;
+  archived: boolean;
+  paused: boolean;
+  paused_at?: string;
+  /** The project's one-line status, set by its Prime. */
+  status?: string;
+  prime: { state: "idle" | "working" | "queued"; busy: boolean; queued: number; model?: string; can_edit: boolean; last_error?: string };
+  active_runs: number;
+  /** Open questions the user can see. */
+  open_questions: number;
+  escalated_questions: number;
+  /** Questions the overseer still decides on. */
+  triage_questions: number;
+  workers: number;
+  last_activity?: string;
+  spend: { today: number; week: number; total: number };
+}
+
+export interface OverseerSnapshot {
+  seq: number;
+  entries: LogEntry[];
+  status: ChatStatus;
+  projects: OverseerCard[];
+  questions: Question[];
+  available: boolean;
 }
 
 // ------------------------------------------- agent activity (GET .../workers/{name}/activity, .../prime/activity)

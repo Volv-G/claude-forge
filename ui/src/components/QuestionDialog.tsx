@@ -19,8 +19,21 @@ export function askerLabel(q: Pick<Question, "asker">): string {
  * time (with a counter), can be minimized to a pill and restored. `base` says
  * which endpoints answer them (the project's, or the run's).
  */
-export function QuestionDialog({ questions, base, canAnswer = true }: { questions: Question[]; base: QuestionBase; canAnswer?: boolean }) {
-  const open = questions.filter((q) => q.status === "open");
+export function QuestionDialog({
+  questions,
+  base,
+  canAnswer = true,
+  showProject = false,
+}: {
+  questions: Question[];
+  /** Fixed, or per question (the overseer page shows the questions of all projects). */
+  base: QuestionBase | ((q: Question) => QuestionBase);
+  canAnswer?: boolean;
+  /** Tag the questions with their project (the overseer page). */
+  showProject?: boolean;
+}) {
+  // Questions the overseer still decides on are not shown to the user yet.
+  const open = questions.filter((q) => q.status === "open" && q.triage !== "overseer");
   const [minimized, setMinimized] = useState(false);
   const [index, setIndex] = useState(0);
   const count = open.length;
@@ -50,7 +63,7 @@ export function QuestionDialog({ questions, base, canAnswer = true }: { question
       <div className="q-dialog" role="dialog" aria-label="Question from an agent">
         <div className="q-head">
           <span className="q-title">
-            <span className="q-pill-icon">?</span> {askerLabel(q)} asks
+            <span className="q-pill-icon">?</span> {showProject && q.project && q.project !== "_overseer" && <span className="tag">{q.project}</span>} {askerLabel(q)} asks
           </span>
           {count > 1 && (
             <span className="q-counter">
@@ -70,7 +83,7 @@ export function QuestionDialog({ questions, base, canAnswer = true }: { question
             ▁ Minimize
           </button>
         </div>
-        <QuestionForm key={q.id} q={q} base={base} canAnswer={canAnswer} />
+        <QuestionForm key={q.project + q.id} q={q} base={typeof base === "function" ? base(q) : base} canAnswer={canAnswer} />
       </div>
     </div>
   );
@@ -140,6 +153,11 @@ function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase;
         <div className="q-context">
           <div className="q-context-label muted tiny">Why it asks</div>
           <Markdown text={q.context} />
+        </div>
+      )}
+      {q.escalation_note && (
+        <div className="callout q-escalated">
+          <span className="strong">Passed on by the overseer:</span> {q.escalation_note}
         </div>
       )}
       {q.asker_gone && (

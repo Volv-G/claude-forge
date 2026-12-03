@@ -8,6 +8,7 @@ import { RunView } from "./pages/RunView";
 import { Login } from "./pages/Login";
 import { Users } from "./pages/Users";
 import { ProjectsPage } from "./pages/ProjectsPage";
+import { OverseerPage } from "./pages/OverseerPage";
 import { KnowledgePage, knowledgeRoute } from "./pages/KnowledgePage";
 import { AgentView } from "./components/AgentView";
 import { UserMenu } from "./components/UserMenu";
@@ -69,7 +70,16 @@ function Shell() {
   const pm = path.match(/^\/projects\/([^/]+)$/);
   const am = path.match(/^\/projects\/([^/]+)\/agents\/([^/]+)$/);
   const pg = path.match(/^\/projects\/([^/]+)\/pages\/([^/]+)$/);
-  const section = path.startsWith("/runs") ? "runs" : path === "/users" ? "users" : path === "/knowledge" ? "knowledge" : "projects";
+  const overseerHome = path === "" || path === "/" || path === "/overseer";
+  const section = overseerHome
+    ? "overseer"
+    : path.startsWith("/runs")
+      ? "runs"
+      : path === "/users"
+        ? "users"
+        : path === "/knowledge"
+          ? "knowledge"
+          : "projects";
   if (me === null) {
     page = error ? (
       <div className="page">
@@ -89,6 +99,7 @@ function Shell() {
   else if (pg) page = <PageView key={pg[1] + pg[2]} projectId={decodeURIComponent(pg[1])} pageId={decodeURIComponent(pg[2])} />;
   else if (path === "/runs") page = <RunsList />;
   else if (am) page = <AgentView key={am[1] + am[2]} projectId={decodeURIComponent(am[1])} name={decodeURIComponent(am[2])} focusInstance={params.get("instance")} />;
+  else if (overseerHome) page = <OverseerPage />;
   else page = <ProjectsPage projectId={pm ? decodeURIComponent(pm[1]) : null} focusPages={params.get("section") === "pages"} />;
 
   useVisualViewportVar();
@@ -101,7 +112,10 @@ function Shell() {
         </a>
         {me && (!me.auth_enabled || me.authenticated) && (
           <nav className="topnav">
-            <a className={`topnav-item ${section === "projects" ? "active" : ""}`} href="#/">
+            <a className={`topnav-item ${section === "overseer" ? "active" : ""}`} href="#/overseer">
+              Overseer
+            </a>
+            <a className={`topnav-item ${section === "projects" ? "active" : ""}`} href="#/projects">
               Projects
             </a>
             <a className={`topnav-item ${section === "runs" ? "active" : ""}`} href="#/runs">

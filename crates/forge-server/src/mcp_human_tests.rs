@@ -43,6 +43,7 @@ async fn env() -> Env {
         pages: forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone()),
         engine: engine.clone(),
         opts: Arc::new(crate::ServerOptions::default()),
+        overseer: forge_engine::overseer::Overseer::new(chat.clone()),
     };
     let app = crate::router_with(engine.clone(), s.auth.clone(), crate::ServerOptions::default(), chat);
     let yaml = "name: slow\nnodes:\n  wait:\n    task:\n      command: [\"powershell\", \"-NoProfile\", \"-Command\", \"Start-Sleep -Seconds 60\"]\n";
@@ -148,7 +149,7 @@ async fn exec_endpoint_exposes_only_ask_human_and_page_tools_and_rejects_other_t
     let e = env().await;
     let v = e.rpc("tools/list", json!({})).await;
     let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    let mut expect = vec!["ask_human"];
+    let mut expect = vec!["ask_human", "cancel_question"];
     expect.extend(crate::pages_api::TOOL_NAMES);
     expect.extend(crate::knowledge_api::READ_TOOLS);
     assert_eq!(names, expect);

@@ -357,6 +357,11 @@ impl Engine {
         self.inner.questions.ask(Some(project.to_string()), None, Asker::prime(), n)
     }
 
+    /// The overseer asks the user (never triaged).
+    pub fn ask_human_overseer(&self, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
+        self.inner.questions.ask(Some(questions::OVERSEER_SCOPE.to_string()), None, Asker::prime(), n)
+    }
+
     /// An agent node of a run asks the user.
     pub fn ask_human_exec(&self, run_id: &str, exec_id: &str, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
         let h = self.handle(run_id).map_err(|e| QuestionError::NotFound(e.to_string()))?;
@@ -622,6 +627,9 @@ impl Engine {
         };
         if let Some(p) = project.as_ref().filter(|p| p.archived_at.is_some()) {
             return Err(EngineError::Conflict(format!("project `{}` is archived; restore it to start runs", p.id)));
+        }
+        if let Some(p) = project.as_ref().filter(|p| p.paused_at.is_some()) {
+            return Err(EngineError::Conflict(format!("project `{}` is paused; resume it to start runs", p.id)));
         }
         let library: Arc<FileLibrary> = match &project {
             Some(p) => Arc::new(self.project_library(&p.id)),

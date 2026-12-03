@@ -644,6 +644,16 @@ function ProjectActions({
           />
         </>
       )}
+      {canManage && !p.archived_at && (
+        <button
+          className="link small"
+          disabled={working}
+          title={p.paused_at ? "Let Prime and runs start again" : "No new Prime turns or runs; messages queue and nothing running is cancelled"}
+          onClick={() => act(() => (p.paused_at ? api.resumeProject(p.id) : api.pauseProject(p.id)), onChanged)}
+        >
+          {p.paused_at ? "resume" : "pause"}
+        </button>
+      )}
       {p.archived_at ? (
         <button className="link small" disabled={working} onClick={() => act(() => api.updateProject(p.id, { archived: false }), onChanged)}>
           restore
@@ -756,6 +766,12 @@ function ProjectDetails({
           </div>
         )}
         <ProjectActions p={p} busy={status.busy} anyRunning={anyRunning} canManage={canManage} onChanged={onChanged} onDeleted={onDeleted} />
+        {p.status && (
+          <p className="pdetail-status" title="Set by Prime: what the project is focused on / waiting for">
+            <span className="muted tiny">Status</span> {p.status}
+          </p>
+        )}
+        {p.paused_at && <p className="pdetail-desc"><span className="tag st-paused">paused</span> No new Prime turns or runs until resumed; messages queue.</p>}
         {p.description && <p className="pdetail-desc">{p.description}</p>}
         <div className="kv-mini">
           <span className="muted">workspace</span>
@@ -910,6 +926,7 @@ export function ProjectPanel({
     <div key={p.id} className={`pp-item ${p.id === selectedId ? "active" : ""} ${p.archived_at ? "archived" : ""}`} onClick={() => onSelect(p.id)}>
       <div className="pp-item-top">
         <span className="strong pp-item-name">{p.name}</span>
+        {p.paused_at && <span className="tag st-paused">paused</span>}
         {p.prime_busy && (
           <span className="st-running small" title="Prime is working">
             ◐

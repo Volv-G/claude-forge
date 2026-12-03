@@ -40,7 +40,8 @@ fn env() -> Env {
     let app = crate::router_with(engine.clone(), auth.clone(), crate::ServerOptions::default(), chat.clone());
     let pages = forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone());
     let triggers = forge_engine::triggers::Triggers::new(engine.clone(), chat.clone());
-    let s = AppState { auth, chat, engine, opts: Arc::new(crate::ServerOptions::default()), pages, triggers };
+    let overseer = forge_engine::overseer::Overseer::new(chat.clone());
+    let s = AppState { auth, chat, engine, opts: Arc::new(crate::ServerOptions::default()), pages, triggers, overseer };
     Env { app, s, dir }
 }
 

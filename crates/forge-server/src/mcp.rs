@@ -17,7 +17,7 @@ use forge_core::validate::is_blocking;
 use serde_json::{json, Map, Value};
 use std::time::{Duration, Instant};
 
-const PROTOCOL_FALLBACK: &str = "2025-06-18";
+pub(crate) const PROTOCOL_FALLBACK: &str = "2025-06-18";
 
 pub(crate) async fn mcp_get() -> Response {
     // No server-initiated SSE stream.
@@ -62,13 +62,13 @@ pub(crate) async fn mcp_post(State(s): State<AppState>, Path(project): Path<Stri
     }
 }
 
-fn rpc_json(v: Value) -> Response {
+pub(crate) fn rpc_json(v: Value) -> Response {
     ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response()
 }
 
-struct Ctx {
-    s: AppState,
-    project: String,
+pub(crate) struct Ctx {
+    pub(crate) s: AppState,
+    pub(crate) project: String,
 }
 
 /// A tool's result: text for the model, and whether it is an error.
@@ -108,7 +108,7 @@ impl Ctx {
         })
     }
 
-    async fn call(&self, name: &str, a: &Value) -> ToolOut {
+    pub(crate) async fn call(&self, name: &str, a: &Value) -> ToolOut {
         match name {
             "list_pipelines" => self.list_pipelines(),
             "get_pipeline" => self.get_pipeline(req_str(a, "name")?),
@@ -142,6 +142,8 @@ impl Ctx {
             "cancel_run" => self.cancel_run(req_str(a, "run_id")?),
             "send_to_agent" => self.send_to_agent(req_str(a, "run_id")?, req_str(a, "node_id")?, req_str(a, "text")?),
             "ask_human" => ask_human(&self.s, Asking::Prime(&self.project), a).await,
+            "cancel_question" => cancel_question(&self.s, Asking::Prime(&self.project), req_str(a, "qid")?),
+            "set_status" => self.set_status(a),
             "list_events" => self.list_events(a),
             "emit_event" => self.emit_event(a),
             other if crate::knowledge_api::READ_TOOLS.contains(&other) || crate::knowledge_api::WRITE_TOOLS.contains(&other) => {
@@ -594,6 +596,12 @@ impl Ctx {
         Ok(json!({"run_id": run_id, "status": s.status}))
     }
 
+    fn set_status(&self, a: &Value) -> ToolOut {
+        let text = a.get("text").and_then(Value::as_str).ok_or("missing `text`")?;
+        let p = self.s.engine.projects().set_status(&self.project, text).map_err(|e| format!("{e:#}"))?;
+        Ok(json!({"status": p.status}))
+    }
+
     fn send_to_agent(&self, run_id: &str, node_id: &str, text: &str) -> ToolOut {
         self.run(run_id)?;
         self.s.engine.send_message(run_id, node_id, text.to_string(), "Prime").map_err(|e| e.to_string())?;
@@ -606,12 +614,41 @@ impl Ctx {
 // ---------------------------------------------------------------------------
 
 /// Who is asking.
-enum Asking<'a> {
+pub(crate) enum Asking<'a> {
     Prime(&'a str),
     Exec(&'a str, &'a str),
+    Overseer,
 }
 
-fn ask_human_def() -> Value {
+pub(crate) fn cancel_question_def() -> Value {
+    tool(
+        "cancel_question",
+        "Withdraw one of your own open questions (e.g. it became moot): it disappears from the user's dialog. Only questions you asked can be withdrawn.",
+        json!({"qid": {"type": "string", "description": "the question id, e.g. Q3"}}),
+        &["qid"],
+    )
+}
+
+/// Withdraw an open question the caller asked itself.
+pub(crate) fn cancel_question(s: &AppState, who: Asking<'_>, qid: &str) -> ToolOut {
+    let (scope, exec) = match who {
+        Asking::Prime(p) => (p.to_string(), None),
+        Asking::Overseer => (forge_engine::questions::OVERSEER_SCOPE.to_string(), None),
+        Asking::Exec(r, e) => (s.engine.run_question_scope(r).map_err(|e| e.to_string())?, Some(e.to_string())),
+    };
+    let q = s.engine.questions().get(&scope, qid).ok_or_else(|| format!("question `{qid}` not found"))?;
+    let mine = match &exec {
+        Some(e) => q.asker.exec_id.as_deref() == Some(e.as_str()),
+        None => q.asker.is_prime(),
+    };
+    if !mine {
+        return Err(format!("question `{qid}` was not asked by you"));
+    }
+    s.engine.questions().cancel(&scope, qid).map_err(|e| e.to_string())?;
+    Ok(Value::String(format!("Question {qid} withdrawn.")))
+}
+
+pub(crate) fn ask_human_def() -> Value {
     tool(
         "ask_human",
         "Ask the human user a question and get their answer. Use it only when the decision is genuinely theirs (a preference, an approval, missing information only they have); don't ask what you can decide or find out yourself. Prefer `options` over open questions. The user sees a dialog and answers with a choice, several choices, free text, or dismisses the question with an explanation (you then get the explanation).",
@@ -621,6 +658,7 @@ fn ask_human_def() -> Value {
             "multiple": {"type": "boolean", "description": "let the user pick several options (default false: exactly one)"},
             "allow_free_text": {"type": "boolean", "description": "also offer an `Other…` free-text answer (default true)"},
             "context": {"type": "string", "description": "why you are asking / what depends on it (markdown)"},
+            "direct": {"type": "boolean", "description": "true: the question goes straight to the user and is never answered or filtered by the overseer. Use it for approvals and for manual steps with outcome options like Done (default false: the overseer may answer it first)"},
             "wait": {"type": "boolean", "description": "true: this call blocks until the user answers and returns the answer. false: returns at once and the answer arrives later as a message `[human answer to Q<n>] …`. Default: false for Prime, true for pipeline agents"},
         }),
         &["question"],
@@ -675,12 +713,14 @@ fn new_question(a: &Value, default_wait: bool) -> Result<forge_engine::questions
         allow_free_text: flag("allow_free_text", true)?,
         context: opt_str(a, "context").map(String::from),
         wait: flag("wait", default_wait)?,
+        direct: flag("direct", false)?,
     })
 }
 
-async fn ask_human(s: &AppState, who: Asking<'_>, a: &Value) -> ToolOut {
+pub(crate) async fn ask_human(s: &AppState, who: Asking<'_>, a: &Value) -> ToolOut {
     let n = new_question(a, matches!(who, Asking::Exec(..)))?;
     let asked = match who {
+        Asking::Overseer => s.engine.ask_human_overseer(&n),
         Asking::Prime(p) => s.engine.ask_human_prime(p, &n),
         Asking::Exec(r, e) => s.engine.ask_human_exec(r, e, &n),
     };
@@ -740,7 +780,7 @@ async fn human_rpc(s: &AppState, run_id: &str, exec_id: &str, msg: Value) -> Opt
         })),
         "ping" => Ok(json!({})),
         "tools/list" => {
-            let mut tools = vec![ask_human_def()];
+            let mut tools = vec![ask_human_def(), cancel_question_def()];
             tools.extend(pages_api::tool_defs());
             let investigator = s.engine.exec_identity(run_id, exec_id).is_some_and(|i| i.project.as_deref().is_some_and(|p| s.engine.knowledge().is_investigator(p, i.worker.as_deref())));
             tools.extend(crate::knowledge_api::tool_defs(investigator));
@@ -752,6 +792,8 @@ async fn human_rpc(s: &AppState, run_id: &str, exec_id: &str, msg: Value) -> Opt
             let project = s.engine.exec_identity(run_id, exec_id).and_then(|i| i.project);
             let out = if name == "ask_human" {
                 ask_human(s, Asking::Exec(run_id, exec_id), &args).await
+            } else if name == "cancel_question" {
+                req_str(&args, "qid").and_then(|q| cancel_question(s, Asking::Exec(run_id, exec_id), q))
             } else if let Some(r) = crate::knowledge_api::mcp_call(s, project.as_deref(), crate::knowledge_api::Who::Exec { run_id, exec_id }, name, &args).await {
                 r
             } else {
@@ -803,11 +845,11 @@ fn strict_string_list(v: &Value) -> Result<Vec<String>, String> {
     arr.iter().map(|x| x.as_str().map(String::from).ok_or_else(|| format!("labels must all be strings, got {x}"))).collect()
 }
 
-fn req_str<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
+pub(crate) fn req_str<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
     a.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| format!("missing `{k}`"))
 }
 
-fn opt_str<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
+pub(crate) fn opt_str<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
     a.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty())
 }
 
@@ -1023,6 +1065,13 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
         ),
     ];
     tools.push(ask_human_def());
+    tools.push(cancel_question_def());
+    tools.push(tool(
+        "set_status",
+        "Set this project's one-line status (at most 140 characters): what the project is focused on or waiting for right now. Shown on the overseer's project cards and in the project panel. Update it at the end of a turn when the focus changed; an empty text clears it.",
+        json!({"text": {"type": "string", "description": "e.g. `Fixing flaky login tests; waiting for CI`"}}),
+        &["text"],
+    ));
     tools.extend(event_tool_defs());
     tools.extend(crate::knowledge_api::tool_defs(false));
     tools.push(tool(
@@ -1128,7 +1177,9 @@ mod self_deploy_tests {
         engine.projects().create("Demo", None, &dir, None).unwrap();
         let opts = crate::ServerOptions { self_deploy, staging_dir: Some(dir.join("staging")), ..Default::default() };
         let chat = forge_engine::chat::ChatManager::new(engine.clone());
+        let overseer = forge_engine::overseer::Overseer::new(chat.clone());
         let s = AppState {
+            overseer,
             triggers: forge_engine::triggers::Triggers::new(engine.clone(), chat.clone()),
             auth: crate::auth::Auth::new(&dir.join("data"), false, false),
             chat,

@@ -6,7 +6,7 @@ explanation) and the answer goes back to the asking agent.
 
 ## The tool
 
-`ask_human { question, options?, multiple?, allow_free_text?, context?, wait? }`
+`ask_human { question, options?, multiple?, allow_free_text?, context?, wait?, direct? }`
 
 | param | meaning |
 | --- | --- |
@@ -15,7 +15,16 @@ explanation) and the answer goes back to the asking agent.
 | `multiple` | allow several choices (default `false`: exactly one; needs at least 2 options) |
 | `allow_free_text` | also offer an `Other…` free-text answer (default `true`; with no options and `false` the call is refused) |
 | `context` | why it asks / what depends on it (Markdown) |
+| `direct` | `true`: the question goes straight to the user and is never routed to the overseer (use it for approvals and manual steps). Default `false` |
 | `wait` | `true`: the call blocks until the user answers and returns the answer; `false`: returns at once, the answer arrives later as a message. Default: `false` for Prime, `true` for pipeline agents |
+
+`cancel_question { qid }` withdraws one of your own open questions (it disappears from the dialog).
+
+**Overseer triage.** Questions of a project (Prime, workers) are first routed to the overseer
+(`triage: "overseer"`, hidden from the user), which answers them (`answered by overseer`) or escalates
+them (`triage: "escalated"` plus `escalation_note`) to the user. Not triaged: `direct: true`, questions
+with a `Done…` option, global knowledge / consolidation approvals, runs without a project, and
+everything while the overseer is unavailable. See docs/overseer.md.
 
 * **Prime** has it on its Forge MCP server (`mcp__forge__ask_human`).
 * **Every agent node** (task agents and workers) gets its own MCP server `forge-human`

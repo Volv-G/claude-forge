@@ -10,6 +10,7 @@ pub mod git;
 pub mod knowledge;
 pub mod library;
 pub mod model;
+pub mod overseer;
 pub mod pages;
 pub mod process;
 pub mod projects;
