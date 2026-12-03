@@ -322,6 +322,11 @@ impl Ctx {
             }
             Some(_) => return Err("`worktree_cleanup` must be an array of path templates ([] turns the default off)".into()),
         };
+        let worktrees_dir = match a.get("worktrees_dir") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(d)) => Some(self.s.engine.validate_worktrees_dir(&self.project, d)?),
+            Some(_) => return Err("`worktrees_dir` must be a string (absolute folder; empty = default under the data folder)".into()),
+        };
         let git_identity = match a.get("git_identity") {
             None | Some(Value::Null) => None,
             Some(v) => Some(forge_engine::projects::GitIdentity::from_json(v)?),
@@ -330,8 +335,8 @@ impl Ctx {
             None | Some(Value::Null) => None,
             Some(v) => Some(crate::projects_api::knowledge_from_json(v)?),
         };
-        if model.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && git_identity.is_none() && knowledge.is_none() {
-            return Err("give at least one of prime_model, worktree_env, worktree_cleanup, description, git_identity, knowledge".into());
+        if model.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() {
+            return Err("give at least one of prime_model, worktree_env, worktree_cleanup, worktrees_dir, description, git_identity, knowledge".into());
         }
         let project = self
             .s
@@ -350,6 +355,9 @@ impl Ctx {
                 if let Some(c) = cleanup {
                     p.worktree_cleanup = Some(c);
                 }
+                if let Some(d) = worktrees_dir {
+                    p.worktrees_dir = d;
+                }
                 if let Some(g) = git_identity {
                     p.git_identity = g;
                 }
@@ -364,7 +372,7 @@ impl Ctx {
             })
             .map_err(|e| format!("{e:#}"))?;
         self.s.chat.notice(&self.project, "Prime updated the project settings", "info", None);
-        Ok(json!({"prime_model": project.prime.model, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "git_identity": project.git_identity}))
+        Ok(json!({"prime_model": project.prime.model, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity}))
     }
 
     /// Build the requested ref in a clean checkout, stage it and trigger the privileged
@@ -395,6 +403,7 @@ impl Ctx {
             ("forge_exe", crate::deploy::safe_path_arg(&forge_exe)?),
             ("staging", crate::deploy::safe_path_arg(&staging)?),
             ("project", self.project.clone()),
+            ("target_dir", crate::deploy::safe_path_arg(&crate::deploy::deploy_target_dir(self.s.opts.deploy_target_dir.as_deref()))?),
         ] {
             arguments.insert(k.into(), Value::String(v));
         }
@@ -963,6 +972,7 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
             json!({
                 "prime_model": s("model for Prime (e.g. opus, sonnet); empty string = default; applies from its next session"),
                 "worktree_env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "env var templates for runs in a worktree (values may use {{ worktree.id|name|worker|slug|path }}); REPLACES the whole map, {} clears it"},
+                "worktrees_dir": {"type": "string", "description": "absolute folder where NEW worktrees are created (<dir>/<project>/<worker>/<name>), e.g. on another drive; \"\" = default under the data folder. Existing worktrees stay where they are. Refused: relative paths, inside the workspace, or a parent of the data folder/workspace/user profile"},
                 "worktree_cleanup": {"type": "array", "items": {"type": "string"}, "description": "folders (absolute path templates containing {{ worktree.slug }}, e.g. the worktree's CARGO_TARGET_DIR) that Forge deletes when a worktree is merged or removed; REPLACES the list, [] turns it off. Default when unset: the CARGO_TARGET_DIR template of worktree_env. Paths that are, or contain, the worktree, the data folder, the workspace or the user profile are refused"},
                 "git_identity": {"type": "object", "properties": {"name": {"type": "string"}, "email": {"type": "string"}}, "description": "committer identity {name, email} for commits Forge makes (rebase in merge_worktree); {} clears it. Default: the repo's git config, then the branch tip author, then Claude Forge <forge@localhost>"},
                 "description": s("project description (empty clears it)"),

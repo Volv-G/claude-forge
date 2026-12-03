@@ -7,7 +7,7 @@ workspace to be a git repository.
 
 * A worktree is **owned by a worker** (typically a coder); a worker can own many.
   Id: `<worker>/<name>` (name: lowercase letters, digits, `-`, `_`).
-* It lives at `<data>/projects/<project>/worktrees/<worker>/<name>` (outside the
+* It lives at `<data>/projects/<project>/worktrees/<worker>/<name>` (or below the project's `worktrees_dir`, see "Storage location"; outside the
   user's profile, so Claude Code's `acceptEdits` works there) on branch
   `<worker>/<name>`, created from a **base** branch (default: the branch
   checked out in the project workspace).
@@ -18,6 +18,25 @@ workspace to be a git repository.
   node at a time" lock are per (worker, worktree): the same worker can work in
   two worktrees in parallel, never twice in the same one. Old `project.json`
   files (`session_id`/`cwd`/`last_used_at` on the worker) migrate to instance `""`.
+
+## Storage location (`worktrees_dir`)
+
+By default new worktrees go to `<data>/projects/<project>/worktrees/<worker>/<name>`.
+To keep them off the system drive set the project's `worktrees_dir` to an absolute
+folder (e.g. `D:\ForgeWorktrees`): new worktrees are then created at
+`<worktrees_dir>/<project>/<worker>/<name>`. Set it with `PATCH /api/projects/{id}`
+(`{"worktrees_dir": "D:\ForgeWorktrees"}`; `""` clears it) or the MCP `update_project`
+tool (`worktrees_dir`). The folder is validated and created: it must be absolute (no
+`.`/`..`), not inside the project workspace, not be (or contain) the data folder, the
+workspace or the user's profile root, and be writable by the service account.
+
+Changing it only affects **new** worktrees. Every worktree's path is recorded in
+`project.json` when it is created, and list, run (`FORGE_WORKTREE_PATH`), merge,
+remove, build-folder cleanup, housekeeping and worker instances all use that stored
+path, never the current setting. So existing worktrees stay where they are (move them
+yourself with `git worktree move` + editing the record if you ever need to) and
+housekeeping works across the default location and the configured one. Forge never
+deletes the `worktrees_dir` folder itself, only the worktree directories it created.
 
 ## Running in a worktree
 

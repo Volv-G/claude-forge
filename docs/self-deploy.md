@@ -98,3 +98,11 @@ without git; `FORGE_COMMIT` in the environment overrides it) and shown in
   pipeline runs comes from the server; only `ref` comes from the model and it
   is restricted to `[A-Za-z0-9._/-]`, no leading `-`, no `..`.
 * Remove everything with `deploy\uninstall.ps1` (also unregisters the task).
+
+## Moving the build cache to another drive
+
+The build cache (`CARGO_TARGET_DIR`) defaults to `%USERPROFILE%\forge-target-deploy` of the
+service account. Use `forge serve --deploy-target-dir D:\ForgeCache\target-deploy` (or env
+`FORGE_DEPLOY_TARGET_DIR`) to put it elsewhere; the service account needs Modify there. The
+installers take it as an optional parameter (`-DeployTargetDir`) on `install-service.ps1` /
+`install-self-deploy.ps1`. The deploy checkout (`<data>\deploy\src`) stays where it is.

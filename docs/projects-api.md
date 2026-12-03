@@ -67,6 +67,7 @@ interface Project {
   worktrees?: Record<string, Worktree>;
   worktree_env?: Record<string, string>;  // env for runs in a worktree; templates over {{ worktree.id|name|worker|slug|path }}
   worktree_cleanup?: string[];            // folders deleted with a worktree; default: the CARGO_TARGET_DIR template
+  worktrees_dir?: string;                 // absolute root for NEW worktrees (<dir>/<project>/<worker>/<name>); PATCH "" clears; see docs/worktrees.md
   git_identity?: { name: string; email: string };  // committer for commits Forge makes (merge_worktree rebase); unset = repo config, branch tip author, then Claude Forge <forge@localhost>
   archived_at?: string;         // archived = read-only: chat and new runs are refused (409)
 }

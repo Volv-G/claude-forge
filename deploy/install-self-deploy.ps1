@@ -24,7 +24,9 @@
 param(
     [string]$ServiceAccount,
     # Don't touch the service (install-service.ps1 passes its own arguments and starts it).
-    [switch]$SkipService
+    [switch]$SkipService,
+    # Optional: CARGO_TARGET_DIR of the self-deploy build (adds --deploy-target-dir to the service arguments).
+    [string]$DeployTargetDir
 )
 
 . "$PSScriptRoot\_common.ps1"
@@ -114,6 +116,14 @@ if ($params -notmatch "(^|\s)--self-deploy(\s|$)") {
     Start-Sleep -Seconds 4
 } else {
     Write-Host "The service already runs with --self-deploy." -ForegroundColor DarkGray
+}
+if ($DeployTargetDir -and $params -notmatch "--deploy-target-dir") {
+    Write-Host "Adding --deploy-target-dir to the service arguments..." -ForegroundColor Cyan
+    $cur = ((& $nssm get $serviceName AppParameters 2>$null) | Out-String).Replace([string][char]0, "").Trim()
+    & $nssm set $serviceName AppParameters "$cur --deploy-target-dir `"$DeployTargetDir`"" | Out-Null
+    Write-Warning "Restarting $serviceName now: running work is interrupted."
+    & $nssm restart $serviceName 2>&1 | Out-Null
+    Start-Sleep -Seconds 4
 }
 try {
     $health = Invoke-RestMethod -Uri "http://127.0.0.1:$($settings["FORGE_PORT"])/api/health" -TimeoutSec 10

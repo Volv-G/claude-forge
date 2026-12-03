@@ -72,6 +72,8 @@ pub struct ServerOptions {
     pub self_deploy: bool,
     /// Staging folder for self-deploy (default: `staging` next to the data dir).
     pub staging_dir: Option<PathBuf>,
+    /// `CARGO_TARGET_DIR` of the self-deploy build (default: `%USERPROFILE%\forge-target-deploy`).
+    pub deploy_target_dir: Option<PathBuf>,
 }
 
 impl Default for ServerOptions {
@@ -88,6 +90,7 @@ impl Default for ServerOptions {
             commit: "unknown".into(),
             self_deploy: false,
             staging_dir: None,
+            deploy_target_dir: None,
         }
     }
 }

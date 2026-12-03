@@ -350,7 +350,7 @@ impl Engine {
         if git::branch_exists(ws, &branch).map_err(internal)? {
             return Err(conflict(format!("branch `{branch}` already exists in the repository")));
         }
-        let path = self.projects().dir(project).join("worktrees").join(worker).join(name);
+        let path = self.new_worktree_root(&p).join(worker).join(name);
         if path.exists() {
             return Err(conflict(format!("`{}` already exists", path.display())));
         }
@@ -553,6 +553,51 @@ impl Engine {
         removed.freed_bytes = rep.freed_bytes;
         removed.cleanup_errors = rep.errors;
         Ok(removed)
+    }
+
+    /// Where NEW worktrees of `p` go (`<worker>/<name>` below it). Only used at creation:
+    /// every other operation uses the path recorded in the registry.
+    pub fn new_worktree_root(&self, p: &Project) -> PathBuf {
+        match p.worktrees_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            Some(d) => Path::new(d).join(&p.id),
+            None => self.projects().dir(&p.id).join("worktrees"),
+        }
+    }
+
+    /// Validate a `worktrees_dir` value for `project`; `""` clears the setting (`Ok(None)`).
+    /// The folder must be absolute, outside the workspace, not be (or contain) the data dir,
+    /// workspace or profile root, and be creatable (it is created if missing).
+    pub fn validate_worktrees_dir(&self, project: &str, dir: &str) -> std::result::Result<Option<String>, String> {
+        let dir = dir.trim();
+        if dir.is_empty() {
+            return Ok(None);
+        }
+        let p = self.projects().get(project).ok_or_else(|| format!("project `{project}` not found"))?;
+        let path = Path::new(dir);
+        if !path.is_absolute() {
+            return Err(format!("worktrees_dir `{dir}` is not an absolute path"));
+        }
+        if path.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir)) {
+            return Err(format!("worktrees_dir `{dir}` must not contain `.` or `..`"));
+        }
+        if !path.components().any(|c| matches!(c, std::path::Component::Normal(_))) {
+            return Err(format!("worktrees_dir `{dir}` is a drive or filesystem root: pick a folder"));
+        }
+        let n = crate::worktree_cleanup::normalize(path);
+        let ws = crate::worktree_cleanup::normalize(Path::new(&p.workspace));
+        if n.starts_with(&ws) {
+            return Err(format!("worktrees_dir `{dir}` is inside the project workspace"));
+        }
+        for prot in self.cleanup_protected(&p) {
+            if crate::worktree_cleanup::normalize(&prot).starts_with(&n) {
+                return Err(format!("worktrees_dir `{dir}` is, or is a parent of, `{}` (the data folder, the project workspace or your user profile)", prot.display()));
+            }
+        }
+        std::fs::create_dir_all(path).map_err(|e| format!("worktrees_dir `{dir}` can't be created: {e}"))?;
+        let probe = path.join(format!(".forge-write-test-{}", std::process::id()));
+        std::fs::write(&probe, b"").map_err(|e| format!("worktrees_dir `{dir}` is not writable: {e}"))?;
+        let _ = std::fs::remove_file(&probe);
+        Ok(Some(dir.to_string()))
     }
 
     /// Folders a cleanup must never touch (see [crate::worktree_cleanup::protected_paths]).

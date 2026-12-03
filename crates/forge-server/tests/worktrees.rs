@@ -123,6 +123,25 @@ async fn worktree_endpoints() {
     let (_, p) = call(&app, "PATCH", "/api/projects/demo", Some(json!({"worktree_cleanup": []}))).await;
     assert!(p.get("worktree_cleanup").is_some_and(|v| v.as_array().is_some_and(|a| a.is_empty())), "{p}");
 
+    // worktrees_dir: validated, settable, clearable.
+    let (in_ws, root_s, data_s) = (repo.join("wts").display().to_string(), root.display().to_string(), data.display().to_string());
+    for bad in ["relative/dir", in_ws.as_str(), root_s.as_str(), data_s.as_str()] {
+        let (st, p) = call(&app, "PATCH", "/api/projects/demo", Some(json!({"worktrees_dir": bad}))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}: {p}");
+    }
+    let wtroot = root.join("other-drive").join("wts");
+    let (st, p) = call(&app, "PATCH", "/api/projects/demo", Some(json!({"worktrees_dir": wtroot.display().to_string()}))).await;
+    assert_eq!(st, StatusCode::OK, "{p}");
+    assert_eq!(p["worktrees_dir"], wtroot.display().to_string());
+    let (st, b) = call(&app, "POST", "/api/projects/demo/worktrees", Some(json!({"worker": "coder", "name": "moved"}))).await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    assert!(Path::new(b["path"].as_str().unwrap()).starts_with(wtroot.join("demo")), "{b}");
+    let (st, _) = call(&app, "DELETE", "/api/projects/demo/worktrees/coder/moved", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, p) = call(&app, "PATCH", "/api/projects/demo", Some(json!({"worktrees_dir": ""}))).await;
+    assert_eq!(st, StatusCode::OK, "{p}");
+    assert!(p.get("worktrees_dir").is_none() || p["worktrees_dir"].is_null(), "{p}");
+
     // git_identity validation.
     for bad in [json!({"name": "", "email": "a@b"}), json!({"name": "A", "email": "nope"}), json!({"name": "A<x>", "email": "a@b"}), json!("str")] {
         let (st, _) = call(&app, "PATCH", "/api/projects/demo", Some(json!({"git_identity": bad}))).await;

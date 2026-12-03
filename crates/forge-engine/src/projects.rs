@@ -198,6 +198,10 @@ pub struct Project {
     /// worktree is merged/removed. `None`: the `CARGO_TARGET_DIR` template of `worktree_env`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_cleanup: Option<Vec<String>>,
+    /// Root for NEW worktrees (`<worktrees_dir>/<project>/<worker>/<name>`); `None`: under the
+    /// data dir. Existing worktrees keep the path recorded in `worktrees`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktrees_dir: Option<String>,
     /// Cleanup folders of removed worktrees that could not be deleted yet (retried by housekeeping).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleanup_pending: Vec<crate::worktree_cleanup::PendingCleanup>,
@@ -460,6 +464,7 @@ impl ProjectStore {
             created_branches: Vec::new(),
             worktree_env: IndexMap::new(),
             worktree_cleanup: None,
+            worktrees_dir: None,
             cleanup_pending: Vec::new(),
             git_identity: None,
             knowledge: Default::default(),

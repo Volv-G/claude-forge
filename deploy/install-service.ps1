@@ -35,7 +35,10 @@ param(
     [ValidateSet("", "token", "apikey")]
     [string]$ClaudeAuth = "",
     [switch]$ResetClaudeAuth,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    # Optional: CARGO_TARGET_DIR of the self-deploy build (e.g. D:\ForgeCache\target-deploy).
+    # Default: %USERPROFILE%\forge-target-deploy of the service account.
+    [string]$DeployTargetDir
 )
 
 . "$PSScriptRoot\_common.ps1"
@@ -200,6 +203,7 @@ $svcArgs = @(
 if ($authVars.ContainsKey("ANTHROPIC_API_KEY")) { $svcArgs += "--keep-api-key" }
 # Let Prime redeploy Forge (needs the one-time setup in deploy\install-self-deploy.ps1, run below).
 $svcArgs += "--self-deploy"
+if ($DeployTargetDir) { $svcArgs += @("--deploy-target-dir", $DeployTargetDir) }
 
 $envPairs = @(
     "RUST_LOG=info",

@@ -57,6 +57,9 @@ enum Command {
         /// docs/self-deploy.md; off by default).
         #[arg(long)]
         self_deploy: bool,
+        /// CARGO_TARGET_DIR of the self-deploy build (default: %USERPROFILE%\forge-target-deploy).
+        #[arg(long, env = "FORGE_DEPLOY_TARGET_DIR")]
+        deploy_target_dir: Option<PathBuf>,
     },
     /// Used by the deploy pipeline: copy a build into the staging folder and write its manifest.
     DeployStage {
@@ -212,7 +215,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::User { action, data_dir } => user_command(action, data_dir.unwrap_or_else(|| home().join(".claude-forge"))),
-        Command::Serve { engine, host, port, ui_dir, require_auth, secure_cookies, workspace_roots, inline_role, prime_role, session_dirs, dev_cors, self_deploy } => {
+        Command::Serve { engine, host, port, ui_dir, require_auth, secure_cookies, workspace_roots, inline_role, prime_role, session_dirs, dev_cors, self_deploy, deploy_target_dir } => {
             let config = engine.config(None)?;
             for d in &config.pipeline_dirs {
                 tracing::info!("pipelines: {}", d.display());
@@ -236,6 +239,7 @@ async fn main() -> Result<()> {
                 commit: COMMIT.to_string(),
                 self_deploy,
                 staging_dir: None,
+                deploy_target_dir: deploy_target_dir.filter(|p| !p.as_os_str().is_empty()),
             };
             forge_server::serve(engine, addr, opts).await
         }
@@ -520,4 +524,28 @@ fn user_command(action: UserAction, data_dir: PathBuf) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn deploy_target(args: &[&str]) -> Option<PathBuf> {
+        let mut v = vec!["forge", "serve"];
+        v.extend_from_slice(args);
+        match Cli::try_parse_from(v).unwrap().command {
+            Command::Serve { deploy_target_dir, .. } => deploy_target_dir,
+            _ => panic!("not serve"),
+        }
+    }
+
+    #[test]
+    fn deploy_target_dir_option_parses() {
+        // (the FORGE_DEPLOY_TARGET_DIR env var feeds the same option; not set in this test)
+        if std::env::var_os("FORGE_DEPLOY_TARGET_DIR").is_none() {
+            assert_eq!(deploy_target(&[]), None);
+        }
+        assert_eq!(deploy_target(&["--deploy-target-dir", "/forge/cache"]), Some(PathBuf::from("/forge/cache")));
+        assert!(Cli::try_parse_from(["forge", "serve", "--deploy-target-dir"]).is_err());
+    }
 }

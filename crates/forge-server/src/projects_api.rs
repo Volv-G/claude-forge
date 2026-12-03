@@ -209,6 +209,9 @@ pub(crate) struct ProjectPatch {
     /// default off). Default (unset): the `CARGO_TARGET_DIR` template of `worktree_env`.
     #[serde(default)]
     worktree_cleanup: Option<Vec<String>>,
+    /// Absolute folder for NEW worktrees; empty string clears it (back to the data dir).
+    #[serde(default)]
+    worktrees_dir: Option<String>,
     /// Committer identity `{name, email}` for commits Forge makes; `{}` clears it.
     #[serde(default)]
     git_identity: Option<Value>,
@@ -261,6 +264,10 @@ pub(crate) async fn update_project(
     if let Some(list) = &b.worktree_cleanup {
         s.engine.validate_worktree_cleanup(&id, list).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     }
+    let worktrees_dir = match &b.worktrees_dir {
+        Some(d) => Some(s.engine.validate_worktrees_dir(&id, d).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
+        None => None,
+    };
     let git_identity = match &b.git_identity {
         Some(v) => Some(forge_engine::projects::GitIdentity::from_json(v).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
         None => None,
@@ -297,6 +304,9 @@ pub(crate) async fn update_project(
             }
             if let Some(list) = b.worktree_cleanup {
                 proj.worktree_cleanup = Some(list);
+            }
+            if let Some(d) = worktrees_dir {
+                proj.worktrees_dir = d;
             }
             if let Some(g) = git_identity {
                 proj.git_identity = g;

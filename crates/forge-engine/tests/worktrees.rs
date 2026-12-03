@@ -492,3 +492,90 @@ fn housekeeping_deletes_build_folders_of_worktrees_whose_directory_vanished() {
     assert!(t("coder-live").exists() && t("coder-stranger").exists());
     assert!(e.projects().worktree("demo", &live.id).is_some());
 }
+
+#[test]
+fn worktrees_dir_validation() {
+    let f = fixture("wtdir-validate");
+    let e = &f.engine;
+    let ok = f.root.join("elsewhere").join("wts");
+    // Empty clears; a good folder is created and returned.
+    assert_eq!(e.validate_worktrees_dir("demo", "  ").unwrap(), None);
+    assert_eq!(e.validate_worktrees_dir("demo", &ok.display().to_string()).unwrap(), Some(ok.display().to_string()));
+    assert!(ok.is_dir());
+    let inside_ws = f.repo.join("wts").display().to_string();
+    let data = f.root.join("data").display().to_string();
+    let parent_of_ws = f.root.display().to_string(); // contains the workspace and the data dir
+    let parent_of_data = f.root.join("data").display().to_string();
+    let profile = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
+    let mut bad = vec![
+        "relative/dir".to_string(),
+        f.root.join("a").join("..").join("b").display().to_string(),
+        inside_ws,
+        f.repo.display().to_string(),
+        parent_of_ws,
+        parent_of_data,
+        data,
+    ];
+    if !profile.is_empty() {
+        bad.push(profile);
+    }
+    for b in &bad {
+        assert!(e.validate_worktrees_dir("demo", b).is_err(), "{b} must be refused");
+    }
+    // A drive / filesystem root is refused.
+    assert!(e.validate_worktrees_dir("demo", if cfg!(windows) { "D:\\" } else { "/" }).is_err());
+    #[cfg(windows)]
+    assert!(e.validate_worktrees_dir("demo", "C:\\").is_err());
+    // Not creatable: below a regular file.
+    let file = f.root.join("afile");
+    std::fs::write(&file, "x").unwrap();
+    assert!(e.validate_worktrees_dir("demo", &file.join("sub").display().to_string()).is_err());
+    assert!(e.validate_worktrees_dir("nope", &ok.display().to_string()).is_err());
+}
+
+#[test]
+fn new_worktrees_go_to_the_configured_root_and_old_ones_stay_usable() {
+    let f = fixture("wtdir-move");
+    let e = &f.engine;
+    // Created under the default location, before the setting exists.
+    let old = e.create_worktree("demo", "coder", "old", None).unwrap();
+    let old_gone = e.create_worktree("demo", "coder", "gone", None).unwrap();
+    let old_path = PathBuf::from(&old.path);
+    assert!(old_path.starts_with(f.root.join("data")));
+
+    let root = f.root.join("d-drive").join("wts");
+    let v = e.validate_worktrees_dir("demo", &root.display().to_string()).unwrap();
+    e.projects().update("demo", |p| p.worktrees_dir = v).unwrap();
+
+    let new = e.create_worktree("demo", "coder", "new", None).unwrap();
+    let new_path = PathBuf::from(&new.path);
+    assert!(new_path.starts_with(root.join("demo").join("coder")) && new_path.join("a.txt").is_file(), "{}", new.path);
+    assert_eq!(e.list_worktrees("demo", None).unwrap().len(), 3);
+
+    // The old worktree still resolves to its stored path: work in it, merge it.
+    commit(&old_path, "feature.txt", "f\n", "old work");
+    assert!(e.list_worktrees("demo", Some("coder")).unwrap().iter().any(|w| w.id == "coder/old" && w.path == old.path));
+    let env = forge_engine::worktrees::run_env(&e.projects().get("demo").unwrap(), &e.projects().worktree("demo", &old.id).unwrap()).unwrap();
+    assert!(env.iter().any(|(k, v)| k == "FORGE_WORKTREE_PATH" && v == &old.path), "{env:?}");
+    let rep = e.merge_worktree("demo", &old.id, false).unwrap();
+    assert!(rep.removed.directory && !old_path.exists());
+    assert!(f.repo.join("feature.txt").is_file());
+
+    // Housekeeping (vanished directory of an old-location worktree, plus a live new one).
+    std::fs::remove_dir_all(&old_gone.path).unwrap();
+    let hk = e.worktree_housekeeping("demo").unwrap();
+    assert_eq!(hk.dropped_worktrees, vec!["coder/gone".to_string()], "{hk:?}");
+    assert!(new_path.is_dir() && e.projects().worktree("demo", &new.id).is_some());
+
+    // Removing the new one deletes exactly its folder; the configured root itself stays.
+    let rem = e.remove_worktree("demo", &new.id, true, true).unwrap();
+    assert!(rem.directory && !new_path.exists() && root.is_dir());
+
+    // Clearing the setting goes back to the default location; an existing one is unaffected.
+    let keep = e.create_worktree("demo", "coder", "keep", None).unwrap();
+    e.projects().update("demo", |p| p.worktrees_dir = None).unwrap();
+    let dflt = e.create_worktree("demo", "coder", "dflt", None).unwrap();
+    assert!(PathBuf::from(&dflt.path).starts_with(f.root.join("data")));
+    assert!(PathBuf::from(&keep.path).starts_with(&root));
+    assert!(e.remove_worktree("demo", &keep.id, true, true).unwrap().directory);
+}

@@ -36,6 +36,7 @@ inputs:
   - { name: forge_exe, type: string }
   - { name: staging, type: string }
   - { name: project, type: string }
+  - { name: target_dir, type: string }
 nodes:
   checkout:
     task:
@@ -63,14 +64,15 @@ nodes:
       shell: powershell
       env:
         DEPLOY_SRC: "{{ inputs.src }}"
+        DEPLOY_TARGET_DIR: "{{ inputs.target_dir }}"
       script: |
         $ErrorActionPreference = 'Stop'
         function Run([string]$exe, [string[]]$a) { & $exe @a; if ($LASTEXITCODE -ne 0) { throw "$exe $($a -join ' ') failed (exit $LASTEXITCODE)" } }
         $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
-        $env:CARGO_TARGET_DIR = Join-Path $env:USERPROFILE 'forge-target-deploy'
+        $env:CARGO_TARGET_DIR = $env:DEPLOY_TARGET_DIR
         Set-Location $env:DEPLOY_SRC
         Run cargo @('build', '--release', '-p', 'forge-cli')
-    inputs: { src: pipeline.src, enabled: checkout.enabled }
+    inputs: { src: pipeline.src, target_dir: pipeline.target_dir, enabled: checkout.enabled }
   build_ui:
     task:
       shell: powershell
@@ -91,13 +93,14 @@ nodes:
         DEPLOY_FORGE_EXE: "{{ inputs.forge_exe }}"
         DEPLOY_STAGING: "{{ inputs.staging }}"
         DEPLOY_PROJECT: "{{ inputs.project }}"
+        DEPLOY_TARGET_DIR: "{{ inputs.target_dir }}"
       script: |
         $ErrorActionPreference = 'Stop'
-        $built = Join-Path $env:USERPROFILE 'forge-target-deploy\release\forge.exe'
+        $built = Join-Path $env:DEPLOY_TARGET_DIR 'release\forge.exe'
         # Copies forge.exe + ui\dist into the staging folder and writes manifest.json (sha256s).
         & $env:DEPLOY_FORGE_EXE deploy-stage --src $env:DEPLOY_SRC --exe $built --staging $env:DEPLOY_STAGING --project $env:DEPLOY_PROJECT
         if ($LASTEXITCODE -ne 0) { throw "staging failed (exit $LASTEXITCODE)" }
-    inputs: { src: pipeline.src, forge_exe: pipeline.forge_exe, staging: pipeline.staging, project: pipeline.project, enabled: build_ui.enabled }
+    inputs: { src: pipeline.src, forge_exe: pipeline.forge_exe, staging: pipeline.staging, project: pipeline.project, target_dir: pipeline.target_dir, enabled: build_ui.enabled }
   trigger:
     task:
       shell: powershell
@@ -109,6 +112,16 @@ nodes:
         Write-Output "apply task triggered; Forge restarts in a few seconds"
     inputs: { enabled: stage.enabled }
 "#;
+
+/// The `CARGO_TARGET_DIR` of the deploy build: the `--deploy-target-dir` option, else
+/// `<profile>\forge-target-deploy`. Empty option values count as unset.
+pub fn deploy_target_dir(configured: Option<&Path>) -> PathBuf {
+    if let Some(p) = configured.filter(|p| !p.as_os_str().is_empty()) {
+        return p.to_path_buf();
+    }
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
+    home.join("forge-target-deploy")
+}
 
 /// A git ref the deploy may check out: branch/tag/sha, no option-like or exotic input.
 pub fn valid_ref(r: &str) -> bool {
@@ -664,5 +677,25 @@ mod tests {
     fn embedded_pipeline_parses() {
         let spec = forge_core::spec::parse_component(DEPLOY_PIPELINE).expect("parses");
         assert_eq!(spec.name.as_deref(), Some(DEPLOY_PIPELINE_NAME));
+    }
+}
+
+#[cfg(test)]
+mod target_dir_tests {
+    use super::*;
+
+    #[test]
+    fn deploy_target_dir_defaults_and_overrides() {
+        let d = deploy_target_dir(None);
+        assert!(d.ends_with("forge-target-deploy"), "{}", d.display());
+        assert_eq!(deploy_target_dir(Some(Path::new(""))), d);
+        assert_eq!(deploy_target_dir(Some(Path::new("/cache/t"))), PathBuf::from("/cache/t"));
+    }
+
+    #[test]
+    fn pipeline_takes_the_target_dir_from_its_input() {
+        assert!(DEPLOY_PIPELINE.contains("name: target_dir"));
+        assert!(DEPLOY_PIPELINE.contains("$env:CARGO_TARGET_DIR = $env:DEPLOY_TARGET_DIR"));
+        assert!(!DEPLOY_PIPELINE.contains("forge-target-deploy"));
     }
 }

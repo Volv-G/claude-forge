@@ -84,7 +84,7 @@ fn scope_of(id: &str, name: &str, worker: &str, path: &str) -> Value {
 
 /// Resolve `p` as far as it exists (symlinks and junctions in the existing part are
 /// resolved), keeping the missing tail; lower-cased on Windows for comparing.
-fn normalize(p: &Path) -> PathBuf {
+pub(crate) fn normalize(p: &Path) -> PathBuf {
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     let mut cur = p.to_path_buf();
     let base = loop {
