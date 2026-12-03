@@ -55,6 +55,23 @@ pub const MAX_WIKI_PAGES: usize = 10;
 pub const KIND_INVESTIGATOR: &str = "investigator";
 pub const NOT_INVESTIGATOR: &str = "only the investigator records knowledge; ask it via the `investigate` pipeline";
 
+/// Preconditions of starting one of the knowledge pipelines (`investigate`, `consolidate`):
+/// the project needs an investigator worker for them to run as. Other pipelines (and
+/// inline ones) pass.
+pub fn check_run_preconditions(pipeline: &str, inline: bool, arguments: &serde_json::Map<String, Value>, project: Option<&crate::projects::Project>) -> std::result::Result<(), String> {
+    if inline || (pipeline != INVESTIGATE_PIPELINE_NAME && pipeline != CONSOLIDATE_PIPELINE_NAME) {
+        return Ok(());
+    }
+    let worker = arguments.get("worker").and_then(Value::as_str).unwrap_or("investigator");
+    let ok = project.is_some_and(|p| p.workers.get(worker).is_some_and(|w| w.kind.as_deref() == Some(KIND_INVESTIGATOR)));
+    if ok {
+        return Ok(());
+    }
+    Err(format!(
+        "this project has no investigator worker `{worker}`: create it first, e.g. define_worker(name: \"{worker}\", kind: \"investigator\", role: \"You find things out and record what you learn in the knowledge base.\")"
+    ))
+}
+
 #[derive(Debug, Clone)]
 struct ModelInfo {
     state: ModelState,

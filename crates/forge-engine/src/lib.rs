@@ -27,5 +27,5 @@ mod turn_tests;
 pub mod worktree_cleanup;
 pub mod worktrees;
 
-pub use engine::{Engine, EngineConfig, EngineError, ExecIdentity, ExecSink, GlobalEvent, StartRunRequest, ValidationResult};
+pub use engine::{Engine, EngineConfig, EngineError, ExecIdentity, ExecSink, GlobalEvent, RunPlan, StartRunRequest, ValidationResult};
 pub use model::*;

@@ -1,7 +1,7 @@
 //! The engine: owns runs, executes their graphs, and exposes control/observe APIs.
 
 use crate::library::FileLibrary;
-use crate::projects::{ProjectStore, WorkerDefaults};
+use crate::projects::{Project, ProjectStore, WorkerDefaults, Worktree};
 use crate::questions::{self, Asker, NewQuestion, Pending, Question, QuestionError, QuestionStatus, QuestionStore};
 use crate::model::*;
 use crate::process;
@@ -574,6 +574,21 @@ impl Engine {
     }
 
     pub fn start_run(&self, req: StartRunRequest) -> Result<Run, EngineError> {
+        let mut plan = self.plan_run(&req)?;
+        // Held until the run is registered as active, so remove/merge of this worktree can't slip in between.
+        let wt_lock = req.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()).zip(plan.project.as_ref()).map(|(id, p)| crate::worktrees::wt_lock(&p.id, id));
+        let _wt_guard = wt_lock.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
+        if _wt_guard.is_some() {
+            // Look the project and worktree up again now that nobody can change them.
+            plan.project = plan.project.as_ref().and_then(|p| self.inner.projects.get(&p.id)).or(plan.project);
+            (plan.worktree, plan.workspace) = self.resolve_placement(&req, plan.project.as_ref())?;
+        }
+        Ok(self.launch(plan))
+    }
+
+    /// Everything that decides whether and how a run starts: project policy, pipeline
+    /// resolution and validation, argument coercion, worktree and workspace. Starts nothing.
+    pub fn plan_run(&self, req: &StartRunRequest) -> Result<RunPlan, EngineError> {
         let project = match req.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(id) => Some(self.inner.projects.get(id).ok_or_else(|| EngineError::NotFound(format!("project `{id}` not found")))?),
             None => None,
@@ -627,15 +642,7 @@ impl Engine {
             }
             arguments.insert(k.clone(), coerce(v.clone(), spec.body.inputs.iter().find(|i| &i.name == k).map(|i| i.ty)));
         }
-        if (pipeline_name == crate::knowledge::INVESTIGATE_PIPELINE_NAME || pipeline_name == crate::knowledge::CONSOLIDATE_PIPELINE_NAME) && req.yaml.is_none() {
-            let worker = arguments.get("worker").and_then(Value::as_str).unwrap_or("investigator").to_string();
-            let ok = project.as_ref().is_some_and(|p| p.workers.get(&worker).is_some_and(|w| w.kind.as_deref() == Some(crate::knowledge::KIND_INVESTIGATOR)));
-            if !ok {
-                return Err(invalid(format!(
-                    "this project has no investigator worker `{worker}`: create it first, e.g. define_worker(name: \"{worker}\", kind: \"investigator\", role: \"You find things out and record what you learn in the knowledge base.\")"
-                )));
-            }
-        }
+        crate::knowledge::check_run_preconditions(&pipeline_name, req.yaml.is_some(), &arguments, project.as_ref()).map_err(invalid)?;
         let missing: Vec<&str> = spec
             .body
             .inputs
@@ -647,17 +654,28 @@ impl Engine {
             return Err(invalid(format!("missing required input(s): {}", missing.join(", "))));
         }
 
-        // Held until the run is registered as active, so remove/merge of this worktree can't slip in between.
-        let wt_lock = req.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()).zip(project.as_ref()).map(|(id, p)| crate::worktrees::wt_lock(&p.id, id));
-        let _wt_guard = wt_lock.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
-        let project = match &project {
-            Some(p) if _wt_guard.is_some() => self.inner.projects.get(&p.id).or(project),
-            _ => project,
-        };
+        let (worktree, workspace) = self.resolve_placement(req, project.as_ref())?;
+        Ok(RunPlan {
+            project,
+            library,
+            pipeline_name,
+            spec,
+            arguments,
+            worktree,
+            workspace,
+            label: req.label.clone().filter(|l| !l.trim().is_empty()),
+            created_by: req.created_by.clone(),
+            origin: req.origin.clone().unwrap_or_else(|| "user".into()),
+            trigger: req.trigger.clone(),
+        })
+    }
+
+    /// The worktree a request asks for (with its environment) and the directory the run works in.
+    fn resolve_placement(&self, req: &StartRunRequest, project: Option<&Project>) -> Result<(Option<(Worktree, Vec<(String, String)>)>, PathBuf), EngineError> {
         let worktree = match req.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             None => None,
             Some(id) => {
-                let p = project.as_ref().ok_or_else(|| invalid("`worktree` needs a project run (pass `project`)"))?;
+                let p = project.ok_or_else(|| invalid("`worktree` needs a project run (pass `project`)"))?;
                 if req.workspace.as_deref().is_some_and(|w| !w.trim().is_empty()) {
                     return Err(invalid("give either `worktree` or `workspace`, not both"));
                 }
@@ -669,7 +687,7 @@ impl Engine {
         let workspace = match req.workspace.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             _ if worktree.is_some() => PathBuf::from(&worktree.as_ref().unwrap().0.path),
             Some(w) => PathBuf::from(w),
-            None => match &project {
+            None => match project {
                 Some(p) => PathBuf::from(&p.workspace),
                 None => self.inner.config.default_workspace.clone(),
             },
@@ -677,8 +695,12 @@ impl Engine {
         if !workspace.is_dir() {
             return Err(invalid(format!("workspace `{}` is not a directory", workspace.display())));
         }
-        let workspace = dunce_canonicalize(&workspace);
+        Ok((worktree, dunce_canonicalize(&workspace)))
+    }
 
+    /// Build, register and spawn a planned run (needs a tokio runtime).
+    pub fn launch(&self, plan: RunPlan) -> Run {
+        let RunPlan { project, library, pipeline_name, spec, arguments, worktree, workspace, label, created_by, origin, trigger } = plan;
         let id = format!("{}-{:04x}", Utc::now().format("%Y%m%d-%H%M%S"), rand::random::<u16>());
         let mut root = Execution::new(ROOT_EXECUTION_ID.into(), None, ROOT_EXECUTION_ID.into(), pipeline_name.clone(), ExecKind::Pipeline);
         root.status = ExecStatus::Running;
@@ -690,12 +712,12 @@ impl Engine {
         let run = Run {
             id: id.clone(),
             pipeline_name,
-            label: req.label.clone().filter(|l| !l.trim().is_empty()),
-            created_by: req.created_by.clone(),
+            label,
+            created_by,
             project_id: project.as_ref().map(|p| p.id.clone()),
-            origin: Some(req.origin.clone().unwrap_or_else(|| "user".into())),
+            origin: Some(origin),
             worktree: worktree.as_ref().map(|(w, _)| w.id()),
-            trigger: req.trigger.clone(),
+            trigger,
             spec: spec.clone(),
             graph: forge_pipeline::view::graph_view(&spec, library.as_ref()).ok(),
             arguments: Value::Object(arguments.clone()),
@@ -716,8 +738,23 @@ impl Engine {
         let extra_env = worktree.map(|(_, env)| env).unwrap_or_default();
         let ctx = Arc::new(RunCtx { inner: self.inner.clone(), run: handle.clone(), workspace, library, extra_env });
         tokio::spawn(drive_run(ctx, spec, Value::Object(arguments)));
-        Ok(run)
+        run
     }
+}
+
+/// A run that passed every check and is ready to [`Engine::launch`].
+pub struct RunPlan {
+    project: Option<Project>,
+    library: Arc<FileLibrary>,
+    pipeline_name: String,
+    spec: ComponentSpec,
+    arguments: Map<String, Value>,
+    worktree: Option<(Worktree, Vec<(String, String)>)>,
+    workspace: PathBuf,
+    label: Option<String>,
+    created_by: Option<String>,
+    origin: String,
+    trigger: Option<crate::events::TriggerCause>,
 }
 
 fn dunce_canonicalize(p: &Path) -> PathBuf {
