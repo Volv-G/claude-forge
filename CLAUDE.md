@@ -29,7 +29,8 @@ Never make a lower crate depend on a higher one.
 - `prime_prompt.md`, `overseer_prompt.md`: system prompts for Prime and the overseer.
 - `process.rs`: spawning and killing child processes.
 - `runtime/`: agent runtimes (e.g. `claude_code.rs`). `worktrees.rs`: git worktree handling.
-- `docs/*.md`: design docs per subsystem (turns, events, worktrees, triggers, pages, knowledge, ...); `docs/design/` for larger designs.
+- Repo-root `docs/*.md` (outside that directory): design docs per subsystem (turns, events, worktrees, triggers, pages,
+  knowledge, ...); `docs/design/` for larger designs. `ARCHITECTURE.md` at the root is the full overview.
 
 ## Testing
 
