@@ -42,3 +42,8 @@ export function activityItems(a: Activity | null | undefined): ActivityItem[] {
   if (a.overseer) items.push({ kind: "overseer", key: "overseer", title: "Overseer", href: "#/overseer" });
   return items;
 }
+
+// Not imported from ./agents: the node test runner resolves imports without extensions.
+function agentHref(project: string, worker: string, place: string): string {
+  return `#/projects/${encodeURIComponent(project)}/agents/${encodeURIComponent(worker)}?instance=${encodeURIComponent(place === "" ? "main" : place)}`;
+}
