@@ -435,6 +435,15 @@
 .chat-title {
   font-weight: 600;
   font-size: 14px;
+  min-width: 0;
+}
+.chat-status {
+  display: block;
+  max-width: 52ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
 }
 .prime-mark {
   color: var(--accent);

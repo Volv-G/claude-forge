@@ -137,7 +137,11 @@ pub struct ChatStatus {
     pub queued: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The agent's own cost (all its turns).
     pub total_cost_usd: f64,
+    /// Cost of all runs of the project (every worker and agent node, deleted or not);
+    /// the project total is `total_cost_usd + runs_cost_usd`.
+    pub runs_cost_usd: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     /// How the latest turn ended (see docs/turns.md).
@@ -541,6 +545,7 @@ impl ChatManager {
             queued: st.queue.len(),
             session_id,
             total_cost_usd: st.total_cost,
+            runs_cost_usd: if project == OVERSEER_ID { 0.0 } else { runs_cost(&self.engine.list_runs(), project) },
             last_error: st.last_error.clone(),
             last_turn,
             context_tokens: st.context_tokens,
@@ -1797,8 +1802,39 @@ fn progress_line(e: &Execution) -> String {
     line
 }
 
+/// Cost of all runs that belong to a project.
+fn runs_cost(runs: &[RunSummary], project: &str) -> f64 {
+    runs.iter().filter(|r| r.project_id.as_deref() == Some(project)).map(|r| r.cost_usd).sum()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runs_cost_sums_only_the_projects_runs() {
+        use crate::model::RunStatus;
+        let run = |project: Option<&str>, cost: f64| RunSummary {
+            id: "r".into(),
+            pipeline_name: "p".into(),
+            label: None,
+            created_by: None,
+            project_id: project.map(String::from),
+            origin: None,
+            worktree: None,
+            status: RunStatus::Succeeded,
+            paused: false,
+            created_at: Utc::now(),
+            ended_at: None,
+            error: None,
+            workspace: String::new(),
+            counts: IndexMap::new(),
+            cost_usd: cost,
+        };
+        let runs = vec![run(Some("a"), 1.25), run(Some("a"), 2.0), run(Some("b"), 100.0), run(None, 7.0)];
+        assert!((super::runs_cost(&runs, "a") - 3.25).abs() < 1e-9);
+        assert!((super::runs_cost(&runs, "b") - 100.0).abs() < 1e-9);
+        assert_eq!(super::runs_cost(&runs, "none"), 0.0);
+    }
+
     use super::*;
 
     fn queued_users(st: &ChatState) -> usize {

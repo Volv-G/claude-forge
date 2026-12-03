@@ -8,12 +8,12 @@ import type { ChatState } from "../state/chatState";
 import { useAuth } from "../state/auth";
 import { elapsed, fmtCost, fmtShortTime, fmtTime, navigate, useNow } from "../util/format";
 import { useIsMobile } from "../util/mobile";
-import { PRIME_AGENT, agentHref } from "../util/agents";
 import { contextLabel } from "../util/context";
 import { groupNotices, worstLevel } from "../util/notices";
 import type { ChatItem, NoticeEntry } from "../util/notices";
 import { StatusPill } from "./common";
 import { Markdown } from "./Markdown";
+import { projectCost, projectCostTitle } from "../util/projectCost";
 import { QuestionDialog } from "./QuestionDialog";
 import { QuestionEntry } from "./QuestionEntry";
 import { imageType, isAcceptedImage, nextImageLabel, prepareImage } from "../util/images";
@@ -669,7 +669,10 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
   };
   const compactTitle = status?.busy ? `${status.compacting ? "Compacting…" : `Compact when ${who} is idle`}` : "Compact the context (the conversation continues, shorter)";
   const ctx = contextLabel(status?.context_tokens);
-  const cost = status && status.total_cost_usd > 0 ? fmtCost(status.total_cost_usd) : null;
+  // The overseer shows its own cost; a project's chat shows the project total (Prime + all runs).
+  const pc = projectCost(status, chat.runs);
+  const cost = isOverseer ? (status && status.total_cost_usd > 0 ? fmtCost(status.total_cost_usd) : null) : pc.total > 0 ? fmtCost(pc.total) : null;
+  const costTitle = isOverseer ? `Cost of ${who} (all turns)` : projectCostTitle(pc, fmtCost);
   const items = mobile ? groupNotices(chat.entries) : chat.entries.map((entry): ChatItem => ({ type: "entry", entry }));
 
   const renderEntry = (e: LogEntry) =>
@@ -690,13 +693,9 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
               <Icon name="overseer" size={24} /> <span className="chat-title-name">Overseer</span>
             </>
           ) : (
-            <>
-              <a className="worker-link" href={agentHref(project.id, PRIME_AGENT)} title="What Prime is doing and has done">
-                <Icon name="prime" size={24} /> <span className="desk-only">Prime</span>
-              </a>
-              <span className="muted desk-only"> · </span>
-              <span className="muted chat-title-name">{project.name}</span>
-            </>
+            <span className={`chat-status ${project.status ? "" : "muted"}`} title={project.status || "No status set yet (Prime sets it with set_status)"}>
+              {project.status || "No status"}
+            </span>
           )}
         </span>
         {archived && <span className="tag">archived</span>}
@@ -706,7 +705,7 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
           ●
         </span>
         {cost && (
-          <span className="muted small desk-only" title={`Cost of ${who} (all turns)`}>
+          <span className="muted small desk-only" title={costTitle}>
             {cost}
           </span>
         )}

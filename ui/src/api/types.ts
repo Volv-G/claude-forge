@@ -578,7 +578,10 @@ export interface ChatStatus {
   busy: boolean;
   queued: number;
   session_id?: string;
+  /** The agent's own cost (all its turns). */
   total_cost_usd: number;
+  /** Cost of all runs of the project (workers and agent nodes, deleted ones too). */
+  runs_cost_usd?: number;
   last_error?: string;
   last_turn?: TurnStatus;
   /** Approximate size of the agent's context in tokens (unknown after a restart, reset or compaction). */
