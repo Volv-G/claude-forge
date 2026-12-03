@@ -60,6 +60,10 @@ pub struct WorkerInstance {
     /// Claude Code session to resume; `None` until it first ran there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The session's cumulative cost as last reported by Claude Code (restored on resume);
+    /// a turn's cost is the delta against it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub session_cost_usd: f64,
     /// Working directory, fixed on first use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -158,9 +162,16 @@ pub struct PrimeInfo {
     /// true); false = read-only.
     #[serde(default = "default_can_edit")]
     pub can_edit: bool,
+    /// The session's cumulative cost as last reported by Claude Code (see [WorkerInstance]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub session_cost_usd: f64,
     /// How Prime's latest turn ended (see docs/turns.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn: Option<crate::turn::TurnStatus>,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 fn default_can_edit() -> bool {
@@ -169,7 +180,7 @@ fn default_can_edit() -> bool {
 
 impl Default for PrimeInfo {
     fn default() -> Self {
-        PrimeInfo { session_id: None, model: None, fork_from: None, resumed_from: None, can_edit: true, last_turn: None }
+        PrimeInfo { session_id: None, model: None, fork_from: None, resumed_from: None, can_edit: true, session_cost_usd: 0.0, last_turn: None }
     }
 }
 

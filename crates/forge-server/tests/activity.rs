@@ -144,9 +144,9 @@ async fn activity_endpoints() {
     let chat = [
         line(1, 20, json!({"kind": "user_message", "text": "hi"})),
         line(2, 19, json!({"kind": "tool_use", "id": "t1", "name": "Bash", "input": {}})),
-        line(3, 18, json!({"kind": "agent_result", "subtype": "success", "is_error": false, "num_turns": 2, "cost_usd": 0.4, "result": "all good\nmore"})),
+        line(3, 18, json!({"kind": "agent_result", "subtype": "success", "is_error": false, "num_turns": 2, "cost_usd": 0.4, "cumulative_cost_usd": 0.4, "result": "all good\nmore"})),
         line(4, 5, json!({"kind": "user_message", "text": "again"})),
-        line(5, 4, json!({"kind": "agent_result", "subtype": "error_max_turns", "is_error": true, "num_turns": 9, "cost_usd": 0.6, "result": null})),
+        line(5, 4, json!({"kind": "agent_result", "subtype": "error_max_turns", "is_error": true, "num_turns": 9, "cost_usd": 0.6, "cumulative_cost_usd": 1.0, "result": null})),
     ]
     .join("\n");
     std::fs::write(data.join("projects").join("demo").join("chat.jsonl"), chat).unwrap();

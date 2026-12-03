@@ -339,6 +339,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
             let mut buf = Vec::new();
             let mut last_result: Option<AgentResult> = None;
             let mut last_context: Option<u64> = None;
+            let mut costs = super::ResultCosts::default();
             let mut session_id = new_session_id.clone().or(req.resume.clone());
             let mut input_open = true;
 
@@ -460,13 +461,18 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                 }
                             }
                             Some("result") => {
+                                let cumulative = ev.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
+                                // Only a continued session carries over its earlier total (a fork starts anew).
+                                let continued = req.resume.is_some() && !req.fork && session_id == req.resume;
+                                let turn_cost = costs.record(if continued { req.prior_cost_usd } else { 0.0 }, cumulative);
                                 let r = AgentResult {
                                     session_id: session_id.clone(),
                                     subtype: ev.get("subtype").and_then(Value::as_str).unwrap_or("unknown").to_string(),
                                     is_error: ev.get("is_error").and_then(Value::as_bool).unwrap_or(false),
                                     result: ev.get("result").and_then(Value::as_str).map(String::from),
                                     structured_output: ev.get("structured_output").cloned().filter(|v| !v.is_null()),
-                                    cost_usd: ev.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0),
+                                    cost_usd: turn_cost,
+                                    cumulative_cost_usd: cumulative,
                                     num_turns: ev.get("num_turns").and_then(Value::as_u64).unwrap_or(0) as u32,
                                     context_tokens: last_context.take(),
                                 };
@@ -475,13 +481,15 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     is_error: r.is_error,
                                     num_turns: r.num_turns,
                                     cost_usd: r.cost_usd,
+                                    cumulative_cost_usd: Some(cumulative),
                                     result: r.result.clone(),
                                     structured_output: r.structured_output.clone(),
                                     turn: None,
                                 });
                                 let (cost, turns) = (r.cost_usd, r.num_turns);
                                 sink.update_agent(|a| {
-                                    a.cost_usd = cost;
+                                    // Accumulates over the attempts (reprompts) of one execution.
+                                    a.cost_usd += cost;
                                     a.num_turns = turns;
                                 });
                                 last_result = Some(r);
@@ -526,7 +534,11 @@ impl AgentRuntime for ClaudeCodeRuntime {
                 a.pid = None;
             });
             match last_result {
-                Some(r) => Ok(r),
+                // The cost of everything this process reported, not only of the last result.
+                Some(mut r) => {
+                    r.cost_usd = costs.total;
+                    Ok(r)
+                }
                 None => {
                     let tail: Vec<String> = stderr_tail.lock().unwrap().iter().cloned().collect();
                     Err(AgentError::Failed(format!(

@@ -20,7 +20,7 @@ use crate::events::{DeliveryOutcome, ForgeEvent, Target};
 use crate::model::{AgentInfo, ChatImage, ExecKind, ExecStatus, Execution, LogBody, LogEntry, RunStatus, RunSummary};
 use crate::projects::{PrimeInfo, Project, ProjectStore};
 use crate::turn::{self, TurnCtx, TurnState, TurnStatus, Verdict};
-use crate::runtime::{AgentError, AgentIo, AgentMessage, AgentRequest, AgentSink, PromptImage};
+use crate::runtime::{CostFold, AgentError, AgentIo, AgentMessage, AgentRequest, AgentSink, PromptImage};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -325,6 +325,9 @@ fn finish_session(st: &mut ChatState, cancelled: bool) {
 
 #[derive(Default)]
 struct ChatState {
+    /// Running total of the session as of the last pre-delta log entry (seeds the session's
+    /// cost base when Prime's record has none yet).
+    legacy_session_cost: f64,
     turn: TurnCtx,
     /// The next turn is the restart-recovery one.
     recovery_next: bool,
@@ -361,12 +364,13 @@ impl ProjectChat {
     fn load(project_id: &str, path: &Path) -> Self {
         let mut entries = Vec::new();
         let mut total_cost = 0.0;
+        let mut fold = CostFold::default();
         if let Ok(text) = std::fs::read_to_string(path) {
             for line in text.lines().filter(|l| !l.trim().is_empty()) {
                 match serde_json::from_str::<LogEntry>(line) {
                     Ok(e) => {
-                        if let LogBody::AgentResult { cost_usd, .. } = &e.body {
-                            total_cost += cost_usd;
+                        if let LogBody::AgentResult { cost_usd, cumulative_cost_usd, .. } = &e.body {
+                            total_cost += fold.turn_cost(*cost_usd, *cumulative_cost_usd);
                         }
                         entries.push(e);
                     }
@@ -384,7 +388,7 @@ impl ProjectChat {
             entries: Mutex::new(entries),
             seq: AtomicU64::new(seq),
             events,
-            state: Mutex::new(ChatState { total_cost, ..Default::default() }),
+            state: Mutex::new(ChatState { total_cost, legacy_session_cost: fold.last_legacy(), ..Default::default() }),
             path: path.to_path_buf(),
         }
     }
@@ -648,8 +652,10 @@ impl ChatManager {
         let (day, week) = (now - chrono::Duration::hours(24), now - chrono::Duration::days(7));
         let entries = chat.entries.lock().unwrap();
         let (mut d, mut w, mut t) = (0.0, 0.0, 0.0);
+        let mut fold = CostFold::default();
         for e in entries.iter() {
-            if let LogBody::AgentResult { cost_usd, .. } = &e.body {
+            if let LogBody::AgentResult { cost_usd, cumulative_cost_usd, .. } = &e.body {
+                let cost_usd = &fold.turn_cost(*cost_usd, *cumulative_cost_usd);
                 t += cost_usd;
                 if e.ts >= week {
                     w += cost_usd;
@@ -1146,7 +1152,7 @@ impl ChatManager {
             t.ended_at = Some(Utc::now());
             t.summary = "interrupted by a server restart or crash".into();
             let _ = self.primes.update(&id, |p| p.last_turn = Some(t.clone()));
-            chat.append(LogBody::AgentResult { subtype: "interrupted".into(), is_error: true, num_turns: 0, cost_usd: 0.0, result: None, structured_output: None, turn: Some(t.clone()) });
+            chat.append(LogBody::AgentResult { subtype: "interrupted".into(), is_error: true, num_turns: 0, cost_usd: 0.0, cumulative_cost_usd: None, result: None, structured_output: None, turn: Some(t.clone()) });
             if last.recovery {
                 chat.notice("The recovery turn was interrupted too; not retrying again. Look at what it was doing.", "error", None);
                 if id != OVERSEER_ID {
@@ -1230,6 +1236,8 @@ impl ChatManager {
             }
         }
         let mut outcome = AttemptOutcome::Completed;
+        // Ignored by the runtime unless `resume` continues that very session (not a fork).
+        let prior_cost = prime.session_cost_usd;
         for attempt in 0..2 {
             let mut env = IndexMap::new();
             env.insert("FORGE_PROJECT".to_string(), id.clone());
@@ -1245,6 +1253,7 @@ impl ChatManager {
                 cwd: cwd.clone(),
                 resume: resume.clone(),
                 fork,
+                prior_cost_usd: if prior_cost > 0.0 { prior_cost } else { chat.state.lock().unwrap().legacy_session_cost },
                 env,
                 extra_args: vec!["--mcp-config".into(), mcp_config.display().to_string(), "--strict-mcp-config".into()],
                 session_name: Some(if overseer { "forge overseer".to_string() } else { format!("forge prime {id}") }),
@@ -1275,10 +1284,12 @@ impl ChatManager {
                         let _ = self.primes.update(&id, |p| {
                             p.session_id = Some(sid);
                             p.fork_from = None;
+                            p.session_cost_usd = r.cumulative_cost_usd;
                         });
                     }
                     let mut st = chat.state.lock().unwrap();
                     st.total_cost += r.cost_usd;
+                    st.legacy_session_cost = r.cumulative_cost_usd;
                     if r.context_tokens.is_some() {
                         st.context_tokens = r.context_tokens;
                     }
@@ -1839,6 +1850,23 @@ mod tests {
 
     fn queued_users(st: &ChatState) -> usize {
         st.queue.iter().filter(|p| matches!(p, Pending::User { .. })).count()
+    }
+
+    #[test]
+    fn load_sums_deltas_of_legacy_and_new_entries() {
+        let dir = std::env::temp_dir().join(format!("forge-cost-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chat.jsonl");
+        let line = |seq: u64, cost: f64, cum: Option<f64>| {
+            let body = LogBody::AgentResult { subtype: "success".into(), is_error: false, num_turns: 1, cost_usd: cost, cumulative_cost_usd: cum, result: None, structured_output: None, turn: None };
+            serde_json::to_string(&LogEntry { seq, ts: Utc::now(), body }).unwrap()
+        };
+        // Legacy running totals 1, 3, 6, then (restart after Forge upgrade) deltas 0.5 and 0.25.
+        let text = [line(1, 1.0, None), line(2, 3.0, None), line(3, 6.0, None), line(4, 0.5, Some(6.5)), line(5, 0.25, Some(6.75))].join("\n");
+        std::fs::write(&path, text).unwrap();
+        let chat = ProjectChat::load("p", &path);
+        assert!((chat.state.lock().unwrap().total_cost - 6.75).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

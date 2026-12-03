@@ -2186,6 +2186,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
             cwd: resolve_dir(&ctx.workspace, render_opt(&a.cwd)?),
             resume: render_opt(&a.resume)?,
             fork: a.fork,
+            prior_cost_usd: 0.0,
             max_turns: a.max_turns,
             max_budget_usd: a.max_budget_usd,
             env,
@@ -2280,6 +2281,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
         if req.resume.is_none() {
             resumed_worker_session = inst.session_id.is_some();
             req.resume = inst.session_id.clone();
+            req.prior_cost_usd = inst.session_cost_usd;
         }
         // Sessions are stored per directory: an instance always runs where it started.
         match &inst.cwd {
@@ -2294,7 +2296,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
         projects.set_worker_busy(&project, name, &instance, true);
         worker_guard = Some((guard, project, name.clone(), instance));
     }
-    let release_worker = |session: Option<String>| {
+    let release_worker = |session: Option<String>, cumulative_cost: Option<f64>| {
         if let Some((_, project, name, instance)) = &worker_guard {
             let projects = &ctx.inner.projects;
             // The worktree may have been removed meanwhile: don't resurrect its instance.
@@ -2304,6 +2306,9 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
                     let i = w.instances.entry(instance.clone()).or_default();
                     if session.is_some() {
                         i.session_id = session.clone();
+                        if let Some(c) = cumulative_cost {
+                            i.session_cost_usd = c;
+                        }
                     }
                     i.last_used_at = Some(Utc::now());
                 });
@@ -2313,13 +2318,13 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
     };
 
     if !req.cwd.is_dir() {
-        release_worker(None);
+        release_worker(None, None);
         return Outcome::failed(Value::Null, format!("agent cwd `{}` is not a directory", req.cwd.display()));
     }
 
     let _permit = acquire(&ctx.inner.agent_slots, &sink, "agent").await;
     if cancel.is_cancelled() {
-        release_worker(None);
+        release_worker(None, None);
         return Outcome::cancelled();
     }
 
@@ -2360,6 +2365,8 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
     let turn_sink = Arc::new(TurnSink { inner: sink.clone(), calls: AtomicU64::new(0), text: Mutex::new(String::new()) });
     let mut turn_ctx = TurnCtx { started_at: Some(Utc::now()), ..Default::default() };
     let mut final_turn: Option<TurnStatus> = None;
+    // Cost of all attempts (reprompts) of this execution.
+    let mut attempts_cost = 0.0f64;
     let result = loop {
         let (tx, rx) = mpsc::unbounded_channel();
         if let Some(c) = ctx.run.controls.lock().unwrap().get_mut(exec_id) {
@@ -2368,6 +2375,9 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
         let result = runtime.run(attempt_req.clone(), AgentIo { sink: turn_sink.clone(), input: rx, cancel: cancel.clone() }).await;
         if let Some(c) = ctx.run.controls.lock().unwrap().get_mut(exec_id) {
             c.input = None;
+        }
+        if let Ok(r) = &result {
+            attempts_cost += r.cost_usd;
         }
         match &result {
             Err(AgentError::Failed(msg)) if resumed_worker_session && is_missing_session_error(msg) => {
@@ -2395,6 +2405,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
                         attempt_req.prompt = crate::turn::REPROMPT.to_string();
                         attempt_req.images = Vec::new();
                         attempt_req.fork = false;
+                        attempt_req.prior_cost_usd = r.cumulative_cost_usd;
                         resumed_worker_session = false;
                         continue;
                     }
@@ -2424,7 +2435,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
         }
     }
     ctx.inner.sessions.end(&ctx.run.id, exec_id);
-    release_worker(result.as_ref().ok().and_then(|r| r.session_id.clone()));
+    release_worker(result.as_ref().ok().and_then(|r| r.session_id.clone()), result.as_ref().ok().map(|r| r.cumulative_cost_usd));
     drop(worker_guard);
     if let Some(path) = human_mcp {
         let _ = std::fs::remove_file(path);
@@ -2440,7 +2451,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
             let mut outputs = Map::new();
             outputs.insert("result".into(), r.result.clone().map(Value::String).unwrap_or(Value::Null));
             outputs.insert("session_id".into(), r.session_id.clone().map(Value::String).unwrap_or(Value::Null));
-            outputs.insert("cost_usd".into(), json!(r.cost_usd));
+            outputs.insert("cost_usd".into(), json!(attempts_cost));
             let structured = r.structured_output.clone().or_else(|| {
                 // Fall back to parsing the final text as JSON.
                 has_schema.then(|| r.result.as_deref().and_then(|t| serde_json::from_str::<Value>(t.trim()).ok())).flatten()

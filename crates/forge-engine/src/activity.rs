@@ -185,6 +185,7 @@ pub fn prime_activity(entries: &[LogEntry], busy: bool, session_id: Option<Strin
     let mut start: Option<DateTime<Utc>> = None;
     let mut steps = 0u32;
     let (mut pending_cost, mut pending_turns) = (0.0f64, 0u32);
+    let mut fold = crate::runtime::CostFold::default();
     // Results without a status that are followed by their turn's final result: reprompt attempts.
     let mut attempt = vec![false; entries.len()];
     let mut final_follows = false;
@@ -202,7 +203,8 @@ pub fn prime_activity(entries: &[LogEntry], busy: bool, session_id: Option<Strin
                 start.get_or_insert(e.ts);
             }
             LogBody::ToolUse { .. } => steps += 1,
-            LogBody::AgentResult { is_error, num_turns, cost_usd, result, subtype, turn, .. } => {
+            LogBody::AgentResult { is_error, num_turns, cost_usd, cumulative_cost_usd, result, subtype, turn, .. } => {
+                let cost_usd = &fold.turn_cost(*cost_usd, *cumulative_cost_usd);
                 totals.cost_total_usd += cost_usd;
                 if e.ts.date_naive() == now.date_naive() {
                     totals.cost_today_usd += cost_usd;
@@ -363,7 +365,7 @@ mod tests {
         let t = |m: i64| now - Duration::minutes(m);
         let user = |s: &str| LogBody::UserMessage { text: s.into(), author: None, images: vec![], steer: false };
         let tool = || LogBody::ToolUse { id: "t".into(), name: "Bash".into(), input: serde_json::Value::Null };
-        let result = |cost: f64, err: bool, text: &str| LogBody::AgentResult { subtype: "success".into(), is_error: err, num_turns: 3, cost_usd: cost, result: Some(text.into()), structured_output: None, turn: None };
+        let result = |cost: f64, err: bool, text: &str| LogBody::AgentResult { subtype: "success".into(), is_error: err, num_turns: 3, cost_usd: cost, cumulative_cost_usd: Some(cost), result: Some(text.into()), structured_output: None, turn: None };
         let entries = vec![
             entry(1, t(30), user("a")),
             entry(2, t(29), tool()),
@@ -397,7 +399,7 @@ mod tests {
         let t = |m: i64| now - Duration::minutes(m);
         let user = |s: &str| LogBody::UserMessage { text: s.into(), author: None, images: vec![], steer: false };
         let tool = || LogBody::ToolUse { id: "t".into(), name: "Bash".into(), input: serde_json::Value::Null };
-        let res = |cost: f64, turn: Option<TurnStatus>, sub: &str, err: bool| LogBody::AgentResult { subtype: sub.into(), is_error: err, num_turns: 1, cost_usd: cost, result: Some("r".into()), structured_output: None, turn };
+        let res = |cost: f64, turn: Option<TurnStatus>, sub: &str, err: bool| LogBody::AgentResult { subtype: sub.into(), is_error: err, num_turns: 1, cost_usd: cost, cumulative_cost_usd: Some(cost), result: Some("r".into()), structured_output: None, turn };
         let fin = |started: DateTime<Utc>, state: TurnState| {
             let mut s = TurnStatus::running(started, false);
             s.status = state;

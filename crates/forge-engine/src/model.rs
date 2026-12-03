@@ -376,7 +376,12 @@ pub enum LogBody {
         subtype: String,
         is_error: bool,
         num_turns: u32,
+        /// Cost of this turn.
         cost_usd: f64,
+        /// The session's running total at the end of the turn; absent in logs from before the
+        /// per-turn delta (then `cost_usd` is the running total itself).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cumulative_cost_usd: Option<f64>,
         #[serde(default)]
         result: Option<String>,
         #[serde(default)]

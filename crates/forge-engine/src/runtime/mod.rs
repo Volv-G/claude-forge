@@ -30,6 +30,9 @@ pub struct AgentRequest {
     /// Existing session to continue; `None` starts a new one.
     pub resume: Option<String>,
     pub fork: bool,
+    /// Cumulative cost of the session being resumed as last seen (Claude Code reports a
+    /// session-wide running total, restored on resume); the turn's cost is the delta. 0 = unknown.
+    pub prior_cost_usd: f64,
     pub max_turns: Option<u32>,
     pub max_budget_usd: Option<f64>,
     pub env: IndexMap<String, String>,
@@ -59,7 +62,10 @@ pub struct AgentResult {
     pub is_error: bool,
     pub result: Option<String>,
     pub structured_output: Option<Value>,
+    /// Cost of this turn (delta of the session's running total).
     pub cost_usd: f64,
+    /// The session's running total as reported (persist it as the next `prior_cost_usd`).
+    pub cumulative_cost_usd: f64,
     pub num_turns: u32,
     /// Input tokens of the last model call (an estimate of the context size), when reported.
     pub context_tokens: Option<u64>,
@@ -115,4 +121,86 @@ pub trait AgentRuntime: Send + Sync {
     /// Short description for diagnostics (e.g. the binary in use).
     fn describe(&self) -> String;
     fn run<'a>(&'a self, req: AgentRequest, io: AgentIo) -> BoxFuture<'a, Result<AgentResult, AgentError>>;
+}
+
+/// Cost of one turn given the session's running total `current` and the previous running
+/// total `prior` of the same session. A lower total means a fresh counter: use it as is.
+pub fn cost_delta(prior: f64, current: f64) -> f64 {
+    if current >= prior { current - prior } else { current }
+}
+
+/// Tracks the cost of the results of one process (several `result` events can follow each
+/// other): each is the delta to the previous running total, `total` their sum.
+#[derive(Debug, Default)]
+pub struct ResultCosts {
+    last: Option<f64>,
+    pub total: f64,
+}
+
+impl ResultCosts {
+    /// Record a result carrying the session total `cumulative`; `prior` is the total of the
+    /// session before this process (used for the first result). Returns this result's delta.
+    pub fn record(&mut self, prior: f64, cumulative: f64) -> f64 {
+        let d = cost_delta(self.last.unwrap_or(prior), cumulative);
+        self.last = Some(cumulative);
+        self.total += d;
+        d
+    }
+}
+
+/// Sums turn costs of a log written before logs carried the running total: those entries hold
+/// the (rising) running total, so each counts as the delta to the previous one. Entries that
+/// carry `cumulative_cost_usd` already hold the delta.
+#[derive(Debug, Default)]
+pub struct CostFold {
+    legacy_prev: f64,
+}
+
+impl CostFold {
+    /// The running total of the last pre-delta entry (0 if none).
+    pub fn last_legacy(&self) -> f64 {
+        self.legacy_prev
+    }
+
+    pub fn turn_cost(&mut self, cost_usd: f64, cumulative: Option<f64>) -> f64 {
+        match cumulative {
+            Some(_) => cost_usd,
+            None if cost_usd == 0.0 => 0.0, // e.g. the interrupted marker: not a session result
+            None => {
+                let d = cost_delta(self.legacy_prev, cost_usd);
+                self.legacy_prev = cost_usd;
+                d
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod cost_tests {
+    use super::*;
+
+    #[test]
+    fn delta_resume_reset_restart() {
+        assert_eq!(cost_delta(0.0, 0.5), 0.5); // fresh session
+        assert!((cost_delta(0.5, 0.75) - 0.25).abs() < 1e-12); // resumed
+        assert_eq!(cost_delta(5.0, 0.2), 0.2); // counter reset
+        let persisted = 0.75; // after a Forge restart the persisted total is the prior
+        assert!((cost_delta(persisted, 1.0) - 0.25).abs() < 1e-12);
+    }
+
+    #[test]
+    fn several_results_in_one_process_sum() {
+        let mut c = ResultCosts::default();
+        assert!((c.record(10.0, 10.5) - 0.5).abs() < 1e-12);
+        assert!((c.record(10.0, 11.0) - 0.5).abs() < 1e-12);
+        assert!((c.total - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn legacy_log_sums_to_last_total() {
+        let mut f = CostFold::default();
+        let total: f64 = [1.0, 3.0, 6.0, 0.5, 1.5].iter().map(|c| f.turn_cost(*c, None)).sum();
+        assert!((total - 7.5).abs() < 1e-12); // 6.0 then reset to 0.5, then +1.0
+        assert_eq!(f.turn_cost(0.4, Some(1.9)), 0.4); // new-style entries are already deltas
+    }
 }
