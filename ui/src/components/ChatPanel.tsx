@@ -19,6 +19,7 @@ import { QuestionEntry } from "./QuestionEntry";
 import { imageType, isAcceptedImage, nextImageLabel, prepareImage } from "../util/images";
 import { insertQuote, removeImageMarker } from "../util/selection";
 import { SelectionMenu } from "./SelectionMenu";
+import { distanceFromBottom, isStuck, showJumpButton, unseenCount } from "../util/chatScroll";
 
 type ToolUse = Extract<LogEntry, { kind: "tool_use" }>;
 type ToolResult = Extract<LogEntry, { kind: "tool_result" }>;
@@ -614,6 +615,9 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
   const who = isOverseer ? "the overseer" : "Prime";
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+  // Entry count when the user was last at the bottom; the difference is the unseen badge.
+  const [seenCount, setSeenCount] = useState(chat.entries.length);
   const [actionErr, setActionErr] = useState<string | null>(null);
   const quoteRef = useRef<((md: string) => void) | null>(null);
   const entriesRef = useRef(chat.entries);
@@ -637,10 +641,14 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
   // Stick to the bottom while the user hasn't scrolled up.
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+    if (el && atBottom.current) {
+      el.scrollTop = el.scrollHeight;
+      setSeenCount(chat.entries.length);
+    }
   }, [chat.entries, status?.busy]);
   useEffect(() => {
     atBottom.current = true;
+    setShowJump(false);
   }, [project.id]);
 
   const act = async (fn: () => Promise<unknown>, confirmText?: string) => {
@@ -777,12 +785,15 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
       {actionErr && <div className="callout error chat-callout">{actionErr}</div>}
       {status?.last_error && !status.busy && <div className="callout error chat-callout">{status.last_error}</div>}
 
+      <div className="chat-scroll-wrap">
       <div
         className="chat-scroll"
         ref={scroller}
         onScroll={(e) => {
-          const el = e.currentTarget;
-          atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          const d = distanceFromBottom(e.currentTarget);
+          atBottom.current = isStuck(d);
+          setShowJump(showJumpButton(d));
+          if (atBottom.current) setSeenCount(entriesRef.current.length);
         }}
       >
         <div className="chat-log">
@@ -837,6 +848,20 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
           )}
           {!status?.busy && status && status.queued > 0 && <div className="chat-working muted">{status.queued} message(s) queued</div>}
         </div>
+      </div>
+      {showJump && (
+        <button
+          className="chat-jump"
+          title="Scroll to latest"
+          aria-label="Scroll to latest message"
+          onClick={() => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" })}
+        >
+          <span aria-hidden="true">↓</span>
+          {unseenCount(chat.entries.length, seenCount) > 0 && (
+            <span className="chat-jump-badge">{unseenCount(chat.entries.length, seenCount)}</span>
+          )}
+        </button>
+      )}
       </div>
       <Composer projectId={project.id} status={status} canChat={canChat} roleNeeded={roleNeeded} archived={archived} quoteRef={quoteRef} />
       <SelectionMenu sourceOf={sourceOf} onQuote={(md) => quoteRef.current?.(md)} canQuote={canChat && !archived} />
