@@ -467,3 +467,23 @@ fn context_size_counts_cached_input_tokens() {
     assert_eq!(context_tokens_of(Some(&json!({}))), None);
     assert_eq!(context_tokens_of(None), None);
 }
+
+#[tokio::test]
+async fn messages_sent_during_a_compaction_queue_and_run_as_a_separate_turn_after_it() {
+    let e = env("compact-queue");
+    e.fake.script(vec![Act::Text("ok")]);
+    e.mgr.send_user(&e.project, "hi", "ann", vec![]).unwrap();
+    until("turn end", || finished(&e, &e.project)).await;
+    let (mgr, project) = (e.mgr.clone(), e.project.clone());
+    let during = Act::Call(Arc::new(move || {
+        assert_eq!(mgr.send_user(&project, "during", "ann", vec![]).unwrap(), crate::chat::Delivery::Queued);
+        mgr.notify_prime(&project, "[forge] run r1 finished".into());
+    }));
+    e.fake.script(vec![during, Act::Compacted, Act::Text("Compacted.")]);
+    e.mgr.compact(&e.project, None, "ann").unwrap();
+    until("all turns", || e.fake.prompts().len() == 3 && finished(&e, &e.project)).await;
+    let prompts = e.fake.prompts();
+    assert_eq!(prompts[1], "/compact");
+    assert!(prompts[2].contains("[ann] during") && prompts[2].contains("[forge] run r1 finished"), "{prompts:?}");
+    assert!(!prompts[2].contains("sent while you were working"), "{prompts:?}");
+}

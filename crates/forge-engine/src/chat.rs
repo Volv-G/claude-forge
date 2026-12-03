@@ -1247,10 +1247,13 @@ impl ChatManager {
             };
             let sink = Arc::new(ChatSink { chat: chat.clone(), primes: self.primes.clone(), project: id.clone(), info: Mutex::new(AgentInfo::default()) });
             let (tx, rx) = mpsc::unbounded_channel();
+            // A compaction takes no steered messages: everything sent meanwhile queues for the next turn.
+            // (The sender is kept alive so the runtime doesn't see its input as closed.)
+            let _input_guard = tx.clone();
             {
                 let mut st = chat.state.lock().unwrap();
                 st.track = SteerTrack::default();
-                st.steer = Some(tx);
+                st.steer = if st.compacting { None } else { Some(tx) };
             }
             let result = runtime.run(req, AgentIo { sink, input: rx, cancel: cancel.clone() }).await;
             let requeued = {
