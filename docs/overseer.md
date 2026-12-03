@@ -108,7 +108,9 @@ lines skipped), `last_modified`, `size_bytes`, `message_count` (user + assistant
 Transcripts are streamed (messages are counted by substring, only the head and the title
 lines are parsed) and results are cached by path, mtime and size. An empty result lists
 the folders searched and says that sessions in other users' profiles only appear after
-`deploy\grant-sessions.ps1 -Folder <folder>`.
+`deploy\grant-sessions.ps1 -Folder <folder>` (or `-AllProjects` for a user's whole
+`.claude\projects`; WARNING: every agent running as the service account can then read ALL
+transcripts there, sensitive content included).
 
 To restore: pass the id to `create_project(name, workspace, resume_session)`, to
 `attach_session(id, session_id)`, or pick it in the UI ("find session…" in the new-project

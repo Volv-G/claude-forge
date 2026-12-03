@@ -82,6 +82,14 @@ if ($bad) { $bad; exit 1 }
 }
 
 #[test]
+fn grant_sessions_all_projects_switch() {
+    let text = std::fs::read_to_string(deploy_dir().join("grant-sessions.ps1")).unwrap();
+    for needle in ["[switch]$AllProjects", "[string]$User", "[switch]$Yes", "Read-Host", "(OI)(CI)RX", "--sessions-dir", "READ ALL Claude Code transcripts"] {
+        assert!(text.contains(needle), "grant-sessions.ps1 lacks {needle}");
+    }
+}
+
+#[test]
 fn apply_script_is_ascii_and_never_executes_staged_files() {
     // Windows PowerShell 5.1 reads BOM-less files as ANSI: keep the privileged script ASCII.
     let text = std::fs::read_to_string(deploy_dir().join("self-deploy").join("apply-staged.ps1")).unwrap();
