@@ -1,5 +1,3 @@
-import { agentHref } from "./agents.ts";
-
 /** `GET /api/activity`: everything that is working right now. */
 export interface Activity {
   runs: { id: string; pipeline: string; label?: string | null; project?: string | null; project_name?: string | null; paused?: boolean }[];
