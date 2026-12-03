@@ -532,13 +532,7 @@ impl Engine {
     }
 
     pub fn validate_text(&self, text: &str) -> ValidationResult {
-        match parse_component(text) {
-            Ok(spec) => {
-                let diagnostics = validate_component(&spec, self.inner.library.as_ref());
-                ValidationResult { graph: forge_pipeline::view::graph_view(&spec, self.inner.library.as_ref()).ok(), spec: Some(spec), diagnostics, error: None }
-            }
-            Err(e) => ValidationResult { spec: None, graph: None, diagnostics: vec![], error: Some(e) },
-        }
+        self.validate_in_project(None, text)
     }
 
     pub fn list_runs(&self) -> Vec<RunSummary> {
