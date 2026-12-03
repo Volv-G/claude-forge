@@ -137,7 +137,7 @@ export const api = {
   createProject: (req: CreateProjectRequest) => request<Project>("POST", "api/projects", req),
   updateProject: (
     id: string,
-    patch: { name?: string; description?: string; prime_model?: string; archived?: boolean; prime_can_edit?: boolean; worktree_env?: Record<string, string> },
+    patch: { name?: string; description?: string; prime_model?: string; archived?: boolean; prime_can_edit?: boolean; worktree_env?: Record<string, string>; worktree_cleanup?: string[] },
   ) =>
     request<Project>("PATCH", `api/projects/${enc(id)}`, patch),
   /** Upload a Claude Code transcript (.jsonl) for Prime to continue. */

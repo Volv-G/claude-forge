@@ -19,6 +19,8 @@ const MAX_REVIEW: usize = 30;
 pub enum Change {
     Merge { ids: Vec<String>, title: String, body: String, tags: Vec<String>, refs: Refs },
     Archive { id: String, reason: String },
+    /// The note was re-verified: forget its `wrong` reports.
+    Confirm { id: String },
     /// Create or update the wiki page with this title.
     Wiki { title: String, body: String, tags: Vec<String>, refs: Refs },
 }
@@ -29,6 +31,7 @@ impl Change {
         match self {
             Change::Merge { ids, title, .. } => format!("merge {} notes ({}) into \"{}\"", ids.len(), ids.iter().map(|i| short_id(i)).collect::<Vec<_>>().join(", "), title),
             Change::Archive { id, reason } => format!("archive note {} — {}", short_id(id), excerpt(reason, 160)),
+            Change::Confirm { id } => format!("confirm note {} is still right (clears its wrong reports)", short_id(id)),
             Change::Wiki { title, .. } => format!("write topic page \"{title}\""),
         }
     }
@@ -265,7 +268,8 @@ impl Knowledge {
         let (title, body) = (title.trim().to_string(), body.trim().to_string());
         guard::check_text(&title, &body, &tags).map_err(|e| anyhow!(e))?;
         let refs = Self::clean_refs(refs)?;
-        let existing = db.find_by_norm_title(&guard::normalize_title(&title))?.filter(|n| n.status == Status::Active && is_wiki(n));
+        // Among wiki pages only: a plain note with the same title must not hide the page.
+        let existing = db.find_all_by_norm_title(&guard::normalize_title(&title))?.into_iter().find(|n| n.status == Status::Active && is_wiki(n));
         if existing.is_none() {
             let pages = db.list(&ListFilter { status: Some(Status::Active), tags: vec![WIKI_TAG.to_string()], ..Default::default() })?;
             if pages.len() >= MAX_WIKI_PAGES {
@@ -316,6 +320,7 @@ impl Knowledge {
                 format!("merged into {}", n.id)
             }
             Change::Archive { id, reason } => format!("archived {}", self.archive_note(scope, project, id, reason)?.id),
+            Change::Confirm { id } => format!("confirmed {}", self.confirm_note(scope, project, id, None)?.id),
             Change::Wiki { title, body, tags, refs } => {
                 let (n, updated) = self.write_wiki(scope, project, title, body, tags, refs, author.clone(), source.clone())?;
                 format!("{} topic page {}", if updated { "updated" } else { "created" }, n.id)
@@ -398,6 +403,9 @@ impl Knowledge {
                 if seen.len() < 2 || seen.len() > 10 {
                     bail!("a merge needs 2 to 10 distinct active notes");
                 }
+            }
+            Change::Confirm { id } => {
+                active(id)?;
             }
             Change::Archive { id, reason } => {
                 active(id)?;

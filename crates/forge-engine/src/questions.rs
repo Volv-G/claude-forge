@@ -233,6 +233,11 @@ pub fn validate_answer(q: &Question, a: &Answer) -> Result<Answer, QuestionError
 
 pub type Observer = Arc<dyn Fn(&Question) + Send + Sync>;
 
+/// Runs INSIDE the store's lock, before a change becomes visible to anyone who
+/// reads the store, with the number of open blocking questions the asking
+/// execution has after the change. It must not call back into the store.
+pub type PreHook = Arc<dyn Fn(&Question, usize) + Send + Sync>;
+
 #[derive(Default)]
 struct Inner {
     loaded: HashMap<String, Vec<Question>>,
@@ -244,6 +249,7 @@ pub struct QuestionStore {
     runs_dir: PathBuf,
     inner: Mutex<Inner>,
     observers: Mutex<Vec<Observer>>,
+    pre_hooks: Mutex<Vec<PreHook>>,
 }
 
 /// Held by a blocking asker; dropping it before the answer arrived (the tool
@@ -300,11 +306,31 @@ impl Drop for Pending {
 
 impl QuestionStore {
     pub fn new(projects: Arc<ProjectStore>, data_dir: &std::path::Path) -> Arc<Self> {
-        Arc::new(QuestionStore { projects, runs_dir: data_dir.join("runs"), inner: Mutex::new(Inner::default()), observers: Mutex::new(vec![]) })
+        Arc::new(QuestionStore { projects, runs_dir: data_dir.join("runs"), inner: Mutex::new(Inner::default()), observers: Mutex::new(vec![]), pre_hooks: Mutex::new(vec![]) })
     }
 
     pub fn add_observer(&self, o: Observer) {
         self.observers.lock().unwrap().push(o);
+    }
+
+    pub fn add_pre_hook(&self, h: PreHook) {
+        self.pre_hooks.lock().unwrap().push(h);
+    }
+
+    /// Call the pre-hooks (store lock held by the caller): `list` is the scope's
+    /// questions including `q` in its new state.
+    fn pre_notify(&self, q: &Question, list: &[Question]) {
+        let hooks = self.pre_hooks.lock().unwrap().clone();
+        if hooks.is_empty() {
+            return;
+        }
+        let waiting = list
+            .iter()
+            .filter(|x| x.status == QuestionStatus::Open && x.wait && x.asker.exec_id.is_some() && x.asker.exec_id == q.asker.exec_id)
+            .count();
+        for h in hooks {
+            h(q, waiting);
+        }
     }
 
     fn notify(&self, q: &Question) {
@@ -410,7 +436,9 @@ impl QuestionStore {
                 inner.waiters.insert((s.to_string(), q.id.clone()), tx);
                 rx
             });
-            inner.loaded.get_mut(s).unwrap().push(q.clone());
+            let list = inner.loaded.get_mut(s).unwrap();
+            list.push(q.clone());
+            self.pre_notify(&q, list);
             self.persist(&q);
             (q, rx)
         });
@@ -429,6 +457,7 @@ impl QuestionStore {
             apply(q)?;
             q.resolved_at = Some(Utc::now());
             let q = q.clone();
+            self.pre_notify(&q, inner.loaded.get(s).unwrap());
             self.persist(&q);
             if let Some(tx) = inner.waiters.remove(&(s.to_string(), id.to_string())) {
                 let _ = tx.send(q.clone());

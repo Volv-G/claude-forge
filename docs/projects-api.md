@@ -66,6 +66,7 @@ interface Project {
   workers: Record<string, Worker>;
   worktrees?: Record<string, Worktree>;
   worktree_env?: Record<string, string>;  // env for runs in a worktree; templates over {{ worktree.id|name|worker|slug|path }}
+  worktree_cleanup?: string[];            // folders deleted with a worktree; default: the CARGO_TARGET_DIR template
   git_identity?: { name: string; email: string };  // committer for commits Forge makes (merge_worktree rebase); unset = repo config, branch tip author, then Claude Forge <forge@localhost>
   archived_at?: string;         // archived = read-only: chat and new runs are refused (409)
 }
@@ -164,6 +165,10 @@ GET    /api/projects/{id}  also returns `worktrees: WorktreeInfo[]`.
 PATCH  /api/projects/{id}  also accepts `worktree_env: {KEY: template}` (replaces the map; 400 for invalid
           names, FORGE_* names or templates that don't render). Project changes of kind `worktrees` are
           emitted on the chat stream when worktrees are added or removed.
+          Also `worktree_cleanup: string[]` (path templates deleted when a worktree is merged/removed; replaces
+          the list, `[]` = off, unset = the CARGO_TARGET_DIR template of `worktree_env`; 400 for relative paths,
+          paths without the slug, or paths that are/contain the worktree, data folder, workspace or profile).
+          Removed/MergeReport.removed then have `cleaned`, `freed_bytes`, `cleanup_errors`.
           Also `git_identity: {name, email}` (`{}` clears; 400 unless both non-empty, no newlines or
           angle brackets, email containing `@`); the MCP `update_project` tool takes the same field.
 PATCH  /api/projects/{id}/workers/{name} {labels: string[], worktree?: string} -> Worker      (prime_role; 404 unknown

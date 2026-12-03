@@ -58,6 +58,7 @@ fn markdown_round_trips_front_matter_and_unicode() {
         promoted_from: Some("p1".into()),
         merged_from: vec!["m1".into(), "m2".into()],
         archive_reason: Some("old".into()),
+        original_author: Some(Author::user("orig")),
     };
     let text = files::to_markdown(&n).unwrap();
     assert!(text.starts_with("---\n") && text.contains("\nid: ") && text.contains("supersedes: old-1") && text.contains("superseded_by: new-1"), "{text}");
@@ -496,4 +497,70 @@ fn global_changes_are_collected_per_run_and_applied_only_when_the_batch_is_appro
     assert_eq!(hits.len(), 1);
     // Answering twice does nothing more (the proposal file is gone).
     e.k.on_question(&q);
+}
+
+#[test]
+fn write_wiki_finds_an_existing_page_among_wiki_notes_only() {
+    let e = env(false);
+    let au = || consolidate::author_of(Some("investigator"));
+    // A plain note with the very title of the page.
+    let plain = put(&e, Scope::Project, "Wiki: Deploys", "a plain note, not a page", &[]);
+    let (page, updated) = e.k.write_wiki(Scope::Project, &e.project, "Wiki: Deploys", "the page", &[], &Refs::default(), au(), Source::default()).unwrap();
+    assert!(!updated, "the plain note must not be taken for the page");
+    assert_ne!(page.id, plain.id);
+    assert_eq!(e.k.get(Scope::Project, &e.project, &plain.id).unwrap().unwrap().note.status, Status::Active);
+    // Writing again updates the page, not the plain note.
+    let (page2, updated) = e.k.write_wiki(Scope::Project, &e.project, "wiki: deploys", "the page v2", &[], &Refs::default(), au(), Source::default()).unwrap();
+    assert!(updated && page2.supersedes.as_deref() == Some(page.id.as_str()));
+    assert_eq!(e.k.get(Scope::Project, &e.project, &plain.id).unwrap().unwrap().note.status, Status::Active);
+}
+
+#[test]
+fn a_user_edit_makes_the_user_the_author_and_keeps_the_original_author() {
+    let e = env(false);
+    let agent = consolidate::author_of(Some("investigator"));
+    let mut r = req(&e, Scope::Project, "Build tip", "run cargo build before the tests");
+    r.author = agent.clone();
+    let n = e.k.remember(r).unwrap().note;
+    let patch = |body: &str, author: Option<Author>| NotePatch { body: Some(body.into()), author, ..Default::default() };
+    // An agent-style edit (no author) keeps the author.
+    let n2 = e.k.patch(Scope::Project, &e.project, &n.id, patch("run cargo build first, then the tests", None)).unwrap();
+    assert_eq!((n2.author.clone(), n2.meta.original_author.clone()), (agent.clone(), None));
+    // The user's edit: a new revision authored by the user.
+    let n3 = e.k.patch(Scope::Project, &e.project, &n2.id, patch("always run cargo build before the tests", Some(Author::user("alice")))).unwrap();
+    assert_eq!(n3.author, Author::user("alice"));
+    assert_eq!(n3.meta.original_author, Some(agent.clone()));
+    assert_eq!(n3.supersedes.as_deref(), Some(n2.id.as_str()));
+    // The provenance is in the file's front matter and survives a reload; a second user edit keeps it.
+    let text = std::fs::read_to_string(notes_dir(&e).join(format!("{}.md", n3.id))).unwrap();
+    assert!(text.contains("original_author:"), "{text}");
+    let n4 = e.k.patch(Scope::Project, &e.project, &n3.id, patch("always run cargo build before any tests", Some(Author::user("alice")))).unwrap();
+    assert_eq!((n4.author.clone(), n4.meta.original_author.clone()), (Author::user("alice"), Some(agent.clone())));
+    let parsed = files::parse_markdown(Scope::Project, &n4.id, &files::to_markdown(&n4).unwrap(), Utc::now()).unwrap();
+    assert_eq!(parsed.meta.original_author, Some(agent));
+}
+
+#[test]
+fn confirming_a_global_note_waits_for_approval_before_clearing_wrong_reports() {
+    let e = env(false);
+    let g = put(&e, Scope::Global, "Global claim", "water is wet", &[]);
+    e.k.rate(&e.project, &g.id, Verdict::Wrong, "doubt", "coder").unwrap();
+    let wrong = |e: &Env| e.k.get(Scope::Global, "", &g.id).unwrap().unwrap().note.wrong;
+    assert_eq!(wrong(&e), 1);
+    let c = Change::Confirm { id: g.id.clone() };
+    e.k.check_global_change(&c).unwrap();
+    assert!(e.k.check_global_change(&Change::Confirm { id: "missing".into() }).is_err());
+    assert!(c.describe().contains("confirm note"));
+    // Proposing changes nothing; a rejected batch changes nothing.
+    e.k.propose_global("run1", c);
+    assert_eq!(wrong(&e), 1);
+    let batch = e.k.take_proposals("run1");
+    let author = consolidate::author_of(Some("investigator"));
+    e.k.save_proposals(&e.project, "Q1", &batch, &author, &Source::default()).unwrap();
+    e.k.on_question(&answer(&e, "Q1", &["Reject"], None));
+    assert_eq!(wrong(&e), 1);
+    // Approved: the reports are cleared.
+    e.k.save_proposals(&e.project, "Q2", &batch, &author, &Source::default()).unwrap();
+    e.k.on_question(&answer(&e, "Q2", &["Approve"], None));
+    assert_eq!(wrong(&e), 0);
 }

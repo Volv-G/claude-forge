@@ -308,6 +308,18 @@ impl Ctx {
             }
             Some(_) => return Err("`worktree_env` must be an object of strings (replaces the whole map; {} clears it)".into()),
         };
+        let cleanup = match a.get("worktree_cleanup") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(list)) => {
+                let mut v = Vec::new();
+                for t in list {
+                    v.push(t.as_str().ok_or("worktree_cleanup entries must be strings (path templates)")?.to_string());
+                }
+                self.s.engine.validate_worktree_cleanup(&self.project, &v)?;
+                Some(v)
+            }
+            Some(_) => return Err("`worktree_cleanup` must be an array of path templates ([] turns the default off)".into()),
+        };
         let git_identity = match a.get("git_identity") {
             None | Some(Value::Null) => None,
             Some(v) => Some(forge_engine::projects::GitIdentity::from_json(v)?),
@@ -316,8 +328,8 @@ impl Ctx {
             None | Some(Value::Null) => None,
             Some(v) => Some(crate::projects_api::knowledge_from_json(v)?),
         };
-        if model.is_none() && description.is_none() && env.is_none() && git_identity.is_none() && knowledge.is_none() {
-            return Err("give at least one of prime_model, worktree_env, description, git_identity, knowledge".into());
+        if model.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && git_identity.is_none() && knowledge.is_none() {
+            return Err("give at least one of prime_model, worktree_env, worktree_cleanup, description, git_identity, knowledge".into());
         }
         let project = self
             .s
@@ -333,6 +345,9 @@ impl Ctx {
                 if let Some(e) = env {
                     p.worktree_env = e;
                 }
+                if let Some(c) = cleanup {
+                    p.worktree_cleanup = Some(c);
+                }
                 if let Some(g) = git_identity {
                     p.git_identity = g;
                 }
@@ -347,7 +362,7 @@ impl Ctx {
             })
             .map_err(|e| format!("{e:#}"))?;
         self.s.chat.notice(&self.project, "Prime updated the project settings", "info", None);
-        Ok(json!({"prime_model": project.prime.model, "description": project.description, "worktree_env": project.worktree_env, "git_identity": project.git_identity}))
+        Ok(json!({"prime_model": project.prime.model, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "git_identity": project.git_identity}))
     }
 
     /// Build the requested ref in a clean checkout, stage it and trigger the privileged
@@ -443,7 +458,7 @@ impl Ctx {
         let rep = self.blocking(move |e| e.merge_worktree(&project, &wid, keep)).await?.map_err(|e| e.to_string())?;
         self.s.chat.notice(
             &self.project,
-            format!("Prime merged worktree `{}` into `{}` ({} commit(s)){}", rep.id, rep.base, rep.commits, if rep.kept { "" } else { "; worktree and branch removed" }),
+            format!("Prime merged worktree `{}` into `{}` ({} commit(s)){}", rep.id, rep.base, rep.commits, if rep.kept { "" } else { "; worktree and branch removed" }) + &crate::projects_api::note(rep.removed.cleanup_note()),
             "info",
             None,
         );
@@ -453,7 +468,7 @@ impl Ctx {
     async fn remove_worktree(&self, id: &str, delete_branch: bool, force: bool) -> ToolOut {
         let (project, wid) = (self.project.clone(), id.to_string());
         let rem = self.blocking(move |e| e.remove_worktree(&project, &wid, delete_branch, force)).await?.map_err(|e| e.to_string())?;
-        self.s.chat.notice(&self.project, format!("Prime removed worktree `{id}`"), "info", None);
+        self.s.chat.notice(&self.project, format!("Prime removed worktree `{id}`{}", crate::projects_api::note(rem.cleanup_note())), "info", None);
         Ok(serde_json::to_value(rem).unwrap_or_default())
     }
 
@@ -906,6 +921,7 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
             json!({
                 "prime_model": s("model for Prime (e.g. opus, sonnet); empty string = default; applies from its next session"),
                 "worktree_env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "env var templates for runs in a worktree (values may use {{ worktree.id|name|worker|slug|path }}); REPLACES the whole map, {} clears it"},
+                "worktree_cleanup": {"type": "array", "items": {"type": "string"}, "description": "folders (absolute path templates containing {{ worktree.slug }}, e.g. the worktree's CARGO_TARGET_DIR) that Forge deletes when a worktree is merged or removed; REPLACES the list, [] turns it off. Default when unset: the CARGO_TARGET_DIR template of worktree_env. Paths that are, or contain, the worktree, the data folder, the workspace or the user profile are refused"},
                 "git_identity": {"type": "object", "properties": {"name": {"type": "string"}, "email": {"type": "string"}}, "description": "committer identity {name, email} for commits Forge makes (rebase in merge_worktree); {} clears it. Default: the repo's git config, then the branch tip author, then Claude Forge <forge@localhost>"},
                 "description": s("project description (empty clears it)"),
                 "knowledge": {"type": "object", "properties": {"auto_recall": {"type": "boolean"}, "k": {"type": "integer"}}, "description": "knowledge base settings: auto_recall (default true: relevant notes are added to every agent prompt and Prime turn) and k (notes per prompt, 1-10, default 3)"},
@@ -1314,6 +1330,14 @@ mod self_deploy_tests {
         assert!(c.call("update_project", &json!({})).await.is_err());
         assert!(c.call("update_project", &json!({"worktree_env": {"BAD NAME": "x"}})).await.is_err());
         assert!(c.call("update_project", &json!({"worktree_env": {"A": 1}})).await.is_err());
+        // worktree_cleanup: validated, replaces the list, reported with the implicit default
+        assert!(c.call("update_project", &json!({"worktree_cleanup": ["no-slug"]})).await.is_err());
+        assert!(c.call("update_project", &json!({"worktree_cleanup": [1]})).await.is_err());
+        let tpl = format!("{}/c-{{{{ worktree.slug }}}}", std::env::temp_dir().display()).replace('\\', "/");
+        let out = c.call("update_project", &json!({"worktree_cleanup": [tpl.clone()]})).await.unwrap();
+        assert_eq!(out["worktree_cleanup"], json!([tpl]));
+        let out = c.call("update_project", &json!({"worktree_cleanup": []})).await.unwrap();
+        assert_eq!(out["worktree_cleanup"], json!([]));
         assert!(c.call("update_project", &json!({"prime_model": 3})).await.is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

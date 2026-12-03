@@ -108,6 +108,9 @@ pub struct NotePatch {
     pub tags: Option<Vec<String>>,
     pub refs: Option<Refs>,
     pub status: Option<Status>,
+    /// Who makes the edit: a new revision then has this author when it differs from the
+    /// previous one (the previous author is kept as `original_author`).
+    pub author: Option<Author>,
 }
 
 #[derive(Debug, Clone)]
@@ -796,6 +799,7 @@ impl Knowledge {
     #[allow(clippy::too_many_arguments)]
     fn supersede(&self, db: &ScopeStore, olds: &[Note], title: String, body: String, tags: Vec<String>, refs: Refs, source: Source, status: Status, author: Author) -> Result<Note> {
         let first = &olds[0];
+        let original_author = if author != first.author { first.meta.original_author.clone().or_else(|| Some(first.author.clone())) } else { first.meta.original_author.clone() };
         let new = Note {
             id: uuid::Uuid::new_v4().to_string(),
             scope: first.scope,
@@ -814,7 +818,13 @@ impl Knowledge {
             irrelevant: olds.iter().map(|o| o.irrelevant).sum(),
             wrong: 0,
             last_used_at: olds.iter().filter_map(|o| o.last_used_at).max(),
-            meta: Meta { promoted_from: first.meta.promoted_from.clone(), merged_from: olds.iter().skip(1).map(|o| o.id.clone()).collect(), ..Meta::default() },
+            meta: Meta {
+                promoted_from: first.meta.promoted_from.clone(),
+                merged_from: olds.iter().skip(1).map(|o| o.id.clone()).collect(),
+                // A different author took over: keep who wrote it before.
+                original_author,
+                ..Meta::default()
+            },
             supersedes: Some(first.id.clone()),
             superseded_by: None,
         };
@@ -879,7 +889,8 @@ impl Knowledge {
         if before.status == Status::Active && text_changed {
             // Editing a published note writes a new revision.
             let status = p.status.unwrap_or(Status::Active);
-            return self.revise(&db, &before, n.title, n.body, n.tags, n.refs, n.source, status);
+            let author = p.author.unwrap_or_else(|| before.author.clone());
+            return self.supersede(&db, std::slice::from_ref(&before), n.title, n.body, n.tags, n.refs, n.source, status, author);
         }
         if let Some(s) = p.status {
             n.status = s;

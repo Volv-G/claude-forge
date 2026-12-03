@@ -109,6 +109,9 @@ pub struct Meta {
     /// Why a consolidation archived the note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_reason: Option<String>,
+    /// The author of the revision that a different author (the user) edited, for provenance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_author: Option<Author>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

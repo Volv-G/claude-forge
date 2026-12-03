@@ -95,6 +95,14 @@ pub struct QuestionView {
     pub asker_gone: bool,
 }
 
+/// Set an execution's "waiting for you" flag (and emit its snapshot) if it differs.
+fn set_awaiting(h: &RunHandle, exec_id: &str, waiting: bool) {
+    let current = h.state.lock().unwrap().executions.get(exec_id).map(|e| e.awaiting_human);
+    if current.is_some_and(|c| c != waiting) {
+        h.update_exec(exec_id, |e| e.awaiting_human = waiting);
+    }
+}
+
 /// Keep the node's "waiting for you" flag right and deliver answers to
 /// non-blocking askers (called after every question change).
 fn on_question_changed(inner: &Arc<Inner>, q: &Question) {
@@ -105,11 +113,7 @@ fn on_question_changed(inner: &Arc<Inner>, q: &Question) {
     let (Some(run_id), Some(exec_id)) = (q.asker.run_id.as_deref(), q.asker.exec_id.as_deref()) else { return };
     let handle = inner.runs.read().unwrap().get(run_id).cloned();
     if let Some(h) = &handle {
-        let waiting = inner.questions.open_blocking_for(&q.scope(), exec_id) > 0;
-        let current = h.state.lock().unwrap().executions.get(exec_id).map(|e| e.awaiting_human);
-        if current.is_some_and(|c| c != waiting) {
-            h.update_exec(exec_id, |e| e.awaiting_human = waiting);
-        }
+        set_awaiting(h, exec_id, inner.questions.open_blocking_for(&q.scope(), exec_id) > 0);
     }
     if q.wait || !matches!(q.status, QuestionStatus::Answered | QuestionStatus::Dismissed) {
         return;
@@ -265,6 +269,22 @@ impl Engine {
             runs: RwLock::new(IndexMap::new()),
         });
         let weak = Arc::downgrade(&inner);
+        {
+            // The flag flips in the same step as the question (inside the store's
+            // lock), so nobody sees an open question whose node isn't "waiting".
+            let weak = weak.clone();
+            inner.questions.add_pre_hook(Arc::new(move |q, waiting| {
+                let Some(inner) = weak.upgrade() else { return };
+                if q.asker.is_prime() {
+                    return;
+                }
+                let (Some(run_id), Some(exec_id)) = (q.asker.run_id.as_deref(), q.asker.exec_id.as_deref()) else { return };
+                let handle = inner.runs.read().unwrap().get(run_id).cloned();
+                if let Some(h) = handle {
+                    set_awaiting(&h, exec_id, waiting > 0);
+                }
+            }));
+        }
         inner.questions.add_observer(Arc::new(move |q| {
             if let Some(inner) = weak.upgrade() {
                 on_question_changed(&inner, q);

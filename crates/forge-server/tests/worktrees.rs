@@ -111,6 +111,18 @@ async fn worktree_endpoints() {
     assert_eq!(st, StatusCode::OK, "{p}");
     assert_eq!(p["worktree_env"]["CARGO_TARGET_DIR"], "C:/t-{{ worktree.slug }}");
 
+    // worktree_cleanup: validated like the env templates, and dangerous paths are refused.
+    for bad in ["relative-{{ worktree.slug }}", "C:/no-slug-here", "/no-slug-here", "{{ worktree.path }}", "{{ "] {
+        let (st, p) = call(&app, "PATCH", "/api/projects/demo", Some(json!({"worktree_cleanup": [bad]}))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}: {p}");
+    }
+    let tmp_root = std::env::temp_dir().display().to_string().replace('\\', "/");
+    let (st, p) = call(&app, "PATCH", "/api/projects/demo", Some(json!({"worktree_cleanup": [format!("{tmp_root}/forge-cleanup-{{{{ worktree.slug }}}}")]}))).await;
+    assert_eq!(st, StatusCode::OK, "{p}");
+    assert_eq!(p["worktree_cleanup"].as_array().unwrap().len(), 1);
+    let (_, p) = call(&app, "PATCH", "/api/projects/demo", Some(json!({"worktree_cleanup": []}))).await;
+    assert!(p.get("worktree_cleanup").is_some_and(|v| v.as_array().is_some_and(|a| a.is_empty())), "{p}");
+
     // git_identity validation.
     for bad in [json!({"name": "", "email": "a@b"}), json!({"name": "A", "email": "nope"}), json!({"name": "A<x>", "email": "a@b"}), json!("str")] {
         let (st, _) = call(&app, "PATCH", "/api/projects/demo", Some(json!({"git_identity": bad}))).await;

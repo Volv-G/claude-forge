@@ -81,6 +81,8 @@ struct Front {
     promoted_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     archive_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original_author: Option<Author>,
 }
 
 /// The text of a note file.
@@ -102,6 +104,7 @@ pub fn to_markdown(n: &Note) -> Result<String> {
         reject_reason: n.meta.reject_reason.clone(),
         promoted_from: n.meta.promoted_from.clone(),
         archive_reason: n.meta.archive_reason.clone(),
+        original_author: n.meta.original_author.clone(),
     };
     let yaml = serde_yaml::to_string(&front).context("serialising the front matter")?;
     Ok(format!("---\n{}---\n\n{}\n", yaml, n.body.trim()))
@@ -166,6 +169,7 @@ pub fn parse_markdown(scope: Scope, stem: &str, text: &str, mtime: DateTime<Utc>
             promoted_from: front.promoted_from,
             merged_from: front.merged_from,
             archive_reason: front.archive_reason,
+            original_author: front.original_author,
         },
         supersedes: front.supersedes.filter(|s| !s.trim().is_empty()),
         superseded_by: front.superseded_by.filter(|s| !s.trim().is_empty()),

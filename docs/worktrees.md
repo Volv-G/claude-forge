@@ -37,6 +37,32 @@ Agent nodes of a run in a worktree may use **any** worker (reviewers and testers
 work in the coder's worktree). Only the owner should edit there.
 Parallel work = the same pipeline started once per worktree.
 
+## Build-folder cleanup
+
+Every worktree usually gets its own build folder (`CARGO_TARGET_DIR` via `worktree_env`),
+several GB each. The project setting `worktree_cleanup` lists path templates (same
+variables as `worktree_env`) that Forge **deletes** when a worktree is merged (with
+removal) or removed/abandoned:
+
+```json
+{"worktree_cleanup": ["C:\Users\me\target-{{ worktree.slug }}"]}
+```
+
+* **Default:** while `worktree_cleanup` is unset and `worktree_env` sets
+  `CARGO_TARGET_DIR`, that template is the (implicit) cleanup path. `[]` turns cleanup off.
+* **Validated** (PATCH project / `update_project`, 400 otherwise) and again before each
+  deletion: a path must be absolute, without `..`, contain the worktree slug
+  (every worktree needs its own folder), and must not be the worktree itself or a parent
+  of it, nor the Forge data folder, the project workspace, the user profile root or a
+  parent of any of them. Refused paths are reported, never deleted.
+* Deletion is best effort and recursive, **never follows symlinks/junctions** (a link is
+  removed, its target stays); read-only files are handled. The merge/remove reply has
+  `cleaned` (folders), `freed_bytes` and `cleanup_errors`, and the chat notice says how
+  much was freed.
+* Housekeeping (server start and the periodic sweep) also deletes the cleanup folders of
+  worktrees whose directory vanished, and retries folders that could not be deleted
+  completely (locked files). Only the folders of those known worktrees are touched.
+
 ## Tools (MCP) and REST
 
 `create_worktree(worker, name, base?)`, `list_worktrees(worker?)`,

@@ -402,3 +402,93 @@ fn create_worktree_with_labels() {
     e.remove_worktree("demo", "coder/trig", true, false).unwrap();
     assert!(!e.projects().get("demo").unwrap().workers["coder"].instances.contains_key("coder/trig"));
 }
+
+fn fill(dir: &Path, bytes: usize) {
+    std::fs::create_dir_all(dir.join("debug")).unwrap();
+    write(&dir.join("debug"), "big.bin", &"x".repeat(bytes));
+}
+
+#[test]
+fn removing_or_merging_a_worktree_deletes_its_build_folders() {
+    let f = fixture("cleanup");
+    let e = &f.engine;
+    let tdir = |slug: &str| f.root.join("targets").join(format!("t-{slug}"));
+    // Implicit: CARGO_TARGET_DIR of worktree_env is the cleanup path while worktree_cleanup is unset.
+    e.projects()
+        .update("demo", |p| {
+            p.worktree_env.insert("CARGO_TARGET_DIR".into(), format!("{}/targets/t-{{{{ worktree.slug }}}}", f.root.display()));
+        })
+        .unwrap();
+    let wt = e.create_worktree("demo", "coder", "feat", None).unwrap();
+    let wt2 = e.create_worktree("demo", "coder", "other", None).unwrap();
+    fill(&tdir("coder-feat"), 4000);
+    fill(&tdir("coder-other"), 10);
+    let rem = e.remove_worktree("demo", &wt.id, true, true).unwrap();
+    assert!(rem.directory);
+    assert_eq!((rem.cleaned.len(), rem.freed_bytes), (1, 4000), "{rem:?}");
+    assert!(rem.cleanup_note().contains("freed"));
+    assert!(!tdir("coder-feat").exists());
+    assert!(tdir("coder-other").exists(), "another worktree's folder must stay");
+
+    // Merge with removal: explicit list (two folders); the implicit default is not used.
+    e.projects()
+        .update("demo", |p| {
+            p.worktree_cleanup = Some(vec![format!("{}/targets/t-{{{{ worktree.slug }}}}", f.root.display()), format!("{}/node/{{{{ worktree.worker }}}}-{{{{ worktree.name }}}}", f.root.display())]);
+        })
+        .unwrap();
+    commit(Path::new(&wt2.path), "feature.txt", "f\n", "feature work");
+    fill(&f.root.join("node").join("coder-other"), 500);
+    let rep = e.merge_worktree("demo", &wt2.id, false).unwrap();
+    assert_eq!((rep.removed.cleaned.len(), rep.removed.freed_bytes), (2, 510), "{:?}", rep.removed);
+    assert!(!tdir("coder-other").exists() && !f.root.join("node").join("coder-other").exists());
+
+    // `keep` leaves everything; an explicit empty list switches the default off.
+    let wt3 = e.create_worktree("demo", "coder", "third", None).unwrap();
+    fill(&tdir("coder-third"), 20);
+    e.projects().update("demo", |p| p.worktree_cleanup = Some(vec![])).unwrap();
+    let rem = e.remove_worktree("demo", &wt3.id, true, true).unwrap();
+    assert!(rem.cleaned.is_empty() && rem.cleanup_errors.is_empty());
+    assert!(tdir("coder-third").exists());
+}
+
+#[test]
+fn dangerous_cleanup_templates_are_refused_at_removal_and_validation() {
+    let f = fixture("cleanup-danger");
+    let e = &f.engine;
+    // PATCH-time validation
+    assert!(e.validate_worktree_cleanup("demo", &[format!("{}/t-{{{{ worktree.slug }}}}", f.root.display())]).is_ok());
+    for bad in ["relative/{{ worktree.slug }}", "{{ worktree.path }}", "C:/no-slug", "/no-slug"] {
+        assert!(e.validate_worktree_cleanup("demo", &[bad.to_string()]).is_err(), "{bad}");
+    }
+    // A template that would be the workspace (a parent of the data dir) is refused when it is used.
+    let ws = f.repo.display().to_string();
+    e.projects().update("demo", |p| p.worktree_env.insert("CARGO_TARGET_DIR".into(), ws.clone()).map(|_| ()).unwrap_or(())).unwrap();
+    let wt = e.create_worktree("demo", "coder", "feat", None).unwrap();
+    let rem = e.remove_worktree("demo", &wt.id, true, true).unwrap();
+    assert!(rem.cleaned.is_empty() && rem.cleanup_errors.len() == 1, "{rem:?}");
+    assert!(rem.cleanup_errors[0].starts_with("refused:"), "{rem:?}");
+    assert!(f.repo.join("a.txt").is_file(), "the workspace must be untouched");
+}
+
+#[test]
+fn housekeeping_deletes_build_folders_of_worktrees_whose_directory_vanished() {
+    let f = fixture("cleanup-hk");
+    let e = &f.engine;
+    e.projects()
+        .update("demo", |p| p.worktree_cleanup = Some(vec![format!("{}/targets/t-{{{{ worktree.slug }}}}", f.root.display())]))
+        .unwrap();
+    let wt = e.create_worktree("demo", "coder", "gone", None).unwrap();
+    let live = e.create_worktree("demo", "coder", "live", None).unwrap();
+    let t = |s: &str| f.root.join("targets").join(format!("t-{s}"));
+    fill(&t("coder-gone"), 700);
+    fill(&t("coder-live"), 5);
+    // An unrelated leftover that matches no known-removed slug must stay.
+    fill(&t("coder-stranger"), 5);
+    std::fs::remove_dir_all(&wt.path).unwrap();
+    let rep = e.worktree_housekeeping("demo").unwrap();
+    assert_eq!(rep.dropped_worktrees, vec!["coder/gone".to_string()]);
+    assert_eq!((rep.cleaned.len(), rep.freed_bytes), (1, 700), "{rep:?}");
+    assert!(!t("coder-gone").exists());
+    assert!(t("coder-live").exists() && t("coder-stranger").exists());
+    assert!(e.projects().worktree("demo", &live.id).is_some());
+}

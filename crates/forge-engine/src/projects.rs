@@ -188,6 +188,13 @@ pub struct Project {
     /// `{{ worktree.id|name|worker|slug|path }}`.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub worktree_env: IndexMap<String, String>,
+    /// Folders (path templates over `{{ worktree.id|name|worker|slug|path }}`) deleted when a
+    /// worktree is merged/removed. `None`: the `CARGO_TARGET_DIR` template of `worktree_env`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_cleanup: Option<Vec<String>>,
+    /// Cleanup folders of removed worktrees that could not be deleted yet (retried by housekeeping).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleanup_pending: Vec<crate::worktree_cleanup::PendingCleanup>,
     /// Committer identity for commits Forge makes (rebases in merge_worktree).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_identity: Option<GitIdentity>,
@@ -439,6 +446,8 @@ impl ProjectStore {
             worktrees: IndexMap::new(),
             created_branches: Vec::new(),
             worktree_env: IndexMap::new(),
+            worktree_cleanup: None,
+            cleanup_pending: Vec::new(),
             git_identity: None,
             knowledge: Default::default(),
         };

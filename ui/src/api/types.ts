@@ -498,6 +498,8 @@ export interface Project {
   workers: Record<string, Worker>;
   /** Env var templates for runs in a worktree ({{ worktree.id|name|worker|slug|path }}). */
   worktree_env?: Record<string, string>;
+  /** Folders (path templates) deleted when a worktree is merged/removed; unset: the CARGO_TARGET_DIR template of worktree_env. */
+  worktree_cleanup?: string[];
   /** Archived projects are read-only (no chat, no new runs). */
   archived_at?: string;
   /** Knowledge base settings. */

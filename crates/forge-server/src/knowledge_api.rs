@@ -289,6 +289,7 @@ pub(crate) async fn call(s: &AppState, project: String, who: Who<'_>, ident: Opt
                         tags: a.get("tags").map(|_| str_list(a, "tags")).transpose()?,
                         refs: refs_of(a)?,
                         status: None,
+                        author: None,
                     };
                     let n = k.run(move |k| k.patch(Scope::Project, &project, &id, patch)).await.map_err(|e| format!("{e:#}"))?;
                     Ok(json!({"id": n.id, "supersedes": n.supersedes, "message": "updated (a new revision; the old one is kept as history)"}))
@@ -464,7 +465,7 @@ async fn patch_in(s: &AppState, p: &Principal, scope: Scope, project: String, ni
         None => None,
         Some(v) => Some(Status::parse(v).ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("unknown status `{v}`")))?),
     };
-    let patch = NotePatch { title: b.title, body: b.body, tags: b.tags, refs: b.refs, status };
+    let patch = NotePatch { title: b.title, body: b.body, tags: b.tags, refs: b.refs, status, author: Some(Author::user(&p.username)) };
     let found = s
         .engine
         .knowledge()
@@ -571,6 +572,10 @@ async fn consolidation_call(s: &AppState, run_id: &str, exec_id: &str, project: 
         "confirm_note" => {
             let id = req_str(a, "id")?.to_string();
             let commit = a.get("commit").and_then(Value::as_str).map(String::from).filter(|_| !global);
+            if global {
+                // Clearing the reports changes the global base: it waits for the user's approval.
+                return propose(&k, run_id, kb::Change::Confirm { id }).await;
+            }
             let n = k.run(move |k| k.confirm_note(scope, &project, &id, commit.as_deref())).await.map_err(err)?;
             Ok(json!({"id": n.id, "wrong": n.wrong, "message": "confirmed"}))
         }
@@ -592,7 +597,7 @@ async fn consolidation_call(s: &AppState, run_id: &str, exec_id: &str, project: 
                 .iter()
                 .filter_map(|c| match c {
                     kb::Change::Merge { title, body, .. } | kb::Change::Wiki { title, body, .. } => Some(format!("### {title}\n{}", body.chars().take(1500).collect::<String>())),
-                    kb::Change::Archive { .. } => None,
+                    kb::Change::Archive { .. } | kb::Change::Confirm { .. } => None,
                 })
                 .collect();
             let context = format!("{}\n\n{}", lines.join("\n"), details.join("\n\n")).chars().take(18_000).collect::<String>();

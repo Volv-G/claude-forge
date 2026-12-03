@@ -77,6 +77,24 @@ pub struct Removed {
     pub instances: usize,
     /// Commits that were on the branch but not in its base (lost when abandoned).
     pub lost_commits: usize,
+    /// Build folders (`worktree_cleanup`) deleted with the worktree.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cleaned: Vec<String>,
+    /// Bytes freed by deleting them.
+    pub freed_bytes: u64,
+    /// Cleanup paths that were refused or could not be deleted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cleanup_errors: Vec<String>,
+}
+
+impl Removed {
+    /// One line about the build-folder cleanup for notices (empty when there was none).
+    pub fn cleanup_note(&self) -> String {
+        let mut r = crate::worktree_cleanup::CleanupReport { deleted: self.cleaned.clone(), freed_bytes: self.freed_bytes, errors: self.cleanup_errors.clone(), leftovers: vec![] };
+        let d = r.describe();
+        r.deleted.clear();
+        d
+    }
 }
 
 /// What housekeeping found and fixed (`unmerged` is only reported).
@@ -86,11 +104,14 @@ pub struct Housekeeping {
     pub deleted_branches: Vec<String>,
     pub dropped_instances: Vec<String>,
     pub unmerged: Vec<String>,
+    /// Build folders of vanished worktrees that were deleted.
+    pub cleaned: Vec<String>,
+    pub freed_bytes: u64,
 }
 
 impl Housekeeping {
     pub fn is_empty(&self) -> bool {
-        self.dropped_worktrees.is_empty() && self.deleted_branches.is_empty() && self.dropped_instances.is_empty() && self.unmerged.is_empty()
+        self.dropped_worktrees.is_empty() && self.deleted_branches.is_empty() && self.dropped_instances.is_empty() && self.unmerged.is_empty() && self.cleaned.is_empty()
     }
 }
 
@@ -525,7 +546,45 @@ impl Engine {
             }
         }
         removed.instances = self.projects().remove_worktree_record(project, &wt.id()).map_err(internal)?;
+        // The worktree is gone: delete its build folders (best effort, never fails the removal).
+        let rep = crate::worktree_cleanup::cleanup_worktree(p, wt, &self.cleanup_protected(p));
+        self.remember_leftovers(project, wt, &rep);
+        removed.cleaned = rep.deleted;
+        removed.freed_bytes = rep.freed_bytes;
+        removed.cleanup_errors = rep.errors;
         Ok(removed)
+    }
+
+    /// Folders a cleanup must never touch (see [crate::worktree_cleanup::protected_paths]).
+    pub fn cleanup_protected(&self, p: &Project) -> Vec<PathBuf> {
+        crate::worktree_cleanup::protected_paths(&self.config().data_dir, Path::new(&p.workspace))
+    }
+
+    /// Check `worktree_cleanup` templates of `project` against its data/workspace/profile folders.
+    pub fn validate_worktree_cleanup(&self, project: &str, templates: &[String]) -> std::result::Result<(), String> {
+        let p = self.projects().get(project).ok_or_else(|| format!("project `{project}` not found"))?;
+        let sample = self.projects().dir(project).join("worktrees").join("wk9").join("nm9");
+        crate::worktree_cleanup::validate_templates(templates, &self.cleanup_protected(&p), &sample)
+    }
+
+    /// Keep paths that could not be deleted completely for the next housekeeping.
+    fn remember_leftovers(&self, project: &str, wt: &Worktree, rep: &crate::worktree_cleanup::CleanupReport) {
+        if rep.leftovers.is_empty() {
+            return;
+        }
+        let slug = wt.id().replace('/', "-");
+        let entries: Vec<crate::worktree_cleanup::PendingCleanup> = rep
+            .leftovers
+            .iter()
+            .map(|l| crate::worktree_cleanup::PendingCleanup { slug: slug.clone(), worktree_path: wt.path.clone(), path: l.display().to_string() })
+            .collect();
+        let _ = self.projects().update(project, |p| {
+            for e in entries {
+                if !p.cleanup_pending.contains(&e) {
+                    p.cleanup_pending.push(e);
+                }
+            }
+        });
     }
 
     /// Fix stale state; never deletes unmerged work (that is only reported).
@@ -565,6 +624,22 @@ impl Engine {
                 rep.dropped_worktrees.push(id);
             }
             invalidate(&wt.path);
+            // Its build folders go with it.
+            let cl = crate::worktree_cleanup::cleanup_worktree(&p, &wt, &self.cleanup_protected(&p));
+            self.remember_leftovers(project, &wt, &cl);
+            rep.freed_bytes += cl.freed_bytes;
+            rep.cleaned.extend(cl.deleted);
+        }
+        // 1b. Cleanup folders of removed worktrees that could not be deleted before.
+        let cur = self.wt_project(project)?;
+        // A slug that is in use again (a new worktree of the same name) is not pending any more.
+        let live: Vec<String> = cur.worktrees.keys().map(|k| k.replace('/', "-")).collect();
+        let pending: Vec<_> = cur.cleanup_pending.iter().filter(|c| !live.contains(&c.slug)).cloned().collect();
+        if !cur.cleanup_pending.is_empty() {
+            let (cl, left) = crate::worktree_cleanup::retry_pending(&pending, &self.cleanup_protected(&p));
+            let _ = self.projects().update(project, |p| p.cleanup_pending = left);
+            rep.freed_bytes += cl.freed_bytes;
+            rep.cleaned.extend(cl.deleted);
         }
         // 2. Orphan `<worker>/<name>` branches (no record) that Forge created and that are fully merged into HEAD.
         //    Hand-made branches with such names are left alone.

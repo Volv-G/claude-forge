@@ -225,16 +225,40 @@ async fn blocking_ask_returns_the_rest_answer_and_dismiss_works() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn waiting_flag_is_published_before_the_question_and_cleared_with_the_answer() {
+    use forge_engine::model::RunEvent;
+    let e = env().await;
+    let (_, _, mut rx) = e.s.engine.subscribe(&e.run_id).unwrap();
+    let flags = |rx: &mut tokio::sync::broadcast::Receiver<forge_engine::model::EventEnvelope>, id: &str| {
+        let mut out = vec![];
+        while let Ok(env) = rx.try_recv() {
+            if let RunEvent::Execution { execution } = env.event {
+                if execution.id == id {
+                    out.push(execution.awaiting_human);
+                }
+            }
+        }
+        out
+    };
+    let call = e.ask(json!({"question": "Which?"}));
+    e.wait_open(1).await;
+    // the moment the question is visible, the flag and its event are already out
+    assert!(e.awaiting());
+    assert_eq!(flags(&mut rx, &e.exec_id).last(), Some(&true));
+    let (st, _) = e.post("/api/projects/demo/questions/Q1/answer", None, None, json!({"text": "x"})).await;
+    assert_eq!(st, StatusCode::OK);
+    // answered: the flag is already cleared when the answer is visible
+    assert!(!e.awaiting());
+    assert_eq!(flags(&mut rx, &e.exec_id).last(), Some(&false));
+    call.await.unwrap();
+    e.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn abandoned_blocking_ask_is_cancelled() {
     let e = env().await;
     let call = e.ask(json!({"question": "hm?"}));
     e.wait_open(1).await;
-    for _ in 0..200 {
-        if e.awaiting() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
     assert!(e.awaiting());
     call.abort(); // the agent's process was killed: its connection goes away
     for _ in 0..100 {

@@ -466,6 +466,15 @@ impl ScopeDb {
         .map_err(Into::into)
     }
 
+    /// All active or pending notes with this normalised title, newest first.
+    pub fn find_all_by_norm_title(&self, norm: &str) -> Result<Vec<Note>> {
+        let c = self.conn();
+        let scope = self.scope;
+        let mut st = c.prepare_cached(&format!("SELECT {COLS} FROM notes WHERE norm_title = ?1 AND status IN ('active','pending_approval') ORDER BY updated_at DESC"))?;
+        let rows = st.query_map(params![norm], |r| row_note(scope, r))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     // -- full text ---------------------------------------------------------
 
     /// BM25 search of active notes with an FTS5 MATCH expression. Returns

@@ -203,6 +203,10 @@ pub(crate) struct ProjectPatch {
     /// Env var templates for runs in a worktree (replaces the whole map).
     #[serde(default)]
     worktree_env: Option<indexmap::IndexMap<String, String>>,
+    /// Folder templates deleted when a worktree is merged/removed (replaces the list; `[]` turns the
+    /// default off). Default (unset): the `CARGO_TARGET_DIR` template of `worktree_env`.
+    #[serde(default)]
+    worktree_cleanup: Option<Vec<String>>,
     /// Committer identity `{name, email}` for commits Forge makes; `{}` clears it.
     #[serde(default)]
     git_identity: Option<Value>,
@@ -252,6 +256,9 @@ pub(crate) async fn update_project(
     if let Some(env) = &b.worktree_env {
         forge_engine::worktrees::validate_worktree_env(env).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     }
+    if let Some(list) = &b.worktree_cleanup {
+        s.engine.validate_worktree_cleanup(&id, list).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    }
     let git_identity = match &b.git_identity {
         Some(v) => Some(forge_engine::projects::GitIdentity::from_json(v).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
         None => None,
@@ -285,6 +292,9 @@ pub(crate) async fn update_project(
             }
             if let Some(env) = b.worktree_env {
                 proj.worktree_env = env;
+            }
+            if let Some(list) = b.worktree_cleanup {
+                proj.worktree_cleanup = Some(list);
             }
             if let Some(g) = git_identity {
                 proj.git_identity = g;
@@ -524,7 +534,7 @@ pub(crate) async fn merge_worktree(
     let rep = tokio::task::spawn_blocking(move || e.merge_worktree(&pid, &wid, keep)).await.map_err(|e| internal(e.into()))??;
     s.chat.notice(
         &id,
-        format!("{} merged worktree `{}` into `{}` ({} commit(s)){}", p.username, rep.id, rep.base, rep.commits, if rep.kept { "" } else { "; worktree and branch removed" }),
+        format!("{} merged worktree `{}` into `{}` ({} commit(s)){}", p.username, rep.id, rep.base, rep.commits, if rep.kept { "" } else { "; worktree and branch removed" }) + &note(rep.removed.cleanup_note()),
         "info",
         None,
     );
@@ -551,7 +561,7 @@ pub(crate) async fn remove_worktree(
     let (delete_branch, force) = (q.delete_branch.unwrap_or(true), q.force.unwrap_or(false));
     let w2 = wid.clone();
     let rem = tokio::task::spawn_blocking(move || e.remove_worktree(&pid, &w2, delete_branch, force)).await.map_err(|e| internal(e.into()))??;
-    s.chat.notice(&id, format!("{} removed worktree `{wid}`", p.username), "info", None);
+    s.chat.notice(&id, format!("{} removed worktree `{wid}`{}", p.username, note(rem.cleanup_note())), "info", None);
     Ok(Json(serde_json::to_value(rem).unwrap_or_default()))
 }
 
@@ -861,4 +871,13 @@ pub(crate) async fn prime_activity(State(s): State<AppState>, Path(id): Path<Str
         "total_cost_usd": inst.totals.cost_total_usd,
         "instances": [inst],
     })))
+}
+
+/// A cleanup report as a `; ...` suffix for a chat notice (nothing when empty).
+pub(crate) fn note(s: String) -> String {
+    if s.is_empty() {
+        s
+    } else {
+        format!("; {s}")
+    }
 }
