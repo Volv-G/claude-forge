@@ -229,7 +229,7 @@ fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<C
         .route("/overseer/questions/{qid}/dismiss", post(oa::dismiss_question))
         .route("/projects/{id}/events", get(pa::list_events))
         .route("/projects/{id}/pages", get(pages_api::list_pages).post(pages_api::create_page))
-        .route("/projects/{id}/pages/{page}", get(pages_api::get_page).delete(pages_api::delete_page))
+        .route("/projects/{id}/pages/{page}", get(pages_api::get_page).delete(pages_api::delete_page).patch(pages_api::rename_page))
         .route("/projects/{id}/pages/{page}/source", axum::routing::put(pages_api::put_source))
         .route("/projects/{id}/pages/{page}/versions/{v}", get(pages_api::page_version))
         .route("/projects/{id}/pages/{page}/rollback", post(pages_api::rollback_page))

@@ -182,6 +182,76 @@ async fn regenerate_revokes_old_link_via_api() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rename_page_changes_title_only() {
+    let e = env();
+    let info = e.create();
+    let (st, _, b) = e.req("PATCH", "/api/projects/demo/pages/home", Some(json!({"title": "  New name "})), &[]).await;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!((v["id"].as_str(), v["title"].as_str(), v["current_version"].as_u64()), (Some("home"), Some("New name"), Some(1)));
+    assert_eq!(v["share_path"], json!(info.share_path("demo")), "share link unchanged");
+    assert!(v["updated_at"].as_str() >= Some(info.updated_at.to_rfc3339().as_str()));
+    // the public link still works and shows the new title
+    let (st, _, b) = e.req("GET", &format!("/p/demo/home/{}/source", info.share_secret), None, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap()["title"], "New name");
+    for bad in [json!({"title": ""}), json!({"title": "   "}), json!({"title": "x".repeat(121)})] {
+        let (st, _, _) = e.req("PATCH", "/api/projects/demo/pages/home", Some(bad), &[]).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+    let (st, _, _) = e.req("PATCH", "/api/projects/demo/pages/nope", Some(json!({"title": "T"})), &[]).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = e.req("PATCH", "/api/projects/nope/pages/home", Some(json!({"title": "T"})), &[]).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let _ = std::fs::remove_dir_all(&e.dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_page_needs_operator_role() {
+    use base64::Engine as _;
+    let dir = std::env::temp_dir().join(format!("forge-pages-rename-auth-{}", rand::random::<u32>()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let engine = Engine::new(EngineConfig {
+        data_dir: dir.join("data"),
+        pipeline_dirs: vec![],
+        component_dirs: vec![],
+        claude_bin: None,
+        max_parallel_agents: 1,
+        max_parallel_tasks: 1,
+        strip_api_key: true,
+        default_workspace: dir.clone(),
+    })
+    .unwrap();
+    engine.projects().create("Demo", None, &dir, None).unwrap();
+    let chat = forge_engine::chat::ChatManager::new(engine.clone());
+    let auth = crate::auth::Auth::new(&dir.join("data"), true, false);
+    auth.users.add("viewer", "pw-viewer-123", crate::auth::Role::Viewer).unwrap();
+    auth.users.add("op", "pw-operator-123", crate::auth::Role::Operator).unwrap();
+    let opts = crate::ServerOptions { require_auth: true, ..Default::default() };
+    let app = crate::router_with(engine.clone(), auth, opts, chat);
+    let pages = forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone());
+    pages.create("demo", "home", "Home", SRC, None, "prime").unwrap();
+    let patch = |user: &str, pw: &str| {
+        let basic = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pw}"));
+        Request::builder()
+            .method("PATCH")
+            .uri("/api/projects/demo/pages/home")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Basic {basic}"))
+            .header("x-forge-csrf", "1")
+            .body(Body::from(json!({"title": "By user"}).to_string()))
+            .unwrap()
+    };
+    let anon = Request::builder().method("PATCH").uri("/api/projects/demo/pages/home").header(header::CONTENT_TYPE, "application/json").body(Body::from(json!({"title": "x"}).to_string())).unwrap();
+    assert_eq!(app.clone().oneshot(anon).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(app.clone().oneshot(patch("viewer", "pw-viewer-123")).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(pages.get("demo", "home").unwrap().title, "Home");
+    assert_eq!(app.clone().oneshot(patch("op", "pw-operator-123")).await.unwrap().status(), StatusCode::OK);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn forge_api_crud_state_rollback() {
     let e = env();
     let (st, _, b) = e.req("POST", "/api/projects/demo/pages", Some(json!({"id": "home", "title": "Home", "source": SRC})), &[]).await;

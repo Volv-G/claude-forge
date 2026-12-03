@@ -158,7 +158,8 @@ export const api = {
   pageRollback: (id: string, page: string, version: number) =>
     request<PageDetail>("POST", `api/projects/${enc(id)}/pages/${enc(page)}/rollback`, { version }),
   pageRegenerate: (id: string, page: string) => request<PageDetail>("POST", `api/projects/${enc(id)}/pages/${enc(page)}/share/regenerate`, {}),
-  pageDelete: (id: string, page: string) => request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}/pages/${enc(page)}`),
+  pageRename: (id: string, page: string, title: string) => request<PageDetail>("PATCH", `api/projects/${enc(id)}/pages/${enc(page)}`, { title }),
+  pageDelete:(id: string, page: string) => request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}/pages/${enc(page)}`),
   pageEvents: (id: string, page: string) => request<{ events: ForgeEvent[] }>("GET", `api/projects/${enc(id)}/pages/${enc(page)}/events`),
   projectPipeline: (id: string, name: string) =>
     request<PipelineDetail>("GET", `api/projects/${enc(id)}/pipelines/${enc(name)}`),

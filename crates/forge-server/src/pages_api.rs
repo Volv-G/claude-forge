@@ -425,6 +425,19 @@ pub(crate) async fn delete_page(State(s): State<AppState>, Path((id, page)): Pat
 }
 
 #[derive(Deserialize)]
+pub(crate) struct RenameBody {
+    title: String,
+}
+
+/// `PATCH /api/projects/{id}/pages/{page}` `{title}`: rename (title only; the id and share link stay).
+/// Role: operator, like every non-GET `/api` endpoint (see `required_role`).
+pub(crate) async fn rename_page(State(s): State<AppState>, Path((id, page)): Path<(String, String)>, Json(b): Json<RenameBody>) -> ApiResult<Json<Value>> {
+    require_project(&s, &id)?;
+    s.pages.rename(&id, &page, &b.title).map_err(page_err)?;
+    Ok(Json(full(&s, &id, &page)?))
+}
+
+#[derive(Deserialize)]
 pub(crate) struct SourceBody {
     source: String,
     #[serde(default)]

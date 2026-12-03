@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { ForgeEvent, PageDetail } from "../api/types";
-import { copyText, fmtRelative, fmtTime } from "../util/format";
+import { hasRole, type ForgeEvent, type PageDetail } from "../api/types";
+import { useAuth } from "../state/auth";
+import { copyText, fmtRelative, fmtTime, navigate } from "../util/format";
+import { DELETE_PAGE_CONFIRM, RenamePageModal } from "./PagesSection";
+import { RowMenu } from "./ProjectPanel";
 import { useProjectName } from "./RunCrumb";
 import { PageActivity } from "./PageActivity";
 import { applyActivity, emptyActivity, noteSent, type Activity } from "../pages-runtime/activity";
@@ -31,6 +34,9 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
   const [activity, setActivity] = useState<Activity>(emptyActivity);
   const [viewing, setViewing] = useState<{ version: number; source: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const { me } = useAuth();
+  const canManage = !me?.auth_enabled || hasRole(me?.user?.role, me?.policy?.prime_role ?? "admin");
   const alive = useRef(true);
 
   const load = useCallback(() => {
@@ -100,6 +106,15 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
     try {
       setPage(await api.pageRollback(projectId, pageId, v));
       setViewing(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const remove = async () => {
+    if (!page || !confirm(DELETE_PAGE_CONFIRM(page.title))) return;
+    try {
+      await api.pageDelete(projectId, pageId);
+      navigate(`#/projects/${encodeURIComponent(projectId)}`);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -229,11 +244,29 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
         <span className="tag">v{page.current_version}</span>
         <div className="spacer" />
         <PageActivity activity={activity} />
+        {canManage && (
+          <RowMenu
+            label={`Actions for ${page.title}`}
+            items={[
+              { key: "rename", text: "Rename…", onSelect: () => setRenaming(true) },
+              { key: "delete", text: "Delete…", danger: true, onSelect: () => void remove() },
+            ]}
+          />
+        )}
         <button className="btn small" onClick={toggleSide} aria-expanded={drawer}>
           {drawer ? "Hide details" : "Details"}
         </button>
       </div>
       {error && <div className="callout error small">{error}</div>}
+      {renaming && (
+        <RenamePageModal
+          title={page.title}
+          onClose={() => setRenaming(false)}
+          onSave={async (t) => {
+            setPage(await api.pageRename(projectId, pageId, t));
+          }}
+        />
+      )}
       <div className={`pv-body${drawer ? " drawer-open" : ""}`}>
         <iframe
           key={page.share_path}

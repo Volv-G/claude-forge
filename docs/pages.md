@@ -163,6 +163,11 @@ version history with view / roll back, live events, shared state) is open beside
 the page on desktop (the choice is remembered) and closed on phones, where it
 slides over the page.
 
+Users who can manage the project get a **⋯** menu on each Pages row and in the
+page header with **Rename…** (title only; the page id, routes and share link
+stay) and **Delete…** (asks for confirmation: the share link stops working and
+the state and events are removed; from the page view it returns to the project).
+
 A share link opened top-level (`/p/<project>/<page>/<secret>`) stays a standalone
 document for guests, with a slim Forge header: title, the same activity
 indicators and an *Open in Forge* link to the in-app route (it leads to the login
@@ -180,6 +185,10 @@ On Prime's MCP server and on the per-execution endpoint pipeline agents get
 `patch_page_state(id, ops)`, `get_page(id)`, `list_pages`, `page_events(id, limit?)`,
 `rollback_page(id, version)`, `delete_page(id)`, `share_page(id, regenerate?)`.
 
+There is no separate rename tool: to rename without a new version, call
+`update_page_source` with `title` (it does add a version); users rename or delete
+a page from the UI.
+
 Tools return `share_path` (`p/<project>/<page>/<secret>`): open it below Forge's
 base URL (`https://host/forge/<share_path>`).
 
@@ -189,6 +198,7 @@ base URL (`https://host/forge/<share_path>`).
 GET    /pages                              -> { pages: PageSummary[] }
 POST   /pages {id,title,source,targets?}   -> PageDetail            (operator)
 GET    /pages/{page}                       -> PageDetail (source, state, versions)
+PATCH  /pages/{page} {title}               -> PageDetail            (operator; title only, 1-120 chars; id and share link stay)
 DELETE /pages/{page}                                                (operator)
 PUT    /pages/{page}/source {source,title?} -> PageDetail           (operator)
 GET    /pages/{page}/versions/{n}          -> { version, source }

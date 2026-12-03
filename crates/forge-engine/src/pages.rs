@@ -236,6 +236,19 @@ impl Pages {
         Ok(info)
     }
 
+    /// Change the title only; the id, version and share link stay.
+    pub fn rename(&self, project: &str, id: &str, title: &str) -> Result<PageInfo> {
+        let title = title.trim();
+        ensure!(!title.is_empty() && title.len() <= 120, "title must be 1-120 characters");
+        let _g = self.write.lock().unwrap();
+        let mut info = self.get(project, id)?;
+        info.title = title.into();
+        info.updated_at = Utc::now();
+        self.write_info(project, &info)?;
+        self.notify(project, id, NoticeKind::Source);
+        Ok(info)
+    }
+
     /// Rollback = a new version that copies an old one.
     pub fn rollback(&self, project: &str, id: &str, version: u32) -> Result<PageInfo> {
         let old = self.source(project, id, version)?;
@@ -653,6 +666,18 @@ mod tests {
         assert_eq!(v3.current_version, 3);
         assert_eq!(pages.current_source(&p, "home").unwrap().1, SRC);
         assert_eq!(pages.versions(&p, "home").unwrap().len(), 3);
+        let before = pages.get(&p, "home").unwrap();
+        let mut rx = pages.subscribe();
+        let r = pages.rename(&p, "home", "  Renamed ").unwrap();
+        let n = rx.try_recv().unwrap();
+        assert_eq!((n.page.as_str(), n.kind), ("home", NoticeKind::Source), "viewers are notified");
+        assert_eq!((r.title.as_str(), r.id.as_str(), r.current_version), ("Renamed", "home", 3));
+        assert_eq!(r.share_secret, before.share_secret);
+        assert!(r.updated_at >= before.updated_at);
+        assert!(pages.rename(&p, "home", "   ").is_err());
+        assert!(pages.rename(&p, "home", &"x".repeat(121)).is_err());
+        assert!(pages.rename(&p, "nope", "T").is_err());
+        assert_eq!(pages.get(&p, "home").unwrap().title, "Renamed");
         assert!(pages.rollback(&p, "home", 9).is_err());
         assert_eq!(pages.list(&p).len(), 1);
         pages.delete(&p, "home").unwrap();
