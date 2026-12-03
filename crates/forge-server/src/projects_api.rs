@@ -874,7 +874,8 @@ pub(crate) async fn prime_activity(State(s): State<AppState>, Path(id): Path<Str
     let (_, entries) = s.chat.entries(&id).map_err(|_| not_found(&id))?;
     let status = s.chat.status(&id);
     let limit = q.limit.unwrap_or(forge_engine::activity::DEFAULT_LIMIT);
-    let inst = forge_engine::activity::prime_activity(&entries, status.busy, status.session_id, chrono::Utc::now(), limit);
+    let mut inst = forge_engine::activity::prime_activity(&entries, status.busy, status.session_id, chrono::Utc::now(), limit);
+    inst.last_turn = status.last_turn;
     Ok(Json(json!({
         "kind": "prime",
         "name": "prime",

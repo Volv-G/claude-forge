@@ -92,6 +92,9 @@ pub struct AgentInfo {
     /// Project worker this session belongs to (permanent session).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<String>,
+    /// How the agent's turn ended (see docs/turns.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<crate::turn::TurnStatus>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -378,6 +381,9 @@ pub enum LogBody {
         result: Option<String>,
         #[serde(default)]
         structured_output: Option<Value>,
+        /// How the turn ended (project chats; see docs/turns.md).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<crate::turn::TurnStatus>,
     },
 }
 

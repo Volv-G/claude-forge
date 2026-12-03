@@ -19,6 +19,9 @@ pub mod sessions;
 pub mod runtime;
 pub mod store;
 pub mod triggers;
+pub mod turn;
+#[cfg(test)]
+mod turn_tests;
 pub mod worktree_cleanup;
 pub mod worktrees;
 

@@ -4,6 +4,7 @@ import type { ActivityItem, AgentActivity, Execution, InstanceActivity } from ".
 import { hasRole } from "../api/types";
 import { useAuth } from "../state/auth";
 import { InstanceLabels } from "./Labels";
+import { TurnChip } from "./TurnChip";
 import { useChatStream } from "../state/chatState";
 import { useRunStream } from "../state/runState";
 import { PRIME_AGENT, entriesSince, execHref, instanceAnchor, instanceLabel, itemHref, sortInstances, tailEntries } from "../util/agents";
@@ -117,7 +118,9 @@ function InstanceCard({
   primeEntries,
   onEditLabels,
   focused,
+  projectId,
 }: {
+  projectId: string;
   focused?: boolean;
   inst: InstanceActivity;
   prime: boolean;
@@ -134,6 +137,7 @@ function InstanceCard({
         <span className={`worker-dot ${inst.busy ? "busy" : inst.session_id ? "mem" : "fresh"}`} />
         <span className="strong mono agent-instance-name">{prime ? "conversation" : instanceLabel(inst.worktree)}</span>
         <span className={`tag ${inst.busy ? "st-running" : ""}`}>{inst.busy ? "working" : "idle"}</span>
+        {!inst.busy && <TurnChip turn={inst.last_turn} projectId={projectId} />}
         <span className="muted small agent-instance-totals">
           {inst.totals.executions} {prime ? "turns" : "executions"} · today {fmtCost(inst.totals.cost_today_usd)} · all time {fmtCost(inst.totals.cost_total_usd)}
         {onEditLabels && !editing && (
@@ -264,6 +268,7 @@ export function AgentView({ projectId, name, focusInstance }: { projectId: strin
           {instances.length === 0 && <div className="muted pad">No activity yet.</div>}
           {instances.map((inst) => (
             <InstanceCard
+              projectId={projectId}
               key={inst.worktree}
               inst={inst}
               focused={focusKey != null && inst.worktree === focusKey}

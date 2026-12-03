@@ -322,6 +322,8 @@ pub async fn serve(engine: Engine, addr: SocketAddr, opts: ServerOptions) -> any
     // Prime runs on this machine and always reaches Forge over loopback.
     chat.set_mcp_base(format!("http://127.0.0.1:{}", local.port()));
     engine.set_mcp_base(format!("http://127.0.0.1:{}", local.port()));
+    // Turns that were in progress when the server last stopped: mark interrupted, re-prompt once.
+    chat.recover_interrupted();
     // The local embedding model loads (and downloads on first use) in the background.
     engine.knowledge().start_model();
     if opts.self_deploy {

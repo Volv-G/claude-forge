@@ -142,6 +142,7 @@ impl Ctx {
             "cancel_run" => self.cancel_run(req_str(a, "run_id")?),
             "send_to_agent" => self.send_to_agent(req_str(a, "run_id")?, req_str(a, "node_id")?, req_str(a, "text")?),
             "ask_human" => ask_human(&self.s, Asking::Prime(&self.project), a).await,
+            "end_turn" => end_turn_prime(&self.s, &self.project, a),
             "cancel_question" => cancel_question(&self.s, Asking::Prime(&self.project), req_str(a, "qid")?),
             "set_status" => self.set_status(a),
             "list_sessions" => crate::overseer_api::list_sessions_call(&self.s, a).await,
@@ -658,6 +659,29 @@ pub(crate) fn cancel_question(s: &AppState, who: Asking<'_>, qid: &str) -> ToolO
     Ok(Value::String(format!("Question {qid} withdrawn.")))
 }
 
+pub(crate) fn end_turn_def() -> Value {
+    tool(
+        "end_turn",
+        forge_engine::turn::END_TURN_DESCRIPTION,
+        json!({
+            "status": {"type": "string", "enum": ["done", "waiting_for_run", "waiting_for_human", "blocked"]},
+            "summary": {"type": "string", "description": "one or two sentences: what you did / what you wait for"},
+            "question_id": {"type": "string", "description": "waiting_for_human: id of your open question (optional if you have exactly one)"},
+            "run_ids": {"type": "array", "items": {"type": "string"}, "description": "waiting_for_run: the runs you wait for"},
+            "reason": {"type": "string", "description": "blocked: why you can't continue"}
+        }),
+        &["status", "summary"],
+    )
+}
+
+pub(crate) fn end_turn_ack(t: forge_engine::turn::TurnStatus) -> Value {
+    json!(format!("Turn recorded as {}. End your turn now.", serde_json::to_value(t.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()))
+}
+
+pub(crate) fn end_turn_prime(s: &AppState, project: &str, a: &Value) -> ToolOut {
+    s.chat.end_turn(project, a).map(end_turn_ack)
+}
+
 pub(crate) fn ask_human_def() -> Value {
     tool(
         "ask_human",
@@ -790,7 +814,7 @@ async fn human_rpc(s: &AppState, run_id: &str, exec_id: &str, msg: Value) -> Opt
         })),
         "ping" => Ok(json!({})),
         "tools/list" => {
-            let mut tools = vec![ask_human_def(), cancel_question_def()];
+            let mut tools = vec![ask_human_def(), cancel_question_def(), end_turn_def()];
             tools.extend(pages_api::tool_defs());
             let investigator = s.engine.exec_identity(run_id, exec_id).is_some_and(|i| i.project.as_deref().is_some_and(|p| s.engine.knowledge().is_investigator(p, i.worker.as_deref())));
             tools.extend(crate::knowledge_api::tool_defs(investigator));
@@ -804,6 +828,8 @@ async fn human_rpc(s: &AppState, run_id: &str, exec_id: &str, msg: Value) -> Opt
                 ask_human(s, Asking::Exec(run_id, exec_id), &args).await
             } else if name == "cancel_question" {
                 req_str(&args, "qid").and_then(|q| cancel_question(s, Asking::Exec(run_id, exec_id), q))
+            } else if name == "end_turn" {
+                s.engine.end_turn_exec(run_id, exec_id, &args).map(end_turn_ack)
             } else if let Some(r) = crate::knowledge_api::mcp_call(s, project.as_deref(), crate::knowledge_api::Who::Exec { run_id, exec_id }, name, &args).await {
                 r
             } else {
@@ -1077,6 +1103,7 @@ fn tool_list(self_deploy: bool) -> Vec<Value> {
     ];
     tools.push(ask_human_def());
     tools.push(cancel_question_def());
+    tools.push(end_turn_def());
     tools.push(tool(
         "set_status",
         "Set this project's one-line status (at most 140 characters): what the project is focused on or waiting for right now. Shown on the overseer's project cards and in the project panel. Update it at the end of a turn when the focus changed; an empty text clears it.",

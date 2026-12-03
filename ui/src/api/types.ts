@@ -178,6 +178,23 @@ export type ExecStatus = "pending" | "running" | "succeeded" | "failed" | "skipp
  *  the UI still renders them until the port-based UI lands. */
 export type ExecKind = "pipeline" | "task" | "agent" | "if" | "any" | "graph" | "loop" | "iteration" | "legacy";
 
+export type TurnState = "done" | "waiting_for_run" | "waiting_for_human" | "blocked" | "unfinished" | "interrupted" | "running";
+
+/** How an agent's turn ended (docs/turns.md). */
+export interface TurnStatus {
+  status: TurnState | (string & {});
+  summary: string;
+  question_id?: string;
+  run_ids?: string[];
+  reason?: string;
+  started_at: string;
+  ended_at?: string;
+  retries: number;
+  /** "done" inferred: the turn ended without end_turn and nothing was pending. */
+  implicit?: boolean;
+  recovery?: boolean;
+}
+
 export interface AgentInfo {
   runtime: string;
   session_id?: string;
@@ -190,6 +207,7 @@ export interface AgentInfo {
   pid?: number;
   /** Project worker (permanent session) this agent node ran as. */
   worker?: string;
+  last_turn?: TurnStatus;
 }
 
 export interface TaskInfo {
@@ -312,6 +330,8 @@ export type LogBody =
       cost_usd: number;
       result: string | null;
       structured_output: JsonValue | null;
+      /** How the turn ended (project chats). */
+      turn?: TurnStatus;
     };
 
 export type NoticeLevel = "info" | "success" | "warning" | "error";
@@ -494,6 +514,7 @@ export interface Project {
     resumed_from?: string;
     /** Prime may edit the workspace and run commands (default true); false = read-only. */
     can_edit?: boolean;
+    last_turn?: TurnStatus;
   };
   workers: Record<string, Worker>;
   /** Env var templates for runs in a worktree ({{ worktree.id|name|worker|slug|path }}). */
@@ -533,6 +554,7 @@ export interface ChatStatus {
   session_id?: string;
   total_cost_usd: number;
   last_error?: string;
+  last_turn?: TurnStatus;
 }
 
 export interface ProjectDetail {
@@ -626,7 +648,7 @@ export interface OverseerCard {
   paused_at?: string;
   /** The project's one-line status, set by its Prime. */
   status?: string;
-  prime: { state: "idle" | "working" | "queued"; busy: boolean; queued: number; model?: string; can_edit: boolean; last_error?: string };
+  prime: { state: "idle" | "working" | "queued"; busy: boolean; queued: number; model?: string; can_edit: boolean; last_error?: string; last_turn?: TurnStatus };
   active_runs: number;
   /** Open questions the user can see. */
   open_questions: number;
@@ -679,6 +701,7 @@ export interface InstanceActivity {
   recent: ActivityItem[];
   totals: { executions: number; cost_today_usd: number; cost_total_usd: number };
   last_used_at: string | null;
+  last_turn?: TurnStatus;
 }
 
 export interface AgentActivity {

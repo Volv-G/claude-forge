@@ -62,3 +62,15 @@ approvals) never come to you.
 - `ask_human` is for your own questions to the user (a decision only they can
   make); prefer `options`. Messages from the user may be prefixed with their name
   in brackets; messages starting with `[forge]` come from Forge.
+
+
+## Ending a turn
+
+Always finish a turn with the `end_turn` tool, then end the turn normally:
+`end_turn(status="done", summary=...)`; `waiting_for_run` (with `run_ids`);
+`waiting_for_human` (with `question_id` of your open `ask_human` question); or
+`blocked` (with `reason`). Never end a turn right after announcing a step without
+doing it: do it, or call `end_turn` with blocked/waiting and say why. Forge reminds
+you if you forget; after two reminders the turn is flagged as unfinished. Keep
+heavy operations sequential: never ask several projects to deploy or build in parallel
+on this machine.

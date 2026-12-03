@@ -19,6 +19,7 @@ use crate::engine::{Engine, GlobalEvent};
 use crate::events::{DeliveryOutcome, ForgeEvent, Target};
 use crate::model::{AgentInfo, ChatImage, ExecKind, ExecStatus, Execution, LogBody, LogEntry, RunStatus, RunSummary};
 use crate::projects::{PrimeInfo, Project, ProjectStore};
+use crate::turn::{self, TurnCtx, TurnState, TurnStatus, Verdict};
 use crate::runtime::{AgentError, AgentIo, AgentMessage, AgentRequest, AgentSink, PromptImage};
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -139,6 +140,9 @@ pub struct ChatStatus {
     pub total_cost_usd: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// How the latest turn ended (see docs/turns.md).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<TurnStatus>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -297,6 +301,9 @@ fn finish_session(st: &mut ChatState, cancelled: bool) {
 
 #[derive(Default)]
 struct ChatState {
+    turn: TurnCtx,
+    /// The next turn is the restart-recovery one.
+    recovery_next: bool,
     busy: bool,
     queue: VecDeque<Pending>,
     /// Input of the running Prime turn (set only while a session is live).
@@ -493,17 +500,19 @@ impl ChatManager {
     }
 
     pub fn status(&self, project: &str) -> ChatStatus {
-        let session_id = self.primes.get(project).and_then(|p| p.session_id);
+        let prime = self.primes.get(project);
+        let session_id = prime.as_ref().and_then(|p| p.session_id.clone());
+        let last_turn = prime.and_then(|p| p.last_turn);
         // Bind first: a guard in the `match` scrutinee would live through the
         // arms, and `chat()` (which loads the transcript) locks `chats` again.
         let loaded = self.chats.lock().unwrap().get(project).cloned();
         // Not loaded yet: load it so the cost comes from the transcript.
         let chat = match loaded.map(Ok).unwrap_or_else(|| self.chat(project)) {
             Ok(chat) => chat,
-            Err(_) => return ChatStatus { session_id, ..Default::default() },
+            Err(_) => return ChatStatus { session_id, last_turn, ..Default::default() },
         };
         let st = chat.state.lock().unwrap();
-        ChatStatus { busy: st.busy, queued: st.queue.len(), session_id, total_cost_usd: st.total_cost, last_error: st.last_error.clone() }
+        ChatStatus { busy: st.busy, queued: st.queue.len(), session_id, total_cost_usd: st.total_cost, last_error: st.last_error.clone(), last_turn }
     }
 
     /// Busy/idle (and queued messages) of event targets, for a page's activity header.
@@ -788,7 +797,8 @@ impl ChatManager {
                 .join("\n\n");
             let mut images = self.load_images(&chat, images);
             images.extend(event_images);
-            self.run_turn(&chat, prompt, images).await;
+            let recovery = std::mem::take(&mut chat.state.lock().unwrap().recovery_next);
+            self.run_turn(&chat, prompt, images, recovery).await;
             let (ok, steered) = {
                 let mut st = chat.state.lock().unwrap();
                 (st.last_error.is_none(), std::mem::take(&mut st.overseer_steered))
@@ -907,7 +917,133 @@ impl ChatManager {
         Ok(path)
     }
 
-    async fn run_turn(&self, chat: &Arc<ProjectChat>, prompt: String, images: Vec<PromptImage>) {
+    /// One turn: attempts until the agent ended it with `end_turn` (or it is
+    /// clear nothing is pending), at most [turn::MAX_RETRIES] reminders. Stores the
+    /// turn status (see docs/turns.md).
+    async fn run_turn(self: &Arc<Self>, chat: &Arc<ProjectChat>, prompt: String, images: Vec<PromptImage>, recovery: bool) {
+        let id = chat.project_id.clone();
+        let who = if id == OVERSEER_ID { "The overseer" } else { "Prime" };
+        let started = Utc::now();
+        chat.state.lock().unwrap().turn = TurnCtx { started_at: Some(started), recovery, ..Default::default() };
+        let _ = self.primes.update(&id, |p| p.last_turn = Some(TurnStatus::running(started, recovery)));
+        self.emit_status(chat);
+        let (mut prompt, mut images) = (prompt, images);
+        loop {
+            chat.state.lock().unwrap().turn.begin_attempt();
+            self.run_attempt(chat, prompt, images).await;
+            let (verdict, stopped, error, retries) = {
+                let mut st = chat.state.lock().unwrap();
+                (st.turn.verdict.take(), st.turn.stopped, st.last_error.clone(), st.turn.retries)
+            };
+            match verdict {
+                Some(Verdict::Reprompt) => {
+                    chat.state.lock().unwrap().turn.retries += 1;
+                    chat.notice(format!("{who} ended its turn without end_turn; reminding it ({}/{})", retries + 1, turn::MAX_RETRIES), "warning", None);
+                    prompt = turn::REPROMPT.to_string();
+                    images = Vec::new();
+                }
+                Some(Verdict::Final(t)) => {
+                    if t.status == TurnState::Unfinished {
+                        self.on_unfinished(chat, &t);
+                    }
+                    break;
+                }
+                None => {
+                    // Failed, stopped or could not start: no verdict from the agent.
+                    let summary = if stopped { "stopped before it finished".to_string() } else { error.unwrap_or_else(|| "the turn did not run".into()) };
+                    let t = TurnStatus::finished(TurnState::Unfinished, summary, started, retries, recovery);
+                    let _ = self.primes.update(&id, |p| p.last_turn = Some(t));
+                    break;
+                }
+            }
+        }
+        self.emit_status(chat);
+    }
+
+    /// A turn ended without end_turn even after the reminders: tell the chat and the overseer.
+    fn on_unfinished(self: &Arc<Self>, chat: &Arc<ProjectChat>, t: &TurnStatus) {
+        let overseer = chat.project_id == OVERSEER_ID;
+        chat.notice(
+            format!("{} ended a turn without calling end_turn, even after {} reminders: its work may be unfinished.", if overseer { "The overseer" } else { "Prime" }, t.retries),
+            "error",
+            None,
+        );
+        if !overseer {
+            self.notify_overseer(format!(
+                "[forge] Prime of project `{}` ended a turn without end_turn after {} reminders (status unfinished). It may have stopped in the middle of something; check the project chat.",
+                chat.project_id, t.retries
+            ));
+        }
+    }
+
+    /// The `end_turn` tool of Prime (a project) or the overseer: validate and record
+    /// what the running turn amounts to. The turn ends normally afterwards.
+    pub fn end_turn(&self, chat_id: &str, args: &Value) -> Result<TurnStatus, String> {
+        let chat = self.chat(chat_id).map_err(|e| e.to_string())?;
+        let scope = if chat_id == OVERSEER_ID { crate::questions::OVERSEER_SCOPE } else { chat_id };
+        let end = turn::parse_end_turn(args, |given| turn::find_open_question(self.engine.questions(), scope, |q| q.asker.is_prime(), given))?;
+        let mut st = chat.state.lock().unwrap();
+        let started = st.turn.started_at.unwrap_or_else(Utc::now);
+        st.turn.end = Some(end.clone());
+        Ok(TurnStatus::from_end(end, started, st.turn.retries, st.turn.recovery))
+    }
+
+    // -- restart recovery ------------------------------------------------------------
+
+    /// On startup: a Prime/overseer turn that was still running when the server
+    /// stopped is marked `interrupted`, and the agent is re-prompted once (a turn
+    /// that was itself a recovery turn is only flagged: no loop).
+    pub fn recover_interrupted(self: &Arc<Self>) {
+        let mut ids: Vec<String> = self.projects().list().into_iter().map(|p| p.id).collect();
+        ids.push(OVERSEER_ID.to_string());
+        for id in ids {
+            let Some(last) = self.primes.get(&id).and_then(|p| p.last_turn) else { continue };
+            if last.status != TurnState::Running {
+                continue;
+            }
+            let Ok(chat) = self.chat(&id) else { continue };
+            let mut t = last.clone();
+            t.status = TurnState::Interrupted;
+            t.ended_at = Some(Utc::now());
+            t.summary = "interrupted by a server restart or crash".into();
+            let _ = self.primes.update(&id, |p| p.last_turn = Some(t.clone()));
+            chat.append(LogBody::AgentResult { subtype: "interrupted".into(), is_error: true, num_turns: 0, cost_usd: 0.0, result: None, structured_output: None, turn: Some(t.clone()) });
+            if last.recovery {
+                chat.notice("The recovery turn was interrupted too; not retrying again. Look at what it was doing.", "error", None);
+                if id != OVERSEER_ID {
+                    self.notify_overseer(format!("[forge] Prime of project `{id}` was interrupted twice in a row (a restart or crash); it was not re-prompted again."));
+                }
+                continue;
+            }
+            let recent = {
+                let entries = chat.entries.lock().unwrap();
+                let mut lines: Vec<String> = entries
+                    .iter()
+                    .rev()
+                    .filter_map(|e| match &e.body {
+                        LogBody::AgentText { text } => Some(format!("[you] {}", truncate(text.trim(), 400))),
+                        LogBody::UserMessage { text, author, .. } => Some(format!("[{}] {}", author.as_deref().unwrap_or("user"), truncate(text.trim(), 400))),
+                        LogBody::ToolUse { name, .. } => Some(format!("[you called {name}]")),
+                        LogBody::Notice { text, .. } => Some(format!("[forge] {}", truncate(text.trim(), 200))),
+                        _ => None,
+                    })
+                    .take(3)
+                    .collect();
+                lines.reverse();
+                lines.join(" | ")
+            };
+            let text = turn::recovery_prompt(last.started_at, &recent);
+            chat.notice("Restart recovery: the previous turn was interrupted; re-prompting once.", "warning", None);
+            {
+                let mut st = chat.state.lock().unwrap();
+                st.recovery_next = true;
+                st.queue.push_back(Pending::Forge { text });
+            }
+            self.kick(&chat);
+        }
+    }
+
+    async fn run_attempt(&self, chat: &Arc<ProjectChat>, prompt: String, images: Vec<PromptImage>) {
         let id = chat.project_id.clone();
         let overseer = id == OVERSEER_ID;
         let project = self.projects().get(&id);
@@ -1022,7 +1158,10 @@ impl ChatManager {
                     chat.state.lock().unwrap().last_error = Some(msg);
                     break;
                 }
-                Err(AgentError::Cancelled) => break,
+                Err(AgentError::Cancelled) => {
+                    chat.state.lock().unwrap().turn.stopped = true;
+                    break;
+                }
             }
         }
         chat.state.lock().unwrap().cancel = None;
@@ -1286,6 +1425,14 @@ impl ChatManager {
                 }
             }
             GlobalEvent::Execution { run_id, project_id: Some(pid), origin, execution } => {
+                // A worker turn that ended without end_turn even after the reminders.
+                if let Some(t) = execution.agent.as_ref().and_then(|a| a.last_turn.as_ref()).filter(|t| t.status == TurnState::Unfinished) {
+                    if self.first_report(format!("unfinished:{run_id}/{}#{}", execution.id, execution.attempt)) {
+                        let worker = execution.agent.as_ref().and_then(|a| a.worker.clone()).unwrap_or_else(|| execution.id.clone());
+                        self.notice(&pid, format!("Worker `{worker}` ended a turn without calling end_turn, even after {} reminders: its work may be unfinished.", t.retries), "error", Some(run_id.clone()));
+                        self.notify_overseer(format!("[forge] Worker `{worker}` of project `{pid}` (run `{run_id}`) ended a turn without end_turn after {} reminders (status unfinished).", t.retries));
+                    }
+                }
                 if origin.as_deref() != Some("prime") {
                     return;
                 }
@@ -1354,22 +1501,47 @@ struct ChatSink {
 
 impl AgentSink for ChatSink {
     fn log(&self, body: LogBody) {
-        match &body {
+        let mut body = body;
+        let mut final_turn = None;
+        match &mut body {
             // User messages are logged by the chat itself (with their author);
             // the command line carries config paths; init is noise in a chat.
             LogBody::UserMessage { steer, .. } => {
                 if *steer {
-                    // The runtime wrote a steer message to the session.
-                    self.chat.state.lock().unwrap().track.on_written();
+                    // The runtime wrote a steer message to the session: whatever was
+                    // recorded with end_turn before it no longer describes the turn.
+                    let mut st = self.chat.state.lock().unwrap();
+                    st.track.on_written();
+                    st.turn.end = None;
                 }
                 return;
             }
             LogBody::AgentInit { .. } => return,
-            LogBody::AgentResult { .. } => self.chat.state.lock().unwrap().track.on_result(),
+            LogBody::ToolUse { name, .. } => {
+                if !name.ends_with("end_turn") {
+                    self.chat.state.lock().unwrap().turn.tool_calls += 1;
+                }
+            }
+            LogBody::AgentText { text } => self.chat.state.lock().unwrap().turn.last_text = text.clone(),
+            LogBody::AgentResult { is_error, turn, .. } => {
+                let mut st = self.chat.state.lock().unwrap();
+                st.track.on_result();
+                if !*is_error {
+                    let verdict = st.turn.decide();
+                    if let Verdict::Final(t) = &verdict {
+                        *turn = Some(t.clone());
+                        final_turn = Some(t.clone());
+                    }
+                    st.turn.verdict = Some(verdict);
+                }
+            }
             LogBody::System { text } if text.starts_with("$ ") => return,
             _ => {}
         }
         self.chat.append(body);
+        if let Some(t) = final_turn {
+            let _ = self.primes.update(&self.project, |p| p.last_turn = Some(t));
+        }
     }
 
     fn update_agent_with(&self, f: &mut dyn FnMut(&mut AgentInfo)) {

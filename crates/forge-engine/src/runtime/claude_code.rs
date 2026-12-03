@@ -415,6 +415,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     cost_usd: r.cost_usd,
                                     result: r.result.clone(),
                                     structured_output: r.structured_output.clone(),
+                                    turn: None,
                                 });
                                 let (cost, turns) = (r.cost_usd, r.num_turns);
                                 sink.update_agent(|a| {

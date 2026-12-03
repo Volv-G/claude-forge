@@ -1249,3 +1249,26 @@
     opacity: 0.45;
   }
 }
+
+/* ---- turn status chip (docs/turns.md) ---- */
+.tag.turn-chip {
+  cursor: default;
+}
+a.tag.turn-chip {
+  cursor: pointer;
+}
+.tag.turn-ok {
+  border-color: var(--c-succeeded, #3a8f5c);
+}
+.tag.turn-wait,
+.tag.turn-run {
+  border-color: var(--c-running);
+}
+.tag.turn-warn {
+  border-color: #c98a1b;
+  color: #c98a1b;
+}
+.tag.turn-err {
+  border-color: var(--c-failed, #c0453b);
+  color: var(--c-failed, #c0453b);
+}

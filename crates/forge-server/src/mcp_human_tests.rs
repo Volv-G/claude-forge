@@ -149,7 +149,7 @@ async fn exec_endpoint_exposes_only_ask_human_and_page_tools_and_rejects_other_t
     let e = env().await;
     let v = e.rpc("tools/list", json!({})).await;
     let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    let mut expect = vec!["ask_human", "cancel_question"];
+    let mut expect = vec!["ask_human", "cancel_question", "end_turn"];
     expect.extend(crate::pages_api::TOOL_NAMES);
     expect.extend(crate::knowledge_api::READ_TOOLS);
     assert_eq!(names, expect);
@@ -299,5 +299,41 @@ async fn events_api_lists_filters_and_validates() {
     assert_eq!(v["events"][0]["type"], "webhook.received");
     assert_eq!(get("/api/projects/demo/events?source=bogus".into()).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(get("/api/projects/nope/events".into()).await.0, StatusCode::NOT_FOUND);
+    e.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn end_turn_tool_on_prime_and_exec_endpoints() {
+    let e = env().await;
+    // Prime's endpoint
+    assert!(tool_list(false).iter().any(|t| t["name"] == "end_turn"));
+    let c = Ctx { s: e.s.clone(), project: "demo".into() };
+    let ok = c.call("end_turn", &json!({"status": "done", "summary": "all done"})).await.unwrap();
+    assert!(ok.as_str().unwrap().contains("recorded as done"), "{ok}");
+    assert!(c.call("end_turn", &json!({"status": "blocked", "summary": "x"})).await.is_err());
+    assert!(c.call("end_turn", &json!({"status": "unfinished", "summary": "x"})).await.is_err());
+    assert!(c.call("end_turn", &json!({"status": "waiting_for_human", "summary": "x"})).await.unwrap_err().contains("no open question"));
+    // the overseer's endpoint lists it too
+    assert!(crate::overseer_api::tool_defs().iter().any(|t| t["name"] == "end_turn"));
+
+    // exec endpoint: waiting_for_human links the agent's single open question
+    let call = e.ask(json!({"question": "Which?", "options": ["a", "b"]}));
+    e.wait_open(1).await;
+    let call_tool = |args: Value| e.rpc("tools/call", json!({"name": "end_turn", "arguments": args}));
+    let v = call_tool(json!({"status": "waiting_for_human", "summary": "asked"})).await;
+    assert_eq!(v["result"]["isError"], false, "{v}");
+    assert!(text(&v).contains("waiting_for_human"));
+    let v = call_tool(json!({"status": "waiting_for_human", "summary": "x", "question_id": "Q9"})).await;
+    assert_eq!(v["result"]["isError"], true);
+    let v = call_tool(json!({"status": "blocked", "summary": "x"})).await;
+    assert_eq!(v["result"]["isError"], true);
+    assert!(text(&v).contains("reason"));
+    // Prime's own question is not this execution's
+    c.call("ask_human", &json!({"question": "Prime asks?", "options": ["y", "n"]})).await.unwrap();
+    let v = call_tool(json!({"status": "waiting_for_human", "summary": "x", "question_id": "Q2"})).await;
+    assert!(text(&v).contains("not asked by you"), "{v}");
+    let (st, _) = e.post("/api/projects/demo/questions/Q1/answer", None, None, json!({"choices": ["a"]})).await;
+    assert_eq!(st, StatusCode::OK);
+    call.await.unwrap();
     e.finish();
 }

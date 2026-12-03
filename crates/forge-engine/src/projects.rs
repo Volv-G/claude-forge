@@ -70,6 +70,9 @@ pub struct WorkerInstance {
     /// while it was not running; delivered at the start of its next use.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_messages: Vec<String>,
+    /// How the worker's latest turn in this directory ended (see docs/turns.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<crate::turn::TurnStatus>,
 }
 
 impl Worker {
@@ -149,6 +152,9 @@ pub struct PrimeInfo {
     /// true); false = read-only.
     #[serde(default = "default_can_edit")]
     pub can_edit: bool,
+    /// How Prime's latest turn ended (see docs/turns.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<crate::turn::TurnStatus>,
 }
 
 fn default_can_edit() -> bool {
@@ -157,7 +163,7 @@ fn default_can_edit() -> bool {
 
 impl Default for PrimeInfo {
     fn default() -> Self {
-        PrimeInfo { session_id: None, model: None, fork_from: None, resumed_from: None, can_edit: true }
+        PrimeInfo { session_id: None, model: None, fork_from: None, resumed_from: None, can_edit: true, last_turn: None }
     }
 }
 

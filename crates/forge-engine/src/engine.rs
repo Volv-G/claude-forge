@@ -8,6 +8,7 @@ use crate::process;
 use crate::runtime::claude_code::ClaudeCodeRuntime;
 use crate::runtime::{AgentError, AgentIo, AgentRequest, AgentRuntime, AgentSink};
 use crate::store::Store;
+use crate::turn::{TurnCtx, TurnState, TurnStatus, Verdict, MAX_RETRIES};
 use anyhow::{anyhow, Result};
 use chrono::Utc;
 use forge_core::expr::truthy;
@@ -208,7 +209,9 @@ struct Inner {
     config: EngineConfig,
     store: Store,
     library: Arc<FileLibrary>,
-    runtimes: HashMap<String, Arc<dyn AgentRuntime>>,
+    runtimes: RwLock<HashMap<String, Arc<dyn AgentRuntime>>>,
+    /// `end_turn` calls of running executions (run id, execution id) -> what the agent recorded.
+    exec_ends: Mutex<HashMap<(String, String), crate::turn::EndTurn>>,
     runs: RwLock<IndexMap<String, Arc<RunHandle>>>,
     agent_slots: Arc<Semaphore>,
     task_slots: Arc<Semaphore>,
@@ -265,7 +268,8 @@ impl Engine {
             config,
             store,
             library,
-            runtimes,
+            runtimes: RwLock::new(runtimes),
+            exec_ends: Mutex::new(HashMap::new()),
             runs: RwLock::new(IndexMap::new()),
         });
         let weak = Arc::downgrade(&inner);
@@ -317,6 +321,36 @@ impl Engine {
             worker: e.agent.as_ref().and_then(|a| a.worker.clone()),
             worktree: st.worktree.clone().unwrap_or_default(),
         })
+    }
+
+    /// Add (or replace) an agent runtime, e.g. a fake one in tests.
+    pub fn register_runtime(&self, name: &str, runtime: Arc<dyn AgentRuntime>) {
+        self.inner.runtimes.write().unwrap().insert(name.to_string(), runtime);
+    }
+
+    /// The `end_turn` tool of an agent execution: validate and record what its turn
+    /// amounts to (see docs/turns.md). The execution's session ends normally afterwards.
+    pub fn end_turn_exec(&self, run_id: &str, exec_id: &str, args: &Value) -> Result<crate::turn::TurnStatus, String> {
+        let h = self.handle(run_id).map_err(|e| e.to_string())?;
+        let project = h.state.lock().unwrap().project_id.clone();
+        if !h.state.lock().unwrap().executions.contains_key(exec_id) {
+            return Err(format!("execution `{exec_id}` not found"));
+        }
+        let scope = questions::scope_key(project.as_deref(), Some(run_id));
+        let end = crate::turn::parse_end_turn(args, |given| {
+            crate::turn::find_open_question(&self.inner.questions, &scope, |q| q.asker.exec_id.as_deref() == Some(exec_id) && q.asker.run_id.as_deref() == Some(run_id), given)
+        })?;
+        self.inner.exec_ends.lock().unwrap().insert((run_id.to_string(), exec_id.to_string()), end.clone());
+        // Visible at once (the verdict of enforcement may replace it).
+        let started = Utc::now();
+        h.update_exec(exec_id, |e| {
+            if let Some(a) = e.agent.as_mut() {
+                let started = a.last_turn.as_ref().map(|t| t.started_at).unwrap_or(started);
+                a.last_turn = Some(crate::turn::TurnStatus::from_end(end.clone(), started, a.last_turn.as_ref().map(|t| t.retries).unwrap_or(0), false));
+            }
+        });
+        let stored = h.state.lock().unwrap().executions.get(exec_id).and_then(|e| e.agent.as_ref()?.last_turn.clone());
+        Ok(stored.unwrap_or_else(|| crate::turn::TurnStatus::from_end(end, started, 0, false)))
     }
 
     /// The event bus (see docs/events.md).
@@ -418,6 +452,23 @@ impl Engine {
                         if let Some(a) = e.agent.as_mut() {
                             a.accepts_input = false;
                             a.pid = None;
+                            if a.last_turn.as_ref().is_some_and(|t| t.status == crate::turn::TurnState::Running) {
+                                let mut t = a.last_turn.clone().unwrap();
+                                t.status = crate::turn::TurnState::Interrupted;
+                                t.ended_at = Some(now);
+                                t.summary = "interrupted by a server restart or crash".into();
+                                a.last_turn = Some(t.clone());
+                                if let (Some(project), Some(worker)) = (run.project_id.clone(), a.worker.clone()) {
+                                    let instance = run.worktree.clone().unwrap_or_default();
+                                    let _ = self.inner.projects.update_worker(&project, &worker, |w| {
+                                        if let Some(i) = w.instances.get_mut(&instance) {
+                                            if i.last_turn.as_ref().is_some_and(|x| x.status == crate::turn::TurnState::Running) {
+                                                i.last_turn = Some(t);
+                                            }
+                                        }
+                                    });
+                                }
+                            }
                         }
                     }
                 }
@@ -446,7 +497,7 @@ impl Engine {
     }
 
     pub fn agent_runtime(&self, name: &str) -> Option<Arc<dyn AgentRuntime>> {
-        self.inner.runtimes.get(name).cloned()
+        self.inner.runtimes.read().unwrap().get(name).cloned()
     }
 
     /// The library as seen from a project: its own pipelines first.
@@ -477,7 +528,7 @@ impl Engine {
     }
 
     pub fn agent_runtime_description(&self) -> Option<String> {
-        self.inner.runtimes.get("claude-code").map(|r| r.describe())
+        self.inner.runtimes.read().unwrap().get("claude-code").map(|r| r.describe())
     }
 
     pub fn validate_text(&self, text: &str) -> ValidationResult {
@@ -530,6 +581,7 @@ impl Engine {
                 let i = w.instances.get(&k);
                 let mut a = scan.instance(&k, i.and_then(|i| i.session_id.clone()), i.is_some_and(|i| i.busy), i.and_then(|i| i.last_used_at), limit);
                 a.labels = i.map(|i| i.labels.clone()).unwrap_or_default();
+                a.last_turn = i.and_then(|i| i.last_turn.clone());
                 a
             })
             .collect();
@@ -2341,6 +2393,32 @@ fn is_missing_session_error(msg: &str) -> bool {
     m.contains("no conversation found") || m.contains("session not found")
 }
 
+/// Counts the tool calls and keeps the last text of an agent session (for turn enforcement) while passing everything on.
+struct TurnSink {
+    inner: ExecSink,
+    calls: AtomicU64,
+    text: Mutex<String>,
+}
+
+impl AgentSink for TurnSink {
+    fn log(&self, body: LogBody) {
+        match &body {
+            LogBody::ToolUse { name, .. } if !name.ends_with("end_turn") => {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+            }
+            LogBody::AgentText { text } => *self.text.lock().unwrap() = text.clone(),
+            _ => {}
+        }
+        self.inner.log(body);
+    }
+    fn raw(&self, line: &str) {
+        self.inner.raw(line)
+    }
+    fn update_agent_with(&self, f: &mut dyn FnMut(&mut AgentInfo)) {
+        AgentSink::update_agent_with(&self.inner, f)
+    }
+}
+
 /// Name of the per-node MCP server and the tool it offers.
 pub const HUMAN_MCP_SERVER: &str = "forge-human";
 pub const HUMAN_TOOL: &str = "mcp__forge-human__ask_human";
@@ -2351,6 +2429,15 @@ const HUMAN_GUIDANCE: &str = "You can ask the human with the `ask_human` tool (m
 pub const KNOWLEDGE_TOOLS: &[&str] = &["recall", "get_note", "list_notes", "rate_note"];
 /// Added for investigator workers.
 pub const INVESTIGATOR_TOOLS: &[&str] = &["remember", "promote", "update_note", "consolidation_candidates", "merge_notes", "archive_note", "confirm_note", "write_wiki_page", "submit_global_changes"];
+
+/// Workers must end every turn with `end_turn` (see docs/turns.md).
+fn turn_guidance(worker: bool) -> &'static str {
+    if worker {
+        " Always finish a turn with the `end_turn` tool (mcp__forge-human__end_turn): status done (summary of what you did), waiting_for_run (run_ids), waiting_for_human (question_id) or blocked (reason). Never end a turn right after announcing a step (\"now I'll commit\") without doing it: do it, or call end_turn with blocked/waiting and why. Keep heavy operations sequential: never deploy in parallel with builds or tests."
+    } else {
+        " You may record how your turn ended with the `end_turn` tool (mcp__forge-human__end_turn)."
+    }
+}
 
 fn knowledge_guidance(investigator: bool) -> &'static str {
     if investigator {
@@ -2369,7 +2456,7 @@ fn issue_exec_token(inner: &Inner, run_id: &str, exec_id: &str) -> String {
 /// Give an agent request its own `forge-human` MCP server (config file, token,
 /// allowed tool, guidance). Returns the config file to delete when the session
 /// ends; `None` when the server has no MCP endpoint (CLI/tests).
-fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentRequest, investigator: bool) -> Option<PathBuf> {
+fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentRequest, investigator: bool, worker: bool) -> Option<PathBuf> {
     let base = ctx.inner.mcp_base.read().unwrap().clone()?;
     let token = issue_exec_token(&ctx.inner, &ctx.run.id, exec_id);
     let cfg = json!({"mcpServers": {HUMAN_MCP_SERVER: {
@@ -2386,6 +2473,10 @@ fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentRequest, inves
     if !req.allowed_tools.iter().any(|t| t == HUMAN_TOOL) {
         req.allowed_tools.push(HUMAN_TOOL.to_string());
     }
+    let end_turn = format!("mcp__{HUMAN_MCP_SERVER}__end_turn");
+    if !req.allowed_tools.contains(&end_turn) {
+        req.allowed_tools.push(end_turn);
+    }
     let writer_tools: &[&str] = if investigator { INVESTIGATOR_TOOLS } else { &[] };
     for t in KNOWLEDGE_TOOLS.iter().chain(writer_tools) {
         let full = format!("mcp__{HUMAN_MCP_SERVER}__{t}");
@@ -2396,8 +2487,8 @@ fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentRequest, inves
     // The tool blocks until the human answers; Claude Code's default tool timeout would cut that short.
     req.env.entry("MCP_TOOL_TIMEOUT".into()).or_insert_with(|| "86400000".into());
     req.system_prompt = Some(match req.system_prompt.take() {
-        Some(s) if !s.trim().is_empty() => format!("{s}\n\n{HUMAN_GUIDANCE}{}", knowledge_guidance(investigator)),
-        _ => format!("{HUMAN_GUIDANCE}{}", knowledge_guidance(investigator)),
+        Some(s) if !s.trim().is_empty() => format!("{s}\n\n{HUMAN_GUIDANCE}{}{}", knowledge_guidance(investigator), turn_guidance(worker)),
+        _ => format!("{HUMAN_GUIDANCE}{}{}", knowledge_guidance(investigator), turn_guidance(worker)),
     });
     Some(path)
 }
@@ -2405,7 +2496,7 @@ fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentRequest, inves
 async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[OutputSpec], scope: Value, cancel: CancellationToken) -> Outcome {
     let sink = ctx.sink(exec_id);
     let runtime_name = a.runtime.clone().unwrap_or_else(|| "claude-code".into());
-    let Some(runtime) = ctx.inner.runtimes.get(&runtime_name).cloned() else {
+    let Some(runtime) = ctx.inner.runtimes.read().unwrap().get(&runtime_name).cloned() else {
         return Outcome::failed(Value::Null, format!("agent runtime `{runtime_name}` is not available (is the Claude Code CLI installed?)"));
     };
     let render = |s: &str| render_str(s, &scope).map_err(|e| e.to_string());
@@ -2563,7 +2654,14 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
         info.num_turns = 0;
         info.cost_usd = 0.0;
         info.worker = worker.clone();
+        info.last_turn = worker.is_some().then(|| TurnStatus::running(Utc::now(), false));
     });
+    if let Some((_, project, name, instance)) = &worker_guard {
+        let started = Utc::now();
+        let key = instance.clone();
+        let _ = ctx.inner.projects.update_worker(project, name, |w| w.instances.entry(key).or_default().last_turn = Some(TurnStatus::running(started, false)));
+    }
+    ctx.inner.exec_ends.lock().unwrap().remove(&(ctx.run.id.clone(), exec_id.to_string()));
     // Every agent node can ask the human: its own MCP endpoint (loopback, per-execution
     // token) that exposes only `ask_human`.
     let mut investigator = false;
@@ -2580,15 +2678,20 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
             sink.system(format!("recalled {} knowledge note(s): {}", ids.len(), ids.join(", ")));
         }
     }
-    let human_mcp = register_human_mcp(ctx, exec_id, &mut req, investigator);
+    let human_mcp = register_human_mcp(ctx, exec_id, &mut req, investigator, worker.is_some());
     let has_schema = req.output_schema.is_some();
     let mut attempt_req = req.clone();
+    // Workers are held to ending their turns with end_turn (see docs/turns.md).
+    let enforce = worker.is_some();
+    let turn_sink = Arc::new(TurnSink { inner: sink.clone(), calls: AtomicU64::new(0), text: Mutex::new(String::new()) });
+    let mut turn_ctx = TurnCtx { started_at: Some(Utc::now()), ..Default::default() };
+    let mut final_turn: Option<TurnStatus> = None;
     let result = loop {
         let (tx, rx) = mpsc::unbounded_channel();
         if let Some(c) = ctx.run.controls.lock().unwrap().get_mut(exec_id) {
             c.input = Some(tx);
         }
-        let result = runtime.run(attempt_req.clone(), AgentIo { sink: Arc::new(sink.clone()), input: rx, cancel: cancel.clone() }).await;
+        let result = runtime.run(attempt_req.clone(), AgentIo { sink: turn_sink.clone(), input: rx, cancel: cancel.clone() }).await;
         if let Some(c) = ctx.run.controls.lock().unwrap().get_mut(exec_id) {
             c.input = None;
         }
@@ -2601,9 +2704,52 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
                 attempt_req.resume = None;
                 continue;
             }
+            Ok(r) if enforce && !r.is_error => {
+                turn_ctx.end = ctx.inner.exec_ends.lock().unwrap().remove(&(ctx.run.id.clone(), exec_id.to_string()));
+                turn_ctx.tool_calls = turn_sink.calls.swap(0, Ordering::SeqCst) as u32;
+                turn_ctx.last_text = std::mem::take(&mut *turn_sink.text.lock().unwrap());
+                match turn_ctx.decide() {
+                    Verdict::Final(t) => {
+                        final_turn = Some(t);
+                        break result;
+                    }
+                    Verdict::Reprompt => {
+                        turn_ctx.retries += 1;
+                        sink.system(format!("the worker ended its turn without end_turn; reminding it ({}/{})", turn_ctx.retries, MAX_RETRIES));
+                        // Same session, same node.
+                        attempt_req.resume = r.session_id.clone().or(attempt_req.resume.clone());
+                        attempt_req.prompt = crate::turn::REPROMPT.to_string();
+                        attempt_req.images = Vec::new();
+                        attempt_req.fork = false;
+                        resumed_worker_session = false;
+                        continue;
+                    }
+                }
+            }
             _ => break result,
         }
     };
+    let final_turn = match (final_turn, &result) {
+        (Some(t), _) => Some(t),
+        (None, _) if enforce => {
+            let why = match &result {
+                Err(AgentError::Cancelled) => "stopped before it finished".to_string(),
+                Err(AgentError::Failed(m)) => m.clone(),
+                Ok(r) => format!("ended with `{}`", r.subtype),
+            };
+            Some(TurnStatus::finished(TurnState::Unfinished, why, turn_ctx.started_at.unwrap_or_else(Utc::now), turn_ctx.retries, false))
+        }
+        _ => None,
+    };
+    if let Some(t) = &final_turn {
+        sink.update_agent(|info| info.last_turn = Some(t.clone()));
+        if let Some((_, project, name, instance)) = &worker_guard {
+            let key = instance.clone();
+            let t = t.clone();
+            let _ = ctx.inner.projects.update_worker(project, name, |w| w.instances.entry(key).or_default().last_turn = Some(t));
+        }
+    }
+    ctx.inner.exec_ends.lock().unwrap().remove(&(ctx.run.id.clone(), exec_id.to_string()));
     release_worker(result.as_ref().ok().and_then(|r| r.session_id.clone()));
     drop(worker_guard);
     if let Some(path) = human_mcp {

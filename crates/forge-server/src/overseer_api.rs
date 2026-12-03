@@ -319,6 +319,7 @@ pub(crate) fn tool_defs() -> Vec<Value> {
     ];
     tools.push(mcp::ask_human_def());
     tools.push(mcp::cancel_question_def());
+    tools.push(mcp::end_turn_def());
     let _ = id;
     tools
 }
@@ -508,6 +509,7 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
         }
         "ask_human" => mcp::ask_human(s, mcp::Asking::Overseer, a).await,
         "cancel_question" => mcp::cancel_question(s, mcp::Asking::Overseer, mcp::req_str(a, "qid")?),
+        "end_turn" => mcp::end_turn_prime(s, forge_engine::chat::OVERSEER_ID, a),
         other => Err(format!("unknown tool `{other}`")),
     }
 }

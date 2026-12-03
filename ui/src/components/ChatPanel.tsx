@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { OVERSEER_ID, api, chatImagePath } from "../api/client";
+import { TurnChip } from "./TurnChip";
 import type { ChatImage, ChatStatus, ExecStatus, JsonValue, LogEntry, NoticeLevel, Project, RunSummary } from "../api/types";
 import { hasRole } from "../api/types";
 import type { ChatState } from "../state/chatState";
@@ -266,7 +267,7 @@ function Entry({
     case "agent_result":
       return (
         <div className={`chat-turn ${entry.is_error ? "error" : ""}`}>
-          {entry.is_error ? `turn ended: ${entry.subtype}` : "turn"} · {entry.num_turns} steps · {fmtCost(entry.cost_usd)}
+          {entry.is_error ? `turn ended: ${entry.subtype}` : "turn"} · {entry.num_turns} steps · {fmtCost(entry.cost_usd)} <TurnChip turn={entry.turn} />
           {entry.is_error && entry.result && <div className="err-line">{entry.result}</div>}
         </div>
       );
@@ -683,6 +684,7 @@ export function ChatPanel({ project, chat, switcher }: { project: Project; chat:
           )}
         </span>
         {archived && <span className="tag">archived</span>}
+        {!status?.busy && <TurnChip turn={status?.last_turn} projectId={isOverseer ? undefined : project.id} />}
         {project.paused_at && <span className="tag st-paused" title="Paused: no new Prime turns or runs; messages queue">paused</span>}
         <span className={`conn ${chat.connected ? "on" : "off"}`} title={chat.connected ? "Live" : "Disconnected — retrying"}>
           ●

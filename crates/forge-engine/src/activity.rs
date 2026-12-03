@@ -60,6 +60,8 @@ pub struct InstanceActivity {
     pub recent: Vec<ActivityItem>,
     pub totals: ActivityTotals,
     pub last_used_at: Option<DateTime<Utc>>,
+    /// How the instance's latest turn ended (see docs/turns.md).
+    pub last_turn: Option<crate::turn::TurnStatus>,
 }
 
 /// Accumulates one instance's executions across runs.
@@ -153,7 +155,7 @@ impl WorkerScan {
         let mut recent: Vec<ActivityItem> = running.chain(scan.done).collect();
         newest_first(&mut recent);
         recent.truncate(limit.clamp(1, MAX_LIMIT));
-        InstanceActivity { worktree: worktree.to_string(), labels: vec![], session_id, busy, current, recent, totals: scan.totals, last_used_at }
+        InstanceActivity { worktree: worktree.to_string(), labels: vec![], session_id, busy, current, recent, totals: scan.totals, last_used_at, last_turn: None }
     }
 
     /// Worktree ids seen in runs that haven't been taken yet.
@@ -227,7 +229,7 @@ pub fn prime_activity(entries: &[LogEntry], busy: bool, session_id: Option<Strin
     });
     done.reverse();
     done.truncate(limit.clamp(1, MAX_LIMIT));
-    InstanceActivity { worktree: String::new(), labels: vec![], session_id, busy, current, recent: done, totals, last_used_at: entries.last().map(|e| e.ts) }
+    InstanceActivity { worktree: String::new(), labels: vec![], session_id, busy, current, recent: done, totals, last_used_at: entries.last().map(|e| e.ts), last_turn: None }
 }
 
 #[cfg(test)]
@@ -315,6 +317,7 @@ mod tests {
             recent: vec![],
             totals: Default::default(),
             last_used_at: Some(Utc::now() - Duration::hours(ago)),
+            last_turn: None,
         };
         let mut v = vec![mk("", false, 1), mk("coder/a", true, 9), mk("coder/b", false, 0)];
         sort_instances(&mut v);
@@ -331,7 +334,7 @@ mod tests {
         let t = |m: i64| now - Duration::minutes(m);
         let user = |s: &str| LogBody::UserMessage { text: s.into(), author: None, images: vec![], steer: false };
         let tool = || LogBody::ToolUse { id: "t".into(), name: "Bash".into(), input: serde_json::Value::Null };
-        let result = |cost: f64, err: bool, text: &str| LogBody::AgentResult { subtype: "success".into(), is_error: err, num_turns: 3, cost_usd: cost, result: Some(text.into()), structured_output: None };
+        let result = |cost: f64, err: bool, text: &str| LogBody::AgentResult { subtype: "success".into(), is_error: err, num_turns: 3, cost_usd: cost, result: Some(text.into()), structured_output: None, turn: None };
         let entries = vec![
             entry(1, t(30), user("a")),
             entry(2, t(29), tool()),

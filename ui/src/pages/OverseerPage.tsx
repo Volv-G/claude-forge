@@ -3,6 +3,7 @@ import { OVERSEER_ID, api } from "../api/client";
 import type { OverseerCard, Project } from "../api/types";
 import { hasRole } from "../api/types";
 import { ChatPanel } from "../components/ChatPanel";
+import { TurnChip } from "../components/TurnChip";
 import { NewProjectModal } from "../components/ProjectPanel";
 import { useAuth } from "../state/auth";
 import { useOverseerStream } from "../state/overseerState";
@@ -131,6 +132,7 @@ function ProjectCard({ card, now, onError }: { card: OverseerCard; now: number; 
             {card.prime.state === "working" ? "Prime working" : `${card.prime.queued} queued`}
           </span>
         )}
+        {!card.archived && card.prime.state === "idle" && <TurnChip turn={card.prime.last_turn} projectId={card.id} />}
         {card.active_runs > 0 && <span className="tag st-running">{card.active_runs} running</span>}
         {q && (
           <span className={`tag ${card.open_questions > 0 ? "tag-warn" : ""}`} title="Questions from this project">

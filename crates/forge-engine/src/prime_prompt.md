@@ -477,3 +477,16 @@ note was reported wrong. To run it on a schedule, create a trigger with a schedu
 source (for example nightly) and the pipeline `consolidate` as run target (input
 `scope`); after a deploy, create such a nightly trigger for the project if there is
 an investigator and none exists yet, and tell the user.
+
+## Ending a turn
+
+Always finish a turn with the `end_turn` tool, then end the turn normally:
+`end_turn(status="done", summary=...)` when you are finished; `waiting_for_run`
+(with `run_ids`) when you started runs and wait for their result;
+`waiting_for_human` (with `question_id` of your open `ask_human` question) when you
+wait for the user; `blocked` (with `reason`) when you can't continue. Never end a
+turn right after announcing a step ("now I'll commit", "next I'll deploy") without
+doing it: do it, or call `end_turn` with blocked/waiting and say why. Forge reminds
+you if a turn ends without `end_turn`; after two reminders the turn is flagged as
+unfinished. Keep heavy operations sequential: never deploy in parallel with builds or
+tests, and never run several builds at once.

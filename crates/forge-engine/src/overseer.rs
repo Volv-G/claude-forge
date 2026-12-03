@@ -409,7 +409,7 @@ impl Overseer {
             "id": p.id, "name": p.name, "description": p.description, "workspace": p.workspace,
             "archived": p.archived_at.is_some(), "paused": p.paused_at.is_some(), "paused_at": p.paused_at,
             "status": p.status,
-            "prime": {"state": state, "busy": st.busy, "queued": st.queued, "model": p.prime.model, "can_edit": p.prime.can_edit, "last_error": st.last_error},
+            "prime": {"state": state, "busy": st.busy, "queued": st.queued, "model": p.prime.model, "can_edit": p.prime.can_edit, "last_error": st.last_error, "last_turn": st.last_turn},
             "active_runs": mine.iter().filter(|r| r.status == RunStatus::Running).count(),
             "open_questions": qs.iter().filter(|q| !q.with_overseer()).count(),
             "escalated_questions": qs.iter().filter(|q| q.triage.as_deref() == Some(TRIAGE_ESCALATED)).count(),
@@ -709,6 +709,11 @@ mod tests {
         assert_eq!(c["status"], "Fixing login; waiting for CI");
         assert_eq!((c["prime"]["state"].as_str(), c["paused"].as_bool(), c["active_runs"].as_u64()), (Some("idle"), Some(false), Some(0)));
         assert!(c["spend"]["total"].is_number());
+        assert!(c["prime"]["last_turn"].is_null());
+        let t = crate::turn::TurnStatus::finished(crate::turn::TurnState::WaitingForHuman, "asked", chrono::Utc::now(), 0, false);
+        e.chat.primes().update(&e.project, |p| p.last_turn = Some(t)).unwrap();
+        let c = e.o.card(&e.project).unwrap();
+        assert_eq!((c["prime"]["last_turn"]["status"].as_str(), c["prime"]["last_turn"]["summary"].as_str()), (Some("waiting_for_human"), Some("asked")));
         e.o.set_paused(&e.project, true, false, "overseer").unwrap();
         let c = e.o.card(&e.project).unwrap();
         assert_eq!(c["paused"], true);
