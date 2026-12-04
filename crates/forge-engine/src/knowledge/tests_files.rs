@@ -575,7 +575,7 @@ fn a_batch_is_applied_at_most_once_even_when_answered_concurrently() {
                 let (k, q, b) = (e.k.clone(), q.clone(), barrier.clone());
                 std::thread::spawn(move || {
                     b.wait();
-                    k.answer_proposals(&q, true)
+                    k.answer_proposals(q.project.as_deref().unwrap(), &q.id, true)
                 })
             })
             .collect();

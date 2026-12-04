@@ -15,7 +15,6 @@ use axum::routing::{get, post};
 use axum::Router;
 use axum::{Extension, Json};
 use forge_engine::knowledge::{self as kb, Author, Hit, ListFilter, NotePatch, NoteView, RecallOpts, Refs, RememberReq, Scope, ScopeSel, Source, Status};
-use forge_engine::questions::NewQuestion;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -316,31 +315,7 @@ async fn finish_write(s: &AppState, run_id: &str, exec_id: &str, project: &str, 
     }
     let n = &out.note;
     if out.pending_approval {
-        let context = format!("{}\n\n---\nTags: {}\nProposed by: {}", n.body.chars().take(18_000).collect::<String>(), n.tags.join(", "), n.author.name);
-        let q = NewQuestion {
-            question: format!("Approve global note \"{}\"?", n.title),
-            options: vec!["Approve".into(), "Reject".into()],
-            multiple: false,
-            allow_free_text: true,
-            context: Some(context),
-            wait: false,
-            direct: true,
-        };
-        let (question, _) = s.engine.ask_human_exec(run_id, exec_id, &q).map_err(|e| e.to_string())?;
-        let (id, qid, pr) = (n.id.clone(), question.id.clone(), project.to_string());
-        let scope = question.scope();
-        let q2 = question.id.clone();
-        let eng = s.engine.clone();
-        s.engine
-            .knowledge()
-            .run(move |k| {
-                let _ = k.attach_approval(&id, &pr, &qid);
-                // Answered before the link existed: apply it now.
-                if let Some(q) = eng.questions().get(&scope, &q2) {
-                    k.on_question(&q);
-                }
-            })
-            .await;
+        let question = s.engine.ask_note_approval(run_id, exec_id, project, n).await?;
         return Ok(json!({
             "id": n.id, "recorded": true, "pending_approval": true, "question": question.id,
             "message": format!("global note saved as pending; the user was asked to approve it ({}). It is not recalled until approved.", question.id),
@@ -594,40 +569,8 @@ async fn consolidation_call(s: &AppState, run_id: &str, exec_id: &str, project: 
             if changes.is_empty() {
                 return Ok(json!({"submitted": false, "message": "no global changes were proposed; nothing to approve"}));
             }
-            let lines: Vec<String> = changes.iter().map(|c| format!("- {}", c.describe())).collect();
-            let details: Vec<String> = changes
-                .iter()
-                .filter_map(|c| match c {
-                    kb::Change::Merge { title, body, .. } | kb::Change::Wiki { title, body, .. } => Some(format!("### {title}\n{}", body.chars().take(1500).collect::<String>())),
-                    kb::Change::Archive { .. } | kb::Change::Confirm { .. } => None,
-                })
-                .collect();
-            let context = format!("{}\n\n{}", lines.join("\n"), details.join("\n\n")).chars().take(18_000).collect::<String>();
-            let q = NewQuestion {
-                question: format!("Apply {} proposed change(s) to the global knowledge base?", changes.len()),
-                options: vec!["Approve".into(), "Reject".into()],
-                multiple: false,
-                allow_free_text: true,
-                context: Some(context),
-                wait: false,
-                direct: true,
-            };
-            let (question, _) = s.engine.ask_human_exec(run_id, exec_id, &q).map_err(|e| e.to_string())?;
-            let (qid, pr, scope_q) = (question.id.clone(), project.clone(), question.scope());
-            let eng = s.engine.clone();
             let count = changes.len();
-            s.engine
-                .knowledge()
-                .run(move |k| {
-                    if let Err(e) = k.save_proposals(&pr, &qid, &changes, &author, &source) {
-                        tracing::warn!("knowledge: saving the proposed global changes: {e:#}");
-                    }
-                    // Answered before the proposals were saved: apply the answer now.
-                    if let Some(q) = eng.questions().get(&scope_q, &qid) {
-                        k.on_question(&q);
-                    }
-                })
-                .await;
+            let question = s.engine.ask_global_changes_approval(run_id, exec_id, &project, changes, author, source).await?;
             Ok(json!({"submitted": true, "changes": count, "question": question.id, "message": "the user was asked to approve all of them at once; nothing changes before they do"}))
         }
         _ => Err(format!("unknown tool `{name}`")),

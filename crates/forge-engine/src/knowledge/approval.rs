@@ -10,22 +10,55 @@ pub(super) struct ProposalFile {
     changes: Vec<Change>,
 }
 
+/// What approval needs to know of an answered question.
+pub struct ApprovalAnswer {
+    pub project: Option<String>,
+    pub question: String,
+    /// The question was answered or dismissed (anything else changes nothing).
+    pub resolved: bool,
+    pub answered: bool,
+    /// The chosen options, lowercased.
+    pub choices: Vec<String>,
+    /// The free text of the answer.
+    pub text: Option<String>,
+    /// The explanation of a dismissal.
+    pub explanation: Option<String>,
+}
+
+impl From<&Question> for ApprovalAnswer {
+    fn from(q: &Question) -> Self {
+        ApprovalAnswer {
+            project: q.project.clone(),
+            question: q.id.clone(),
+            resolved: matches!(q.status, QuestionStatus::Answered | QuestionStatus::Dismissed),
+            answered: q.status == QuestionStatus::Answered,
+            choices: q.answer.as_ref().map(|a| a.choices.iter().map(|c| c.to_lowercase()).collect()).unwrap_or_default(),
+            text: q.answer.as_ref().and_then(|a| a.text.clone()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+            explanation: q.explanation.clone(),
+        }
+    }
+}
+
 impl Knowledge {
     /// A question changed: if it was the approval of a pending global note, apply the answer.
     pub fn on_question(&self, q: &Question) {
-        if !matches!(q.status, QuestionStatus::Answered | QuestionStatus::Dismissed) {
+        self.on_answer(&ApprovalAnswer::from(q));
+    }
+
+    /// [`Self::on_question`] on what approval needs of the question.
+    pub fn on_answer(&self, a: &ApprovalAnswer) {
+        if !a.resolved {
             return;
         }
-        let Some(project) = q.project.as_deref() else { return };
-        let choices: Vec<String> = q.answer.as_ref().map(|a| a.choices.iter().map(|c| c.to_lowercase()).collect()).unwrap_or_default();
-        let approve = q.status == QuestionStatus::Answered && choices.iter().any(|c| c == "approve") && !choices.iter().any(|c| c == "reject");
+        let Some(project) = a.project.as_deref() else { return };
+        let approve = a.answered && a.choices.iter().any(|c| c == "approve") && !a.choices.iter().any(|c| c == "reject");
         // The batched question of a global consolidation?
-        if self.answer_proposals(q, approve) {
+        if self.answer_proposals(project, &a.question, approve) {
             return;
         }
         let Ok(Some(db)) = self.db_opt(Scope::Global, "") else { return };
-        let Ok(Some(mut n)) = db.find_pending_by_question(project, &q.id) else { return };
-        let text = q.answer.as_ref().and_then(|a| a.text.clone()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let Ok(Some(mut n)) = db.find_pending_by_question(project, &a.question) else { return };
+        let text = a.text.clone();
         if approve {
             if let Some(edited) = &text {
                 match guard::check_text(&n.title, edited, &n.tags) {
@@ -41,11 +74,11 @@ impl Knowledge {
             }
         } else {
             n.status = Status::Rejected;
-            n.meta.reject_reason = text.or_else(|| q.explanation.clone());
+            n.meta.reject_reason = text.or_else(|| a.explanation.clone());
         }
         n.updated_at = Utc::now();
         if let Err(e) = db.put(&n) {
-            tracing::warn!("knowledge: applying the answer to {}: {e:#}", q.id);
+            tracing::warn!("knowledge: applying the answer to {}: {e:#}", a.question);
             return;
         }
         if n.status == Status::Active {
@@ -87,10 +120,9 @@ impl Knowledge {
 
     /// The answer to the batched question of a global consolidation: apply all or none.
     /// `true` when `q` was such a question.
-    pub(super) fn answer_proposals(&self, q: &Question, approve: bool) -> bool {
-        let Some(project) = q.project.as_deref() else { return false };
+    pub(super) fn answer_proposals(&self, project: &str, question: &str, approve: bool) -> bool {
         // Read and remove under one lock: of several concurrent answers only one gets the batch.
-        let path = self.proposal_path(project, &q.id);
+        let path = self.proposal_path(project, question);
         let text = {
             let _claim = lock(&self.batch_claim);
             let Ok(text) = std::fs::read_to_string(&path) else { return false };

@@ -47,6 +47,7 @@ mod sched;
 mod drive;
 mod task;
 mod agent;
+mod approval;
 mod agent_mcp;
 #[cfg(test)]
 mod tests;
