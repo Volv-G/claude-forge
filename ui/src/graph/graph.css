@@ -216,3 +216,9 @@
 .legacy-note { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 5; font-size: 11px; }
 
 .flow-fill { position: absolute; inset: 0; }
+
+.input-rows { display: flex; flex-direction: column; gap: 8px; }
+.input-row { display: flex; flex-direction: column; gap: 2px; }
+.input-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.input-src { color: var(--link); }
+.gview-side-inline { padding: 10px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }

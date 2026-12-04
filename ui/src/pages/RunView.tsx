@@ -13,18 +13,13 @@ import { QuestionDialog } from "../components/QuestionDialog";
 import { useAuth } from "../state/auth";
 import { elapsed, fmtCost, useNow } from "../util/format";
 import { navigate } from "../util/nav";
+import { nodeOfExec } from "../util/runNode";
+import { NodeInspector } from "../graph/PipelineGraphView";
 
 function totalCost(run: Run): number {
   let c = 0;
   for (const e of Object.values(run.executions)) c += e.agent?.cost_usd ?? 0;
   return c;
-}
-
-/** `code#3` -> node `code` (legacy executions use their own id as the node). */
-function nodeOfExec(execId: string | null | undefined): string | null {
-  if (!execId) return null;
-  const m = /^(.*)#d+$/.exec(execId);
-  return m ? m[1] : execId;
 }
 
 /** Run controls report failures in a browser alert. */
@@ -55,19 +50,25 @@ export function RunView({
 
   const groups = useMemo(() => (run ? nodeExecutions(run) : new Map<string, Execution[]>()), [run?.executions, run?.graph]); // eslint-disable-line react-hooks/exhaustive-deps
   const activations = selNode ? (groups.get(selNode) ?? []) : [];
+  // A node of the graph that has not run yet (no activations): shown by its config, not the run's details.
+  const pendingNode = run && selNode && activations.length === 0 && !pick ? run.graph?.nodes.find((n) => n.id === selNode) : undefined;
   const selected = !run
     ? undefined
-    : (activations.find((e) => e.id === pick) ?? activations[activations.length - 1] ?? (pick ? run.executions[pick] : undefined) ?? run.executions[ROOT_EXECUTION_ID] ?? Object.values(run.executions)[0]);
+    : pendingNode
+      ? undefined
+      : (activations.find((e) => e.id === pick) ?? activations[activations.length - 1] ?? (pick ? run.executions[pick] : undefined) ?? run.executions[ROOT_EXECUTION_ID] ?? Object.values(run.executions)[0]);
 
   // Keep the URL shareable without triggering a route change.
   const selectedExecId = selected?.id;
+  const pendingId = pendingNode?.id;
   useEffect(() => {
     const q = new URLSearchParams();
     if (selectedExecId && selectedExecId !== ROOT_EXECUTION_ID) q.set("exec", selectedExecId);
+    else if (pendingId) q.set("exec", pendingId);
     const qs = q.toString();
     const target = `#/runs/${encodeURIComponent(runId)}${qs ? `?${qs}` : ""}`;
     if (window.location.hash !== target) window.history.replaceState(null, "", target);
-  }, [runId, selectedExecId]);
+  }, [runId, selectedExecId, pendingId]);
 
   if (!run) {
     return (
@@ -147,7 +148,7 @@ export function RunView({
             <span className="muted small">
               {run.graph ? `${run.graph.nodes.length} nodes · ${activationCount} activations` : "old graph model"}
             </span>
-            <span className="muted small">click a node to inspect its activations</span>
+            <span className="muted small">click a node to inspect it · click the background for the run</span>
           </div>
           <div className="graph-canvas">
             <RunGraph
@@ -175,6 +176,18 @@ export function RunView({
               now={now}
               canControl={canControl}
             />
+          ) : pendingNode && run.graph ? (
+            <div className="panel">
+              <div className="panel-head">
+                <div className="panel-title">
+                  <span className="panel-name">{pendingNode.name}</span>
+                  <span className="tag">not run yet</span>
+                </div>
+              </div>
+              <div className="panel-scroll gview-side-inline">
+                <NodeInspector node={pendingNode} view={run.graph} id={pendingNode.id} />
+              </div>
+            </div>
           ) : (
             <div className="muted pad">Select a node.</div>
           )}

@@ -4,6 +4,7 @@ import type { Execution, LogEntry, Run } from "../api/types";
 import { Copyable, JsonView, KV, Section, StatusPill } from "./common";
 import { LogView } from "./LogView";
 import { agentHref } from "../util/agents";
+import { inputRows, nodeCost } from "../util/runNode";
 import { KIND_ICON, KIND_LABEL, elapsed, fmtCost, fmtTime } from "../util/format";
 
 interface Props {
@@ -48,6 +49,8 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
   const isRoot = exec.kind === "pipeline";
   const outputs = isRoot && isEmpty(exec.outputs) ? run.outputs : exec.outputs;
   const inputs = isRoot && isEmpty(exec.inputs) ? run.arguments : exec.inputs;
+  const rows = isRoot ? [] : inputRows(run.graph, exec.node_id, exec.inputs);
+  const nodeTotal = activations.length > 1 ? nodeCost(activations) : 0;
 
   return (
     <div className="panel">
@@ -115,14 +118,32 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
             ["model", exec.agent?.model],
             ["permissions", exec.agent?.permission_mode],
             ["turns / cost", exec.agent ? `${exec.agent.num_turns} · ${fmtCost(exec.agent.cost_usd)}` : undefined],
+            ["all activations", nodeTotal > 0 ? `${activations.length} · ${fmtCost(nodeTotal)}` : undefined],
           ]}
         />
 
-        {!isEmpty(inputs) && (
-          <Section title="Inputs" defaultOpen={false}>
-            <JsonView value={inputs} />
-          </Section>
-        )}
+        {isRoot
+          ? !isEmpty(inputs) && (
+              <Section title="Inputs" defaultOpen={false}>
+                <JsonView value={inputs} />
+              </Section>
+            )
+          : rows.length > 0 && (
+              <Section title={`Inputs (${rows.length})`} defaultOpen>
+                <div className="input-rows">
+                  {rows.map((r) => (
+                    <div key={r.name} className="input-row">
+                      <div className="input-head">
+                        <span className="mono strong">{r.name}</span>
+                        {r.source && <span className={`mono small ${r.source === "literal" ? "muted" : "input-src"}`}>{r.source === "literal" ? "literal" : `← ${r.source}`}</span>}
+                        {!r.required && <span className="muted small">optional</span>}
+                      </div>
+                      {r.hasValue ? <JsonView value={r.value} collapsedLines={8} /> : <span className="muted small">no value</span>}
+                    </div>
+                  ))}
+                </div>
+              </Section>
+            )}
         {!isEmpty(outputs) && (
           <Section title="Outputs" defaultOpen={exec.status !== "running"}>
             <JsonView value={outputs} />

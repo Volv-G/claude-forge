@@ -190,7 +190,11 @@ fn table_covers_every_api_route() {
             rest = &rest[i + ".route(".len()..];
             let q = rest.find('"').unwrap();
             let end = rest[q + 1..].find('"').unwrap();
-            paths.push(rest[q + 1..q + 1 + end].to_string());
+            let path = rest[q + 1..q + 1 + end].to_string();
+            // The public page (`/p/...`) and webhook (`/hooks/...`) routes live outside `/api` and have their own tests.
+            if !path.starts_with("/p/") && !path.starts_with("/hooks/") {
+                paths.push(path);
+            }
         }
     }
     assert_eq!(paths.len(), 80, "number of /api routes changed: update route_policy.rs");
