@@ -72,7 +72,7 @@ fn impl_templates(imp: &NodeImpl) -> Vec<(&'static str, String)> {
             out.extend(a.cwd.clone().map(|s| ("cwd", s)));
             out.extend(a.resume.clone().map(|s| ("resume", s)));
             out.extend(a.model.clone().map(|s| ("model", s)));
-            out.extend(a.worker.clone().map(|s| ("worker", s)));
+            out.extend(a.worker.clone().map(|s| ("role", s)));
             out.extend(a.env.values().cloned().map(|s| ("env", s)));
         }
         NodeImpl::Any(_) => {}

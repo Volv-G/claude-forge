@@ -113,7 +113,7 @@ impl WorktreeManager {
             return Err(conflict(format!("project `{project}` is archived")));
         }
         if !p.workers.contains_key(worker) {
-            return Err(EngineError::NotFound(format!("worker `{worker}` not found")));
+            return Err(EngineError::NotFound(format!("role `{worker}` not found")));
         }
         if !valid_name(name) {
             return Err(invalid("worktree name must be lowercase letters, digits, `-` or `_` (max 64)"));

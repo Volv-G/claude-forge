@@ -97,7 +97,7 @@ pub struct StartRunRequest {
     #[serde(default)]
     pub label: Option<String>,
     /// Project to run in: its pipelines resolve first, its workspace is the
-    /// default, and `worker:` agent nodes use its workers.
+    /// default, and `role:` agent nodes use its roles.
     #[serde(default)]
     pub project: Option<String>,
     /// Worktree (`<worker>/<name>`) of the project to run in: it becomes the run's workspace.
@@ -629,7 +629,7 @@ impl Engine {
             return Err(EngineError::Invalid { message: "pipeline is invalid".into(), diagnostics });
         }
         if project.is_none() && uses_workers(&spec, library.as_ref()) {
-            return Err(invalid("`worker:` agent nodes only work in a project run (pass `project`)"));
+            return Err(invalid("`role:` agent nodes only work in a project run (pass `project`)"));
         }
 
         // Arguments: defaults, then provided values; check required inputs.
@@ -809,7 +809,7 @@ fn coerce(v: Value, ty: Option<ValueType>) -> Value {
     }
 }
 
-/// True if any agent node (inline or in a referenced component) uses `worker:`.
+/// True if any agent node (inline or in a referenced component) uses `role:` (or its alias `worker:`).
 fn uses_workers(spec: &ComponentSpec, library: &FileLibrary) -> bool {
     let Ok((nodes, _)) = spec.as_graph() else { return false };
     nodes.values().any(|n| match &n.component {

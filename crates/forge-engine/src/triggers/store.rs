@@ -314,7 +314,7 @@ impl Triggers {
             TriggerTarget::Worker { name, worktree, message } => {
                 if !p.workers.contains_key(name) {
                     let known: Vec<&str> = p.workers.keys().map(|s| s.as_str()).collect();
-                    return invalid(format!("target: worker `{name}` not found in project `{}` (known: {})", p.id, if known.is_empty() { "none".into() } else { known.join(", ") }));
+                    return invalid(format!("target: role `{name}` not found in project `{}` (known: {})", p.id, if known.is_empty() { "none".into() } else { known.join(", ") }));
                 }
                 check_worktree(worktree)?;
                 if message.trim().is_empty() {

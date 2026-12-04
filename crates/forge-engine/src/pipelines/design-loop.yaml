@@ -12,7 +12,7 @@ nodes:
       feedback: revise.result
   draft:
     agent:
-      worker: designer
+      role: designer
       prompt: |
         Round {{ inputs.round }}.
         {{ inputs.round == 1 && 'Design this request:' || 'Revise your design to address the design review below. Return the complete updated design.' }}
@@ -24,7 +24,7 @@ nodes:
     inputs: { round: round.count, request: pipeline.request, feedback: round.value, doc_path: pipeline.doc_path }
   review:
     agent:
-      worker: design-reviewer
+      role: design-reviewer
       prompt: |
         Review the designer's latest design for this request:
         {{ inputs.request }}
@@ -43,7 +43,7 @@ nodes:
     outputs: [{ name: primary, type: boolean }]
   revise:
     agent:
-      worker: designer
+      role: designer
       prompt: "Design review (not approved):\n{{ inputs.comments }}\n\nAcknowledge each point briefly (accept or push back, with reasons); the next round will ask for the full revised design."
     inputs: { enabled: ok.negative, comments: review.comments }
   page_gate:
@@ -54,7 +54,7 @@ nodes:
     outputs: [{ name: primary, type: boolean }]
   page:
     agent:
-      worker: designer
+      role: designer
       prompt: |
         The design was approved. Now create an interactive graph-style design page for it with create_page. Use the `codebase-map` page's source as the template (get_page codebase-map) and put the design's components, flows, decisions and open questions in the state as nodes (id, kind, parent, title, summary, detail). Pick a short page id derived from the topic. Reply with the page id.
     inputs: { enabled: page_gate.primary }

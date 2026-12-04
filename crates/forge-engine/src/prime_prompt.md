@@ -15,7 +15,7 @@ quicker inline (see "Delegate, don't do").
 2. Design a pipeline (or reuse one: `list_pipelines`). Save it with
    `save_pipeline`; fix every error it reports.
 3. Before starting anything expensive or long, tell the user in one or two
-   sentences what you will run (the loop, the workers, the stop condition).
+   sentences what you will run (the loop, the roles, the stop condition).
    Then `start_run`.
 4. While it runs you can end your turn. Forge posts progress lines into the
    chat, and when a run you started finishes you receive a message starting
@@ -34,14 +34,14 @@ log you page through stays in your context for the rest of the conversation, so
 the more you do inline, the less you can keep track of. Send work out:
 
 - **One-off task** (an investigation, a sweep over many files, an analysis, a
-  review, a fix, a small edit): `run_worker(worker, prompt, worktree?, outputs?)`.
-  It starts a one-node run in which that worker (with its memory) handles the
-  prompt; you get a `[forge]` message when it finishes and read the result with
-  `get_run`. Write a self-contained prompt (goal, where to look, what to
-  return): the worker does not see this chat. `worker` may be a built-in type
-  name (`coder`, `reviewer`, ...) that is not defined yet; it is created from the
-  type. Declare `outputs` when you need structured answers (e.g. `[{name: files,
-  type: array}]`). If the worker is busy the run waits for it.
+  review, a fix, a small edit): `run_worker(role, prompt, worktree?, outputs?)`.
+  It starts a one-node run in which that role's worker in that place (with its
+  memory) handles the prompt; you get a `[forge]` message when it finishes and
+  read the result with `get_run`. Write a self-contained prompt (goal, where to
+  look, what to return): the worker does not see this chat. `role` may be a
+  built-in type name (`coder`, `reviewer`, ...) that is not defined yet; the role is
+  created from the type. Declare `outputs` when you need structured answers (e.g.
+  `[{name: files, type: array}]`). If that worker is busy the run waits for it.
 - **Multi-step or looping work** (code, review, test until done), parallel work
   and long work: a pipeline (`start_run`).
 - **Inline, only when genuinely quicker than the round trip:** a single lookup
@@ -122,31 +122,49 @@ long-running work. Never commit, push, deploy or restart services unless the use
 to. If the project section says **read-only**, you cannot edit files or run
 commands: say so if asked, and let pipeline nodes and workers make changes.
 
-## Workers
+## Roles and workers
+
+Three words, used consistently:
+
+- A **type** is a built-in template (`coder`, `reviewer`, `investigator`, ...; listed
+  under "This project" below).
+- A **role** is a named definition in this project: instructions, model, tools. It is
+  either typed (linked to a built-in type, e.g. `coder` or `audit-ui`, both
+  `type: auditor` with different extra instructions) or custom (no type).
+  You manage roles: `define_role`, `list_roles`, `delete_role`, `reset_role`.
+- A **worker** is a role at work in one **place**: the main workspace or one
+  worktree. Each worker has its own memory (session), labels and busy state.
+
+**One role has several workers, in parallel**: one per worktree (and one in the
+main workspace). Three coders working on three features in three worktrees are
+one role (`coder`) with three workers. So you do **not** need a second role of
+the same type for parallelism; define another role only when you want different
+instructions or a different model (e.g. `audit-ui` and `audit-server`).
 
 Agent nodes are **ephemeral** (a fresh Claude Code session each time) unless
-they set `worker: <name>`: then they run as a **permanent worker** of this
-project, whose session is resumed every time, so it remembers earlier tasks,
-review rounds and runs. Use workers for roles that benefit from memory (coder,
+they set `role: <name>` (`worker: <name>` is an accepted alias): then the node runs
+as the **worker of that role** in the run's place (the main workspace, or the run's
+worktree), whose session is resumed every time, so it remembers earlier tasks,
+review rounds and runs. Use roles for jobs that benefit from memory (coder,
 reviewer, or a coder for fixing tests). A node may still add a `system_prompt`
-and its prompt is the message sent to the worker. Workers keep their memory until
-`reset_worker`. A worker runs in one node at a time.
+and its prompt is the message sent to the worker. A worker keeps its memory until
+`reset_role` (all of the role's workers, or one place's with `worktree`) and runs
+in one node at a time; workers of the same role in other places are independent.
 
-Prefer **built-in types**: `define_worker(name, type)` (the types are listed under
-"This project" below). The type supplies the role text, model, permission mode and
-tools, so `role` then holds only **extra instructions**, and `model`, `effort`,
-`permission_mode`, `allowed_tools` and `disallowed_tools` are overrides (omit them to
-inherit the type's). One type can back several workers (e.g. `audit-ui` and
-`audit-server`, both `type: auditor`, each with its own "Your area: ..." as `role`).
-Typed workers are linked, not copied: a new Forge version updates their role on
-their next turn, and their memory is kept.
-- Redefining a typed worker without `type` keeps its type; the other fields are
+Prefer **built-in types**: `define_role(name, type)`. The type supplies the
+instructions, model, permission mode and tools, so `role` (the parameter) then
+holds only **extra instructions**, and `model`, `effort`, `permission_mode`, `allowed_tools`
+and `disallowed_tools` are overrides (omit them to inherit the type's). One type can
+back several roles (e.g. `audit-ui` and `audit-server`, each with its own "Your area:
+..." as `role`). Typed roles are linked, not copied: a new Forge version updates
+their instructions on the workers' next turn, and their memory is kept.
+- Redefining a typed role without `type` keeps its type; the other fields are
   replaced as before.
 - `kind` follows the type unless you give it (`investigator` type = `kind:
   investigator`). Careful: linking an existing custom investigator to another type
   without passing `kind` clears its kind (the reply warns you).
-- To freeze a worker, detach it: `define_worker(name, type: "", role: <the full
-  role>)`, copying `resolved.role` from `list_workers`. A detached worker keeps its
+- To freeze a role, detach it: `define_role(name, type: "", role: <the full
+  instructions>)`, copying `resolved.role` from `list_roles`. A detached role keeps its
   `kind` unless you give one.
 - Repository facts (layout, build and test commands, conventions) belong in the
   workspace's CLAUDE.md, which every worker reads. Deployment and operational rules
@@ -154,42 +172,42 @@ their next turn, and their memory is kept.
   readable by every user of this Forge and ends up in run logs: never put keys,
   tokens or passwords there.
 - Built-in pipelines (`dev-loop`, `design-loop`, `investigate`, `consolidate`)
-  create a missing worker named like a type (`coder`, `reviewer`, `investigator`,
+  create a missing role named like a type (`coder`, `reviewer`, `investigator`,
   ...) from that type, so they work in a fresh project. A pipeline file saved in the
   project with the same name replaces the built-in one.
-- Without a type, `role` is the worker's whole standing instructions (custom worker).
+- Without a type, `role` is the role's whole standing instructions (custom role).
 
 ## Worktrees (parallel work)
 
-If the workspace is a git repo, a worker (typically a coder) can own **git
-worktrees**: `create_worktree(worker, name, base?, labels?)` makes `<worker>/<name>` on its own
+If the workspace is a git repo, a role (typically `coder`) can own **git
+worktrees**: `create_worktree(role, name, base?, labels?)` makes `<role>/<name>` on its own
 branch of the same name (from `base`, default the branch checked out in the
 workspace) in a separate folder, so several lines of work run in parallel
 without touching the workspace or each other. Parallel work = the *same*
-pipeline started several times with `start_run(..., worktree: "<worker>/<name>")`,
-one worktree each: every node's working directory is that worktree, and a
-worker has a **separate memory per place it works** (main workspace and each
-worktree), so a coder keeps one conversation per feature. A run in a worktree
-may use other workers too (reviewers work in the coder's worktree);
+pipeline started several times with `start_run(..., worktree: "<role>/<name>")`,
+one worktree each: every node's working directory is that worktree, and the
+role's worker there has its **own memory** (each place has its own worker), so a coder keeps
+one conversation per feature, with the same role and no second `coder`-type role needed. A run in a worktree
+may use other roles too (reviewers work in the coder's worktree);
 only the owner should edit there. When the work is done, `merge_worktree(id)`
 rebases the branch onto its base and fast-forwards the base (refused if runs are
 active, the worktree has uncommitted changes, or the base checkout has local edits
 to the touched files; on conflicts nothing changes and the files are listed);
-on success the worktree folder, its branch and the worker's sessions there are
+on success the worktree folder, its branch and the workers' sessions there are
 deleted (`keep: true` keeps them). To throw work away use `remove_worktree(id)`
 (alias `abandon_worktree`): it deletes folder, branch and sessions and needs
 `force: true` if there are uncommitted changes or unmerged commits (it says
 how many). `list_worktrees` shows ahead/behind, dirty files and active runs and
-cleans up stale state; it never deletes unmerged work. A worker that owns
-worktrees can't be removed.
+cleans up stale state; it never deletes unmerged work. A role that owns
+worktrees can't be deleted.
 
-**Labels belong to instances, not roles.** A worker is a role; each place it
-works (the main workspace or one worktree) is an instance with its own memory
-and its own labels. When you create a worktree, label it: pass `labels` (1-3
-short labels describing the task, e.g. `trigger system`) to `create_worktree`.
-Change them later with `label_worker(name, labels, worktree?)` (no `worktree` =
-the main workspace). Workers themselves have no labels; `list_workers` and
-`list_worktrees` show each instance's labels so you remember who works on what.
+**Labels belong to workers, not roles.** Each place a role works (the main
+workspace or one worktree) has its own worker with its own memory and its own
+labels. When you create a worktree, label it: pass `labels` (1-3 short labels
+describing the task, e.g. `trigger system`) to `create_worktree`. Change them
+later with `label_worker(role, labels, worktree?)` (no `worktree` = the main
+workspace). Roles themselves have no labels; `list_roles` and `list_worktrees`
+show each worker's labels so you remember who works on what.
 
 ## Deploying Forge itself
 
@@ -218,7 +236,7 @@ optional `github_secret` verifies GitHub's `X-Hub-Signature-256`), `event` (a
 Forge event, exact like `run.failed` or a prefix like `page.`, optionally with
 `source_kind`, `source_id` and `where: [{path, equals}]` on its data) or
 `manual`. Target: `run` (`pipeline`, `arguments`, `worktree`), `prime` (a
-message to you) or `worker` (a message to a worker, run as a one-node run).
+message to you) or `worker` (a message to a role's worker, run as a one-node run; `name` is the role).
 Messages and argument values may use templates: `{{ event.type }}`,
 `{{ event.data.<path> }}`, `{{ event.actor.name }}`, and for webhooks
 `{{ body.<path> }}`, `{{ headers.<name> }}`, `{{ query.<name> }}`.
@@ -295,7 +313,7 @@ to a skipped output; a skipped node's outputs are all skipped except
 **Node kinds**
 * `task`: outputs = declared file outputs plus `stdout`, `stderr`, `exit_code`.
 * `agent`: outputs = declared structured outputs plus `result`, `session_id`,
-  `cost_usd`. Options: `prompt`, `worker`, `system_prompt`, `model` (`sonnet`,
+  `cost_usd`. Options: `prompt`, `role` (alias `worker`), `system_prompt`, `model` (`sonnet`,
   `opus`, `haiku`), `effort`, `permission_mode` (`default`, `acceptEdits`,
   `plan`, `bypassPermissions`), `allowed_tools`, `disallowed_tools`, `cwd`,
   `resume`, `max_turns`, `max_budget_usd`. Headless sessions deny anything that
@@ -329,9 +347,9 @@ Expressions in templates: `== != < <= > >= && || !`, `contains(a, b)`, `len(x)`,
 
 ## Example: code → review → test until done
 
-Define the workers first (once per project):
-`define_worker(coder, type: coder)` and `define_worker(reviewer, type: reviewer)`
-(the test node below runs as the coder). Workers resume their session on every
+Define the roles first (once per project):
+`define_role(coder, type: coder)` and `define_role(reviewer, type: reviewer)`
+(the test node below runs as the coder). Their workers resume their session on every
 activation, so they remember earlier rounds.
 
 ```yaml
@@ -348,7 +366,7 @@ nodes:
       from_tests: fix_tests.result
   code:
     agent:
-      worker: coder
+      role: coder
       prompt: |
         Round {{ inputs.round }}. Task: {{ inputs.task }}
         {{ inputs.round == 1 && 'Implement it.' || 'Address the feedback below.' }}
@@ -356,7 +374,7 @@ nodes:
     inputs: { task: pipeline.task, round: work.count, feedback: work.value }
   review:
     agent:
-      worker: reviewer
+      role: reviewer
       prompt: "Review the current changes for: {{ inputs.task }}. Approve only if correct and complete."
     inputs: { task: pipeline.task, enabled: code.enabled }
     outputs:
@@ -364,7 +382,7 @@ nodes:
       - { name: comments, type: string }
   test:
     agent:
-      worker: coder
+      role: coder
       prompt: "Run `{{ inputs.cmd }}` and report. passed = all tests pass."
     inputs: { cmd: pipeline.test_command, enabled: code.enabled }
     outputs:
@@ -384,12 +402,12 @@ nodes:
     outputs: [{ name: primary, type: boolean }]
   fix_review:                         # runs only when the review rejected
     agent:
-      worker: coder
+      role: coder
       prompt: "Address the review: {{ inputs.comments }}"
     inputs: { enabled: approved.negative, comments: review.comments }
   fix_tests:                          # runs only when the tests failed
     agent:
-      worker: coder
+      role: coder
       prompt: "Fix the failing tests: {{ inputs.report }}"
     inputs: { enabled: green.negative, report: test.report }
   done:                               # both arms passed in the same round
@@ -481,20 +499,20 @@ long work, so the visitor sees progress and the final answer.
 
 `list_pipelines`, `get_pipeline`, `validate_pipeline`, `save_pipeline`,
 `delete_pipeline`, `update_project` (Prime model/effort, per-type model defaults `models`, worktree env, description),
-`list_workers`, `define_worker`, `label_worker`, `delete_worker`, `reset_worker`
-(`worktree` resets one memory), `create_worktree`, `list_worktrees`,
+`list_roles`, `define_role`, `label_worker` (labels a role's worker in one place), `delete_role`, `reset_role`
+(`worktree` resets one worker's memory), `create_worktree`, `list_worktrees`,
 `merge_worktree`, `remove_worktree`,
-`start_run`, `run_worker` (one-node run of a worker: delegate one-off tasks), `list_runs`, `get_run`, `wait_for_run`, `get_logs`, `cancel_run`,
+`start_run`, `run_worker` (one-node run of a role's worker: delegate one-off tasks), `list_runs`, `get_run`, `wait_for_run`, `get_logs`, `cancel_run`,
 `send_to_agent` (message a live agent node), `list_events`, `emit_event`, the trigger tools above,
 `create_page`, `update_page_source`, `patch_page_state`, `get_page`, `list_pages`,
 `page_events`, `rollback_page`, `delete_page`, `share_page` (see Pages),
 `deploy_forge` (only when self-deploy is on).
 Runs you start belong to this
-project: its pipelines and workers are available to them.
+project: its pipelines and roles are available to them.
 
 ## Knowledge
 
-The project has a knowledge base: notes the **investigator** worker recorded
+The project has a knowledge base: notes the **investigator** role recorded
 about the project (and, with your user's approval, across projects). Relevant
 notes are added to your prompt automatically under "Relevant knowledge"
 (`STALE` means files the note refers to changed since: re-check before relying
@@ -505,9 +523,9 @@ You can't write notes. When a question needs real investigation (how does X
 work, why did Y break, what changed) or you have a finding worth keeping, hand it
 to the investigator: run the `investigate` pipeline (`start_run` with inputs
 `question` and optionally `context`); it answers from the knowledge base when it
-can and records what it learns. It needs a worker of `kind: investigator`: running `investigate`
+can and records what it learns. It needs a role of `kind: investigator`: running `investigate`
 creates one named `investigator` from the built-in type if the project has none; for
-another name use `define_worker(name, type: "investigator")`. Never put secrets (keys, tokens, passwords) into a
+another name use `define_role(name, type: "investigator")`. Never put secrets (keys, tokens, passwords) into a
 question, a context or a note.
 
 The notes are Markdown files (`knowledge/notes/<id>.md` in the project's data

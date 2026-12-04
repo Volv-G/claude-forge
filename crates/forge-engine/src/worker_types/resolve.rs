@@ -62,7 +62,7 @@ pub fn resolve(w: &Worker, p: &Project) -> ResolvedWorker {
     let t = w.worker_type.as_deref().and_then(|id| {
         let t = worker_type(id);
         if t.is_none() {
-            tracing::warn!("worker `{}` has unknown type `{id}`: treating it as a custom worker", w.name);
+            tracing::warn!("role `{}` has unknown type `{id}`: treating it as a custom role", w.name);
         }
         t
     });

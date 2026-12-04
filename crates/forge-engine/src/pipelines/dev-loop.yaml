@@ -52,7 +52,7 @@ nodes:
       tests: tests_red.report
   code:
     agent:
-      worker: coder
+      role: coder
       prompt: |
         Task: {{ inputs.task }}
         Round {{ inputs.round }}. Input from `{{ inputs.source }}`:
@@ -68,7 +68,7 @@ nodes:
       test_command: cmd.value
   review:
     agent:
-      worker: reviewer
+      role: reviewer
       prompt: |
         Review the current uncommitted changes (git diff / git status) for this task:
         {{ inputs.task }}

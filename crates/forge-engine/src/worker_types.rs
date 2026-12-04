@@ -128,7 +128,7 @@ pub fn type_ids() -> String {
 
 /// Error for a type id Forge doesn't know.
 pub fn unknown_type_error(id: &str) -> String {
-    format!("unknown worker type \"{id}\" (built-in types: {})", type_ids())
+    format!("unknown type \"{id}\" (built-in types: {})", type_ids())
 }
 
 #[cfg(test)]

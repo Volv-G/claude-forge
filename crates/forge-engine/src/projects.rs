@@ -267,7 +267,7 @@ pub fn normalize_kind(kind: Option<&str>) -> std::result::Result<Option<String>,
     match kind.map(str::trim).filter(|k| !k.is_empty()) {
         None => Ok(None),
         Some(crate::types::knowledge::KIND_INVESTIGATOR) => Ok(Some(crate::types::knowledge::KIND_INVESTIGATOR.to_string())),
-        Some(other) => Err(format!("unknown worker kind `{other}` (the only kind is `investigator`; omit it for a plain worker)")),
+        Some(other) => Err(format!("unknown role kind `{other}` (the only kind is `investigator`; omit it for a plain role)")),
     }
 }
 
@@ -493,7 +493,7 @@ pub fn normalize_labels(labels: &[String]) -> Result<Vec<String>> {
             out.push(l.to_string());
         }
     }
-    anyhow::ensure!(out.len() <= MAX_LABELS, "at most {MAX_LABELS} labels per instance");
+    anyhow::ensure!(out.len() <= MAX_LABELS, "at most {MAX_LABELS} labels per worker");
     Ok(out)
 }
 
@@ -852,7 +852,7 @@ impl ProjectStore {
     /// Get a worker, creating it from `defaults` if it doesn't exist yet. A typed new worker
     /// (`defaults.worker_type = Some(id)`) gets the template's `kind` unless `defaults.kind` is given.
     pub fn ensure_worker(&self, project: &str, name: &str, defaults: WorkerDefaults) -> Result<Worker> {
-        anyhow::ensure!(valid_name(name), "worker name must be lowercase letters, digits, `-` or `_`");
+        anyhow::ensure!(valid_name(name), "role name must be lowercase letters, digits, `-` or `_`");
         let wtype = check_type(defaults.worker_type.as_deref())?;
         let kind = resolve_kind(defaults.kind.as_deref(), wtype.as_deref(), None, false)?;
         let p = self.update(project, |p| {
@@ -877,7 +877,7 @@ impl ProjectStore {
     /// `kind` when omitted: a typed worker gets the template's kind, a detached worker keeps its
     /// current kind, a custom worker has none; when given (`""` = none) it always wins.
     pub fn define_worker(&self, project: &str, def: WorkerDefaults, name: &str) -> Result<Worker> {
-        anyhow::ensure!(valid_name(name), "worker name must be lowercase letters, digits, `-` or `_`");
+        anyhow::ensure!(valid_name(name), "role name must be lowercase letters, digits, `-` or `_`");
         let wtype_given = check_type(def.worker_type.as_deref())?;
         let def = WorkerDefaults {
             model: crate::types::models::normalize_model(def.model.as_deref().unwrap_or(""), true).map_err(anyhow::Error::msg)?,
@@ -915,7 +915,7 @@ impl ProjectStore {
         let labels = normalize_labels(labels)?;
         let (p, ()) = self.try_update(project, |p| {
             anyhow::ensure!(worktree.is_empty() || p.worktrees.contains_key(worktree), "worktree `{worktree}` not found");
-            let w = p.workers.get_mut(name).with_context(|| format!("worker `{name}` not found"))?;
+            let w = p.workers.get_mut(name).with_context(|| format!("role `{name}` not found"))?;
             if labels.is_empty() {
                 // Don't leave an empty placeholder behind.
                 if let Some(i) = w.instances.get_mut(worktree) {
@@ -934,7 +934,7 @@ impl ProjectStore {
 
     pub fn update_worker(&self, project: &str, name: &str, f: impl FnOnce(&mut Worker)) -> Result<Worker> {
         let (p, ()) = self.try_update(project, |p| {
-            f(p.workers.get_mut(name).with_context(|| format!("worker `{name}` not found"))?);
+            f(p.workers.get_mut(name).with_context(|| format!("role `{name}` not found"))?);
             Ok(())
         })?;
         Ok(p.workers[name].clone())
@@ -962,17 +962,17 @@ impl ProjectStore {
 
     pub fn remove_worker(&self, project: &str, name: &str) -> Result<()> {
         self.try_update(project, |p| {
-            anyhow::ensure!(p.workers.contains_key(name), "worker `{name}` not found");
-            anyhow::ensure!(!self.is_worker_busy(project, name), "worker `{name}` is busy");
+            anyhow::ensure!(p.workers.contains_key(name), "role `{name}` not found");
+            anyhow::ensure!(!self.is_worker_busy(project, name), "role `{name}` is busy");
             let owned: Vec<String> = p.worktrees.values().filter(|w| w.worker == name).map(|w| w.id()).collect();
-            anyhow::ensure!(owned.is_empty(), "worker `{name}` still owns worktrees ({}); remove them first", owned.join(", "));
+            anyhow::ensure!(owned.is_empty(), "role `{name}` still owns worktrees ({}); remove them first", owned.join(", "));
             p.workers.shift_remove(name);
             Ok(())
         })?;
         Ok(())
     }
 
-    /// Serializes use of one worker instance (a session can't run twice at once);
+    /// Serializes use of one worker (a session can't run twice at once);
     /// `worktree` is a worktree id or `""` for the main workspace.
     pub fn worker_lock(&self, project: &str, worker: &str, worktree: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.worker_locks.lock().unwrap().entry(worker_key(project, worker, worktree)).or_default().clone()
@@ -1007,17 +1007,17 @@ impl ProjectStore {
         self.busy_workers.lock().unwrap().contains(&worker_key(project, worker, worktree))
     }
 
-    /// Forget one instance's session (`Some(worktree id or "")`) or all of them (`None`).
+    /// Forget one worker's session (`Some(worktree id or "")`) or all of them (`None`).
     /// Refused while an affected instance is running.
     pub fn reset_worker(&self, project: &str, name: &str, instance: Option<&str>) -> std::result::Result<Worker, ProjectError> {
         // Busy check and reset are one step (see [try_update]).
         let (p, ()) = self.try_update(project, |p| {
-            let w = p.workers.get_mut(name).with_context(|| format!("worker `{name}` not found"))?;
+            let w = p.workers.get_mut(name).with_context(|| format!("role `{name}` not found"))?;
             let affected: Vec<String> = w.instances.keys().filter(|k| instance.is_none_or(|i| i == k.as_str())).cloned().collect();
             for k in &affected {
                 if self.is_instance_busy(project, name, k) {
                     let place = if k.is_empty() { String::new() } else { format!(" in worktree `{k}`") };
-                    return Err(ProjectError::Conflict(format!("worker `{name}` is busy{place}")).into());
+                    return Err(ProjectError::Conflict(format!("a worker of role `{name}` is busy{place}")).into());
                 }
             }
             // Labels describe the place, not the session: they survive a reset.
@@ -1047,7 +1047,7 @@ impl ProjectStore {
     pub fn add_worktree(&self, project: &str, wt: Worktree) -> Result<()> {
         let id = wt.id();
         self.try_update(project, |p| {
-            anyhow::ensure!(p.workers.contains_key(&wt.worker), "worker `{}` not found", wt.worker);
+            anyhow::ensure!(p.workers.contains_key(&wt.worker), "role `{}` not found", wt.worker);
             anyhow::ensure!(!p.worktrees.contains_key(&id), "worktree `{id}` already exists");
             p.worktrees.insert(id.clone(), wt);
             Ok(())
@@ -1357,7 +1357,7 @@ mod tests {
         let w = store.define_worker("demo", typed("coder"), "coder").unwrap();
         assert_eq!(w.worker_type.as_deref(), Some("coder"));
         assert!(w.role.is_empty() && w.model.is_none() && w.allowed_tools.is_empty());
-        assert!(store.define_worker("demo", typed("nope"), "x").unwrap_err().to_string().contains("unknown worker type \"nope\" (built-in types: coder, reviewer"));
+        assert!(store.define_worker("demo", typed("nope"), "x").unwrap_err().to_string().contains("unknown type \"nope\" (built-in types: coder, reviewer"));
         // type omitted keeps the type; the rest is replaced (override).
         let w = store.define_worker("demo", WorkerDefaults { role: "extra".into(), permission_mode: Some("bypassPermissions".into()), ..Default::default() }, "coder").unwrap();
         assert_eq!(w.worker_type.as_deref(), Some("coder"));

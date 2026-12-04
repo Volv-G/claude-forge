@@ -55,7 +55,7 @@ impl WorkerLease {
     async fn acquire(ctx: &RunCtx, sink: &ExecSink, cancel: &CancellationToken, a: &AgentImpl, name: &str, req: &mut AgentRequest) -> Result<WorkerLease, Outcome> {
         let name = name.to_string();
         let Some(project) = ctx.run.project_id.clone() else {
-            return Err(Outcome::failed(Value::Null, format!("node uses worker `{name}` but the run has no project")));
+            return Err(Outcome::failed(Value::Null, format!("node uses role `{name}` but the run has no project")));
         };
         let projects = ctx.projects.clone();
         // A missing worker named like a built-in type is created from it (linked, template defaults;
@@ -76,17 +76,17 @@ impl WorkerLease {
         };
         let from_type = defaults.worker_type.is_some() && !projects.get(&project).is_some_and(|p| p.workers.contains_key(&name));
         if let Err(e) = projects.ensure_worker(&project, &name, defaults) {
-            return Err(Outcome::failed(Value::Null, format!("worker `{name}`: {e:#}")));
+            return Err(Outcome::failed(Value::Null, format!("role `{name}`: {e:#}")));
         }
         if from_type {
-            sink.system(format!("created worker `{name}` from the built-in type"));
+            sink.system(format!("created role `{name}` from the built-in type"));
         }
         let instance = ctx.worktree.clone();
         let lock = projects.worker_lock(&project, &name, &instance);
         let guard = match lock.clone().try_lock_owned() {
             Ok(g) => g,
             Err(_) => {
-                sink.system(format!("waiting for worker `{name}` (busy in another node{})", if instance.is_empty() { String::new() } else { format!(", worktree `{instance}`") }));
+                sink.system(format!("waiting for the worker of role `{name}` (busy in another node{})", if instance.is_empty() { String::new() } else { format!(", worktree `{instance}`") }));
                 tokio::select! {
                     g = lock.lock_owned() => g,
                     _ = cancel.cancelled() => return Err(Outcome::cancelled()),
@@ -95,7 +95,7 @@ impl WorkerLease {
         };
         // Re-read after waiting: the previous user may have advanced the session.
         let Some(w) = projects.get(&project).and_then(|p| p.workers.get(&name).cloned()) else {
-            return Err(Outcome::failed(Value::Null, format!("worker `{name}` was removed")));
+            return Err(Outcome::failed(Value::Null, format!("role `{name}` was removed")));
         };
         let resolved = match projects.get(&project) {
             Some(p) => crate::worker_types::resolve(&w, &p),

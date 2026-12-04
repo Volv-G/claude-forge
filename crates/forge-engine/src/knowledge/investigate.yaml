@@ -14,12 +14,12 @@ inputs:
   - name: worker
     type: string
     default: investigator
-    description: the investigator worker to use
+    description: the investigator role to use
 
 nodes:
   investigate:
     agent:
-      worker: "{{ inputs.worker }}"
+      role: "{{ inputs.worker }}"
       prompt: |
         You are the project's investigator: you find things out and keep what you
         learn in the knowledge base, so nobody has to find it out twice.

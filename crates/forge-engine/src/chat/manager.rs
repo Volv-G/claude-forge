@@ -634,12 +634,12 @@ impl ChatManager {
         if let Some(d) = &project.description {
             s.push_str(&format!("- description: {d}\n"));
         }
-        s.push_str("- built-in worker types (define_worker(name, type)):\n");
+        s.push_str("- built-in role types (define_role(name, type)):\n");
         for t in crate::worker_types::WORKER_TYPES {
             s.push_str(&format!("  - `{}`: {}\n", t.id, t.summary));
         }
         if project.workers.is_empty() {
-            s.push_str("- workers: none defined yet\n");
+            s.push_str("- roles: none defined yet\n");
         } else {
             s.push_str("- workers:\n");
             for w in project.workers.values() {
@@ -662,7 +662,7 @@ impl ChatManager {
                         fmt_labels(&wt.id()),
                         wt.branch,
                         wt.base,
-                        if mem { "worker has memory there" } else { "no memory there yet" }
+                        if mem { "its worker has memory there" } else { "no memory there yet" }
                     ));
                 }
             }

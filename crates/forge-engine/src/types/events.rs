@@ -90,12 +90,12 @@ impl Target {
         if s == "prime" {
             return Ok(Target::Prime);
         }
-        let rest = s.strip_prefix("worker:").with_context(|| format!("invalid target `{s}` (use `prime`, `worker:<name>` or `worker:<name>@<worktree>`)"))?;
+        let rest = s.strip_prefix("worker:").with_context(|| format!("invalid target `{s}` (use `prime`, `worker:<role>` or `worker:<role>@<worktree>`)"))?;
         let (name, worktree) = match rest.split_once('@') {
             Some((n, w)) => (n, Some(w)),
             None => (rest, None),
         };
-        anyhow::ensure!(!name.trim().is_empty(), "invalid target `{s}`: empty worker name");
+        anyhow::ensure!(!name.trim().is_empty(), "invalid target `{s}`: empty role name");
         anyhow::ensure!(worktree.is_none_or(|w| !w.trim().is_empty()), "invalid target `{s}`: empty worktree");
         Ok(Target::Worker { name: name.trim().into(), worktree: worktree.map(|w| w.trim().to_string()) })
     }

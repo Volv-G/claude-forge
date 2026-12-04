@@ -77,19 +77,19 @@ pub fn start_worker_run_with_outputs(engine: &Engine, spec: WorkerRunSpec, on_st
     let p = engine.projects().get(project).with_context(|| format!("project `{project}` not found"))?;
     anyhow::ensure!(
         p.workers.contains_key(worker) || (create_from_type && crate::worker_types::worker_type(worker).is_some()),
-        "worker `{worker}` not found in project `{project}` (define it with define_worker, or use a built-in type name: {})",
+        "role `{worker}` not found in project `{project}` (define it with define_role, or use a built-in type name: {})",
         crate::worker_types::type_ids()
     );
     if let Some(w) = worktree {
         anyhow::ensure!(p.worktrees.contains_key(w), "worktree `{w}` not found in project `{project}`");
     }
-    anyhow::ensure!(crate::projects::valid_name(worker), "invalid worker name `{worker}`");
+    anyhow::ensure!(crate::projects::valid_name(worker), "invalid role name `{worker}`");
     // The message travels as a pipeline input so its text is never parsed as a template.
     let mut spec = json!({
         "name": "worker-turn",
-        "description": format!("One turn of worker `{worker}`"),
+        "description": format!("One turn of role `{worker}`"),
         "inputs": [{"name": "message", "type": "string"}],
-        "nodes": {"turn": {"agent": {"worker": worker, "prompt": "{{ inputs.message }}"}, "inputs": {"message": "pipeline.message"}}},
+        "nodes": {"turn": {"agent": {"role": worker, "prompt": "{{ inputs.message }}"}, "inputs": {"message": "pipeline.message"}}},
     });
     if !outputs.is_empty() {
         let wires: serde_json::Map<String, Value> = outputs.iter().map(|o| (o.name.clone(), Value::String(format!("turn.{}", o.name)))).collect();

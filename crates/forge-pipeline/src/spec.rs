@@ -137,11 +137,11 @@ pub struct AgentImpl {
     /// Extra raw CLI arguments for the runtime.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
-    /// Run as a permanent project worker: the worker's session is resumed (it
-    /// remembers earlier tasks) and its role/model/tools are the defaults for
-    /// this node. Only valid in runs that belong to a project; an undefined
-    /// worker is created on first use from this node's settings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Run as the worker of a project role (YAML key `role:`; `worker:` is an alias): the
+    /// worker's session in the run's place is resumed (it remembers earlier tasks) and the
+    /// role's instructions/model/tools are the defaults for this node. Only valid in runs that
+    /// belong to a project; an undefined role is created on first use from this node's settings.
+    #[serde(default, rename = "role", alias = "worker", skip_serializing_if = "Option::is_none")]
     pub worker: Option<String>,
 }
 
@@ -547,6 +547,29 @@ mod tests {
         // Round trip.
         let again: NodeSpec = serde_json::from_value(serde_json::to_value(&n).unwrap()).unwrap();
         assert_eq!(again, n);
+    }
+
+    #[test]
+    fn agent_role_key_and_worker_alias() {
+        let agent = |key: &str| parse_component(&format!("nodes:
+  a:
+    agent:
+      {key}: coder
+      prompt: hi
+")).unwrap();
+        for key in ["role", "worker"] {
+            let c = agent(key);
+            assert_eq!(c.body.nodes["a"].agent.as_ref().unwrap().worker.as_deref(), Some("coder"), "{key}");
+        }
+        // Both keys at once are a duplicate field; the key serializes as `role`.
+        assert!(parse_component("nodes:
+  a:
+    agent:
+      role: a
+      worker: b
+      prompt: hi
+").is_err());
+        assert!(serde_json::to_string(&agent("worker")).unwrap().contains("\"role\":\"coder\""));
     }
 
     #[test]

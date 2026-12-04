@@ -13,12 +13,12 @@ inputs:
   - name: worker
     type: string
     default: investigator
-    description: the investigator worker to use
+    description: the investigator role to use
 
 nodes:
   consolidate:
     agent:
-      worker: "{{ inputs.worker }}"
+      role: "{{ inputs.worker }}"
       prompt: |
         You are consolidating the knowledge base, scope `{{ inputs.scope }}`: you keep it
         small, correct and easy to use. Work with the knowledge tools of the forge-human

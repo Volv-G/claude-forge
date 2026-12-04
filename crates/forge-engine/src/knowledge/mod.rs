@@ -88,7 +88,7 @@ pub fn check_run_preconditions(pipeline: &str, inline: bool, arguments: &serde_j
         _ => {}
     }
     Err(format!(
-        "this project has no investigator worker `{worker}`: create it first, e.g. define_worker(name: \"{worker}\", type: \"investigator\")"
+        "this project has no investigator role `{worker}`: create it first, e.g. define_role(name: \"{worker}\", type: \"investigator\")"
     ))
 }
 
