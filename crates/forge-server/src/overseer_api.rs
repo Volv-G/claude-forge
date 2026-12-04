@@ -3,6 +3,7 @@
 //! bearer token, like Prime's).
 
 use crate::auth::Principal;
+use crate::mcp::rpc::{self, BatchMode};
 use crate::mcp::{self, ToolOut};
 use crate::support::{bearer_token, canonical_workspace, chat_images, opt_str, req_str, require, tool, Need};
 use crate::projects_api::{self as pa};
@@ -194,64 +195,37 @@ pub(crate) fn mcp_routes() -> Router<AppState> {
 }
 
 pub(crate) async fn mcp_post(State(s): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    if crate::auth::came_through_proxy(&headers) {
-        return (StatusCode::FORBIDDEN, "the MCP endpoint is only available locally").into_response();
+    if let Some(r) = rpc::refuse_proxied(&headers) {
+        return r;
     }
     let token = bearer_token(&headers);
     if !s.chat.verify_token(OVERSEER_ID, token) {
         return (StatusCode::UNAUTHORIZED, "invalid MCP token").into_response();
     }
-    let msg: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => return mcp::rpc_json(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}})),
-    };
-    let items = match msg {
-        Value::Array(items) => items,
-        m => vec![m],
-    };
-    let batch = items.len() != 1;
-    let mut out = Vec::new();
-    for m in items {
-        if let Some(r) = rpc(&s, m).await {
-            out.push(r);
-        }
-    }
-    match (out.len(), batch) {
-        (0, _) => StatusCode::ACCEPTED.into_response(),
-        (1, false) => mcp::rpc_json(out.remove(0)),
-        _ => mcp::rpc_json(Value::Array(out)),
-    }
+    rpc::serve(&OverseerHost { s }, &body, BatchMode::Unwrap).await
 }
 
-async fn rpc(s: &AppState, msg: Value) -> Option<Value> {
-    let id = msg.get("id").cloned()?;
-    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-    let params = msg.get("params").cloned().unwrap_or(Value::Null);
-    let result = match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(mcp::PROTOCOL_FALLBACK),
-            "capabilities": {"tools": {"listChanged": false}},
-            "serverInfo": {"name": "forge-overseer", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "Claude Forge overseer: see, dispatch work to and control projects and their Primes; triage the questions projects ask.",
-        })),
-        "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": tool_defs()})),
-        "tools/call" => {
-            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let (text, is_error) = match call(s, name, &args).await {
-                Ok(Value::String(t)) => (t, false),
-                Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or_default(), false),
-                Err(e) => (e, true),
-            };
-            Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
-        }
-        other => Err((-32601, format!("method not found: {other}"))),
-    };
-    Some(match result {
-        Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
-        Err((code, message)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
-    })
+/// The tools of the overseer agent.
+struct OverseerHost {
+    s: AppState,
+}
+
+impl rpc::ToolHost for OverseerHost {
+    fn server_name(&self) -> &'static str {
+        "forge-overseer"
+    }
+
+    fn instructions(&self) -> &'static str {
+        "Claude Forge overseer: see, dispatch work to and control projects and their Primes; triage the questions projects ask."
+    }
+
+    fn tools(&self) -> Vec<Value> {
+        tool_defs()
+    }
+
+    async fn call(&self, name: &str, args: &Value) -> ToolOut {
+        call(&self.s, name, args).await
+    }
 }
 
 pub(crate) fn tool_defs() -> Vec<Value> {

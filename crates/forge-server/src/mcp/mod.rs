@@ -6,19 +6,23 @@
 //! token, which Forge writes into Prime's MCP config. Every tool is scoped to
 //! the project in the URL.
 
+pub(crate) mod rpc;
+
+pub(crate) use rpc::ToolOut;
+use rpc::BatchMode;
 use crate::support::{bearer_token, opt_str, req_str, strict_string_list, tool};
 use crate::{pages_api, AppState};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
+#[cfg(test)]
+use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use forge_engine::projects::{valid_name, WorkerDefaults};
 use forge_engine::{ExecKind, LogBody, Run, RunStatus, StartRunRequest};
 use forge_pipeline::validate::is_blocking;
 use serde_json::{json, Map, Value};
 use std::time::{Duration, Instant};
-
-pub(crate) const PROTOCOL_FALLBACK: &str = "2025-06-18";
 
 /// The per-project and per-execution MCP endpoints.
 pub(crate) fn routes() -> axum::Router<AppState> {
@@ -34,41 +38,14 @@ pub(crate) async fn mcp_get() -> Response {
 }
 
 pub(crate) async fn mcp_post(State(s): State<AppState>, Path(project): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
-    if crate::auth::came_through_proxy(&headers) {
-        return (StatusCode::FORBIDDEN, "the MCP endpoint is only available locally").into_response();
+    if let Some(r) = rpc::refuse_proxied(&headers) {
+        return r;
     }
     let token = bearer_token(&headers);
     if s.engine.projects().get(&project).is_none() || !s.chat.verify_token(&project, token) {
         return (StatusCode::UNAUTHORIZED, "invalid MCP token").into_response();
     }
-    let msg: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => return rpc_json(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}})),
-    };
-    let ctx = Ctx { s, project };
-    match msg {
-        Value::Array(items) => {
-            let mut out = Vec::new();
-            for m in items {
-                if let Some(r) = ctx.handle(m).await {
-                    out.push(r);
-                }
-            }
-            if out.is_empty() {
-                StatusCode::ACCEPTED.into_response()
-            } else {
-                rpc_json(Value::Array(out))
-            }
-        }
-        m => match ctx.handle(m).await {
-            Some(r) => rpc_json(r),
-            None => StatusCode::ACCEPTED.into_response(),
-        },
-    }
-}
-
-pub(crate) fn rpc_json(v: Value) -> Response {
-    ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response()
+    rpc::serve(&Ctx { s, project }, &body, BatchMode::Array).await
 }
 
 pub(crate) struct Ctx {
@@ -76,43 +53,25 @@ pub(crate) struct Ctx {
     pub(crate) project: String,
 }
 
-/// A tool's result: text for the model, and whether it is an error.
-pub(crate) type ToolOut = Result<Value, String>;
-
-impl Ctx {
-    async fn handle(&self, msg: Value) -> Option<Value> {
-        let id = msg.get("id").cloned();
-        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-        let params = msg.get("params").cloned().unwrap_or(Value::Null);
-        let id = id?; // notifications get no response
-        let result = match method {
-            "initialize" => Ok(json!({
-                "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_FALLBACK),
-                "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "forge", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Claude Forge: design, save and run pipelines for this project; inspect runs; manage workers.",
-            })),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tool_list(self.s.opts.self_deploy)})),
-            "tools/call" => {
-                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                let out = self.call(name, &args).await;
-                let (text, is_error) = match out {
-                    Ok(Value::String(s)) => (s, false),
-                    Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or_default(), false),
-                    Err(e) => (e, true),
-                };
-                Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
-            }
-            other => Err((-32601, format!("method not found: {other}"))),
-        };
-        Some(match result {
-            Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
-            Err((code, message)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
-        })
+impl rpc::ToolHost for Ctx {
+    fn server_name(&self) -> &'static str {
+        "forge"
     }
 
+    fn instructions(&self) -> &'static str {
+        "Claude Forge: design, save and run pipelines for this project; inspect runs; manage workers."
+    }
+
+    fn tools(&self) -> Vec<Value> {
+        tool_list(self.s.opts.self_deploy)
+    }
+
+    async fn call(&self, name: &str, args: &Value) -> ToolOut {
+        Ctx::call(self, name, args).await
+    }
+}
+
+impl Ctx {
     pub(crate) async fn call(&self, name: &str, a: &Value) -> ToolOut {
         match name {
             "list_pipelines" => self.list_pipelines(),
@@ -861,89 +820,69 @@ pub(crate) async fn ask_human(s: &AppState, who: Asking<'_>, a: &Value) -> ToolO
 }
 
 /// `POST /mcp-human`: the per-execution endpoint of pipeline agent nodes. Loopback
-/// only; the bearer token identifies the execution, and the only tool is `ask_human`.
+/// only; the bearer token identifies the execution. Tools: `ask_human`, `cancel_question`,
+/// `end_turn`, the page tools and the knowledge tools.
 pub(crate) async fn mcp_human_post(State(s): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    if crate::auth::came_through_proxy(&headers) {
-        return (StatusCode::FORBIDDEN, "the MCP endpoint is only available locally").into_response();
+    if let Some(r) = rpc::refuse_proxied(&headers) {
+        return r;
     }
     let token = bearer_token(&headers);
     let Some((run_id, exec_id)) = s.engine.resolve_exec_token(token) else {
         return (StatusCode::UNAUTHORIZED, "invalid MCP token").into_response();
     };
-    let msg: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => return rpc_json(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}})),
-    };
-    let items = match msg {
-        Value::Array(items) => items,
-        m => vec![m],
-    };
-    let batch = items.len() != 1;
-    let mut out = Vec::new();
-    for m in items {
-        if let Some(r) = human_rpc(&s, &run_id, &exec_id, m).await {
-            out.push(r);
-        }
-    }
-    match (out.len(), batch) {
-        (0, _) => StatusCode::ACCEPTED.into_response(),
-        (1, false) => rpc_json(out.remove(0)),
-        _ => rpc_json(Value::Array(out)),
-    }
+    rpc::serve(&HumanHost { s, run_id, exec_id }, &body, BatchMode::Unwrap).await
 }
 
-async fn human_rpc(s: &AppState, run_id: &str, exec_id: &str, msg: Value) -> Option<Value> {
-    let id = msg.get("id").cloned()?;
-    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-    let params = msg.get("params").cloned().unwrap_or(Value::Null);
-    let result = match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_FALLBACK),
-            "capabilities": {"tools": {"listChanged": false}},
-            "serverInfo": {"name": "forge-human", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "Ask the human user a question when you are blocked on a decision only they can make; create and update interactive pages (create_page, patch_page_state, …) of this run's project.",
-        })),
-        "ping" => Ok(json!({})),
-        "tools/list" => {
-            let mut tools = vec![ask_human_def(), cancel_question_def(), end_turn_def()];
-            tools.extend(pages_api::tool_defs());
-            let investigator = s.engine.exec_identity(run_id, exec_id).ok().is_some_and(|i| i.project.as_deref().is_some_and(|p| s.engine.knowledge().is_investigator(p, i.worker.as_deref())));
-            tools.extend(crate::knowledge_api::tool_defs(investigator));
-            Ok(json!({"tools": tools}))
+/// The tools of one execution of a pipeline agent node.
+struct HumanHost {
+    s: AppState,
+    run_id: String,
+    exec_id: String,
+}
+
+impl rpc::ToolHost for HumanHost {
+    fn server_name(&self) -> &'static str {
+        "forge-human"
+    }
+
+    fn instructions(&self) -> &'static str {
+        "Ask the human user a question when you are blocked on a decision only they can make; create and update interactive pages (create_page, patch_page_state, …) of this run's project."
+    }
+
+    fn tools(&self) -> Vec<Value> {
+        let (s, run_id, exec_id) = (&self.s, &self.run_id, &self.exec_id);
+        let mut tools = vec![ask_human_def(), cancel_question_def(), end_turn_def()];
+        tools.extend(pages_api::tool_defs());
+        let investigator = s.engine.exec_identity(run_id, exec_id).ok().is_some_and(|i| i.project.as_deref().is_some_and(|p| s.engine.knowledge().is_investigator(p, i.worker.as_deref())));
+        tools.extend(crate::knowledge_api::tool_defs(investigator));
+        tools
+    }
+
+    async fn call(&self, name: &str, args: &Value) -> ToolOut {
+        let (s, run_id, exec_id) = (&self.s, self.run_id.as_str(), self.exec_id.as_str());
+        let project = s.engine.exec_identity(run_id, exec_id).ok().and_then(|i| i.project);
+        if name == "ask_human" {
+            ask_human(s, Asking::Exec(run_id, exec_id), args).await
+        } else if name == "cancel_question" {
+            req_str(args, "qid").and_then(|q| cancel_question(s, Asking::Exec(run_id, exec_id), q))
+        } else if name == "end_turn" {
+            s.engine.end_turn_exec(run_id, exec_id, args).map(end_turn_ack).map_err(|e| e.to_string())
+        } else if let Some(r) = crate::knowledge_api::mcp_call(s, project.as_deref(), crate::knowledge_api::Who::Exec { run_id, exec_id }, name, args).await {
+            r
+        } else {
+            // Page tools are scoped to the project of the run.
+            match s.engine.get_run(run_id).ok().and_then(|r| r.project_id) {
+                Some(project) => pages_api::call(s, &project, "agent", name, args).unwrap_or_else(|| Err(format!("unknown tool `{name}`"))),
+                None if pages_api::TOOL_NAMES.contains(&name) => Err("page tools need a run that belongs to a project".to_string()),
+                None => Err(format!("unknown tool `{name}`")),
+            }
         }
-        "tools/call" => {
-            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let project = s.engine.exec_identity(run_id, exec_id).ok().and_then(|i| i.project);
-            let out = if name == "ask_human" {
-                ask_human(s, Asking::Exec(run_id, exec_id), &args).await
-            } else if name == "cancel_question" {
-                req_str(&args, "qid").and_then(|q| cancel_question(s, Asking::Exec(run_id, exec_id), q))
-            } else if name == "end_turn" {
-                s.engine.end_turn_exec(run_id, exec_id, &args).map(end_turn_ack).map_err(|e| e.to_string())
-            } else if let Some(r) = crate::knowledge_api::mcp_call(s, project.as_deref(), crate::knowledge_api::Who::Exec { run_id, exec_id }, name, &args).await {
-                r
-            } else {
-                // Page tools are scoped to the project of the run.
-                match s.engine.get_run(run_id).ok().and_then(|r| r.project_id) {
-                    Some(project) => pages_api::call(s, &project, "agent", name, &args).unwrap_or_else(|| Err(format!("unknown tool `{name}`"))),
-                    None if pages_api::TOOL_NAMES.contains(&name) => Err("page tools need a run that belongs to a project".to_string()),
-                    None => Err(format!("unknown tool `{name}`")),
-                }
-            };
-            let (text, is_error) = match out {
-                Ok(Value::String(t)) => (t, false),
-                Ok(v) => (v.to_string(), false),
-                Err(e) => (e, true),
-            };
-            Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
-        }
-        other => Err((-32601, format!("method not found: {other}"))),
-    };
-    Some(match result {
-        Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
-        Err((code, message)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
-    })
+    }
+
+    /// Compact JSON, unlike the other endpoints.
+    fn render(&self, v: &Value) -> String {
+        v.to_string()
+    }
 }
 
 fn worker_json(w: &forge_engine::projects::Worker, p: &forge_engine::projects::Project) -> Value {
@@ -1554,11 +1493,11 @@ mod self_deploy_tests {
 }
 
 #[cfg(test)]
-#[path = "mcp_human_tests.rs"]
+#[path = "../mcp_human_tests.rs"]
 mod ask_human_tests;
 
 #[cfg(test)]
-#[path = "knowledge_tests.rs"]
+#[path = "../knowledge_tests.rs"]
 mod knowledge_tests;
 
 #[cfg(test)]
