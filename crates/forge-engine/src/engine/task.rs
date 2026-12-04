@@ -100,7 +100,12 @@ pub(super) async fn run_task(ctx: &RunCtx, exec_id: &str, t: &TaskImpl, declared
         .env("FORGE_EXECUTION_ID", exec_id)
         .env("FORGE_WORKSPACE", &ctx.workspace)
         .env("FORGE_WORKDIR", &work)
-        .env("FORGE_OUTPUTS_DIR", &outputs_dir);
+        .env("FORGE_OUTPUTS_DIR", &outputs_dir)
+        .env("FORGE_DATA_DIR", ctx.store.root());
+    // The running binary, so a task can call back into `forge` (e.g. `forge insights aggregate`).
+    if let Ok(exe) = std::env::current_exe() {
+        cmd.env("FORGE_EXE", exe);
+    }
     for (k, v) in &ctx.extra_env {
         cmd.env(k, v);
     }

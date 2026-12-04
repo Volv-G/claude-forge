@@ -10,6 +10,7 @@ pub mod error;
 pub mod events;
 pub mod exec_sessions;
 pub mod git;
+pub mod insights;
 pub mod knowledge;
 pub mod library;
 pub mod model;

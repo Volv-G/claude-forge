@@ -35,6 +35,8 @@ fn forbidden() -> Vec<(&'static str, Vec<&'static str>)> {
     stores_no.extend(UPPER);
     let mut engine_no = Vec::new();
     engine_no.extend(UPPER);
+    let mut insights_no = vec!["engine"];
+    insights_no.extend(UPPER);
     vec![
         ("projects", stores_no.clone()),
         ("questions", stores_no.clone()),
@@ -44,6 +46,8 @@ fn forbidden() -> Vec<(&'static str, Vec<&'static str>)> {
         ("deliveries", stores_no.clone()),
         ("events", stores_no),
         ("engine", engine_no),
+        // Beside the stores: reads run and chat files directly (docs/design/self-improvement.md section 3).
+        ("insights", insights_no),
         // The upper layer imports the engine; nothing below it may import it.
         ("worker_runs", vec!["chat", "overseer", "triggers", "backlog"]),
         ("chat", vec!["overseer", "triggers", "backlog"]),

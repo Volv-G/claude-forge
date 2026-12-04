@@ -809,3 +809,20 @@ output_values: { o: ok.stdout, e: e.stdout }
     assert_eq!(run.outputs["o"], json!("fine"));
     assert!(run.executions.values().all(|e| e.status.is_terminal()), "{}", dump(&run));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tasks_can_call_back_into_forge() {
+    // FORGE_EXE (the running binary) and FORGE_DATA_DIR (the engine's data folder) are set for task nodes.
+    let engine = engine("selfenv");
+    let run = run_yaml(
+        &engine,
+        "nodes:\n  env: { task: { shell: bash, script: 'echo \"$FORGE_DATA_DIR\"; test -f \"$FORGE_EXE\" && echo exe-ok' } }\noutput_values:\n  out: env.stdout\n",
+        Map::new(),
+    )
+    .await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    let out = run.outputs["out"].as_str().unwrap().to_string();
+    assert!(out.contains("exe-ok"), "{out}");
+    let dir = out.lines().next().unwrap().replace(char::from(92), "/").to_lowercase();
+    assert!(dir.contains("selfenv"), "{out}");
+}

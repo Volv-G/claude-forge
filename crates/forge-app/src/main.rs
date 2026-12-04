@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 mod commit;
 mod deploy_stage;
+mod insights_cmd;
 
 /// The git commit this binary was built from (build.rs).
 const COMMIT: &str = env!("FORGE_COMMIT");
@@ -83,6 +84,13 @@ enum Command {
         #[arg(long, env = "FORGE_DATA_DIR", global = true)]
         data_dir: Option<PathBuf>,
     },
+    /// Analyse recorded runs and chats (docs/design/self-improvement.md).
+    Insights {
+        #[command(subcommand)]
+        action: InsightsAction,
+        #[arg(long, env = "FORGE_DATA_DIR", global = true)]
+        data_dir: Option<PathBuf>,
+    },
     /// Run a pipeline in the terminal (no server).
     Run {
         /// Pipeline file, or the name of a pipeline in the library.
@@ -98,6 +106,26 @@ enum Command {
     },
     /// Check a pipeline file for errors.
     Validate { file: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum InsightsAction {
+    /// Write the usage report (JSON) of a time window. Reads only. In a pipeline the projects come
+    /// from FORGE_INSIGHTS_PROJECTS, set by the engine.
+    Aggregate {
+        /// Window to look at, like 7d, 12h or 90m (at most 30d).
+        #[arg(long, default_value = "7d")]
+        since: String,
+        /// Write the report here (default: print it).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Comma-separated project ids. Only for an admin running this by hand; refused when FORGE_INSIGHTS_PROJECTS is set.
+        #[arg(long)]
+        projects: Option<String>,
+        /// Also analyse the overseer's chat and project-less runs.
+        #[arg(long)]
+        include_overseer: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -215,6 +243,12 @@ async fn main() -> Result<()> {
         .init();
     let cli = Cli::parse();
     match cli.command {
+        Command::Insights { action, data_dir } => {
+            let data_dir = data_dir.unwrap_or_else(|| home().join(".claude-forge"));
+            match action {
+                InsightsAction::Aggregate { since, out, projects, include_overseer } => insights_cmd::aggregate_command(&data_dir, &since, out, projects, include_overseer),
+            }
+        }
         Command::User { action, data_dir } => user_command(action, data_dir.unwrap_or_else(|| home().join(".claude-forge"))),
         Command::Serve { engine, host, port, ui_dir, require_auth, secure_cookies, workspace_roots, inline_role, prime_role, session_dirs, dev_cors, self_deploy, deploy_target_dir } => {
             let config = engine.config(None)?;
