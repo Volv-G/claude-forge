@@ -72,7 +72,7 @@ if (@($appAcl | Where-Object { $_ -match [regex]::Escape($ServiceAccount) -and $
 }
 
 # ---- 3. The scheduled task (SYSTEM, on demand only) ---------------------------------
-$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$sdScript`""
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$sdScript`" -Port $($settings["FORGE_PORT"])"
 $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
 $taskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30)

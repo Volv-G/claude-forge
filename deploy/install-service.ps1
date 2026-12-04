@@ -7,7 +7,7 @@
 .DESCRIPTION
     * Builds and stages forge.exe, the UI and claude.exe in
       %ProgramData%\ClaudeForge\app (deploy\build.ps1) unless -SkipBuild.
-    * Creates/updates the local standard user 'forge' (hidden from the sign-in
+    * Creates/updates the local standard user (default name `forge`, see FORGE_SERVICE_ACCOUNT; hidden from the sign-in
       screen) with a random password that is only handed to the service
       manager - nobody needs to know it.
     * Data (users, sessions, runs) lives in %ProgramData%\ClaudeForge\data,
@@ -36,9 +36,11 @@ param(
     [string]$ClaudeAuth = "",
     [switch]$ResetClaudeAuth,
     [switch]$SkipBuild,
-    # Optional: CARGO_TARGET_DIR of the self-deploy build (e.g. D:\ForgeCache\target-deploy).
+    # Optional: CARGO_TARGET_DIR of the self-deploy build (e.g. D:\forge-cache\target-deploy).
     # Default: %USERPROFILE%\forge-target-deploy of the service account.
-    [string]$DeployTargetDir
+    [string]$DeployTargetDir,
+    # Optional: path to nssm.exe. Default: nssm.exe on PATH, then tools\nssm.exe, then a download from nssm.cc.
+    [string]$NssmPath
 )
 
 . "$PSScriptRoot\_common.ps1"
@@ -56,7 +58,7 @@ $serviceName = Get-ServiceName
 $install = Get-InstallDir
 $forge = Join-Path $install "forge.exe"
 $claudeExe = Join-Path $install "claude.exe"
-$nssm = Find-Nssm
+$nssm = Find-Nssm $NssmPath
 
 if (-not (Test-Path $Workspace)) { Write-Error "Workspace '$Workspace' does not exist."; exit 1 }
 

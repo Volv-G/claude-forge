@@ -52,7 +52,7 @@ read the project repo (it has Modify on the workspace).
    sha256 there, waits ~8 s (so the Prime turn can finish its message), stops
    the service with nssm, backs up `app\forge.exe` + `app\ui` to `app\prev\`
    (one previous version), copies the new files in, starts the service and
-   polls `http://127.0.0.1:7300/api/health` for up to 60 s. The reported
+   polls `http://127.0.0.1:<port>/api/health` for up to 60 s. The reported
    `commit` must equal the manifest's.
 4. On any failure after the stop it restores `app\prev` and restarts
    (`rolled_back`). It always writes `data\deploy\last.json`
@@ -89,9 +89,9 @@ without git; `FORGE_COMMIT` in the environment overrides it) and shown in
   Residual risks: a hostile `forge` could swap a staged directory for a link
   between the check and the copy to read (not write) a file into `app\ui`,
   which it can read anyway; and it can fake `last.json` (only a chat notice).
-* **SYSTEM never writes into a folder `forge` controls.** `forge` has Modify on `datadeploy`, so
-  the script writes its log and `last.json` to a SYSTEM-only folder (`appself-deployogs`) and only
-  *publishes* copies into `datadeploy` at the end: it refuses if `datadeploy` is a junction/reparse
+* **SYSTEM never writes into a folder `forge` controls.** `forge` has Modify on `data\deploy`, so
+  the script writes its log and `last.json` to a SYSTEM-only folder (`app\self-deploy\logs`) and only
+  *publishes* copies into `data\deploy` at the end: it refuses if `data\deploy` is a junction/reparse
   point and deletes any existing target first (never writing through a link or hard link).
 * The MCP tool exists only with `--self-deploy` and only for a project's Prime
   (which needs the Prime role, admin by default). Everything the deploy
@@ -102,7 +102,7 @@ without git; `FORGE_COMMIT` in the environment overrides it) and shown in
 ## Moving the build cache to another drive
 
 The build cache (`CARGO_TARGET_DIR`) defaults to `%USERPROFILE%\forge-target-deploy` of the
-service account. Use `forge serve --deploy-target-dir D:\ForgeCache\target-deploy` (or env
+service account. Use `forge serve --deploy-target-dir D:\forge-cache\target-deploy` (or env
 `FORGE_DEPLOY_TARGET_DIR`) to put it elsewhere; the service account needs Modify there. The
 installers take it as an optional parameter (`-DeployTargetDir`) on `install-service.ps1` /
 `install-self-deploy.ps1`. The deploy checkout (`<data>\deploy\src`) stays where it is.

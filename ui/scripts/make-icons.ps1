@@ -1,6 +1,6 @@
 # Regenerates ui/public/icons from the 1024 px originals (not committed).
-# Usage: powershell -File ui/scripts/make-icons.ps1 [-Source D:\ForgeIcons\chosen]
-param([string]$Source = "D:\ForgeIcons\chosen")
+# Usage: powershell -File ui/scripts/make-icons.ps1 -Source <folder with the 1024 px PNGs>
+param([Parameter(Mandatory = $true)][string]$Source)
 Add-Type -AssemblyName System.Drawing
 $out = Join-Path $PSScriptRoot "..\public\icons"
 New-Item -ItemType Directory -Force $out | Out-Null

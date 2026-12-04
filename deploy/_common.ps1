@@ -62,24 +62,23 @@ function Get-ForgeSettings {
         FORGE_PORT       = "7300"
         FORGE_URL_PREFIX = "/forge"
         FORGE_DATA_DIR   = (Join-Path $env:ProgramData "ClaudeForge\data")
-        FORGE_WORKSPACE  = (Join-Path $profileDir "GitHub")
+        FORGE_WORKSPACE  = (Join-Path $profileDir "forge-workspace")
         FORGE_SERVICE_ACCOUNT = "forge"
     }
     foreach ($k in $defaults.Keys) { if (-not $s[$k]) { $s[$k] = $defaults[$k] } }
     return $s
 }
 
-function Find-Nssm {
+function Find-Nssm([string]$NssmPath) {
+    if ($NssmPath) {
+        if (-not (Test-Path $NssmPath)) { throw "nssm.exe not found at $NssmPath" }
+        return (Resolve-Path $NssmPath).Path
+    }
+    $onPath = Get-Command nssm.exe -ErrorAction SilentlyContinue
+    if ($onPath) { return $onPath.Source }
     $root = Get-ForgeRoot
     $local = Join-Path $root "tools\nssm.exe"
     if (Test-Path $local) { return $local }
-    # Reuse the copy ExampleApp already downloaded, if present.
-    $exampleapp = Join-Path $env:USERPROFILE "GitHub\ExampleApp\tools\nssm.exe"
-    if (Test-Path $exampleapp) {
-        New-Item -ItemType Directory -Force -Path (Split-Path $local) | Out-Null
-        Copy-Item $exampleapp $local
-        return $local
-    }
     Write-Host "Downloading NSSM..." -ForegroundColor Cyan
     $tools = Split-Path $local
     New-Item -ItemType Directory -Force -Path $tools | Out-Null

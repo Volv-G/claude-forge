@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn names_and_ids() {
-        assert_eq!(project_dir_name(Path::new(r"C:\Users\alice\GitHub\claude-forge")), "C--Users-alice-GitHub-claude-forge");
+        assert_eq!(project_dir_name(Path::new(r"C:\Users\alice\work\demo-app")), "C--Users-alice-work-demo-app");
         assert!(is_session_id("1bbabc3f-ff2b-41b0-98df-fd41a3a8163d"));
         assert!(!is_session_id("1bbabc3f-ff2b-41b0-98df-fd41a3a8163"));
         assert!(!is_session_id("../../etc/passwd-aaaaaaaaaaaaaaaaaaaaaaa"));

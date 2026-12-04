@@ -27,7 +27,7 @@ Other relevant behaviour today:
 
 ### This project's workers
 
-From `project.json` in `C:\ProgramData\ClaudeForge\data\projects\claude-forge`:
+From the `project.json` of an example project:
 
 | worker | kind | model | perm | allowed | disallowed | role chars |
 |---|---|---|---|---|---|---|
@@ -42,7 +42,7 @@ Each role has three parts:
 
 1. **A generic job description.** "You review the current uncommitted changes… approve only when you'd merge it".
 2. **Project facts.** "Rust backend in crates/…". These have already drifted: the coder role still names `forge-core` and `forge-cli`.
-3. **Deployment rules.** "never touch port 7300", the cargo PATH, test ports 7390-7399.
+3. **Deployment rules.** "never touch the production port", the cargo PATH, test ports.
 
 The six auditors share about 80% of their text and differ only in one "Your area: …" paragraph.
 
@@ -67,7 +67,7 @@ Notes on the defaults:
   - Every run adds `--permission-prompts none` unless the caller passes its own (`claude_code.rs:132-133`).
   - `Bash`, `Edit` and `Write` are pre-allowed in the template's tool list.
 
-  A project that wants bypass sets it as an override, as this one does (section 7).
+  A project that wants bypass sets it as an override (section 7).
 - **The designer lists the page tools.** `register_human_mcp` adds only `ask_human`, `end_turn` and the knowledge tools (`engine.rs:2127-2140`). Under `acceptEdits` the page tools would otherwise be denied. Today they work only because this project's designer runs with `bypassPermissions`.
 - **Models are aliases** (`sonnet`, `opus`), so they don't go stale when model versions change.
 
@@ -175,7 +175,7 @@ There are three layers, each with its own home. No new templating language is ad
 
    The roles never name a language, a crate or a port.
 2. **Repository facts belong in the workspace's `CLAUDE.md`.** This covers the layout, build and test commands and conventions. Forge passes only `--append-system-prompt` (`claude_code.rs:110`), so Claude Code still loads `CLAUDE.md` from the working directory by default. The facts get versioned with the code, so they stop drifting the way the coder's `forge-core` mention did. Human contributors to the open-source repo benefit from the same file. The templates tell workers to read `CLAUDE.md` and README first.
-3. **Deployment and operational rules go in a new project setting, `worker_context: Option<String>`.** These are rules that must not be committed, such as "you run as the production service account; never touch port 7300; cargo PATH; test ports 7390-7399; CARGO_TARGET_DIR".
+3. **Deployment and operational rules go in a new project setting, `worker_context: Option<String>`.** These are rules that must not be committed, such as "you run as the production service account; never touch the production port; cargo PATH; test ports; CARGO_TARGET_DIR".
    - The setting goes into every worker's prompt (section 3.2), not into Prime's.
    - Prime sets it with `update_project(worker_context)`; the REST call is `PATCH /api/projects/{id}`, which requires `prime_role`.
    - Limit: 4000 characters.
@@ -295,35 +295,9 @@ The surprise risk is managed in three ways:
 
 This also answers "show that a newer template exists". For linked workers it cannot happen, because they always run the current template. For detached workers the user has deliberately opted out, so they get no signal. A "re-link" is just `define_worker(name, type: X)`.
 
-## 7. Migrating this project (f)
+## 7. Migrating existing workers
 
-The migration doesn't touch sessions. `ProjectStore::define_worker` only sets the definition fields and leaves `instances` alone (`projects.rs:582-588`). Every call below keeps each worker's memory in the main workspace and in its worktrees. The migration isn't automatic in code, because the old roles contain project text that shouldn't be thrown away silently. It is a one-time runbook that Prime runs after the deploy (or a user runs through the UI and Prime).
-
-0. **Back up** `projects/claude-forge/project.json` to `project.json.pre-types`.
-1. **`update_project(worker_context: …)`** with the deployment rules taken from today's coder role:
-   - the production service account;
-   - never kill processes by image name; only stop PIDs you started;
-   - port 7300 and the ClaudeForge service are off limits;
-   - test ports 7390-7399 and your own data dir under `$HOME`;
-   - tests delete only their own folders;
-   - cargo PATH via `$HOME`;
-   - CARGO_TARGET_DIR (on D: in worktrees, otherwise `/d/ForgeCache/target-main`);
-   - no commit, push or deploy unless the task says so.
-2. **Add `CLAUDE.md` to the repo: a dev-loop task for the coder**, reviewed and committed like any other change. It contains the crate list (forge-pipeline, forge-engine, forge-server, forge-app, ui/) and the test commands (`cargo test --workspace`; in ui/: `npm test`, `npm run build`). This also fixes the stale crate names.
-3. **Re-define each worker with a type.** This keeps today's effective model and permissions as overrides only where they differ from the template:
-
-| worker | call |
-|---|---|
-| coder | `type: coder, permission_mode: bypassPermissions` |
-| reviewer | `type: reviewer` |
-| investigator | `type: investigator, permission_mode: bypassPermissions` (`kind` omitted, so it is set to `investigator` from the template, 3.3; passing `kind: "investigator"` explicitly also works) |
-| designer | `type: designer, permission_mode: bypassPermissions, role: "You may only write under docs/design/. Reuse the codebase-map page's source as the template for design pages."` |
-| design-reviewer | `type: design-reviewer` |
-| audit-runtime … audit-ui | `type: auditor, role: "<the 'Your area:' paragraph of each current role>"` (six calls) |
-
-4. **Check with `list_workers`.** Every worker should show `type` and `has_memory: true` where it had memory before. The investigator should still show `kind: investigator`. Compare each `resolved.role` with the old role for lost project rules. Then run `investigate` once with a trivial question, to confirm the knowledge tools still work.
-
-Project pipelines keep working unchanged: `dev-loop`, `design-loop` and `module-audit` in `projects/claude-forge/pipelines/` shadow the built-ins by name (`library.rs:91-100`).
+Defining a worker with a type doesn't touch its sessions: `ProjectStore::define_worker` only sets the definition fields and leaves `instances` alone, so each worker keeps its memory. Migration is not automatic, because old roles may contain project text that shouldn't be thrown away silently. A project re-defines each worker with `type`, moves project-specific rules into `worker_context` and keeps overrides only where they differ from the template. Afterwards `list_workers` shows `type` and the resolved role for review.
 
 ## 8. Built-in pipelines (h)
 
@@ -398,7 +372,7 @@ There is one more option: a project-level `test_command` setting that the built-
 Compatibility:
 
 - Old `project.json` files have no `type`, so they load as custom workers with exactly today's behaviour.
-- Old Forge versions reading a new file ignore `type`. A typed worker's `role` then holds only its extras, which is a degraded role but doesn't fail to load. A downgrade is rare, and the backup from section 7 covers it.
+- Old Forge versions reading a new file ignore `type`. A typed worker's `role` then holds only its extras, which is a degraded role but doesn't fail to load. A downgrade is rare, and a backup of `project.json` taken before migrating (section 7) covers it.
 
 Tests:
 
@@ -433,9 +407,9 @@ Tests:
 
 None. None of the remaining decisions need the user. The three questions from round 1 are settled:
 
-- **Coder default `permission_mode`: `acceptEdits`.** Headless runs pass `--permission-prompts none` (`claude_code.rs:132-133`), and Bash, Edit and Write are pre-allowed. This project keeps `bypassPermissions` as an override (section 7).
+- **Coder default `permission_mode`: `acceptEdits`.** Headless runs pass `--permission-prompts none` (`claude_code.rs:132-133`), and Bash, Edit and Write are pre-allowed. A project that wants bypass keeps it as an override (section 7).
 - **Scope of `worker_context`: workers only.** Prime's prompt has its own rules.
-- **`CLAUDE.md` for this repo:** the dev-loop coder writes it (section 7, step 2).
+- **`CLAUDE.md` for this repo:** the dev-loop coder writes it (see the repository's `CLAUDE.md`).
 
 ## Changelog
 

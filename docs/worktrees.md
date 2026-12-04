@@ -23,9 +23,9 @@ workspace to be a git repository.
 
 By default new worktrees go to `<data>/projects/<project>/worktrees/<worker>/<name>`.
 To keep them off the system drive set the project's `worktrees_dir` to an absolute
-folder (e.g. `D:\ForgeWorktrees`): new worktrees are then created at
+folder (e.g. `D:\forge-worktrees`): new worktrees are then created at
 `<worktrees_dir>/<project>/<worker>/<name>`. Set it with `PATCH /api/projects/{id}`
-(`{"worktrees_dir": "D:\ForgeWorktrees"}`; `""` clears it) or the MCP `update_project`
+(`{"worktrees_dir": "D:\forge-worktrees"}`; `""` clears it) or the MCP `update_project`
 tool (`worktrees_dir`). The folder is validated and created: it must be absolute (no
 `.`/`..`), not inside the project workspace, not be (or contain) the data folder, the
 workspace or the user's profile root, and be writable by the service account.

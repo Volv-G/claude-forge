@@ -266,10 +266,10 @@ mod tests {
     #[test]
     fn discovery_reads_head_title_count_and_filters() {
         let root = tmp("disc");
-        let folder = root.join("C--Users-alice-GitHub-Demo-App");
+        let folder = root.join("C--Users-alice-work-demo-app");
         std::fs::create_dir_all(&folder).unwrap();
         let sid = "1bbabc3f-ff2b-41b0-98df-fd41a3a8163d";
-        let cwd = r"C:\\Users\\alice\\GitHub\\Demo App";
+        let cwd = r"C:\\Users\\alice\\work\\demo-app";
         let lines = [
             r#"{"type":"file-history-snapshot","messageId":"x"}"#.to_string(),
             format!(r#"{{"type":"user","isMeta":true,"cwd":"{cwd}","sessionId":"{sid}","message":{{"role":"user","content":"<system-reminder>x</system-reminder>"}}}}"#),
@@ -287,7 +287,7 @@ mod tests {
 
         let all = list_sessions_in(vec![root.clone()], None, None, 20);
         let s = all.sessions.iter().find(|s| s.session_id == sid).unwrap();
-        assert_eq!(s.workspace, r"C:\Users\alice\GitHub\Demo App");
+        assert_eq!(s.workspace, r"C:\Users\alice\work\demo-app");
         assert!(s.workspace_exact);
         assert_eq!(s.title.as_deref(), Some("Recipe importer"));
         assert_eq!(s.first_user_message.as_deref(), Some("Add a recipe importer"));
@@ -295,7 +295,7 @@ mod tests {
         let o = all.sessions.iter().find(|s| s.folder == "C--tmp-other").unwrap();
         assert_eq!((o.workspace.as_str(), o.workspace_exact, o.title.as_deref()), (r"C:\tmp\other", false, Some("S")));
 
-        assert_eq!(list_sessions_in(vec![root.clone()], None, Some("c:/users/ALICE/github/demo app/"), 20).total, 1);
+        assert_eq!(list_sessions_in(vec![root.clone()], None, Some("c:/users/ALICE/work/demo-app/"), 20).total, 1);
         assert_eq!(list_sessions_in(vec![root.clone()], Some("IMPORTER"), None, 20).total, 1);
         assert_eq!(list_sessions_in(vec![root.clone()], Some("c--tmp"), None, 20).total, 1);
         assert_eq!(list_sessions_in(vec![root.clone()], None, None, 1).sessions.len(), 1);

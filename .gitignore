@@ -5,3 +5,4 @@ ui/dist/
 *.log
 forge.env
 tools/
+*.tsbuildinfo

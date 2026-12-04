@@ -27,7 +27,7 @@
 #>
 param(
     [int]$DelaySeconds = 8,
-    [int]$Port = 7300,
+    [Parameter(Mandatory = $true)][int]$Port,
     [string]$ServiceName = "ClaudeForge"
 )
 

@@ -5,7 +5,7 @@
     that reverse-proxies to the local forge service.
 
 .DESCRIPTION
-    Mirrors ExampleApp's setup (scripts/setup-iis.ps1 in the ExampleApp repo):
+    Sets up IIS to reverse-proxy to the forge service:
       * Installs URL Rewrite 2.1 + ARR 3.0 if missing
       * Enables the ARR proxy and disables response buffering (SSE)
       * Creates app pool 'ClaudeForge' (no managed code, long idle timeout)
@@ -13,13 +13,13 @@
         %ProgramData%\ClaudeForge\iis, which the IIS worker can read
       * Creates/updates the Application <ParentSite>/<UrlPrefix>
       * Ensures an HTTPS (SNI) binding + cert for the public host, unless one
-        already exists (e.g. created by ExampleApp's setup)
+        already exists
       * Saves the settings to forge.env
 
     Must run as Administrator.
 
 .PARAMETER PublicHost
-    Public hostname. Defaults to forge.env, then ExampleApp's secrets.env.
+    Public hostname. Defaults to FORGE_PUBLIC_HOST in forge.env, then a prompt.
 .PARAMETER Thumbprint
     Cert in LocalMachine\My for the host (only needed if no HTTPS binding exists).
 .PARAMETER ParentSite
@@ -49,13 +49,6 @@ $UrlPrefix = $UrlPrefix.TrimEnd("/")
 if (-not $UrlPrefix) { Write-Error "UrlPrefix cannot be '/'."; exit 1 }
 
 if (-not $PublicHost) { $PublicHost = $settings["FORGE_PUBLIC_HOST"] }
-if (-not $PublicHost) {
-    $exampleappSecrets = Join-Path $env:USERPROFILE "GitHub\ExampleApp\secrets.env"
-    if (Test-Path $exampleappSecrets) {
-        $line = Select-String -Path $exampleappSecrets -Pattern '^ExampleApp_PUBLIC_HOST=(.+)$' | Select-Object -First 1
-        if ($line) { $PublicHost = $line.Matches[0].Groups[1].Value.Trim() }
-    }
-}
 if (-not $PublicHost) { $PublicHost = Read-Host "Public hostname (e.g. forge.example.com)" }
 if (-not $PublicHost) { Write-Error "PublicHost is required."; exit 1 }
 
@@ -98,7 +91,7 @@ if (-not (Test-MsiInstalled "*Application Request Routing*")) {
 
 Import-Module WebAdministration -ErrorAction Stop
 
-# ---- ARR proxy (server-wide; same values ExampleApp sets) ---------------------------
+# ---- ARR proxy (server-wide) ---------------------------
 Write-Host "Configuring ARR proxy (enabled, unbuffered)..." -ForegroundColor Cyan
 $apphost = 'MACHINE/WEBROOT/APPHOST'
 Set-WebConfigurationProperty -PSPath $apphost -Filter "system.webServer/proxy" -Name "enabled" -Value "True"
@@ -142,7 +135,7 @@ if (Get-WebApplication -Site $ParentSite -Name $appName -ErrorAction SilentlyCon
     New-WebApplication -Site $ParentSite -Name $appName -PhysicalPath $deployedIisDir -ApplicationPool $poolName -Force | Out-Null
 }
 
-# ---- HTTPS binding (reuse an existing one, e.g. ExampleApp's) ---------------------------
+# ---- HTTPS binding (reuse an existing one) ---------------------------
 $https = Get-WebBinding -Name $ParentSite -Protocol "https" -ErrorAction SilentlyContinue | Where-Object {
     $parts = $_.bindingInformation -split ":"
     $parts[1] -eq "443" -and $parts[2] -eq $PublicHost

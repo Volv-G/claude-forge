@@ -1,8 +1,7 @@
 //! Access control: users, roles, sessions, and the request guard.
 //!
 //! * Users live in `<data_dir>/users.json` with PBKDF2-SHA256 password hashes
-//!   (`pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64>`, the same format ExampleApp
-//!   uses).
+//!   (`pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64>`).
 //! * Roles are ordered: `viewer` (observe) < `operator` (start and control
 //!   runs) < `admin` (users, inline pipelines, any workspace).
 //! * Browsers log in with a form and get an HttpOnly, SameSite=Strict session
@@ -637,7 +636,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn password_roundtrip_and_exampleapp_format() {
+    fn password_roundtrip_and_hash_format() {
         let h = hash_password("correct horse");
         assert!(h.starts_with("pbkdf2_sha256$200000$"));
         assert!(verify_password("correct horse", &h));
