@@ -9,9 +9,26 @@ pub struct ExecSink {
     pub(super) exec_id: String,
 }
 
+/// The concurrency limits of a run's nodes.
+pub(super) struct Slots {
+    pub(super) agent: Arc<Semaphore>,
+    pub(super) task: Arc<Semaphore>,
+}
+
+/// What a run's nodes work with: the run's handle and the engine's collaborators they use.
 pub(super) struct RunCtx {
-    pub(super) inner: Arc<Inner>,
     pub(super) run: Arc<RunHandle>,
+    /// The worktree id the run belongs to, `""` for the main workspace (fixed at launch).
+    pub(super) worktree: String,
+    pub(super) sessions: Arc<ExecSessions>,
+    pub(super) slots: Slots,
+    pub(super) projects: Arc<ProjectStore>,
+    pub(super) knowledge: Arc<crate::knowledge::Knowledge>,
+    pub(super) questions: Arc<QuestionStore>,
+    pub(super) store: Store,
+    pub(super) events: Arc<Events>,
+    /// The agent runtimes by name (shared with the engine, which can register more).
+    pub(super) runtimes: Arc<RwLock<HashMap<String, Arc<dyn AgentRuntime>>>>,
     pub(super) workspace: PathBuf,
     /// Library the run resolves components from (project-aware).
     pub(super) library: Arc<FileLibrary>,

@@ -55,7 +55,7 @@ impl WorkerLease {
         let Some(project) = ctx.run.project_id.clone() else {
             return Err(Outcome::failed(Value::Null, format!("node uses worker `{name}` but the run has no project")));
         };
-        let projects = ctx.inner.projects.clone();
+        let projects = ctx.projects.clone();
         // A missing worker named like a built-in type is created from it (linked, template defaults;
         // the node's own system_prompt, model and tools still apply to this node by the precedence below).
         let defaults = if crate::worker_types::worker_type(&name).is_some() {
@@ -78,7 +78,7 @@ impl WorkerLease {
         if from_type {
             sink.system(format!("created worker `{name}` from the built-in type"));
         }
-        let instance = ctx.run.state.lock().unwrap().worktree.clone().unwrap_or_default();
+        let instance = ctx.worktree.clone();
         let lock = projects.worker_lock(&project, &name, &instance);
         let guard = match lock.clone().try_lock_owned() {
             Ok(g) => g,
@@ -174,7 +174,8 @@ impl Drop for WorkerLease {
 /// even a panic: the token is revoked and the recorded `end_turn` cleared, the worker lease (if
 /// any) released, the MCP config file deleted and the questions the node still asks cancelled.
 pub(super) struct AgentSession {
-    inner: Arc<Inner>,
+    sessions: Arc<ExecSessions>,
+    questions: Arc<QuestionStore>,
     run_id: String,
     exec_id: String,
     project_id: Option<String>,
@@ -184,8 +185,8 @@ pub(super) struct AgentSession {
 
 impl AgentSession {
     fn begin(ctx: &RunCtx, exec_id: &str, lease: Option<WorkerLease>) -> AgentSession {
-        ctx.inner.sessions.begin(&ctx.run.id, exec_id);
-        AgentSession { inner: ctx.inner.clone(), run_id: ctx.run.id.clone(), exec_id: exec_id.to_string(), project_id: ctx.run.project_id.clone(), lease, mcp_config: None }
+        ctx.sessions.begin(&ctx.run.id, exec_id);
+        AgentSession { sessions: ctx.sessions.clone(), questions: ctx.questions.clone(), run_id: ctx.run.id.clone(), exec_id: exec_id.to_string(), project_id: ctx.run.project_id.clone(), lease, mcp_config: None }
     }
 
     /// The session and cost to store on the worker when the session ends.
@@ -199,14 +200,14 @@ impl AgentSession {
 
 impl Drop for AgentSession {
     fn drop(&mut self) {
-        self.inner.sessions.end(&self.run_id, &self.exec_id);
+        self.sessions.end(&self.run_id, &self.exec_id);
         drop(self.lease.take());
         if let Some(path) = self.mcp_config.take() {
             let _ = std::fs::remove_file(path);
         }
         // A blocked ask_human can't outlive the session that asked it.
         let scope = questions::scope_key(self.project_id.as_deref(), Some(&self.run_id));
-        self.inner.questions.cancel_exec(&scope, &self.exec_id);
+        self.questions.cancel_exec(&scope, &self.exec_id);
     }
 }
 
@@ -256,9 +257,9 @@ fn build_request(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[OutputS
 async fn enrich_with_knowledge(ctx: &RunCtx, sink: &ExecSink, req: &mut AgentRequest, worker: Option<&str>) -> bool {
     let mut investigator = false;
     if let Some(project) = ctx.run.project_id.clone() {
-        investigator = ctx.inner.knowledge.is_investigator(&project, worker);
+        investigator = ctx.knowledge.is_investigator(&project, worker);
         let text = req.prompt.clone();
-        if let Some(found) = ctx.inner.knowledge.run(move |k| k.auto_recall(&project, &text)).await {
+        if let Some(found) = ctx.knowledge.run(move |k| k.auto_recall(&project, &text)).await {
             req.system_prompt = Some(match req.system_prompt.take() {
                 Some(s) if !s.trim().is_empty() => format!("{s}\n\n{}", found.block),
                 _ => found.block.clone(),
@@ -309,7 +310,7 @@ async fn run_with_turn_enforcement(ctx: &RunCtx, exec_id: &str, sink: &ExecSink,
                 continue;
             }
             Ok(r) if enforce && !r.is_error => {
-                turn_ctx.end = ctx.inner.sessions.take_end(&ctx.run.id, exec_id);
+                turn_ctx.end = ctx.sessions.take_end(&ctx.run.id, exec_id);
                 turn_ctx.tool_calls = turn_sink.calls.swap(0, Ordering::SeqCst) as u32;
                 turn_ctx.last_text = std::mem::take(&mut *turn_sink.text.lock().unwrap());
                 turn_ctx.structured_ok = has_schema
@@ -387,7 +388,7 @@ fn map_result(result: Result<crate::runtime::AgentResult, AgentError>, attempts_
 pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[OutputSpec], scope: Value, cancel: CancellationToken) -> Outcome {
     let sink = ctx.sink(exec_id);
     let runtime_name = a.runtime.clone().unwrap_or_else(|| "claude-code".into());
-    let Some(runtime) = ctx.inner.runtimes.read().unwrap().get(&runtime_name).cloned() else {
+    let Some(runtime) = ctx.runtimes.read().unwrap().get(&runtime_name).cloned() else {
         return Outcome::failed(Value::Null, format!("agent runtime `{runtime_name}` is not available (is the Claude Code CLI installed?)"));
     };
     let (mut req, worker) = match build_request(ctx, exec_id, a, declared, &scope) {
@@ -410,7 +411,7 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
         return Outcome::failed(Value::Null, format!("agent cwd `{}` is not a directory", req.cwd.display()));
     }
 
-    let _permit = acquire(&ctx.inner.agent_slots, &sink, "agent").await;
+    let _permit = acquire(&ctx.slots.agent, &sink, "agent").await;
     if cancel.is_cancelled() {
         drop(lease);
         return Outcome::cancelled();

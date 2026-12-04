@@ -55,7 +55,7 @@ pub(super) fn resolve_dir(base: &Path, rendered: Option<String>) -> PathBuf {
 
 pub(super) async fn run_task(ctx: &RunCtx, exec_id: &str, t: &TaskImpl, declared: &[OutputSpec], mut scope: Value, cancel: CancellationToken) -> Outcome {
     let sink = ctx.sink(exec_id);
-    let work = ctx.inner.store.work_dir(&ctx.run.id, exec_id);
+    let work = ctx.store.work_dir(&ctx.run.id, exec_id);
     let outputs_dir = work.join("outputs");
     if let Err(e) = std::fs::create_dir_all(&outputs_dir) {
         return Outcome::failed(Value::Null, format!("cannot create work dir: {e}"));
@@ -98,7 +98,7 @@ pub(super) async fn run_task(ctx: &RunCtx, exec_id: &str, t: &TaskImpl, declared
         Err(e) => return Outcome::failed(Value::Null, e),
     };
 
-    let _permit = acquire(&ctx.inner.task_slots, &sink, "task").await;
+    let _permit = acquire(&ctx.slots.task, &sink, "task").await;
 
     let program = process::which(&argv[0]).unwrap_or_else(|| PathBuf::from(&argv[0]));
     let mut cmd = process::command(&program);

@@ -44,14 +44,14 @@ pub(super) fn knowledge_guidance(investigator: bool) -> &'static str {
 /// allowed tool, guidance). Returns the config file to delete when the session
 /// ends; `None` when the server has no MCP endpoint (CLI/tests).
 pub(super) fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentRequest, investigator: bool, worker: bool) -> Option<PathBuf> {
-    let base = ctx.inner.sessions.mcp_base()?;
-    let token = ctx.inner.sessions.issue_token(&ctx.run.id, exec_id);
+    let base = ctx.sessions.mcp_base()?;
+    let token = ctx.sessions.issue_token(&ctx.run.id, exec_id);
     let cfg = json!({"mcpServers": {HUMAN_MCP_SERVER: {
         "type": "http",
         "url": format!("{base}/mcp-human"),
         "headers": {"Authorization": format!("Bearer {token}")},
     }}});
-    let path = ctx.inner.store.run_dir(&ctx.run.id).join("mcp").join(format!("{}.json", crate::store::exec_file_token(exec_id)));
+    let path = ctx.store.run_dir(&ctx.run.id).join("mcp").join(format!("{}.json", crate::store::exec_file_token(exec_id)));
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).ok()?;
     }

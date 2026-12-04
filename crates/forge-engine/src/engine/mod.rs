@@ -138,11 +138,11 @@ struct Inner {
     config: EngineConfig,
     store: Store,
     library: Arc<FileLibrary>,
-    runtimes: RwLock<HashMap<String, Arc<dyn AgentRuntime>>>,
+    runtimes: Arc<RwLock<HashMap<String, Arc<dyn AgentRuntime>>>>,
     registry: Arc<RunRegistry>,
     worktrees: crate::worktrees::WorktreeManager,
     run_questions: Arc<RunQuestions>,
-    sessions: ExecSessions,
+    sessions: Arc<ExecSessions>,
     agent_slots: Arc<Semaphore>,
     task_slots: Arc<Semaphore>,
     projects: Arc<ProjectStore>,
@@ -201,11 +201,11 @@ impl Engine {
             config,
             store,
             library,
-            runtimes: RwLock::new(runtimes),
+            runtimes: Arc::new(RwLock::new(runtimes)),
             worktrees,
             registry,
             run_questions,
-            sessions: ExecSessions::default(),
+            sessions: Arc::new(ExecSessions::default()),
         });
         let engine = Engine { inner };
         engine.load_existing_runs();
@@ -667,7 +667,22 @@ impl Engine {
         self.inner.registry.insert(handle.clone());
 
         let extra_env = worktree.map(|(_, env)| env).unwrap_or_default();
-        let ctx = Arc::new(RunCtx { inner: self.inner.clone(), run: handle.clone(), workspace, library, extra_env });
+        let worktree = handle.state.lock().unwrap().worktree.clone().unwrap_or_default();
+        let ctx = Arc::new(RunCtx {
+            run: handle.clone(),
+            worktree,
+            sessions: self.inner.sessions.clone(),
+            slots: Slots { agent: self.inner.agent_slots.clone(), task: self.inner.task_slots.clone() },
+            projects: self.inner.projects.clone(),
+            knowledge: self.inner.knowledge.clone(),
+            questions: self.inner.questions.clone(),
+            store: self.inner.store.clone(),
+            events: self.inner.events.clone(),
+            runtimes: self.inner.runtimes.clone(),
+            workspace,
+            library,
+            extra_env,
+        });
         tokio::spawn(drive_run(ctx, spec, Value::Object(arguments)));
         run
     }

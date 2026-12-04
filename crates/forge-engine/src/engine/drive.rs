@@ -222,7 +222,7 @@ pub(super) fn finish_run(ctx: &RunCtx, status: ExecStatus, outputs: Value, out_e
         }
     });
     let run = ctx.run.state.lock().unwrap().clone();
-    emit_run_finished(&ctx.inner.events, &run);
+    emit_run_finished(&ctx.events, &run);
 }
 
 /// `run.finished` / `run.failed` / `run.cancelled` for a run of a project.
