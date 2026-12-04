@@ -1,4 +1,6 @@
-// Feedback and consolidation over MCP. Included into `knowledge_tests.rs`.
+//! Feedback and consolidation over MCP.
+
+use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rate_note_counts_for_agents_and_prime_and_wrong_posts_a_chat_notice() {

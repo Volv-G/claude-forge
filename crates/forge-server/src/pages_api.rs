@@ -539,7 +539,14 @@ pub(crate) fn tool_defs() -> Vec<Value> {
     ]
 }
 
-pub(crate) const TOOL_NAMES: &[&str] = &["create_page", "update_page_source", "patch_page_state", "get_page", "list_pages", "page_events", "rollback_page", "delete_page", "share_page"];
+/// The page tools.
+pub(crate) struct PageTools;
+
+impl crate::mcp::ToolSet for PageTools {
+    fn defs(&self) -> Vec<Value> {
+        tool_defs()
+    }
+}
 
 fn req<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
     a.get(k).and_then(Value::as_str).ok_or_else(|| format!("missing string argument `{k}`"))
@@ -554,7 +561,7 @@ fn share_note(project: &str, info: &PageInfo) -> Value {
 
 /// Run a page tool; `None` when `name` is not one. `who` labels the creator (`prime`, `agent`).
 pub(crate) fn call(s: &AppState, project: &str, who: &str, name: &str, a: &Value) -> Option<ToolOut> {
-    if !TOOL_NAMES.contains(&name) {
+    if !crate::mcp::ToolSet::handles(&PageTools, name) {
         return None;
     }
     Some(call_inner(s, project, who, name, a).map_err(|e| format!("{e:#}")))

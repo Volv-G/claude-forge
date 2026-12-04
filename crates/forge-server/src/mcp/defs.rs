@@ -1,0 +1,271 @@
+//! Tool definitions of Prime's own tools and of the event tools.
+
+use super::*;
+
+pub(super) fn event_tool_defs() -> Vec<Value> {
+    vec![
+        tool(
+            "list_events",
+            "List this project's recent events (run.finished, run.failed, question.answered, page.*, webhook.received, …), oldest first. See docs/events.md.",
+            json!({
+                "limit": {"type": "integer", "description": "how many (default 20, max 100)"},
+                "type_prefix": {"type": "string", "description": "only types starting with this, e.g. `run.` or `page.click`"},
+            }),
+            &[],
+        ),
+        tool(
+            "emit_event",
+            "Publish an event on this project's event bus (actor: you, source: manual). Events with `targets` are delivered to them; a target `prime` sends you the event as a message.",
+            json!({
+                "type": {"type": "string", "description": "dotted lowercase name, e.g. `deploy.done` (^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$, max 64 chars)"},
+                "data": {"description": "any JSON payload"},
+                "targets": {"type": "array", "items": {"type": "string"}, "description": "optional recipients: `prime`, `worker:<name>` or `worker:<name>@<worktree>`"},
+            }),
+            &["type"],
+        ),
+    ]
+}
+
+/// Instance id from a `worktree` argument: omitted, `""` or `main` is the main workspace.
+pub(super) fn worker_type_enum() -> Vec<&'static str> {
+    forge_engine::worker_types::WORKER_TYPES.iter().map(|t| t.id).collect()
+}
+
+pub(super) fn worker_type_description() -> String {
+    let list = forge_engine::worker_types::WORKER_TYPES.iter().map(|t| format!("{}: {}", t.id, t.summary)).collect::<Vec<_>>().join("; ");
+    format!("optional built-in worker type to link the worker to ({list}). Omitted = keep the current type; \"\" = detach (custom worker, `role` is the full role)")
+}
+
+/// Prime's own tools: pipelines, workers, worktrees and runs.
+pub(crate) struct ProjectTools;
+
+impl ToolSet for ProjectTools {
+    fn defs(&self) -> Vec<Value> {
+        let s = |d: &str| json!({"type": "string", "description": d});
+        vec![
+            tool("list_pipelines", "List this project's pipelines and the shared library pipelines (name, description, inputs, problems).", json!({}), &[]),
+            tool("get_pipeline", "Get a pipeline's YAML (project pipelines first, then the library).", json!({"name": s("pipeline name")}), &["name"]),
+            tool("validate_pipeline", "Validate pipeline YAML without saving it.", json!({"yaml": s("pipeline YAML")}), &["yaml"]),
+            tool(
+                "save_pipeline",
+                "Validate and save a pipeline into this project (creates or replaces it). Not saved if it has errors.",
+                json!({"yaml": s("pipeline YAML (its `name:` is the pipeline name)"), "name": s("optional; must match the YAML name if both are set")}),
+                &["yaml"],
+            ),
+            tool("delete_pipeline", "Delete one of this project's pipelines.", json!({"name": s("pipeline name")}), &["name"]),
+            tool("list_workers", "List this project's permanent workers.", json!({}), &[]),
+            tool(
+                "delete_worker",
+                "Delete a permanent worker (and its memory). Refused while it is busy or still owns worktrees (remove or merge those first).",
+                json!({"name": s("worker name")}),
+                &["name"],
+            ),
+            tool(
+                "update_project",
+                "Change this project's settings: Prime's model, the env vars for runs in worktrees, the description. Only the given fields change.",
+                json!({
+                    "prime_model": s("model for Prime (e.g. opus, sonnet); empty string = default; applies from its next session"),
+                    "worktree_env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "env var templates for runs in a worktree (values may use {{ worktree.id|name|worker|slug|path }}); REPLACES the whole map, {} clears it"},
+                    "worktrees_dir": {"type": "string", "description": "absolute folder where NEW worktrees are created (<dir>/<project>/<worker>/<name>), e.g. on another drive; \"\" = default under the data folder. Existing worktrees stay where they are. Refused: relative paths, inside the workspace, or a parent of the data folder/workspace/user profile"},
+                    "worktree_cleanup": {"type": "array", "items": {"type": "string"}, "description": "folders (absolute path templates containing {{ worktree.slug }}, e.g. the worktree's CARGO_TARGET_DIR) that Forge deletes when a worktree is merged or removed; REPLACES the list, [] turns it off. Default when unset: the CARGO_TARGET_DIR template of worktree_env. Paths that are, or contain, the worktree, the data folder, the workspace or the user profile are refused"},
+                    "git_identity": {"type": "object", "properties": {"name": {"type": "string"}, "email": {"type": "string"}}, "description": "committer identity {name, email} for commits Forge makes (rebase in merge_worktree); {} clears it. Default: the repo's git config, then the branch tip author, then Claude Forge <forge@localhost>"},
+                    "description": s("project description (empty clears it)"),
+                    "worker_context": s("deployment/operational rules added to EVERY worker's prompt (max 4000 chars; empty clears it). Readable by every user of this Forge and part of the run logs: never put keys, tokens or passwords here"),
+                    "knowledge": {"type": "object", "properties": {"auto_recall": {"type": "boolean"}, "k": {"type": "integer"}}, "description": "knowledge base settings: auto_recall (default true: relevant notes are added to every agent prompt and Prime turn) and k (notes per prompt, 1-10, default 3)"},
+                }),
+                &[],
+            ),
+            tool(
+                "define_worker",
+                "Create or redefine a permanent worker (keeps its memory). Agent nodes use it with `worker: <name>`. Prefer define_worker(name, type) with a built-in type: role, model, permissions and tools come from the type and `role` is only extra instructions. Redefining replaces every field (extras and overrides) but keeps the type unless `type` is given; `type: \"\"` detaches (then `role` is the full role: copy resolved.role from list_workers).",
+                json!({
+                    "name": s("lowercase name, e.g. coder"),
+                    "type": {"type": "string", "enum": worker_type_enum(), "description": worker_type_description()},
+                    "kind": s("optional role marker: `investigator` = the worker that records knowledge (remember/promote) and is used by the `investigate` pipeline. Omitted = the type's kind (typed worker) or unchanged (type: \"\" detach); \"\" = none. Linking an existing investigator to a type without that kind clears it unless you pass kind: \"investigator\""),
+                    "role": s("standing instructions (system prompt) for the worker. Required without a type; with a type it is only EXTRA instructions appended to the template role (e.g. an auditor's \"Your area: ...\")"),
+                    "model": s("e.g. sonnet, opus, haiku (optional)"),
+                    "permission_mode": s("default | acceptEdits | plan | bypassPermissions (optional)"),
+                    "allowed_tools": {"type": "array", "items": {"type": "string"}, "description": "e.g. [Read, Edit, Write, Glob, Grep, Bash]"},
+                    "disallowed_tools": {"type": "array", "items": {"type": "string"}},
+                }),
+                &["name"],
+            ),
+            tool(
+                "label_worker",
+                "Set the labels of one INSTANCE of a worker: the main workspace or one of its worktrees. Labels say what that instance is dedicated to (e.g. coder@coder/triggers -> [trigger system]); roles don't have labels.",
+                json!({
+                    "name": s("worker name"),
+                    "labels": {"type": "array", "items": {"type": "string"}, "description": "short tags, e.g. [trigger system]. Max 12, 40 chars each. Replaces the instance's labels; [] clears them"},
+                    "worktree": s("optional: a worktree id (<worker>/<name>); omitted or \"main\" = the main workspace"),
+                }),
+                &["name", "labels"],
+            ),
+            tool(
+                "reset_worker",
+                "Forget a worker's memory (its next use starts a fresh session). A worker has one memory per place it works: the main workspace and each of its worktrees. Without `worktree` all of them are forgotten.",
+                json!({"name": s("worker name"), "worktree": s("optional: a worktree id (<worker>/<name>) or \"main\" to reset only that one")}),
+                &["name"],
+            ),
+            tool(
+                "create_worktree",
+                "Create a git worktree owned by a worker (typically a coder) so it can work in parallel with others without touching the main workspace. Needs the project workspace to be a git repo. Branch `<worker>/<name>` is created from `base` (default: the branch checked out in the workspace) under Forge's data folder. Run pipelines in it with start_run's `worktree`. Only the owner should edit in it; other workers (reviewers, testers) may work there too.",
+                json!({"worker": s("owning worker"), "name": s("worktree name, e.g. feature-x (lowercase letters, digits, - _)"), "base": s("optional base branch"), "labels": {"type": "array", "items": {"type": "string"}, "description": "1-3 short labels describing what the worker's instance in this worktree is for (e.g. [trigger system])"}}),
+                &["worker", "name"],
+            ),
+            tool(
+                "list_worktrees",
+                "List worktrees (id, worker, name, branch, base, path, ahead/behind vs base, dirty file count, active runs). Also cleans up stale state (missing directories, merged leftovers); unmerged work is only reported, never deleted.",
+                json!({"worker": s("optional: only this worker's worktrees")}),
+                &[],
+            ),
+            tool(
+                "merge_worktree",
+                "Merge a worktree: rebase its branch onto its base and fast-forward the base branch. On success the worktree directory, its branch and the workers' sessions in it are removed (pass keep: true to keep them). On rebase conflicts the rebase is aborted, nothing changes and the conflicting files are reported. Refused if runs are active, the worktree has uncommitted changes, or the base is checked out in the workspace with uncommitted changes to the affected files.",
+                json!({"id": s("worktree id <worker>/<name>"), "keep": {"type": "boolean", "description": "keep the worktree and branch after merging (default false)"}}),
+                &["id"],
+            ),
+            tool(
+                "remove_worktree",
+                "Remove (abandon) a worktree: deletes its directory, its branch and the workers' sessions in it. Refused while runs are active, or if there are uncommitted changes or commits not in the base (the reply says how many would be lost) unless force: true. Use merge_worktree instead to keep the work. `abandon_worktree` is an alias.",
+                json!({"id": s("worktree id <worker>/<name>"), "delete_branch": {"type": "boolean", "description": "default true"}, "force": {"type": "boolean", "description": "discard uncommitted changes and unmerged commits"}}),
+                &["id"],
+            ),
+            tool(
+                "abandon_worktree",
+                "Alias of remove_worktree: throw a worktree away (directory, branch, worker sessions). Needs force: true when work would be lost.",
+                json!({"id": s("worktree id <worker>/<name>"), "delete_branch": {"type": "boolean"}, "force": {"type": "boolean"}}),
+                &["id"],
+            ),
+            tool(
+                "start_run",
+                "Start a run in this project from a saved pipeline (`pipeline`) or inline `yaml`. Returns the run id immediately.",
+                json!({
+                    "pipeline": s("saved pipeline name"),
+                    "yaml": s("inline pipeline YAML (instead of `pipeline`)"),
+                    "arguments": {"type": "object", "description": "pipeline inputs"},
+                    "label": s("short human label for the run"),
+                    "worktree": s("optional worktree id (<worker>/<name>): the run's workspace (every node's working directory) becomes that worktree"),
+                }),
+                &[],
+            ),
+            tool(
+                "run_worker",
+                "Delegate one task to a worker without writing a pipeline: starts a one-node run in which `worker` (with its memory for that place) handles `prompt`. Returns the run id immediately; the result arrives as a [forge] message and via get_run. Use it for investigations, file sweeps, analyses, edits and other one-off work instead of doing them yourself. `worker` may be a built-in type name (e.g. coder, reviewer) that isn't defined yet: it is created from the type. If the worker is busy the run waits for it.",
+                json!({
+                    "worker": s("worker name (or built-in type name)"),
+                    "prompt": s("the task, self-contained: the worker doesn't see this chat"),
+                    "worktree": s("optional worktree id (<worker>/<name>) or \"main\": where the worker works; default the main workspace"),
+                    "outputs": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"type": "string", "enum": ["any", "string", "number", "integer", "boolean", "object", "array"]}, "description": {"type": "string"}, "optional": {"type": "boolean"}}, "required": ["name"]}, "description": "optional structured outputs the worker must return (shown in get_run outputs)"},
+                }),
+                &["worker", "prompt"],
+            ),
+            tool("list_runs", "List this project's recent runs.", json!({"limit": {"type": "integer"}}), &[]),
+            tool("get_run", "Status, outputs and per-node results of a run.", json!({"run_id": s("run id")}), &["run_id"]),
+            tool(
+                "wait_for_run",
+                "Wait until a run finishes (or the timeout passes) and return its state. Use only for short runs.",
+                json!({"run_id": s("run id"), "timeout_secs": {"type": "integer", "description": "default 120, max 600"}}),
+                &["run_id"],
+            ),
+            tool(
+                "get_logs",
+                "Transcript/output of one node of a run (node ids like `develop/2/review`).",
+                json!({"run_id": s("run id"), "node_id": s("execution id from get_run"), "tail": {"type": "integer", "description": "last N lines (default 60)"}}),
+                &["run_id", "node_id"],
+            ),
+            tool("cancel_run", "Cancel a running run.", json!({"run_id": s("run id")}), &["run_id"]),
+            tool(
+                "send_to_agent",
+                "Send a follow-up message to a live agent node of a running run.",
+                json!({"run_id": s("run id"), "node_id": s("agent execution id"), "text": s("message")}),
+                &["run_id", "node_id", "text"],
+            ),
+        ]
+    }
+}
+
+/// `set_status`.
+pub(crate) struct StatusTools;
+
+impl ToolSet for StatusTools {
+    fn defs(&self) -> Vec<Value> {
+        vec![tool(
+            "set_status",
+            "Set this project's one-line status (at most 140 characters): what the project is focused on or waiting for right now. Shown on the overseer's project cards and in the project panel. Update it at the end of a turn when the focus changed; an empty text clears it.",
+            json!({"text": {"type": "string", "description": "e.g. `Fixing flaky login tests; waiting for CI`"}}),
+            &["text"],
+        )]
+    }
+}
+
+/// `consolidate_now`.
+pub(crate) struct ConsolidateTools;
+
+impl ToolSet for ConsolidateTools {
+    fn defs(&self) -> Vec<Value> {
+        let s = |d: &str| json!({"type": "string", "description": d});
+        vec![tool(
+            "consolidate_now",
+            "Start the knowledge consolidation (\"dreaming\") now: the `consolidate` pipeline run by the investigator worker over one scope merges near-duplicate notes, re-verifies stale or wrong-rated ones and maintains the topic wiki pages. Global changes are proposed to the user in one batched question. Needs a worker of kind investigator. To run it on a schedule, create a trigger with a schedule source and the `consolidate` pipeline as run target (inputs: scope).",
+            json!({"scope": {"type": "string", "enum": ["project", "global"], "description": "default project"}, "worker": s("investigator worker (default `investigator`)")}),
+            &[],
+        )]
+    }
+}
+
+/// `deploy_forge`: only listed when self-deploy is enabled.
+pub(crate) struct DeployTools {
+    pub(crate) enabled: bool,
+}
+
+impl ToolSet for DeployTools {
+    fn defs(&self) -> Vec<Value> {
+        if !self.enabled {
+            return Vec::new();
+        }
+        let s = |d: &str| json!({"type": "string", "description": d});
+        vec![tool(
+            "deploy_forge",
+            "Redeploy Claude Forge itself from a git ref of this project's repo (default main): builds it in a clean checkout, stages it and triggers the privileged apply task. Forge RESTARTS about 10 s after the build finishes, which kills every running run and Prime turn, so only call it when the user asked for or approved a deploy and the change is merged and tested. Refused (unless force) while other runs are active or another project's Prime is busy; the reply lists what would be interrupted. The outcome arrives as a [forge] message after the restart.",
+            json!({
+                "ref": s("branch, tag or commit of this project's repo (default main)"),
+                "force": {"type": "boolean", "description": "deploy even though other runs / Primes are busy (they will be interrupted)"},
+            }),
+            &[],
+        )]
+    }
+}
+
+/// `list_events` and `emit_event`.
+pub(crate) struct EventTools;
+
+impl ToolSet for EventTools {
+    fn defs(&self) -> Vec<Value> {
+        event_tool_defs()
+    }
+}
+
+/// The tools of Prime's endpoint, in the order of `tools/list`.
+pub(crate) fn prime_surface(self_deploy: bool) -> Surface {
+    Surface::new(vec![
+        Box::new(ProjectTools),
+        Box::new(QuestionTools),
+        Box::new(StatusTools),
+        Box::new(crate::sessions_api::SessionTools),
+        Box::new(EventTools),
+        Box::new(crate::knowledge_api::KnowledgeTools { writer: false }),
+        Box::new(ConsolidateTools),
+        Box::new(crate::pages_api::PageTools),
+        Box::new(crate::triggers_api::TriggerTools),
+        Box::new(DeployTools { enabled: self_deploy }),
+    ])
+}
+
+pub(crate) fn tool_list(self_deploy: bool) -> Vec<Value> {
+    prime_surface(self_deploy).defs()
+}
+
+#[cfg(test)]
+pub(crate) fn tool_names() -> Vec<String> {
+    tool_list(false).iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()
+}

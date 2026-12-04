@@ -297,7 +297,7 @@ async fn agent_tools_roundtrip() {
     assert!(call("get_page", json!({"id": "home"})).is_err());
     // listed on Prime's MCP server too
     let names: Vec<String> = crate::mcp::tool_names();
-    assert!(TOOL_NAMES.iter().all(|n| names.iter().any(|m| m == n)), "{names:?}");
+    assert!(["create_page", "update_page_source", "patch_page_state", "get_page", "list_pages", "page_events", "rollback_page", "delete_page", "share_page"].iter().all(|n| names.iter().any(|m| m == n)), "{names:?}");
     let _ = std::fs::remove_dir_all(&e.dir);
 }
 

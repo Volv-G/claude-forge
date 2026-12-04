@@ -141,8 +141,8 @@ async fn exec_endpoint_exposes_only_ask_human_and_page_tools_and_rejects_other_t
     let v = e.rpc("tools/list", json!({})).await;
     let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
     let mut expect = vec!["ask_human", "cancel_question", "end_turn"];
-    expect.extend(crate::pages_api::TOOL_NAMES);
-    expect.extend(crate::knowledge_api::READ_TOOLS);
+    expect.extend(["create_page", "update_page_source", "patch_page_state", "get_page", "list_pages", "page_events", "rollback_page", "delete_page", "share_page"]);
+    expect.extend(["recall", "get_note", "list_notes", "rate_note"]);
     assert_eq!(names, expect);
     assert_eq!(e.rpc("initialize", json!({})).await["result"]["serverInfo"]["name"], "forge-human");
     // other Forge tools are refused here

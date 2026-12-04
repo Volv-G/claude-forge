@@ -278,7 +278,7 @@ async fn define_worker_kind_and_project_settings() {
     e.finish();
 }
 
-include!("knowledge_tests_v2.rs");
+mod feedback_and_consolidation;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn builtin_worker_types_over_mcp_and_rest() {

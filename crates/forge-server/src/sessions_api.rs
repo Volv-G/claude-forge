@@ -57,3 +57,12 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/sessions", get(list_sessions_api))
 }
+
+/// `list_sessions`.
+pub(crate) struct SessionTools;
+
+impl crate::mcp::ToolSet for SessionTools {
+    fn defs(&self) -> Vec<Value> {
+        vec![list_sessions_def()]
+    }
+}

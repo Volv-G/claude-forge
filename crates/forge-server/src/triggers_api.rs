@@ -173,6 +173,15 @@ pub(crate) fn mcp_call(s: &AppState, project: &str, name: &str, a: &Value) -> Op
     })
 }
 
+/// The trigger tools of Prime.
+pub(crate) struct TriggerTools;
+
+impl crate::mcp::ToolSet for TriggerTools {
+    fn defs(&self) -> Vec<Value> {
+        mcp_tool_defs()
+    }
+}
+
 pub(crate) fn mcp_tool_defs() -> Vec<Value> {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
         json!({"name": name, "description": description, "inputSchema": {"type": "object", "properties": properties, "required": required}})

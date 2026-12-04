@@ -228,10 +228,28 @@ impl rpc::ToolHost for OverseerHost {
     }
 }
 
+/// The overseer's own tools.
+struct OverseerTools;
+
+impl crate::mcp::ToolSet for OverseerTools {
+    fn defs(&self) -> Vec<Value> {
+        own_tool_defs()
+    }
+}
+
+/// The tools of the overseer's endpoint.
+pub(crate) fn overseer_surface() -> crate::mcp::Surface {
+    crate::mcp::Surface::new(vec![Box::new(OverseerTools), Box::new(mcp::QuestionTools)])
+}
+
 pub(crate) fn tool_defs() -> Vec<Value> {
+    overseer_surface().defs()
+}
+
+fn own_tool_defs() -> Vec<Value> {
     let st = |d: &str| json!({"type": "string", "description": d});
     let id = || json!({"id": st("project id (see list_projects)")});
-    let mut tools = vec![
+    let tools = vec![
         tool("list_projects", "List all projects: id, name, description, workspace, archived/paused, Prime state (idle/working/queued), model, can_edit, the project's status line, active runs, open questions, last activity and spend (today/week/total, information only).", json!({"include_archived": {"type": "boolean", "description": "default false"}}), &[]),
         tool("project_status", "Details of one project: its card plus the recent chat (Prime's last replies, notices, messages), runs, open questions, workers and worktrees.", json!({"id": st("project id"), "recent": {"type": "integer", "description": "how many recent chat entries (default 12, max 50)"}}), &["id"]),
         tool(
@@ -286,9 +304,6 @@ pub(crate) fn tool_defs() -> Vec<Value> {
             &["project", "qid"],
         ),
     ];
-    tools.push(mcp::ask_human_def());
-    tools.push(mcp::cancel_question_def());
-    tools.push(mcp::end_turn_def());
     let _ = id;
     tools
 }

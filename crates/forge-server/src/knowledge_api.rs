@@ -19,8 +19,28 @@ use forge_engine::questions::NewQuestion;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-pub(crate) const READ_TOOLS: &[&str] = &["recall", "get_note", "list_notes", "rate_note"];
-pub(crate) const WRITE_TOOLS: &[&str] = &["remember", "promote", "update_note", "consolidation_candidates", "merge_notes", "archive_note", "confirm_note", "write_wiki_page", "submit_global_changes"];
+/// The knowledge tools: the read tools for everyone, plus the write tools of investigators
+/// (`writer`). `handles` knows all of them: a write tool called by a non-investigator is
+/// refused with a reason, not reported as unknown.
+pub(crate) struct KnowledgeTools {
+    pub(crate) writer: bool,
+}
+
+impl crate::mcp::ToolSet for KnowledgeTools {
+    fn defs(&self) -> Vec<Value> {
+        tool_defs(self.writer)
+    }
+
+    fn handles(&self, name: &str) -> bool {
+        tool_defs(true).iter().any(|d| d["name"] == name)
+    }
+}
+
+/// A write tool: defined for investigators only.
+fn is_write_tool(name: &str) -> bool {
+    use crate::mcp::ToolSet;
+    KnowledgeTools { writer: true }.handles(name) && !tool_defs(false).iter().any(|d| d["name"] == name)
+}
 
 /// Who calls a tool.
 pub(crate) enum Who<'a> {
@@ -151,10 +171,11 @@ fn hit_json(h: &Hit) -> Value {
 
 /// A knowledge tool call. `None` if `name` isn't a knowledge tool.
 pub(crate) async fn mcp_call(s: &AppState, project: Option<&str>, who: Who<'_>, name: &str, a: &Value) -> Option<ToolOut> {
-    let writes = WRITE_TOOLS.contains(&name);
-    if !READ_TOOLS.contains(&name) && !writes {
+    use crate::mcp::ToolSet;
+    if !(KnowledgeTools { writer: true }).handles(name) {
         return None;
     }
+    let writes = is_write_tool(name);
     let project = project.unwrap_or("").to_string();
     let ident = match &who {
         Who::Exec { run_id, exec_id } => s.engine.exec_identity(run_id, exec_id).ok(),
