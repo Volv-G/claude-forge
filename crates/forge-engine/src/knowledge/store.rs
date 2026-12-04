@@ -615,37 +615,16 @@ impl ScopeDb {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::TempDir;
     use super::*;
 
     pub(crate) fn note(id: &str, title: &str, body: &str) -> Note {
-        let now = Utc::now();
-        Note {
-            id: id.into(),
-            scope: Scope::Project,
-            title: title.into(),
-            body: body.into(),
-            tags: vec!["t".into()],
-            author: Author::user("u"),
-            source: Source::default(),
-            refs: Refs::default(),
-            status: Status::Active,
-            created_at: now,
-            updated_at: now,
-            recall_count: 0,
-            last_recalled_at: None,
-            used: 0,
-            irrelevant: 0,
-            wrong: 0,
-            last_used_at: None,
-            meta: Meta::default(),
-            supersedes: None,
-            superseded_by: None,
-        }
+        Note { tags: vec!["t".into()], ..Note::new(id, Scope::Project, title, body, Author::user("u")) }
     }
 
-    fn db() -> ScopeDb {
-        let dir = std::env::temp_dir().join(format!("forge-kdb-{}", rand::random::<u64>()));
-        ScopeDb::open(&dir.join("k.db"), Scope::Project).unwrap()
+    fn db() -> (ScopeDb, TempDir) {
+        let dir = TempDir::new("forge-kdb");
+        (ScopeDb::open(&dir.join("k.db"), Scope::Project).unwrap(), dir)
     }
 
     fn put(d: &ScopeDb, n: &Note) {
@@ -661,7 +640,7 @@ mod tests {
 
     #[test]
     fn upsert_get_fts_remove_and_counters_survive_updates() {
-        let d = db();
+        let (d, _dir) = db();
         put(&d, &note("aaaa1111", "Merge worktree", "merge_worktree rebases the branch"));
         put(&d, &note("bbbb2222", "Other", "nothing here"));
         let hits = d.fts("\"merge\" OR \"worktree\"", 5).unwrap();
@@ -684,7 +663,7 @@ mod tests {
 
     #[test]
     fn vectors_follow_status_and_text() {
-        let d = db();
+        let (d, _dir) = db();
         put(&d, &note("n1", "a", "b"));
         d.set_vector("n1", "m", &[1.0, 0.0]).unwrap();
         assert_eq!(d.vector_search(&[1.0, 0.0], "m", 5).unwrap().len(), 1);
@@ -703,7 +682,7 @@ mod tests {
 
     #[test]
     fn similar_terms_find_typos_and_prefixes() {
-        let d = db();
+        let (d, _dir) = db();
         put(&d, &note("n1", "Kubernetes ingress", "configuring deployments"));
         assert!(!d.similar_terms("kubernets", 3).unwrap().is_empty());
         assert!(!d.similar_terms("deploymnts", 3).unwrap().is_empty());
@@ -712,7 +691,7 @@ mod tests {
 
     #[test]
     fn an_index_of_another_version_is_rebuilt_not_trusted() {
-        let dir = std::env::temp_dir().join(format!("forge-kdb-{}", rand::random::<u64>()));
+        let dir = TempDir::new("forge-kdb");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("old.db");
         {
@@ -728,7 +707,7 @@ mod tests {
 
     #[test]
     fn a_version_bump_keeps_counters_and_ratings() {
-        let dir = std::env::temp_dir().join(format!("forge-kdb-{}", rand::random::<u64>()));
+        let dir = TempDir::new("forge-kdb");
         let path = dir.join("k.db");
         {
             let d = ScopeDb::open(&path, Scope::Project).unwrap();

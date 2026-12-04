@@ -795,29 +795,13 @@ impl Knowledge {
             let new = self.revise(&db, &old, title, body, tags, refs, r.source, Status::Active)?;
             return Ok(RememberOut { note: new, updated: true, pending_approval: false, duplicate_of: None });
         }
-        let now = Utc::now();
         let pending = r.scope == Scope::Global;
         let n = Note {
-            id: uuid::Uuid::new_v4().to_string(),
-            scope: r.scope,
-            title,
-            body,
             tags,
-            author: r.author,
             source: r.source,
             refs,
             status: if pending { Status::PendingApproval } else { Status::Active },
-            created_at: now,
-            updated_at: now,
-            recall_count: 0,
-            last_recalled_at: None,
-            used: 0,
-            irrelevant: 0,
-            wrong: 0,
-            last_used_at: None,
-            meta: Meta::default(),
-            supersedes: None,
-            superseded_by: None,
+            ..Note::new(uuid::Uuid::new_v4().to_string(), r.scope, title, body, r.author)
         };
         db.put(&n)?;
         if let Some((model, v)) = &vec {
@@ -838,22 +822,15 @@ impl Knowledge {
         let first = &olds[0];
         let original_author = if author != first.author { first.meta.original_author.clone().or_else(|| Some(first.author.clone())) } else { first.meta.original_author.clone() };
         let new = Note {
-            id: uuid::Uuid::new_v4().to_string(),
-            scope: first.scope,
-            title,
-            body,
             tags,
-            author,
             source,
             refs,
             status,
             created_at: olds.iter().map(|o| o.created_at).min().unwrap_or(first.created_at),
-            updated_at: Utc::now(),
             recall_count: olds.iter().map(|o| o.recall_count).sum(),
             last_recalled_at: olds.iter().filter_map(|o| o.last_recalled_at).max(),
             used: olds.iter().map(|o| o.used).sum(),
             irrelevant: olds.iter().map(|o| o.irrelevant).sum(),
-            wrong: 0,
             last_used_at: olds.iter().filter_map(|o| o.last_used_at).max(),
             meta: Meta {
                 promoted_from: first.meta.promoted_from.clone(),
@@ -863,7 +840,7 @@ impl Knowledge {
                 ..Meta::default()
             },
             supersedes: Some(first.id.clone()),
-            superseded_by: None,
+            ..Note::new(uuid::Uuid::new_v4().to_string(), first.scope, title, body, author)
         };
         // New file first: a crash in between leaves two active notes, never none.
         db.put(&new)?;
@@ -1092,4 +1069,8 @@ impl Knowledge {
 
 
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_files;

@@ -1,47 +1,7 @@
 use super::embed::HashEmbedder;
+use super::test_support::*;
 use super::*;
-use crate::git;
-use crate::projects::ProjectStore;
-use crate::questions::{Answer, Asker, NewQuestion, QuestionStore, Reply};
 
-struct Env {
-    k: Arc<Knowledge>,
-    projects: Arc<ProjectStore>,
-    data: PathBuf,
-    ws: PathBuf,
-    project: String,
-}
-
-fn env(embedder: bool) -> Env {
-    let root = std::env::temp_dir().join(format!("forge-kb-{}", rand::random::<u64>()));
-    let (data, ws) = (root.join("data"), root.join("ws"));
-    std::fs::create_dir_all(&ws).unwrap();
-    let projects = Arc::new(ProjectStore::open(&data).unwrap());
-    let p = projects.create("demo", None, &ws, None).unwrap();
-    let k = Knowledge::new(&data, projects.clone());
-    if embedder {
-        k.set_embedder(Arc::new(HashEmbedder::new().with_synonyms(&[("automobile", "car"), ("vehicle", "car")])));
-    }
-    Env { k, projects, data, ws, project: p.id }
-}
-
-fn req(e: &Env, scope: Scope, title: &str, body: &str) -> RememberReq {
-    RememberReq {
-        project: e.project.clone(),
-        scope,
-        title: title.into(),
-        body: body.into(),
-        tags: vec![],
-        refs: Refs::default(),
-        update_id: None,
-        author: Author { kind: "agent".into(), name: "investigator".into(), worker: Some("investigator".into()), worktree: None },
-        source: Source::default(),
-    }
-}
-
-fn opts(k: usize) -> RecallOpts {
-    RecallOpts { scope: ScopeSel::Both, k, tags: vec![], mark_recalled: false }
-}
 
 #[test]
 fn fts_finds_exact_identifiers_and_ranks_title_matches_first() {
@@ -149,18 +109,6 @@ fn secrets_and_limits_are_refused() {
     assert!(e.k.status()["projects"].as_array().unwrap().is_empty(), "nothing was written");
 }
 
-fn answer(e: &Env, q: &str, choices: &[&str], text: Option<&str>) -> crate::questions::Question {
-    let store = QuestionStore::new(e.projects.clone(), &e.data);
-    // Same question ids as the note's approval link: ask until we get `q`.
-    loop {
-        let (question, _) = store.ask(Some(e.project.clone()), None, Asker::prime(), &NewQuestion { question: "Approve?".into(), options: vec!["Approve".into(), "Reject".into()], allow_free_text: true, ..Default::default() }).unwrap();
-        if question.id == q {
-            let a = Answer { choices: choices.iter().map(|c| c.to_string()).collect(), text: text.map(String::from) };
-            return store.resolve(&e.project, q, Reply::Answer(a), "u").unwrap();
-        }
-    }
-}
-
 #[test]
 fn global_notes_wait_for_approval() {
     let e = env(false);
@@ -207,12 +155,6 @@ fn promote_copies_a_project_note() {
     let active = e.k.promote(&e.project, &n2.id, Author::user("v"), Source::default(), true).unwrap();
     assert_eq!(active.note.status, Status::Active);
     assert_eq!(e.k.search(&e.project, "npm", &RecallOpts { scope: ScopeSel::Global, ..opts(5) }).unwrap().len(), 1);
-}
-
-fn git_ok(dir: &Path, args: &[&str]) -> String {
-    let o = git::run(dir, args, git::QUICK).unwrap();
-    assert!(o.ok, "{args:?}: {}", o.message());
-    o.stdout.trim().to_string()
 }
 
 #[test]
@@ -366,7 +308,7 @@ fn query_words_and_expressions() {
     assert!(query_words(&long).len() <= 40);
 }
 
-include!("tests_files.rs");
+
 
 #[test]
 fn knowledge_pipelines_need_an_investigator_worker_to_start() {

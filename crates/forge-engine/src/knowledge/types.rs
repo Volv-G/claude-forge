@@ -153,6 +153,35 @@ pub struct Note {
     pub superseded_by: Option<String>,
 }
 
+impl Note {
+    /// A new active note by `author`, with no tags, source, refs or counters, created now.
+    pub fn new(id: impl Into<String>, scope: Scope, title: impl Into<String>, body: impl Into<String>, author: Author) -> Note {
+        let now = Utc::now();
+        Note {
+            id: id.into(),
+            scope,
+            title: title.into(),
+            body: body.into(),
+            tags: Vec::new(),
+            author,
+            source: Source::default(),
+            refs: Refs::default(),
+            status: Status::Active,
+            created_at: now,
+            updated_at: now,
+            recall_count: 0,
+            last_recalled_at: None,
+            used: 0,
+            irrelevant: 0,
+            wrong: 0,
+            last_used_at: None,
+            meta: Meta::default(),
+            supersedes: None,
+            superseded_by: None,
+        }
+    }
+}
+
 /// A note as shown to readers: with freshness and age.
 #[derive(Debug, Clone, Serialize)]
 pub struct NoteView {

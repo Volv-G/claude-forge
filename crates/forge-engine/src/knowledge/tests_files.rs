@@ -1,34 +1,15 @@
-// Tests of the Markdown-file storage, feedback/decay and consolidation. Included into
-// `tests.rs` (same module, so it shares `Env`, `env`, `req`, `opts`, `answer`).
+//! Tests of the Markdown-file storage, feedback/decay and consolidation.
+
+use super::test_support::*;
+use super::*;
+use crate::questions::{Asker, NewQuestion, QuestionStore};
 
 fn notes_dir(e: &Env) -> PathBuf {
     e.projects.dir(&e.project).join("knowledge").join("notes")
 }
 
 fn sample_note(id: &str, title: &str, body: &str) -> Note {
-    let now = Utc::now();
-    Note {
-        id: id.into(),
-        scope: Scope::Project,
-        title: title.into(),
-        body: body.into(),
-        tags: vec!["a".into()],
-        author: Author::user("u"),
-        source: Source::default(),
-        refs: Refs::default(),
-        status: Status::Active,
-        created_at: now,
-        updated_at: now,
-        recall_count: 0,
-        last_recalled_at: None,
-        used: 0,
-        irrelevant: 0,
-        wrong: 0,
-        last_used_at: None,
-        meta: Meta::default(),
-        supersedes: None,
-        superseded_by: None,
-    }
+    Note { tags: vec!["a".into()], ..Note::new(id, Scope::Project, title, body, Author::user("u")) }
 }
 
 /// A note written straight to the store (what `remember` would refuse as a duplicate).
@@ -79,7 +60,7 @@ fn markdown_round_trips_front_matter_and_unicode() {
 
 #[test]
 fn files_are_written_atomically_and_temp_files_are_ignored() {
-    let dir = std::env::temp_dir().join(format!("forge-kf-{}", rand::random::<u64>()));
+    let dir = TempDir::new("forge-kf");
     let store = files::FileStore::open(Scope::Project, &dir).unwrap();
     let mut n = sample_note("aaaa1111", "First", "one");
     store.write(&n).unwrap();

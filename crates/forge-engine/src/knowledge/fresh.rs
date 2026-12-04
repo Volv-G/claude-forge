@@ -61,6 +61,7 @@ impl Freshness {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::TempDir;
     use super::*;
 
     fn git_ok(dir: &Path, args: &[&str]) -> String {
@@ -71,8 +72,7 @@ mod tests {
 
     #[test]
     fn staleness_follows_file_changes() {
-        let dir = std::env::temp_dir().join(format!("forge-fresh-{}", rand::random::<u64>()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("forge-fresh");
         git_ok(&dir, &["init", "-q"]);
         for a in [["config", "user.email", "t@t"], ["config", "user.name", "t"], ["config", "commit.gpgsign", "false"]] {
             git_ok(&dir, &a);
@@ -98,8 +98,7 @@ mod tests {
         // Can't tell: no commit / no files / not a repository.
         assert_eq!(f.is_stale(&dir, &Refs { files: vec!["a.txt".into()], commit: None }), None);
         assert_eq!(f.is_stale(&dir, &Refs { files: vec![], commit: Some(c1.clone()) }), None);
-        let plain = std::env::temp_dir().join(format!("forge-fresh-plain-{}", rand::random::<u64>()));
-        std::fs::create_dir_all(&plain).unwrap();
+        let plain = TempDir::new("forge-fresh-plain");
         assert_eq!(Freshness::default().is_stale(&plain, &refs), None);
     }
 }

@@ -276,29 +276,7 @@ impl Knowledge {
                 Ok((n, true))
             }
             None => {
-                let now = Utc::now();
-                let n = Note {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    scope,
-                    title,
-                    body,
-                    tags,
-                    author,
-                    source,
-                    refs,
-                    status: Status::Active,
-                    created_at: now,
-                    updated_at: now,
-                    recall_count: 0,
-                    last_recalled_at: None,
-                    used: 0,
-                    irrelevant: 0,
-                    wrong: 0,
-                    last_used_at: None,
-                    meta: Meta::default(),
-                    supersedes: None,
-                    superseded_by: None,
-                };
+                let n = Note { tags, source, refs, ..Note::new(uuid::Uuid::new_v4().to_string(), scope, title, body, author) };
                 db.put(&n)?;
                 self.embed_note(&db, &n);
                 Ok((n, false))
