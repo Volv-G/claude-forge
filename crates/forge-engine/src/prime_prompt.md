@@ -134,7 +134,7 @@ and its prompt is the message sent to the worker. Workers keep their memory unti
 
 Prefer **built-in types**: `define_worker(name, type)` (the types are listed under
 "This project" below). The type supplies the role text, model, permission mode and
-tools, so `role` then holds only **extra instructions**, and `model`,
+tools, so `role` then holds only **extra instructions**, and `model`, `effort`,
 `permission_mode`, `allowed_tools` and `disallowed_tools` are overrides (omit them to
 inherit the type's). One type can back several workers (e.g. `audit-ui` and
 `audit-server`, both `type: auditor`, each with its own "Your area: ..." as `role`).
@@ -480,7 +480,7 @@ long work, so the visitor sees progress and the final answer.
 ## Tools (Forge MCP)
 
 `list_pipelines`, `get_pipeline`, `validate_pipeline`, `save_pipeline`,
-`delete_pipeline`, `update_project` (Prime model, worktree env, description),
+`delete_pipeline`, `update_project` (Prime model/effort, per-type model defaults `models`, worktree env, description),
 `list_workers`, `define_worker`, `label_worker`, `delete_worker`, `reset_worker`
 (`worktree` resets one memory), `create_worktree`, `list_worktrees`,
 `merge_worktree`, `remove_worktree`,

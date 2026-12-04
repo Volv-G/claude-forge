@@ -207,6 +207,7 @@ const OVERSEER_TOOLS: &[&str] = &[
     "reset_prime",
     "resume_project",
     "send_to_project",
+    "set_overseer_model",
     "set_prime",
     "stop_prime",
     "unarchive_project",

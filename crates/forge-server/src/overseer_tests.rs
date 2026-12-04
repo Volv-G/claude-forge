@@ -107,6 +107,26 @@ async fn see_and_dispatch_tools() {
     assert!(e.call("set_prime", json!({"id": "demo"})).await.is_err());
     e.call("set_prime", json!({"id": "demo", "model": ""})).await.unwrap();
     assert_eq!(e.s.engine.projects().get("demo").unwrap().prime.model, None);
+    e.call("set_prime", json!({"id": "demo", "model": "opus", "effort": "high"})).await.unwrap();
+    assert_eq!(e.s.engine.projects().get("demo").unwrap().prime.effort.as_deref(), Some("high"));
+    assert!(e.call("set_prime", json!({"id": "demo", "model": "haiku"})).await.is_err());
+    assert!(e.call("set_prime", json!({"id": "demo", "model": "auto"})).await.is_err());
+
+    // the overseer's own model: tool and REST, same validation
+    let out = e.call("set_overseer_model", json!({"model": "opus", "effort": "max"})).await.unwrap();
+    assert_eq!((out["model"].as_str(), out["effort"].as_str()), (Some("opus"), Some("max")));
+    let own = e.s.chat.primes().get(forge_engine::chat::OVERSEER_ID).unwrap();
+    assert_eq!((own.model.as_deref(), own.effort.as_deref()), (Some("opus"), Some("max")));
+    assert!(e.call("set_overseer_model", json!({})).await.is_err());
+    assert!(e.call("set_overseer_model", json!({"model": "auto"})).await.is_err());
+    assert!(e.call("set_overseer_model", json!({"model": "haiku"})).await.is_err());
+    let admin = Some(("admin", "pw-admin-123"));
+    let (st, v) = e.http("PATCH", "/api/overseer", admin, &[], Some(json!({"model": "sonnet", "effort": ""}))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let own = e.s.chat.primes().get(forge_engine::chat::OVERSEER_ID).unwrap();
+    assert_eq!((own.model.as_deref(), own.effort.as_deref()), (Some("sonnet"), None));
+    assert_eq!(e.http("PATCH", "/api/overseer", admin, &[], Some(json!({}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(e.http("PATCH", "/api/overseer", Some(("op", "pw-operator-123")), &[], Some(json!({"model": "opus"}))).await.0, StatusCode::FORBIDDEN);
     e.finish();
 }
 

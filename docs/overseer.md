@@ -35,7 +35,7 @@ the reverse proxy.
 - see: `list_projects`, `project_status(id)`
 - dispatch: `send_to_project(id, message, images?)`: lands in the project's chat as a
   user message by author `overseer` (steered into a busy Prime)
-- control: `stop_prime`, `reset_prime`, `set_prime(id, model?, can_edit?)`,
+- control: `stop_prime`, `reset_prime`, `set_prime(id, model?, effort?, can_edit?)`, `set_overseer_model(model?, effort?)`,
   `attach_session(id, session_id)`, `pause_project(id, cancel_runs?)`,
   `resume_project`, `cancel_run(project, run_id)`
 - projects: `create_project`, `archive_project`, `unarchive_project`

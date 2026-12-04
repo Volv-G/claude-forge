@@ -198,6 +198,12 @@ pub(crate) struct ProjectPatchBody {
     /// Model for Prime; empty string = default.
     #[serde(default)]
     prime_model: Option<String>,
+    /// Effort for Prime; empty string = default.
+    #[serde(default)]
+    prime_effort: Option<String>,
+    /// Model settings `{type_defaults?, selection?, allowed?}` (see ProjectPatch::models).
+    #[serde(default)]
+    models: Option<Value>,
     /// Archive (read-only) or restore the project.
     #[serde(default)]
     archived: Option<bool>,
@@ -249,8 +255,8 @@ pub(crate) async fn update_project(
         git_identity: b.git_identity,
         knowledge: b.knowledge,
         worker_context: b.worker_context,
-        prime_effort: None,
-        models: None,
+        prime_effort: b.prime_effort,
+        models: b.models,
     };
     let project = s.engine.patch_project(&id, patch, prime_busy).map_err(crate::ApiError::from)?;
     if let Some(a) = archive_change {
@@ -368,6 +374,18 @@ pub(crate) async fn reset_worker(
 }
 
 /// The built-in worker types (any signed-in user).
+/// `GET /api/models`: what the model and effort pickers offer.
+pub(crate) async fn models() -> Json<Value> {
+    use forge_engine::types::models::*;
+    Json(json!({
+        "aliases": MODEL_ALIASES,
+        "efforts": EFFORT_LEVELS,
+        "effort_support": EFFORT_SUPPORT.iter().map(|(m, e)| json!({"model": m, "efforts": e})).collect::<Vec<_>>(),
+        "auto": AUTO_MODEL,
+        "default_note": "Unset = Claude Code's default model; a typed worker inherits the project's default for its type, then the type's. A full model id like claude-opus-4-5 is accepted too. `auto` (workers, type defaults and pipeline nodes only) lets the model optimizer pick.",
+    }))
+}
+
 pub(crate) async fn worker_types() -> Json<Value> {
     Json(forge_engine::worker_types::types_json())
 }
@@ -425,6 +443,12 @@ pub(crate) struct WorkerPatch {
     /// Worktree id of the instance; omitted, "" or "main" = the main workspace.
     #[serde(default)]
     worktree: Option<String>,
+    /// Model override; empty string clears it (inherit).
+    #[serde(default)]
+    model: Option<String>,
+    /// Effort override; empty string clears it (inherit).
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 pub(crate) async fn patch_worker(
@@ -448,8 +472,23 @@ pub(crate) async fn patch_worker(
     if !wt.is_empty() && !pr.worktrees.contains_key(&wt) {
         return Err(err(StatusCode::NOT_FOUND, format!("worktree {wt} not found")));
     }
-    if b.labels.is_none() && b.kind.is_none() {
-        return Err(err(StatusCode::BAD_REQUEST, "give `labels` and/or `kind`"));
+    if b.labels.is_none() && b.kind.is_none() && b.model.is_none() && b.effort.is_none() {
+        return Err(err(StatusCode::BAD_REQUEST, "give `labels`, `kind`, `model` and/or `effort`"));
+    }
+    let bad = |e: String| err(StatusCode::BAD_REQUEST, e);
+    let model = match &b.model {
+        Some(m) => Some(forge_engine::types::models::normalize_model(m, true).map_err(bad)?),
+        None => None,
+    };
+    let effort = match &b.effort {
+        Some(e) => Some(forge_engine::types::models::normalize_effort(e).map_err(bad)?),
+        None => None,
+    };
+    {
+        let cur = &pr.workers[&name];
+        let m = model.clone().unwrap_or_else(|| cur.model.clone());
+        let e = effort.clone().unwrap_or_else(|| cur.effort.clone());
+        forge_engine::types::models::check_pair(m.as_deref(), e.as_deref()).map_err(bad)?;
     }
     let kind = match b.kind.as_deref() {
         Some(k) => Some(forge_engine::projects::normalize_kind(Some(k)).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
@@ -462,7 +501,20 @@ pub(crate) async fn patch_worker(
     if let Some(kind) = kind {
         w = projects.update_worker(&id, &name, |w| w.kind = kind).map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
     }
-    Ok(Json(serde_json::to_value(w).unwrap_or_default()))
+    if model.is_some() || effort.is_some() {
+        w = projects
+            .update_worker(&id, &name, |w| {
+                if let Some(m) = model {
+                    w.model = m;
+                }
+                if let Some(e) = effort {
+                    w.effort = e;
+                }
+            })
+            .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    }
+    let pr = projects.get(&id).ok_or_else(|| not_found(&id))?;
+    Ok(Json(forge_engine::worker_types::worker_json(&w, &pr)))
 }
 
 pub(crate) async fn delete_worker(
@@ -794,6 +846,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/projects/{id}", get(get_project).patch(update_project).delete(delete_project))
         .route("/projects/{id}/pipelines/{name}", get(get_project_pipeline))
         .route("/worker-types", get(worker_types))
+        .route("/models", get(models))
         .route("/projects/{id}/workers", post(create_worker))
         .route("/projects/{id}/workers/{name}", axum::routing::delete(delete_worker).patch(patch_worker))
         .route("/projects/{id}/workers/{name}/reset", post(reset_worker))

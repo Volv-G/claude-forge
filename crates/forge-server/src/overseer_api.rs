@@ -265,8 +265,14 @@ fn own_tool_defs() -> Vec<Value> {
         tool(
             "set_prime",
             "Change a project's Prime settings: model (empty string = default) and/or whether it may edit the workspace.",
-            json!({"id": st("project id"), "model": st("model, e.g. opus or sonnet; empty = default"), "can_edit": {"type": "boolean"}}),
+            json!({"id": st("project id"), "model": st("model: opus, sonnet, haiku or a full id; empty = default"), "effort": st("effort: low, medium, high, xhigh, max; empty = default"), "can_edit": {"type": "boolean"}}),
             &["id"],
+        ),
+        tool(
+            "set_overseer_model",
+            "Change the model and/or effort of the overseer itself (you); applies from your next turn. Empty string = default. Only the given fields change.",
+            json!({"model": st("opus, sonnet, haiku or a full model id; empty = default"), "effort": st("low, medium, high, xhigh, max; empty = default")}),
+            &[],
         ),
         tool("attach_session", "Make a project's Prime continue an existing Claude Code session (by session id; forked, the original stays untouched). Prime must be idle.", json!({"id": st("project id"), "session_id": st("Claude Code session id (UUID)")}), &["id", "session_id"]),
         tool(
@@ -313,6 +319,52 @@ fn project_of(a: &Value, key: &str) -> Result<String, String> {
     req_str(a, key).map(String::from)
 }
 
+/// The model and effort a Prime-like chat gets from a patch (`None` = keep, empty = default), validated:
+/// `auto` is refused and the pair must be supported.
+fn model_effort_patch(cur: &forge_engine::projects::PrimeInfo, model: Option<&str>, effort: Option<&str>) -> Result<(Option<String>, Option<String>), String> {
+    use forge_engine::types::models::*;
+    let m = match model {
+        Some(m) => normalize_model(m, false)?,
+        None => cur.model.clone(),
+    };
+    let e = match effort {
+        Some(e) => normalize_effort(e)?,
+        None => cur.effort.clone(),
+    };
+    check_pair(m.as_deref(), e.as_deref())?;
+    Ok((m, e))
+}
+
+/// Set the overseer's own model and/or effort (stored in `overseer/state.json`).
+fn set_overseer_model(s: &AppState, model: Option<&str>, effort: Option<&str>) -> Result<Value, String> {
+    let primes = s.chat.primes();
+    let cur = primes.get(OVERSEER_ID).unwrap_or_default();
+    let (m, e) = model_effort_patch(&cur, model, effort)?;
+    primes.update(OVERSEER_ID, |p| {
+        p.model = m.clone();
+        p.effort = e.clone();
+    })
+    .map_err(|e| format!("{e:#}"))?;
+    Ok(json!({"model": m, "effort": e}))
+}
+
+/// `PATCH /api/overseer`: `{model?, effort?}`, empty string = default.
+pub(crate) async fn patch_overseer(State(s): State<AppState>, Extension(p): Extension<Principal>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    require(&s, &p, Need::Prime, "the overseer requires")?;
+    let field = |k: &str| match b.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(v)) => Ok(Some(v.as_str())),
+        Some(_) => Err(err(StatusCode::BAD_REQUEST, format!("`{k}` must be a string"))),
+    };
+    let (model, effort) = (field("model")?, field("effort")?);
+    if model.is_none() && effort.is_none() {
+        return Err(err(StatusCode::BAD_REQUEST, "give `model` and/or `effort`"));
+    }
+    let out = set_overseer_model(&s, model, effort).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    tracing::info!("{} set the overseer's model/effort", p.username);
+    Ok(Json(out))
+}
+
 fn exists(s: &AppState, id: &str) -> Result<forge_engine::projects::Project, String> {
     s.engine.projects().get(id).ok_or_else(|| format!("project `{id}` not found"))
 }
@@ -357,21 +409,31 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
         "set_prime" => {
             let id = project_of(a, "id")?;
             exists(s, &id)?;
-            let model = a.get("model").and_then(Value::as_str).map(|m| m.trim().to_string());
+            let model = a.get("model").and_then(Value::as_str);
+            let effort = a.get("effort").and_then(Value::as_str);
             let can_edit = a.get("can_edit").and_then(Value::as_bool);
-            if model.is_none() && can_edit.is_none() {
-                return Err("give `model` and/or `can_edit`".into());
+            if model.is_none() && effort.is_none() && can_edit.is_none() {
+                return Err("give `model`, `effort` and/or `can_edit`".into());
             }
+            let cur = exists(s, &id)?.prime;
+            let (m, e) = model_effort_patch(&cur, model, effort)?;
             let p = s.engine.projects().update(&id, |p| {
-                if let Some(m) = model {
-                    p.prime.model = Some(m).filter(|m| !m.is_empty());
-                }
+                p.prime.model = m;
+                p.prime.effort = e;
                 if let Some(e) = can_edit {
                     p.prime.can_edit = e;
                 }
             }).map_err(|e| format!("{e:#}"))?;
-            s.chat.notice(&id, format!("overseer set Prime: model {}, {}", p.prime.model.as_deref().unwrap_or("default"), if p.prime.can_edit { "can edit" } else { "read-only" }), "info", None);
-            Ok(json!({"model": p.prime.model, "can_edit": p.prime.can_edit}))
+            s.chat.notice(&id, format!("overseer set Prime: model {}, effort {}, {}", p.prime.model.as_deref().unwrap_or("default"), p.prime.effort.as_deref().unwrap_or("default"), if p.prime.can_edit { "can edit" } else { "read-only" }), "info", None);
+            Ok(json!({"model": p.prime.model, "effort": p.prime.effort, "can_edit": p.prime.can_edit}))
+        }
+        "set_overseer_model" => {
+            let model = a.get("model").and_then(Value::as_str);
+            let effort = a.get("effort").and_then(Value::as_str);
+            if model.is_none() && effort.is_none() {
+                return Err("give `model` and/or `effort`".into());
+            }
+            set_overseer_model(s, model, effort)
         }
         "attach_session" => {
             let id = project_of(a, "id")?;
@@ -487,7 +549,7 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/projects/{id}/pause", post(pause_project))
         .route("/projects/{id}/resume", post(resume_project))
-        .route("/overseer", get(get_overseer))
+        .route("/overseer", get(get_overseer).patch(patch_overseer))
         .route("/overseer/events", get(events))
         .route("/overseer/chat", post(post_chat))
         .route("/overseer/chat/stop", post(stop_chat))

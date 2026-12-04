@@ -208,7 +208,7 @@ impl Ctx {
             kind,
             worker_type: wtype,
             model: opt_str(a, "model").map(String::from),
-            effort: None,
+            effort: opt_str(a, "effort").map(String::from),
             permission_mode: opt_str(a, "permission_mode").map(String::from),
             allowed_tools: list("allowed_tools"),
             disallowed_tools: list("disallowed_tools"),
@@ -267,6 +267,15 @@ impl Ctx {
             Some(Value::String(m)) => Some(m.trim().to_string()),
             Some(_) => return Err("`prime_model` must be a string (empty = default model)".into()),
         };
+        let effort = match a.get("prime_effort") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(m)) => Some(m.trim().to_string()),
+            Some(_) => return Err("`prime_effort` must be a string (empty = default effort)".into()),
+        };
+        let models = match a.get("models") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.clone()),
+        };
         let description = match a.get("description") {
             None | Some(Value::Null) => None,
             Some(Value::String(d)) => Some(d.clone()),
@@ -312,12 +321,14 @@ impl Ctx {
             Some(Value::String(c)) => Some(c.clone()),
             Some(_) => return Err("`worker_context` must be a string".into()),
         };
-        if model.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() && worker_context.is_none() {
-            return Err("give at least one of prime_model, worktree_env, worktree_cleanup, worktrees_dir, description, git_identity, knowledge, worker_context".into());
+        if model.is_none() && effort.is_none() && models.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() && worker_context.is_none() {
+            return Err("give at least one of prime_model, prime_effort, models, worktree_env, worktree_cleanup, worktrees_dir, description, git_identity, knowledge, worker_context".into());
         }
         let patch = forge_engine::projects::ProjectPatch {
             description,
             prime_model: model,
+            prime_effort: effort,
+            models,
             worktree_env: env,
             worktree_cleanup: cleanup,
             worktrees_dir,
@@ -328,7 +339,7 @@ impl Ctx {
         };
         let project = self.s.engine.patch_project(&self.project, patch, false).map_err(|e| e.message().to_string())?;
         self.s.chat.notice(&self.project, "Prime updated the project settings", "info", None);
-        Ok(json!({"prime_model": project.prime.model, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity, "worker_context": project.worker_context}))
+        Ok(json!({"prime_model": project.prime.model, "prime_effort": project.prime.effort, "models": project.models, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity, "worker_context": project.worker_context}))
     }
 
     /// Build the requested ref in a clean checkout, stage it and trigger the privileged

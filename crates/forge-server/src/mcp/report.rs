@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn worker_json(w: &forge_engine::projects::Worker, p: &forge_engine::projects::Project) -> Value {
     json!({
-        "name": w.name, "role": w.role, "kind": w.kind, "type": w.worker_type, "resolved": forge_engine::worker_types::resolve(w, p), "model": w.model, "permission_mode": w.permission_mode,
+        "name": w.name, "role": w.role, "kind": w.kind, "type": w.worker_type, "resolved": forge_engine::worker_types::resolve(w, p), "model": w.model, "effort": w.effort, "permission_mode": w.permission_mode,
         "allowed_tools": w.allowed_tools, "disallowed_tools": w.disallowed_tools,
         "has_memory": w.has_memory(), "busy": w.busy, "last_used_at": w.last_used_at(),
         "memory": w.instances.iter().map(|(k, i)| json!({

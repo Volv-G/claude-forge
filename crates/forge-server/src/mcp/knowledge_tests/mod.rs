@@ -249,6 +249,57 @@ async fn model_unavailable_means_full_text_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn model_and_effort_settings() {
+    let e = env().await;
+    let c = Ctx { s: e.s.clone(), project: "demo".into() };
+    let projects = e.s.engine.projects();
+    // define_worker: effort stored, bad values and unsupported pairs refused
+    c.call("define_worker", &json!({"name": "coder", "type": "coder", "model": "opus", "effort": "high"})).await.unwrap();
+    let w = projects.get("demo").unwrap().workers["coder"].clone();
+    assert_eq!((w.model.as_deref(), w.effort.as_deref()), (Some("opus"), Some("high")));
+    let err = c.call("define_worker", &json!({"name": "coder", "type": "coder", "model": "haiku", "effort": "high"})).await.unwrap_err();
+    assert!(err.contains("isn't supported by `haiku`"), "{err}");
+    let err = c.call("define_worker", &json!({"name": "coder", "type": "coder", "effort": "turbo"})).await.unwrap_err();
+    assert!(err.contains("low, medium, high, xhigh, max"), "{err}");
+    assert!(c.call("define_worker", &json!({"name": "coder", "type": "coder", "model": "gpt-4"})).await.is_err());
+    // update_project: prime_effort and models
+    c.call("update_project", &json!({"prime_model": "opus", "prime_effort": "max"})).await.unwrap();
+    let p = projects.get("demo").unwrap();
+    assert_eq!((p.prime.model.as_deref(), p.prime.effort.as_deref()), (Some("opus"), Some("max")));
+    assert!(c.call("update_project", &json!({"prime_model": "haiku"})).await.unwrap_err().contains("isn't supported"));
+    assert!(c.call("update_project", &json!({"prime_model": "auto"})).await.is_err());
+    let out = c.call("update_project", &json!({"models": {"type_defaults": {"coder": {"model": "opus", "effort": "high"}}, "selection": "advise", "allowed": ["sonnet", "opus"]}})).await.unwrap();
+    assert_eq!(out["models"]["selection"], "advise");
+    let p = projects.get("demo").unwrap();
+    assert_eq!(p.models.type_defaults["coder"].model.as_deref(), Some("opus"));
+    assert_eq!(p.models.allowed, vec!["sonnet", "opus"]);
+    assert!(c.call("update_project", &json!({"models": {"type_defaults": {"nope": {"model": "opus"}}}})).await.is_err());
+    assert!(c.call("update_project", &json!({"models": {"type_defaults": {"reviewer": {"model": "haiku", "effort": "low"}}}})).await.is_err());
+    assert!(c.call("update_project", &json!({"models": {"selection": "maybe"}})).await.is_err());
+    assert!(c.call("update_project", &json!({"models": {"allowed": []}})).await.is_err());
+    c.call("update_project", &json!({"models": {"type_defaults": {"coder": null}}})).await.unwrap();
+    assert!(projects.get("demo").unwrap().models.type_defaults.is_empty());
+    // REST: worker model/effort, project prime_effort, GET /api/models
+    let (st, v) = e.http("PATCH", "/api/projects/demo/workers/coder", None, Some(json!({"model": "sonnet", "effort": "low"}))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!((v["model"].as_str(), v["effort"].as_str()), (Some("sonnet"), Some("low")));
+    assert_eq!(v["resolved"]["effort"], "low");
+    assert_eq!(e.http("PATCH", "/api/projects/demo/workers/coder", None, Some(json!({"model": "haiku"}))).await.0, StatusCode::BAD_REQUEST);
+    let (st, v) = e.http("PATCH", "/api/projects/demo/workers/coder", None, Some(json!({"model": "", "effort": ""}))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let w = projects.get("demo").unwrap().workers["coder"].clone();
+    assert!(w.model.is_none() && w.effort.is_none());
+    let (st, _) = e.http("PATCH", "/api/projects/demo", None, Some(json!({"prime_effort": "high", "models": {"selection": "off"}}))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(projects.get("demo").unwrap().prime.effort.as_deref(), Some("high"));
+    assert_eq!(e.http("PATCH", "/api/projects/demo", None, Some(json!({"prime_effort": "turbo"}))).await.0, StatusCode::BAD_REQUEST);
+    let (st, v) = e.http("GET", "/api/models", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["aliases"], json!(["haiku", "sonnet", "opus"]));
+    assert_eq!(v["efforts"], json!(["low", "medium", "high", "xhigh", "max"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn define_worker_kind_and_project_settings() {
     let e = env().await;
     let c = Ctx { s: e.s.clone(), project: "demo".into() };

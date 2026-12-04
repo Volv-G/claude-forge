@@ -63,6 +63,7 @@ interface Project {
   prime: {
     session_id?: string;
     model?: string;
+    effort?: string;            // low | medium | high | xhigh | max; refused with a model that doesn't support it
     fork_from?: string;         // imported Claude Code session the next conversation forks from
     resumed_from?: string;      // session the current conversation was forked from
     can_edit: boolean;          // Prime may edit files / run commands in the workspace (default true, also for old projects)
@@ -73,6 +74,11 @@ interface Project {
   worktree_cleanup?: string[];            // folders deleted with a worktree; default: the CARGO_TARGET_DIR template
   worktrees_dir?: string;                 // absolute root for NEW worktrees (<dir>/<project>/<worker>/<name>); PATCH "" clears; see docs/worktrees.md
   worker_context?: string;                // rules added to EVERY worker's prompt (max 4000 chars). Readable by all signed-in users and in run logs: no secrets. PATCH "" clears; MCP update_project takes it too
+  models?: {                              // model settings; omitted while at the defaults
+    type_defaults?: Record<string, { model?: string; effort?: string }>;  // per built-in worker type; beats the type's shipped model, loses to the worker's own and a node's
+    selection: "off" | "advise" | "auto"; // the model optimizer's mode (docs/design/self-improvement.md section 7)
+    allowed: string[];                    // models the optimizer may choose from, cheapest first (default haiku, sonnet, opus)
+  };
   git_identity?: { name: string; email: string };  // committer for commits Forge makes (merge_worktree rebase); unset = repo config, branch tip author, then Claude Forge <forge@localhost>
   archived_at?: string;         // archived = read-only: chat and new runs are refused (409)
 }
@@ -146,7 +152,10 @@ POST   /api/projects {name, description?, workspace?, resume?}  -> Project   (pr
           account can then read those transcripts).
 GET    /api/projects/{id}                    -> { project: Project, pipelines: PipelineListItem[],
                                                   runs: RunSummary[], chat: ChatStatus }   (viewer)
-PATCH  /api/projects/{id} {name?, description?, prime_model?, archived?, prime_can_edit?} -> Project  (prime_role)
+PATCH  /api/projects/{id} {name?, description?, prime_model?, prime_effort?, models?, archived?, prime_can_edit?} -> Project  (prime_role)
+          prime_model/prime_effort: "" = default; 400 listing the allowed values for a bad model/effort, `auto` (Prime) or
+          a pair the model doesn't support (e.g. effort with haiku). models: {type_defaults?, selection?, allowed?}:
+          type_defaults entries are merged (null removes one), allowed replaces the list
           prime_can_edit: true lets Prime edit the workspace and run commands (Edit/Write/NotebookEdit/Bash,
           run with bypassPermissions), false makes it read-only; a change posts a chat notice
           archived: true archives (409 while runs are active or Prime is busy), false restores
@@ -185,10 +194,17 @@ PATCH  /api/projects/{id}/workers/{name} {labels: string[], worktree?: string} -
           "main" = the main workspace; the instance entry is created if it has no session yet) ([] clears them) and emits a "workers" project change.
           Labels are normalised: trimmed, empties dropped, duplicates removed case-insensitively (first
           spelling kept); at most 12, each 1-40 characters, no control characters.
-GET    /api/worker-types -> WorkerType[]     (any signed-in user) {id, display_name, summary, role, model?, permission_mode?, allowed_tools, disallowed_tools, kind?}
+GET    /api/models -> {aliases, efforts, effort_support, auto, default_note}   (any signed-in user; for the pickers)
+PATCH  /api/projects/{id}/workers/{name} {labels?, kind?, worktree?, model?, effort?} -> Worker  (prime_role)
+          model/effort: "" clears the override (inherit); model may be `auto`; a bad value or an unsupported pair is a 400.
+          Model resolution of a turn: node > worker > project models.type_defaults[type] > the type's > Claude Code's default;
+          effort follows the same chain and is dropped (AgentInfo.effort_dropped) when the model doesn't support it.
+          AgentInfo has effort, effort_dropped and model_source (node|worker|project_type_default|type|default|advisor).
+PATCH  /api/overseer {model?, effort?} -> {model, effort}   (prime_role; "" = default; `auto` refused; MCP `set_overseer_model`)
+GET    /api/worker-types -> WorkerType[]     (any signed-in user) {id, display_name, summary, role, model?, effort?, permission_mode?, allowed_tools, disallowed_tools, kind?}
 POST   /api/projects/{id}/workers {name, type, role?} -> Worker (201)  (prime_role; 400 bad name or unknown type, 409 exists)
           adds a worker linked to a built-in type; `role` = extra instructions. GET /api/projects/{id} and
-          these responses add `resolved` to each worker. MCP `define_worker(name, type?, role?, kind?, ...)`: `type`
+          these responses add `resolved` to each worker. MCP `define_worker(name, type?, role?, kind?, model?, effort?, ...)`: `type`
           omitted keeps the type, `""` detaches (role required); `kind` omitted = the type's kind (typed), kept
           (detach) or none (custom). Re-linking a custom investigator to a type without that kind clears the kind
           (the reply carries a `warning`).

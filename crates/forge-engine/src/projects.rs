@@ -879,6 +879,12 @@ impl ProjectStore {
     pub fn define_worker(&self, project: &str, def: WorkerDefaults, name: &str) -> Result<Worker> {
         anyhow::ensure!(valid_name(name), "worker name must be lowercase letters, digits, `-` or `_`");
         let wtype_given = check_type(def.worker_type.as_deref())?;
+        let def = WorkerDefaults {
+            model: crate::types::models::normalize_model(def.model.as_deref().unwrap_or(""), true).map_err(anyhow::Error::msg)?,
+            effort: crate::types::models::normalize_effort(def.effort.as_deref().unwrap_or("")).map_err(anyhow::Error::msg)?,
+            ..def
+        };
+        crate::types::models::check_pair(def.model.as_deref(), def.effort.as_deref()).map_err(anyhow::Error::msg)?;
         let detach = def.worker_type.as_deref() == Some("");
         let mut err = None;
         let p = self.update(project, |p| {
