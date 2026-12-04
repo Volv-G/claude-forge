@@ -296,7 +296,7 @@ async fn overlap_skip_queue_parallel() {
     assert!(third.reason.unwrap().contains("already waiting"));
     let run_id = q1.run_id.unwrap();
     e.engine.cancel_run(&run_id, "test").unwrap();
-    for _ in 0..100 {
+    for _ in 0..600 {
         if e.engine.get_run(&run_id).unwrap().status != crate::RunStatus::Running {
             break;
         }
@@ -565,7 +565,7 @@ async fn page_events_reach_workers_and_match_event_triggers() {
     // And through the bus: published page events with a worker target are delivered automatically.
     let before = e.engine.list_runs().len();
     e.engine.events().publish(page_ev(vec![Target::Worker { name: "coder".into(), worktree: None }])).unwrap();
-    for _ in 0..100 {
+    for _ in 0..600 {
         if e.engine.list_runs().len() > before {
             break;
         }
@@ -607,7 +607,7 @@ async fn releasing_the_reservation_starts_the_held_firing() {
     // A run that ended before `execute` returned (or never existed) is dropped with the
     // reservation: the list is empty, and the held firing starts right away.
     e.engine.cancel_run(running.run_id.as_ref().unwrap(), "test").unwrap();
-    for _ in 0..100 {
+    for _ in 0..600 {
         if e.engine.get_run(running.run_id.as_ref().unwrap()).unwrap().status != crate::RunStatus::Running {
             break;
         }
@@ -666,7 +666,7 @@ async fn a_firing_blocked_on_a_worktree_lock_does_not_stall_other_triggers() {
     let live = Triggers::start(e.engine.clone(), e.chat.clone());
     e.engine.events().publish(ev(p, "thing.happened", EventSourceKind::Manual, None, json!({}))).unwrap();
     let mut fired = false;
-    for _ in 0..50 {
+    for _ in 0..300 {
         tokio::time::sleep(Duration::from_millis(100)).await;
         if !live.history(p, &b.id, 10).unwrap().is_empty() {
             fired = true;

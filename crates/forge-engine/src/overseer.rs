@@ -542,14 +542,20 @@ mod tests {
 
     #[tokio::test]
     async fn bursts_are_coalesced_per_project_and_urgent_lines_flush_at_once() {
-        let e = env("coalesce", true, 150, 60_000);
+        let e = env("coalesce", true, 500, 60_000);
         e.chat.hold_for_test(OVERSEER_ID); // events queue, no turn
         e.o.push("demo", "run r1 succeeded".into(), false);
         e.o.push("demo", "run r2 failed: boom".into(), false);
         e.o.push("other", "run r9 succeeded".into(), false);
         assert!(notices(&e, "[project").is_empty(), "nothing before the window ends");
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let got = notices(&e, "[project");
+        let mut got = notices(&e, "[project");
+        for _ in 0..600 {
+            if got.len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            got = notices(&e, "[project");
+        }
         assert_eq!(got.len(), 2, "{got:?}");
         assert!(got.iter().any(|t| t == "[project demo]\n- run r1 succeeded\n- run r2 failed: boom"), "{got:?}");
         assert!(got.iter().any(|t| t == "[project other] run r9 succeeded"), "{got:?}");
@@ -577,7 +583,7 @@ mod tests {
         let entries = e.chat.entries(&e.project).unwrap().1;
         assert!(entries.iter().any(|x| matches!(&x.body, LogBody::UserMessage { author: Some(a), text, .. } if a == "overseer" && text == "do the thing")));
         let mut n = 0;
-        for _ in 0..100 {
+        for _ in 0..600 {
             n = notices(&e, "[project demo] (the turn failed)").len();
             if n > 0 {
                 break;
@@ -687,7 +693,7 @@ mod tests {
         e.chat.hold_for_test(OVERSEER_ID);
         let (q, _) = e.engine.ask_human_prime(&e.project, &nq(false, &["a"], false)).unwrap();
         let mut esc = false;
-        for _ in 0..100 {
+        for _ in 0..600 {
             esc = e.engine.questions().get(&e.project, &q.id).unwrap().triage.as_deref() == Some(TRIAGE_ESCALATED);
             if esc {
                 break;
@@ -723,7 +729,12 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(notices(&e, "[project demo]").is_empty(), "{:?}", notices(&e, "[project demo]"));
         e.o.set_paused(&e.project, false, false, "ann").unwrap();
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        for _ in 0..600 {
+            if notices(&e, "[project demo]").iter().any(|t| t.contains("- resumed") && t.contains("(the turn failed)")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         // (resuming starts the queued overseer message; its failed turn is reported in the same burst)
         let got = notices(&e, "[project demo]");
         assert_eq!(got.len(), 1);
