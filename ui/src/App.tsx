@@ -88,7 +88,7 @@ function Shell() {
         page = <NewRun initialPipeline={route.pipeline} projectId={route.projectId} />;
         break;
       case "run":
-        page = <RunView key={route.runId} runId={route.runId} initialFocus={route.focus} initialExec={route.exec} />;
+        page = <RunView key={route.runId} runId={route.runId} initialFocus={route.focus} initialExec={route.exec} initialMsg={route.msg} />;
         break;
       case "page":
         page = <PageView key={path} projectId={route.projectId} pageId={route.pageId} />;

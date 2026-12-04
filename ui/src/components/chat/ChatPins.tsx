@@ -1,4 +1,4 @@
-import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api/client";
 import type { PinScope, PinView } from "../../api/types";
 import { usePolling } from "../../state/usePolling";
@@ -98,7 +98,7 @@ export function focusMessage(root: HTMLElement | null, seq: number): () => void 
  * Pin / Copy link / Unpin. It finds the message with the same `messageOf` lookup as the selection
  * menu, so there is one menu per message, not one per kind of bubble.
  */
-export function MessageActions({ ctx }: { ctx: ChatPins }) {
+export function MessageActions({ ctx, pinnable }: { ctx: ChatPins; /** Which messages get the menu (default: every `data-msg` element). */ pinnable?: (el: Element) => boolean }) {
   const [at, setAt] = useState<{ seq: number; top: number; right: number } | null>(null);
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -111,7 +111,7 @@ export function MessageActions({ ctx }: { ctx: ChatPins }) {
         return;
       }
       const m = messageOf(target as Node | null);
-      if (!m) {
+      if (!m || (pinnable && !pinnable(m.el))) {
         // Leave a moment to move the pointer onto the button.
         clearTimeout(hideTimer.current);
         hideTimer.current = setTimeout(() => (setAt(null), setOpen(false)), 250);
@@ -173,4 +173,17 @@ export function MessageActions({ ctx }: { ctx: ChatPins }) {
       )}
     </div>
   );
+}
+
+
+
+/** The corner mark of a message that is pinned. */
+export function PinMark({ seq }: { seq: number }) {
+  const { pinned } = useContext(ChatPinsContext);
+  const pin = pinned.get(seq);
+  return pin ? (
+    <span className="msg-pin" title={`Pinned: ${pin.title}`} aria-label="Pinned">
+      📌
+    </span>
+  ) : null;
 }

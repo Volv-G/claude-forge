@@ -1407,3 +1407,15 @@ a.tag.turn-chip {
 .msg-actions-pop button:hover {
   background: var(--bg-hover);
 }
+
+/* Pins in the run view (docs/design/pins.md section 10). */
+.tr-msg,
+.log-line,
+.tr-sys,
+.tr-orphan,
+.tr-result-card {
+  position: relative;
+}
+.pin-toggle.on {
+  border-color: var(--accent, #4c8dff);
+}

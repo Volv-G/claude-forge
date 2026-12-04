@@ -13,7 +13,7 @@ import type { ChatTarget } from "../../util/chatTarget";
 import { StatusPill } from "../common";
 import { Markdown } from "../Markdown";
 import { QuestionEntry } from "../QuestionEntry";
-import { ChatPinsContext } from "./ChatPins";
+import { ChatPinsContext, PinMark } from "./ChatPins";
 
 type ToolUse = Extract<LogEntry, { kind: "tool_use" }>;
 type ToolResult = Extract<LogEntry, { kind: "tool_result" }>;
@@ -145,18 +145,6 @@ function UserText({ text, images, projectId }: { text: string; images: ChatImage
   const rest = images.filter((i) => !used.has(i.label));
   const tail = rest.map((i) => `![${i.label}](${chatImageUrl(projectId, i.file)})`).join("\n\n");
   return <Markdown className="md-user" text={tail ? `${md}\n\n${tail}` : md} />;
-}
-
-/** Compact time on phones (full date in the tooltip), the full stamp on desktop. */
-/** The corner mark of a message that is pinned. */
-function PinMark({ seq }: { seq: number }) {
-  const { pinned } = useContext(ChatPinsContext);
-  const pin = pinned.get(seq);
-  return pin ? (
-    <span className="msg-pin" title={`Pinned: ${pin.title}`} aria-label="Pinned">
-      📌
-    </span>
-  ) : null;
 }
 
 /** Compact time on phones (full date in the tooltip), the full stamp on desktop. */

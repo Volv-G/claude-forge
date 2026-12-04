@@ -7,6 +7,10 @@ import { agentHref } from "../util/agents";
 import { inputRows, nodeCost } from "../util/runNode";
 import { KIND_ICON, KIND_LABEL, elapsed, fmtCost, fmtTime } from "../util/format";
 import { execModelText } from "../util/models";
+import { execPin, execRef } from "../util/pins";
+import type { ScopePins } from "../state/useScopePins";
+import { useLogPins } from "../state/useLogPins";
+import { PinToggle } from "./PinToggle";
 
 interface Props {
   run: Run;
@@ -20,13 +24,17 @@ interface Props {
   now: number;
   /** Operator or above: may cancel nodes and message agents. */
   canControl: boolean;
+  /** The project's pins, for pinning this execution and its log entries (absent: a run without a project). */
+  pinning?: { pins: ScopePins; canPin: boolean; /** `&msg=<seq>` of the link that opened this execution. */ focusSeq: number | null };
 }
 
 function isEmpty(v: unknown): boolean {
   return v === null || v === undefined || (typeof v === "object" && Object.keys(v as object).length === 0);
 }
 
-export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activations = [], onPick, now, canControl }: Props) {
+export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activations = [], onPick, now, canControl, pinning }: Props) {
+  const emptyPins: ScopePins = { pins: [], pin: async () => {}, unpin: async () => {} };
+  const logPinsCtx = useLogPins(pinning?.pins ?? emptyPins, run.id, exec.id, !!pinning?.canPin, pinning?.focusSeq ?? null);
   useEffect(() => {
     if (!loaded) loadLogs(exec.id);
   }, [exec.id, loaded, loadLogs]);
@@ -66,6 +74,9 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
           <StatusPill status={exec.status} waiting={exec.awaiting_human} />
         </div>
         <div className="panel-actions">
+          {pinning?.canPin && !exec.kind.startsWith("pipeline") && (
+            <PinToggle what="execution" pinned={execPin(pinning.pins.pins, run.id, exec.id)} onPin={() => void pinning.pins.pin(execRef(run.id, exec.id))} onUnpin={(id) => void pinning.pins.unpin(id)} />
+          )}
           {canControl && exec.status === "running" && !isRoot && (
             <button className="btn danger small" disabled={busy} onClick={cancelNode}>
               Cancel node
@@ -151,7 +162,7 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
           </Section>
         )}
 
-        <LogView exec={exec} entries={entries} loaded={loaded} />
+        <LogView exec={exec} entries={entries} loaded={loaded} pins={pinning ? logPinsCtx : undefined} focusSeq={pinning?.focusSeq ?? null} />
       </div>
 
       {canControl && exec.agent?.accepts_input && <MessageBox runId={run.id} executionId={exec.id} />}

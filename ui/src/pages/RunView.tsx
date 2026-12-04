@@ -16,6 +16,9 @@ import { useAuth } from "../state/auth";
 import { elapsed, fmtCost, useNow } from "../util/format";
 import { nodeOfExec } from "../util/runNode";
 import { NodeInspector } from "../graph/PipelineGraphView";
+import { PinToggle } from "../components/PinToggle";
+import { useScopePins } from "../state/useScopePins";
+import { runPin, runRef } from "../util/pins";
 
 function totalCost(run: Run): number {
   let c = 0;
@@ -31,11 +34,14 @@ function alertError(message: string | null) {
 export function RunView({
   runId,
   initialExec,
+  initialMsg = null,
 }: {
   runId: string;
   /** Deep link: `#/runs/<id>?exec=code%233`. */
   initialFocus?: string | null;
   initialExec?: string | null;
+  /** Deep link: `&msg=<seq>`, an entry of that execution's log. */
+  initialMsg?: number | null;
 }) {
   const { state, loadLogs } = useRunStream(runId);
   const canControl = useAuth().can("operator");
@@ -45,6 +51,10 @@ export function RunView({
   const { run: runAction } = useAction(alertError);
   const act = (fn: () => Promise<unknown>, confirmText?: string) => runAction(fn, { confirmText, clearError: false });
   const now = useNow(run?.status === "running");
+  // Pins go to the run's project (a run without one has nowhere to pin).
+  const [pinError, setPinError] = useState<string | null>(null);
+  const pins = useScopePins(run?.project_id ? { project: run.project_id } : null, setPinError);
+  const canPin = canControl && !!run?.project_id;
 
   /** Selected graph node (null = the pipeline itself) and the activation picked in it (null = follow the latest). */
   const [selNode, setSelNode] = useState<string | null>(nodeOfExec(initialExec));
@@ -67,10 +77,11 @@ export function RunView({
     const q = new URLSearchParams();
     if (selectedExecId && selectedExecId !== ROOT_EXECUTION_ID) q.set("exec", selectedExecId);
     else if (pendingId) q.set("exec", pendingId);
+    if (initialMsg !== null && selectedExecId === initialExec) q.set("msg", String(initialMsg));
     const qs = q.toString();
     const target = `#/runs/${encodeURIComponent(runId)}${qs ? `?${qs}` : ""}`;
     if (window.location.hash !== target) window.history.replaceState(null, "", target);
-  }, [runId, selectedExecId, pendingId]);
+  }, [runId, selectedExecId, pendingId, initialMsg, initialExec]);
 
   if (!run) {
     return (
@@ -120,6 +131,7 @@ export function RunView({
         }
         actions={
           <>
+            {canPin && <PinToggle what="run" pinned={runPin(pins.pins, run.id)} onPin={() => void pins.pin(runRef(run.id))} onUnpin={(id) => void pins.unpin(id)} />}
             {running &&
               (run.paused ? (
                 <button className="btn" onClick={() => act(() => api.resumeRun(run.id))}>
@@ -139,6 +151,7 @@ export function RunView({
         }
       />
       {run.error && <div className="callout error run-error">{run.error}</div>}
+      {pinError && <div className="callout error run-error">{pinError}</div>}
 
       <QuestionDialog questions={questions} base={{ run: run.id }} canAnswer={canControl} />
       <div className="run-body">
@@ -174,6 +187,7 @@ export function RunView({
               onPick={setPick}
               now={now}
               canControl={canControl}
+              pinning={run.project_id ? { pins, canPin, focusSeq: selected.id === initialExec ? initialMsg : null } : undefined}
             />
           ) : pendingNode && run.graph ? (
             <div className="panel">

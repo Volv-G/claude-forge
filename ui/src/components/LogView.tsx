@@ -2,6 +2,9 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type R
 import type { Execution, LogEntry } from "../api/types";
 import { JsonView } from "./common";
 import { fmtCost } from "../util/format";
+import { ChatPinsContext, MessageActions, PinMark, focusMessage } from "./chat/ChatPins";
+import type { ChatPins } from "./chat/ChatPins";
+import { useContext } from "react";
 
 type ToolUse = Extract<LogEntry, { kind: "tool_use" }>;
 type ToolResult = Extract<LogEntry, { kind: "tool_result" }>;
@@ -107,32 +110,42 @@ function AgentTranscript({ entries }: { entries: LogEntry[] }) {
         switch (e.kind) {
           case "user_message":
             return (
-              <div key={e.seq} className="tr-msg user">
+              <div key={e.seq} className="tr-msg user" data-msg={e.seq} data-pinnable>
+                <PinMark seq={e.seq} />
                 <div className="tr-role">user</div>
                 <MarkdownLite text={e.text} />
               </div>
             );
           case "agent_text":
             return (
-              <div key={e.seq} className="tr-msg assistant">
+              <div key={e.seq} className="tr-msg assistant" data-msg={e.seq} data-pinnable>
+                <PinMark seq={e.seq} />
                 <div className="tr-role">agent</div>
                 <MarkdownLite text={e.text} />
               </div>
             );
           case "agent_thinking":
-            return <Thinking key={e.seq} text={e.text} />;
+            return (
+              <div key={e.seq} data-msg={e.seq}>
+                <Thinking text={e.text} />
+              </div>
+            );
           case "tool_use":
-            return <ToolCall key={e.seq} use={e} result={results.get(e.id)} />;
+            return (
+              <div key={e.seq} data-msg={e.seq}>
+                <ToolCall use={e} result={results.get(e.id)} />
+              </div>
+            );
           case "tool_result":
             // Rendered with its tool_use; show orphans only.
             return used.has(e.tool_use_id) ? null : (
-              <div key={e.seq} className={`tr-orphan ${e.is_error ? "error" : ""}`}>
+              <div key={e.seq} data-msg={e.seq} className={`tr-orphan ${e.is_error ? "error" : ""}`}>
                 <pre>{e.content}</pre>
               </div>
             );
           case "agent_init":
             return (
-              <div key={e.seq} className="tr-sys">
+              <div key={e.seq} className="tr-sys" data-msg={e.seq}>
                 session <span className="mono">{e.session_id}</span>
                 {e.model ? ` · ${e.model}` : ""}
                 {e.cwd ? ` · ${e.cwd}` : ""}
@@ -140,7 +153,7 @@ function AgentTranscript({ entries }: { entries: LogEntry[] }) {
             );
           case "agent_result":
             return (
-              <div key={e.seq} className={`tr-result-card ${e.is_error ? "error" : ""}`}>
+              <div key={e.seq} data-msg={e.seq} className={`tr-result-card ${e.is_error ? "error" : ""}`}>
                 <div className="tr-result-head">
                   <strong>{e.is_error ? "✕" : "✓"} {e.subtype}</strong>
                   <span>
@@ -158,7 +171,7 @@ function AgentTranscript({ entries }: { entries: LogEntry[] }) {
           case "stdout":
           case "system":
             return (
-              <div key={e.seq} className={`log-line ${e.kind}`}>
+              <div key={e.seq} data-msg={e.seq} className={`log-line ${e.kind}`}>
                 {e.text}
               </div>
             );
@@ -174,9 +187,13 @@ function PlainLog({ entries }: { entries: LogEntry[] }) {
       {entries.map((e) => (
         <Fragment key={e.seq}>
           {"text" in e ? (
-            <div className={`log-line ${e.kind}`}>{e.text}</div>
+            <div className={`log-line ${e.kind}`} data-msg={e.seq}>
+              {e.text}
+            </div>
           ) : (
-            <div className="log-line system">{JSON.stringify(e)}</div>
+            <div className="log-line system" data-msg={e.seq}>
+              {JSON.stringify(e)}
+            </div>
           )}
         </Fragment>
       ))}
@@ -184,9 +201,39 @@ function PlainLog({ entries }: { entries: LogEntry[] }) {
   );
 }
 
-export function LogView({ exec, entries, loaded }: { exec: Execution; entries: LogEntry[]; loaded: boolean }) {
+export function LogView({
+  exec,
+  entries,
+  loaded,
+  pins,
+  focusSeq = null,
+}: {
+  exec: Execution;
+  entries: LogEntry[];
+  loaded: boolean;
+  /** Pin actions on the agent's and the user's messages (a run's execution; absent: none). */
+  pins?: ChatPins;
+  /** `&msg=<seq>` of the link that opened this log: scroll to the entry and flash it. */
+  focusSeq?: number | null;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
+  const [missing, setMissing] = useState<number | null>(null);
+  const inherited = useContext(ChatPinsContext);
+  const ctx = pins ?? inherited;
+  // A link to an entry: stop following the tail, scroll to it and flash it.
+  useEffect(() => {
+    if (focusSeq === null || !loaded) return;
+    if (!entries.some((e) => e.seq === focusSeq)) {
+      setMissing(focusSeq);
+      return;
+    }
+    setMissing(null);
+    setFollow(false);
+    return focusMessage(ref.current, focusSeq);
+    // New entries must not pull the view back: only a new link or execution re-focuses.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusSeq, loaded, exec.id]);
 
   useLayoutEffect(() => {
     if (follow && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
@@ -214,17 +261,21 @@ export function LogView({ exec, entries, loaded }: { exec: Execution; entries: L
           <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> follow
         </label>
       </div>
+      {missing !== null && (
+        <div className="callout small" role="status">
+          Entry #{missing} not found in this log.
+        </div>
+      )}
       <div className="logview-body" ref={ref}>
         {!loaded && entries.length === 0 ? (
           <div className="muted pad">loading…</div>
         ) : entries.length === 0 ? (
           <div className="muted pad">{exec.status === "pending" ? "Not started yet." : "No output."}</div>
-        ) : isAgent ? (
-          <AgentTranscript entries={entries} />
         ) : (
-          <PlainLog entries={entries} />
+          <ChatPinsContext.Provider value={ctx}>{isAgent ? <AgentTranscript entries={entries} /> : <PlainLog entries={entries} />}</ChatPinsContext.Provider>
         )}
       </div>
+      {pins && <MessageActions ctx={pins} pinnable={(el) => el.hasAttribute("data-pinnable")} />}
     </div>
   );
 }

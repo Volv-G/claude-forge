@@ -153,3 +153,28 @@ export const PINS_CHANGED = "forge-pins-changed";
 export function announcePinsChanged(): void {
   window.dispatchEvent(new Event(PINS_CHANGED));
 }
+
+/** The pin of a run, if there is one. */
+export function runPin(pins: PinView[], runId: string): PinView | null {
+  return pins.find((p) => p.target.kind === "run" && p.target.run_id === runId) ?? null;
+}
+
+/** The pin of an execution, if there is one. */
+export function execPin(pins: PinView[], runId: string, execId: string): PinView | null {
+  return pins.find((p) => p.target.kind === "execution" && p.target.run_id === runId && p.target.exec_id === execId) ?? null;
+}
+
+/** The pins of entries of one execution's log, by seq. */
+export function logPins(pins: PinView[], runId: string, execId: string): Map<number, PinView> {
+  const m = new Map<number, PinView>();
+  for (const p of pins) {
+    const t = p.target;
+    if (t.kind === "log_entry" && t.run_id === runId && t.exec_id === execId && !p.missing) m.set(t.seq, p);
+  }
+  return m;
+}
+
+/** The refs the server accepts from users for runs, executions and log entries. */
+export const runRef = (runId: string) => `run:${runId}`;
+export const execRef = (runId: string, execId: string) => `exec:${runId}/${execId}`;
+export const logRef = (runId: string, execId: string, seq: number) => `log:${runId}/${execId}#${seq}`;

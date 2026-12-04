@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { PinView } from "../src/api/types";
-import { absoluteLink, detectPinRef, filterByLabel, labelCounts, movedPosition, parseLabels, pinChip, pinKindText, safeHref } from "../src/util/pins.ts";
+import { absoluteLink, detectPinRef, execPin, execRef, filterByLabel, labelCounts, logPins, logRef, movedPosition, parseLabels, pinChip, pinKindText, runPin, runRef, safeHref } from "../src/util/pins.ts";
 
 const pin = (over: Partial<PinView>): PinView => ({
   id: "pin_1",
@@ -75,4 +75,25 @@ test("chips and kind text", () => {
   assert.equal(pinKindText(pin({ target: { kind: "url", url: "https://a.b/c" } })), "a.b");
   assert.equal(pinKindText(pin({ resolved: { pipeline: "dev-loop", label: "fix" } })), "run · dev-loop / fix");
   assert.equal(pinKindText(pin({ target: { kind: "log_entry", run_id: "r", exec_id: "e#1", seq: 3 }, resolved: { node: "code", worker: "coder" } })), "log entry · code · coder");
+});
+
+test("pins of runs, executions and log entries", () => {
+  const run = pin({ id: "a", target: { kind: "run", run_id: "r1" } });
+  const exec = pin({ id: "b", target: { kind: "execution", run_id: "r1", exec_id: "code#1" } });
+  const l1 = pin({ id: "c", target: { kind: "log_entry", run_id: "r1", exec_id: "code#1", seq: 4 } });
+  const l2 = pin({ id: "d", target: { kind: "log_entry", run_id: "r1", exec_id: "code#2", seq: 4 } });
+  const gone = pin({ id: "e", target: { kind: "log_entry", run_id: "r1", exec_id: "code#1", seq: 9 }, missing: true });
+  const all = [run, exec, l1, l2, gone];
+  assert.equal(runPin(all, "r1")?.id, "a");
+  assert.equal(runPin(all, "r2"), null);
+  assert.equal(execPin(all, "r1", "code#1")?.id, "b");
+  assert.equal(execPin(all, "r1", "code#2"), null);
+  assert.deepEqual([...logPins(all, "r1", "code#1")].map(([s, p]) => [s, p.id]), [[4, "c"]]);
+  assert.equal(runRef("r1"), "run:r1");
+  assert.equal(execRef("r1", "code#1"), "exec:r1/code#1");
+  assert.equal(logRef("r1", "code#1", 4), "log:r1/code#1#4");
+  // What the UI sends is what the detector (and the server) recognises.
+  assert.equal(detectPinRef(runRef("r1"))?.kind, "run");
+  assert.equal(detectPinRef(execRef("r1", "code#1"))?.kind, "execution");
+  assert.equal(detectPinRef(logRef("r1", "code#1", 4))?.kind, "log_entry");
 });
