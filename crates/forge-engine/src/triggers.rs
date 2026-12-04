@@ -703,7 +703,9 @@ impl Triggers {
     pub fn start(engine: Engine, chat: Arc<ChatManager>) -> Arc<Self> {
         let t = Self::new(engine, chat);
         tokio::spawn(t.clone().scheduler_loop());
-        tokio::spawn(t.clone().event_loop());
+        // Subscribe before spawning: events published right after `start` must not be missed.
+        let rx = t.engine.events().subscribe();
+        tokio::spawn(t.clone().event_loop(rx));
         t
     }
 
@@ -1268,8 +1270,7 @@ impl Triggers {
         map.get(project).filter(|(_, at)| at.elapsed() < PRIME_CTX_TTL).map(|(c, _)| c.clone())
     }
 
-    async fn event_loop(self: Arc<Self>) {
-        let mut rx = self.engine.events().subscribe();
+    async fn event_loop(self: Arc<Self>, mut rx: tokio::sync::broadcast::Receiver<ForgeEvent>) {
         loop {
             match rx.recv().await {
                 Ok(ev) => {

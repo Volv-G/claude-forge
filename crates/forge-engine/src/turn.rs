@@ -223,6 +223,8 @@ pub struct TurnCtx {
     pub end: Option<EndTurn>,
     pub tool_calls: u32,
     pub last_text: String,
+    /// The attempt produced valid structured output for the node's schema: that is its end.
+    pub structured_ok: bool,
     /// The sink's verdict on the attempt that just ended.
     pub verdict: Option<Verdict>,
 }
@@ -238,6 +240,7 @@ impl TurnCtx {
         self.end = None;
         self.tool_calls = 0;
         self.last_text.clear();
+        self.structured_ok = false;
         self.verdict = None;
     }
 
@@ -246,6 +249,11 @@ impl TurnCtx {
         let started = self.started_at.unwrap_or_else(Utc::now);
         if let Some(end) = self.end.take() {
             return Verdict::Final(TurnStatus::from_end(end, started, self.retries, self.recovery));
+        }
+        if self.structured_ok {
+            let mut t = TurnStatus::finished(TurnState::Done, first_line(&self.last_text, 300), started, self.retries, self.recovery);
+            t.implicit = true;
+            return Verdict::Final(t);
         }
         if self.tool_calls == 0 && !announces_pending_action(&self.last_text) {
             let mut t = TurnStatus::finished(TurnState::Done, first_line(&self.last_text, 300), started, self.retries, self.recovery);
@@ -317,6 +325,27 @@ mod tests {
         assert_eq!(parse_end_turn(&json!({"status": "waiting_for_human", "summary": "x"}), q).unwrap().question_id.as_deref(), Some("Q9"));
         assert_eq!(parse_end_turn(&json!({"status": "waiting_for_human", "summary": "x", "question_id": "Q2"}), q).unwrap().question_id.as_deref(), Some("Q2"));
         assert!(parse_end_turn(&json!({"status": "waiting_for_human", "summary": "x"}), none).is_err());
+    }
+
+    #[test]
+    fn valid_structured_output_is_an_implicit_done_without_reminder() {
+        // A tool-calling attempt that ends without end_turn is reminded ...
+        let mut c = TurnCtx { tool_calls: 3, last_text: "verdict".into(), ..Default::default() };
+        assert!(matches!(c.decide(), Verdict::Reprompt));
+        // ... unless it produced valid structured output.
+        c.structured_ok = true;
+        match c.decide() {
+            Verdict::Final(t) => assert_eq!((t.status, t.implicit, t.retries), (TurnState::Done, true, 0)),
+            v => panic!("{v:?}"),
+        }
+        // an explicit end_turn still wins
+        c.end = Some(EndTurn { status: TurnState::Blocked, summary: "s".into(), question_id: None, run_ids: vec![], reason: Some("r".into()) });
+        match c.decide() {
+            Verdict::Final(t) => assert_eq!(t.status, TurnState::Blocked),
+            v => panic!("{v:?}"),
+        }
+        c.begin_attempt();
+        assert!(!c.structured_ok);
     }
 
     #[test]

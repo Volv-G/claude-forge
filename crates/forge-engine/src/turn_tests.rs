@@ -487,3 +487,27 @@ async fn messages_sent_during_a_compaction_queue_and_run_as_a_separate_turn_afte
     assert!(prompts[2].contains("[ann] during") && prompts[2].contains("[forge] run r1 finished"), "{prompts:?}");
     assert!(!prompts[2].contains("sent while you were working"), "{prompts:?}");
 }
+
+#[tokio::test]
+async fn cancelled_worker_turn_is_interrupted_not_unfinished_and_raises_no_notice() {
+    use crate::projects::WorkerDefaults;
+    let e = env("worker-cancelled");
+    e.engine.projects().define_worker(&e.project, WorkerDefaults { role: "r".into(), ..Default::default() }, "coder").unwrap();
+    e.fake.script(vec![Act::Tool("Bash"), Act::Cancel]);
+    let run = e.mgr.start_worker_run(&e.project, "coder", None, "work".into(), None, None, None).unwrap();
+    until("run end", || e.engine.get_run(&run.id).unwrap().status != RunStatus::Running).await;
+    let lt = e.engine.projects().get(&e.project).unwrap().workers["coder"].instances[""].last_turn.clone().unwrap();
+    assert_eq!((lt.status, lt.retries), (TurnState::Interrupted, 0));
+    let r = e.engine.get_run(&run.id).unwrap();
+    let ex = r.executions.values().find(|x| x.kind == crate::model::ExecKind::Agent).unwrap();
+    assert_eq!(ex.agent.as_ref().unwrap().last_turn.as_ref().unwrap().status, TurnState::Interrupted);
+    // The chat watcher reacts to the execution event asynchronously: give it time to (wrongly) post.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let notices: Vec<String> = e.mgr.entries(&e.project).unwrap().1.into_iter().filter_map(|x| match x.body {
+        LogBody::Notice { text, .. } => Some(text),
+        _ => None,
+    }).collect();
+    assert!(!notices.iter().any(|t| t.contains("end_turn")), "{notices:?}");
+    let overseer: Vec<String> = e.mgr.entries(OVERSEER_ID).map(|x| x.1).unwrap_or_default().into_iter().map(|x| format!("{:?}", x.body)).collect();
+    assert!(!overseer.iter().any(|t| t.contains("without end_turn")), "{overseer:?}");
+}

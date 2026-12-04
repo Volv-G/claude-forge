@@ -2392,6 +2392,8 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
                 turn_ctx.end = ctx.inner.sessions.take_end(&ctx.run.id, exec_id);
                 turn_ctx.tool_calls = turn_sink.calls.swap(0, Ordering::SeqCst) as u32;
                 turn_ctx.last_text = std::mem::take(&mut *turn_sink.text.lock().unwrap());
+                turn_ctx.structured_ok = has_schema
+                    && matches!(r.structured_output.clone().or_else(|| r.result.as_deref().and_then(|t| serde_json::from_str::<Value>(t.trim()).ok())), Some(Value::Object(_)));
                 match turn_ctx.decide() {
                     Verdict::Final(t) => {
                         final_turn = Some(t);
@@ -2422,7 +2424,7 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
                 Err(AgentError::Failed(m)) => m.clone(),
                 Ok(r) => format!("ended with `{}`", r.subtype),
             };
-            Some(TurnStatus::finished(TurnState::Unfinished, why, turn_ctx.started_at.unwrap_or_else(Utc::now), turn_ctx.retries, false))
+            Some(TurnStatus::finished(if matches!(result, Err(AgentError::Cancelled)) { TurnState::Interrupted } else { TurnState::Unfinished }, why, turn_ctx.started_at.unwrap_or_else(Utc::now), turn_ctx.retries, false))
         }
         _ => None,
     };
