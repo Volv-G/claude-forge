@@ -83,7 +83,7 @@ impl Knowledge {
             if scope == Scope::Project && project.is_empty() {
                 continue;
             }
-            let Some(db) = self.db(scope, project, false)? else { continue };
+            let Some(db) = self.db_opt(scope, project)? else { continue };
             let Some(n) = db.get(id)? else { continue };
             db.rate(&n.id, verdict, &comment, who)?;
             let n = db.get(&n.id)?.unwrap_or(n);
@@ -97,7 +97,7 @@ impl Knowledge {
     /// Groups of active notes that say the same: same normalised title or vector similarity
     /// above [`CLUSTER_COSINE`]. Oldest note first in each group. Wiki pages are left alone.
     pub fn duplicate_clusters(&self, scope: Scope, project: &str) -> Result<Vec<Vec<Note>>> {
-        let Some(db) = self.db(scope, project, false)? else { return Ok(vec![]) };
+        let Some(db) = self.db_opt(scope, project)? else { return Ok(vec![]) };
         let notes: Vec<Note> = db.list(&ListFilter { status: Some(Status::Active), ..Default::default() })?.into_iter().filter(|n| !is_wiki(n)).take(MAX_CLUSTER_NOTES).collect();
         let mut parent: Vec<usize> = (0..notes.len()).collect();
         fn find(p: &mut [usize], mut i: usize) -> usize {
@@ -150,7 +150,7 @@ impl Knowledge {
     /// What the consolidation looks at in a scope: duplicate clusters, notes to re-verify
     /// (stale references, reported wrong), the existing wiki pages and the main topics.
     pub fn consolidation_candidates(&self, scope: Scope, project: &str) -> Result<Value> {
-        let Some(db) = self.db(scope, project, false)? else {
+        let Some(db) = self.db_opt(scope, project)? else {
             return Ok(json!({"scope": scope.as_str(), "notes": 0, "duplicate_clusters": [], "needs_review": [], "wiki_pages": [], "topics": []}));
         };
         let active = db.list(&ListFilter { status: Some(Status::Active), ..Default::default() })?;
@@ -209,10 +209,10 @@ impl Knowledge {
     /// Merge several active notes into one new revision that supersedes them all.
     #[allow(clippy::too_many_arguments)]
     pub fn merge_notes(&self, scope: Scope, project: &str, ids: &[String], title: &str, body: &str, tags: &[String], refs: &Refs, author: Author, source: Source) -> Result<Note> {
-        let db = self.db(scope, project, false)?.ok_or_else(|| anyhow!("no notes in this scope"))?;
-        let tags = guard::clean_tags(tags).map_err(|e| anyhow!(e))?;
+        let db = self.db_opt(scope, project)?.ok_or_else(|| anyhow!("no notes in this scope"))?;
+        let tags = guard::clean_tags(tags)?;
         let (title, body) = (title.trim().to_string(), body.trim().to_string());
-        guard::check_text(&title, &body, &tags).map_err(|e| anyhow!(e))?;
+        guard::check_text(&title, &body, &tags)?;
         let refs = Self::clean_refs(refs)?;
         let mut olds: Vec<Note> = Vec::new();
         for id in ids {
@@ -230,7 +230,7 @@ impl Knowledge {
 
     /// Mark a note `archived` with a reason (kept on disk, never recalled).
     pub fn archive_note(&self, scope: Scope, project: &str, id: &str, reason: &str) -> Result<Note> {
-        let db = self.db(scope, project, false)?.ok_or_else(|| anyhow!("no notes in this scope"))?;
+        let db = self.db_opt(scope, project)?.ok_or_else(|| anyhow!("no notes in this scope"))?;
         let mut n = self.active_note(&db, id)?;
         let reason = reason.trim();
         if reason.is_empty() {
@@ -246,7 +246,7 @@ impl Knowledge {
     /// A note was re-verified and is still right: forget the `wrong` reports and, with
     /// `commit`, record the commit it was checked against (so it is no longer stale).
     pub fn confirm_note(&self, scope: Scope, project: &str, id: &str, commit: Option<&str>) -> Result<Note> {
-        let db = self.db(scope, project, false)?.ok_or_else(|| anyhow!("no notes in this scope"))?;
+        let db = self.db_opt(scope, project)?.ok_or_else(|| anyhow!("no notes in this scope"))?;
         let mut n = self.active_note(&db, id)?;
         if let Some(c) = commit.map(str::trim).filter(|c| !c.is_empty()) {
             n.refs = Self::clean_refs(&Refs { files: n.refs.files.clone(), commit: Some(c.to_string()) })?;
@@ -261,12 +261,12 @@ impl Knowledge {
     /// note and whether an existing page was updated.
     #[allow(clippy::too_many_arguments)]
     pub fn write_wiki(&self, scope: Scope, project: &str, title: &str, body: &str, tags: &[String], refs: &Refs, author: Author, source: Source) -> Result<(Note, bool)> {
-        let db = self.db(scope, project, true)?.unwrap();
+        let db = self.db_create(scope, project)?;
         let mut tags: Vec<String> = tags.to_vec();
         tags.push(WIKI_TAG.to_string());
-        let tags = guard::clean_tags(&tags).map_err(|e| anyhow!(e))?;
+        let tags = guard::clean_tags(&tags)?;
         let (title, body) = (title.trim().to_string(), body.trim().to_string());
-        guard::check_text(&title, &body, &tags).map_err(|e| anyhow!(e))?;
+        guard::check_text(&title, &body, &tags)?;
         let refs = Self::clean_refs(refs)?;
         // Among wiki pages only: a plain note with the same title must not hide the page.
         let existing = Self::wiki_target(&db, &title)?;
@@ -339,7 +339,7 @@ impl Knowledge {
 
     /// Collect a proposed change to the global scope for `run_id` (nothing is written).
     pub fn propose_global(&self, run_id: &str, c: Change) -> usize {
-        let mut p = self.proposals.lock().unwrap();
+        let mut p = lock(&self.proposals);
         let v = p.entry(run_id.to_string()).or_default();
         v.push(c);
         v.len()
@@ -347,7 +347,7 @@ impl Knowledge {
 
     /// The changes proposed so far in `run_id`, now removed from the collection.
     pub fn take_proposals(&self, run_id: &str) -> Vec<Change> {
-        self.proposals.lock().unwrap().remove(run_id).unwrap_or_default()
+        lock(&self.proposals).remove(run_id).unwrap_or_default()
     }
 
     fn proposal_path(&self, project: &str, question: &str) -> PathBuf {
@@ -368,7 +368,7 @@ impl Knowledge {
         // Read and remove under one lock: of several concurrent answers only one gets the batch.
         let path = self.proposal_path(project, &q.id);
         let text = {
-            let _claim = self.batch_claim.lock().unwrap_or_else(|e| e.into_inner());
+            let _claim = lock(&self.batch_claim);
             let Ok(text) = std::fs::read_to_string(&path) else { return false };
             let _ = std::fs::remove_file(&path);
             text
@@ -395,15 +395,15 @@ impl Knowledge {
     /// Check a change against the global scope without writing anything, so a bad
     /// proposal fails when it is made, not after the user approved the batch.
     pub fn check_global_change(&self, c: &Change) -> Result<()> {
-        let db = self.db(Scope::Global, "", false)?;
+        let db = self.db_opt(Scope::Global, "")?;
         let active = |id: &str| -> Result<Note> {
             let db = db.as_ref().ok_or_else(|| anyhow!("no global notes yet"))?;
             self.active_note(db, id)
         };
         match c {
             Change::Merge { ids, title, body, tags, refs } => {
-                let tags = guard::clean_tags(tags).map_err(|e| anyhow!(e))?;
-                guard::check_text(title.trim(), body.trim(), &tags).map_err(|e| anyhow!(e))?;
+                let tags = guard::clean_tags(tags)?;
+                guard::check_text(title.trim(), body.trim(), &tags)?;
                 Self::clean_refs(refs)?;
                 let mut seen: Vec<String> = Vec::new();
                 for id in ids {
@@ -428,8 +428,8 @@ impl Knowledge {
             Change::Wiki { title, body, tags, refs } => {
                 let mut tags = tags.clone();
                 tags.push(WIKI_TAG.into());
-                let tags = guard::clean_tags(&tags).map_err(|e| anyhow!(e))?;
-                guard::check_text(title.trim(), body.trim(), &tags).map_err(|e| anyhow!(e))?;
+                let tags = guard::clean_tags(&tags)?;
+                guard::check_text(title.trim(), body.trim(), &tags)?;
                 Self::clean_refs(refs)?;
                 if let Some(db) = db.as_ref() {
                     Self::wiki_target(db, title.trim())?;

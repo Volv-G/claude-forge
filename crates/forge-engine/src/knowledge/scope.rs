@@ -3,6 +3,7 @@
 //! back are found by a cheap mtime/size comparison ([`ScopeStore::sync`]).
 
 use super::files::{FileStamp, FileStore, NoteStore};
+use super::lock;
 use super::store::ScopeDb;
 use super::types::*;
 use anyhow::Result;
@@ -61,7 +62,7 @@ impl ScopeStore {
     }
 
     fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.lock.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.lock)
     }
 
     pub fn files(&self) -> &FileStore {
@@ -117,7 +118,7 @@ impl ScopeStore {
     /// with `force`), drop entries of deleted files.
     pub fn sync(&self, force: bool) -> Result<SyncReport> {
         let _g = self.guard();
-        *self.last_sync.lock().unwrap() = Some(Instant::now());
+        *lock(&self.last_sync) = Some(Instant::now());
         let on_disk = self.files.scan()?;
         let known = self.ix.stamps()?;
         let mut rep = SyncReport::default();
@@ -127,12 +128,12 @@ impl ScopeStore {
             if !force && known.get(id) == Some(stamp) {
                 continue;
             }
-            if self.bad.lock().unwrap().get(id) == Some(stamp) && !force {
+            if lock(&self.bad).get(id) == Some(stamp) && !force {
                 continue;
             }
             match self.files.read(id) {
                 Ok(Some((n, st))) => {
-                    self.bad.lock().unwrap().remove(id);
+                    lock(&self.bad).remove(id);
                     if self.ix.upsert(&n, st)? {
                         rep.changed.push(id.clone());
                     }
@@ -141,7 +142,7 @@ impl ScopeStore {
                 Ok(None) => {}
                 Err(e) => {
                     tracing::warn!("knowledge: not indexing note file {id}: {e:#}");
-                    self.bad.lock().unwrap().insert(id.clone(), *stamp);
+                    lock(&self.bad).insert(id.clone(), *stamp);
                 }
             }
         }
@@ -156,7 +157,7 @@ impl ScopeStore {
 
     /// [`sync`](Self::sync) at most every couple of seconds.
     pub fn maybe_sync(&self) -> Option<SyncReport> {
-        let due = self.last_sync.lock().unwrap().is_none_or(|t| t.elapsed() >= SYNC_EVERY);
+        let due = lock(&self.last_sync).is_none_or(|t| t.elapsed() >= SYNC_EVERY);
         if !due {
             return None;
         }

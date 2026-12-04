@@ -2,6 +2,7 @@
 //! ([`FastEmbedder`], all-MiniLM-L6-v2 through `fastembed`) and a deterministic
 //! [`HashEmbedder`] for tests.
 
+use super::lock;
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -77,7 +78,7 @@ impl Embedder for FastEmbedder {
             return Ok(vec![]);
         }
         let texts: Vec<&str> = texts.iter().map(|t| truncate_chars(t, MAX_EMBED_CHARS)).collect();
-        let mut m = self.inner.lock().unwrap();
+        let mut m = lock(&self.inner);
         let mut out = m.embed(texts, Some(16)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
         out.iter_mut().for_each(|v| normalize(v));
         Ok(out)

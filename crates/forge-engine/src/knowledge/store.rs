@@ -4,6 +4,7 @@
 //! counters, which survive a schema bump (see `open`). All methods block; call them from `spawn_blocking`.
 
 use super::embed::dot;
+use super::lock;
 use super::files::FileStamp;
 use super::types::*;
 use anyhow::{Context, Result};
@@ -212,7 +213,7 @@ impl ScopeDb {
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.conn)
     }
 
     fn write_fts(c: &Connection, rowid: i64, n: &Note) -> Result<()> {
@@ -313,7 +314,7 @@ impl ScopeDb {
         tx.commit()?;
         drop(c);
         if text_changed {
-            if let Some(ix) = self.vecs.lock().unwrap().as_mut() {
+            if let Some(ix) = lock(&self.vecs).as_mut() {
                 ix.entries.remove(&n.id);
             }
         }
@@ -322,7 +323,7 @@ impl ScopeDb {
     }
 
     fn sync_vec_status(&self, id: &str, status: Status) {
-        if let Some(ix) = self.vecs.lock().unwrap().as_mut() {
+        if let Some(ix) = lock(&self.vecs).as_mut() {
             if let Some(e) = ix.entries.get_mut(id) {
                 e.active = status == Status::Active;
             }
@@ -354,7 +355,7 @@ impl ScopeDb {
         tx.execute("DELETE FROM notes WHERE id = ?1", params![id])?;
         tx.commit()?;
         drop(c);
-        if let Some(ix) = self.vecs.lock().unwrap().as_mut() {
+        if let Some(ix) = lock(&self.vecs).as_mut() {
             ix.entries.remove(id);
         }
         Ok(true)
@@ -555,8 +556,10 @@ impl ScopeDb {
 
     // -- vectors -----------------------------------------------------------
 
+    /// Lock order: `vecs` first, then `conn` (loading the index below takes `conn`
+    /// while `vecs` is held). Never take `vecs` while holding `conn`.
     fn with_index<T>(&self, model: &str, f: impl FnOnce(&mut VecIndex) -> T) -> Result<T> {
-        let mut g = self.vecs.lock().unwrap();
+        let mut g = lock(&self.vecs);
         if g.as_ref().is_none_or(|ix| ix.model != model) {
             let c = self.conn();
             let mut st = c.prepare("SELECT e.note_id, n.status = 'active', e.vector FROM embeddings e JOIN notes n ON n.id = e.note_id WHERE e.model = ?1")?;

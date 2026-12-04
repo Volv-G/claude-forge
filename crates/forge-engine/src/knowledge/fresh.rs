@@ -1,6 +1,7 @@
 //! Freshness of notes that reference files: stale = a referenced file changed
 //! since the note's commit (`git diff --name-only <commit>..HEAD -- <files>`).
 
+use super::lock;
 use super::types::Refs;
 use crate::git;
 use std::collections::HashMap;
@@ -19,13 +20,13 @@ pub struct Freshness {
 
 impl Freshness {
     fn head(&self, ws: &Path) -> Option<String> {
-        if let Some((at, h)) = self.heads.lock().unwrap().get(ws) {
+        if let Some((at, h)) = lock(&self.heads).get(ws) {
             if at.elapsed() < HEAD_TTL {
                 return h.clone();
             }
         }
         let head = git::run(ws, &["rev-parse", "HEAD"], git::QUICK).ok().filter(|o| o.ok).map(|o| o.stdout.trim().to_string()).filter(|h| !h.is_empty());
-        self.heads.lock().unwrap().insert(ws.to_path_buf(), (Instant::now(), head.clone()));
+        lock(&self.heads).insert(ws.to_path_buf(), (Instant::now(), head.clone()));
         head
     }
 
@@ -39,7 +40,7 @@ impl Freshness {
         }
         let head = self.head(ws)?;
         let key = (ws.to_path_buf(), commit.to_string(), head.clone(), refs.files.join("\n"));
-        if let Some(v) = self.diffs.lock().unwrap().get(&key) {
+        if let Some(v) = lock(&self.diffs).get(&key) {
             return *v;
         }
         let range = format!("{commit}..{head}");
@@ -49,7 +50,7 @@ impl Freshness {
             Ok(o) if o.ok => Some(!o.stdout.trim().is_empty()),
             _ => None,
         };
-        let mut c = self.diffs.lock().unwrap();
+        let mut c = lock(&self.diffs);
         if c.len() >= MAX_CACHE {
             c.clear();
         }

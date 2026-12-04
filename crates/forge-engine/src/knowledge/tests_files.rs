@@ -33,7 +33,7 @@ fn sample_note(id: &str, title: &str, body: &str) -> Note {
 
 /// A note written straight to the store (what `remember` would refuse as a duplicate).
 fn put(e: &Env, scope: Scope, title: &str, body: &str, tags: &[&str]) -> Note {
-    let db = e.k.db(scope, &e.project, true).unwrap().unwrap();
+    let db = e.k.db_create(scope, &e.project).unwrap();
     let mut n = sample_note(&uuid::Uuid::new_v4().to_string(), title, body);
     n.scope = scope;
     n.tags = tags.iter().map(|t| t.to_string()).collect();
@@ -148,7 +148,7 @@ fn external_edits_are_picked_up_by_reindex() {
 fn the_cheap_sync_notices_changed_files_without_a_reindex() {
     let e = env(false);
     let a = e.k.remember(req(&e, Scope::Project, "Sync topic", "initial wombat")).unwrap().note;
-    let db = e.k.db(Scope::Project, &e.project, false).unwrap().unwrap();
+    let db = e.k.db_opt(Scope::Project, &e.project).unwrap().unwrap();
     let path = notes_dir(&e).join(format!("{}.md", a.id));
     std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace("wombat", "badger")).unwrap();
     assert_eq!(db.sync(false).unwrap().indexed, 1);

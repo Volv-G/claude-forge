@@ -42,7 +42,7 @@ pub fn normalize_title(t: &str) -> String {
 }
 
 /// Trim, lowercase, dedupe; at most [`MAX_TAGS`] tags of [`MAX_TAG_CHARS`] characters.
-pub fn clean_tags(tags: &[String]) -> Result<Vec<String>, String> {
+pub fn clean_tags(tags: &[String]) -> anyhow::Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for t in tags {
         let t = t.trim().to_lowercase();
@@ -50,37 +50,37 @@ pub fn clean_tags(tags: &[String]) -> Result<Vec<String>, String> {
             continue;
         }
         if t.chars().count() > MAX_TAG_CHARS || t.chars().any(char::is_control) {
-            return Err(format!("tag `{t}` is longer than {MAX_TAG_CHARS} characters or has control characters"));
+            anyhow::bail!("tag `{t}` is longer than {MAX_TAG_CHARS} characters or has control characters");
         }
         if !out.contains(&t) {
             out.push(t);
         }
     }
     if out.len() > MAX_TAGS {
-        return Err(format!("at most {MAX_TAGS} tags per note"));
+        anyhow::bail!("at most {MAX_TAGS} tags per note");
     }
     Ok(out)
 }
 
 /// Validate a note's text fields: limits first, then secrets.
-pub fn check_text(title: &str, body: &str, tags: &[String]) -> Result<(), String> {
+pub fn check_text(title: &str, body: &str, tags: &[String]) -> anyhow::Result<()> {
     if title.trim().is_empty() {
-        return Err("the title is empty".into());
+        anyhow::bail!("the title is empty");
     }
     if body.trim().is_empty() {
-        return Err("the body is empty".into());
+        anyhow::bail!("the body is empty");
     }
     if title.chars().count() > MAX_TITLE_CHARS {
-        return Err(format!("the title is longer than {MAX_TITLE_CHARS} characters"));
+        anyhow::bail!("the title is longer than {MAX_TITLE_CHARS} characters");
     }
     if body.len() > MAX_BODY_BYTES {
-        return Err(format!("the body is larger than {} KB; split it into several focused notes", MAX_BODY_BYTES / 1024));
+        anyhow::bail!("the body is larger than {} KB; split it into several focused notes", MAX_BODY_BYTES / 1024);
     }
     for (what, text) in std::iter::once(("title", title)).chain(std::iter::once(("body", body))).chain(tags.iter().map(|t| ("tag", t.as_str()))) {
         if let Some(kind) = find_secret(text) {
-            return Err(format!(
+            anyhow::bail!(
                 "refused: the {what} looks like it contains {kind}. Never record secrets; describe where the secret lives (file, env var, vault) instead."
-            ));
+            );
         }
     }
     Ok(())
@@ -121,9 +121,9 @@ mod tests {
     #[test]
     fn limits() {
         assert!(check_text("t", "b", &[]).is_ok());
-        assert!(check_text(&"x".repeat(201), "b", &[]).unwrap_err().contains("title"));
-        assert!(check_text("t", &"x".repeat(MAX_BODY_BYTES + 1), &[]).unwrap_err().contains("20 KB"));
-        assert!(check_text("t", "password=abcdefgh", &[]).unwrap_err().contains("refused"));
+        assert!(check_text(&"x".repeat(201), "b", &[]).unwrap_err().to_string().contains("title"));
+        assert!(check_text("t", &"x".repeat(MAX_BODY_BYTES + 1), &[]).unwrap_err().to_string().contains("20 KB"));
+        assert!(check_text("t", "password=abcdefgh", &[]).unwrap_err().to_string().contains("refused"));
         let many: Vec<String> = (0..21).map(|i| format!("t{i}")).collect();
         assert!(clean_tags(&many).is_err());
         assert_eq!(clean_tags(&[" A ".into(), "a".into(), "b".into()]).unwrap(), vec!["a", "b"]);

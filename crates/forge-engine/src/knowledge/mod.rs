@@ -28,6 +28,12 @@ use store::ScopeDb;
 pub use consolidate::{Change, RateOut};
 pub use types::*;
 
+/// Lock a mutex, recovering the guard if another thread panicked while holding it
+/// (the data behind these locks stays usable: caches, counters and handles).
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A note is auto-recalled when its cosine similarity reaches this...
 pub const MIN_COSINE: f32 = 0.38;
 /// ...or its BM25 score (title matches weigh 8x) reaches this.
@@ -317,7 +323,7 @@ impl Knowledge {
 
     /// Use `e` for embeddings (the model is ready).
     pub fn set_embedder(&self, e: Arc<dyn Embedder>) {
-        *self.model.lock().unwrap() = ModelInfo { state: ModelState::Ready, name: Some(e.model()), dim: Some(e.dim()), error: None };
+        *lock(&self.model) = ModelInfo { state: ModelState::Ready, name: Some(e.model()), dim: Some(e.dim()), error: None };
         *self.embedder.write().unwrap() = Some(e);
     }
 
@@ -326,7 +332,7 @@ impl Knowledge {
     }
 
     pub fn model_state(&self) -> ModelState {
-        self.model.lock().unwrap().state
+        lock(&self.model).state
     }
 
     /// Load the local model on a background thread (downloading it on first use),
@@ -338,7 +344,7 @@ impl Knowledge {
         let k = self.clone();
         let spawned = std::thread::Builder::new().name("knowledge-model".into()).spawn(move || loop {
             if k.embedder().is_none() {
-                k.model.lock().unwrap().state = ModelState::Downloading;
+                lock(&k.model).state = ModelState::Downloading;
                 let dir = k.model_dir();
                 tracing::info!("knowledge: loading the embedding model from {}", dir.display());
                 match embed::FastEmbedder::load(&dir) {
@@ -348,7 +354,7 @@ impl Knowledge {
                     }
                     Err(e) => {
                         tracing::warn!("knowledge: embedding model unavailable, using full-text search only: {e:#}");
-                        let mut m = k.model.lock().unwrap();
+                        let mut m = lock(&k.model);
                         m.state = ModelState::Unavailable;
                         m.error = Some(format!("{e:#}"));
                         drop(m);
@@ -390,9 +396,19 @@ impl Knowledge {
         }
     }
 
+    /// The store of a scope; `None` if it doesn't exist yet. Never creates it.
+    fn db_opt(&self, scope: Scope, project: &str) -> Result<Option<Arc<ScopeStore>>> {
+        self.open_scope(scope, project, false)
+    }
+
+    /// The store of a scope, created if it doesn't exist yet.
+    fn db_create(&self, scope: Scope, project: &str) -> Result<Arc<ScopeStore>> {
+        self.open_scope(scope, project, true)?.ok_or_else(|| anyhow!("the knowledge store of this scope could not be created"))
+    }
+
     /// The store of a scope; `None` if it doesn't exist yet and `create` is false.
     /// Files changed outside Forge are noticed here (at most every couple of seconds).
-    fn db(&self, scope: Scope, project: &str, create: bool) -> Result<Option<Arc<ScopeStore>>> {
+    fn open_scope(&self, scope: Scope, project: &str, create: bool) -> Result<Option<Arc<ScopeStore>>> {
         if scope == Scope::Project && self.projects.get(project).is_none() {
             bail!("project `{project}` not found");
         }
@@ -402,7 +418,7 @@ impl Knowledge {
         };
         let dir = self.scope_dir(scope, project);
         let (db, fresh_open) = {
-            let mut scopes = self.scopes.lock().unwrap();
+            let mut scopes = lock(&self.scopes);
             if let Some(db) = scopes.get(&key) {
                 if ScopeStore::exists(&dir) || create {
                     (db.clone(), false)
@@ -442,7 +458,7 @@ impl Knowledge {
     /// Re-read the files of a scope (all of them, changed or not) into the index and
     /// embed what lacks a vector. Returns the number of notes indexed.
     pub fn reindex(&self, scope: Scope, project: &str) -> Result<usize> {
-        let Some(db) = self.db(scope, project, false)? else { return Ok(0) };
+        let Some(db) = self.db_opt(scope, project)? else { return Ok(0) };
         let rep = db.sync(true)?;
         self.backfill()?;
         Ok(rep.indexed)
@@ -453,8 +469,8 @@ impl Knowledge {
         let mut stores: Vec<Arc<ScopeStore>> = Vec::new();
         for scope_project in std::iter::once(None).chain(self.projects.list().into_iter().map(|p| Some(p.id))) {
             let r = match &scope_project {
-                None => self.db(Scope::Global, "", false),
-                Some(p) => self.db(Scope::Project, p, false),
+                None => self.db_opt(Scope::Global, ""),
+                Some(p) => self.db_opt(Scope::Project, p),
             };
             match r {
                 Ok(Some(db)) => stores.push(db),
@@ -481,11 +497,11 @@ impl Knowledge {
 
     fn all_dbs(&self) -> Vec<(String, Arc<ScopeStore>)> {
         let mut out = Vec::new();
-        if let Ok(Some(g)) = self.db(Scope::Global, "", false) {
+        if let Ok(Some(g)) = self.db_opt(Scope::Global, "") {
             out.push(("global".to_string(), g));
         }
         for p in self.projects.list() {
-            if let Ok(Some(d)) = self.db(Scope::Project, &p.id, false) {
+            if let Ok(Some(d)) = self.db_opt(Scope::Project, &p.id) {
                 out.push((p.id, d));
             }
         }
@@ -603,7 +619,7 @@ impl Knowledge {
             if scope == Scope::Project && project.is_empty() {
                 continue;
             }
-            if let Some(db) = self.db(scope, project, false)? {
+            if let Some(db) = self.db_opt(scope, project)? {
                 hits.extend(self.search_scope(&db, query, q.as_ref(), o)?);
             }
         }
@@ -633,7 +649,7 @@ impl Knowledge {
             if ids.is_empty() {
                 continue;
             }
-            if let Ok(Some(db)) = self.db(scope, project, false) {
+            if let Ok(Some(db)) = self.db_opt(scope, project) {
                 if let Err(e) = db.bump_recalled(&ids) {
                     tracing::warn!("knowledge: counting recalls: {e:#}");
                 }
@@ -656,7 +672,7 @@ impl Knowledge {
                 if s == Scope::Project && project.is_empty() {
                     continue;
                 }
-                let Some(db) = self.db(s, project, false)? else { continue };
+                let Some(db) = self.db_opt(s, project)? else { continue };
                 let f = ListFilter { status, tags: tags.to_vec(), limit: 0, offset: 0 };
                 for n in db.list(&f)? {
                     let hay = format!("{} {} {}", n.title, n.body, n.tags.join(" ")).to_lowercase();
@@ -694,7 +710,7 @@ impl Knowledge {
     }
 
     pub fn get(&self, scope: Scope, project: &str, id: &str) -> Result<Option<NoteView>> {
-        let Some(db) = self.db(scope, project, false)? else { return Ok(None) };
+        let Some(db) = self.db_opt(scope, project)? else { return Ok(None) };
         Ok(db.get(id)?.map(|n| self.view(project, n)))
     }
 
@@ -705,7 +721,7 @@ impl Knowledge {
     }
 
     pub fn list(&self, scope: Scope, project: &str, f: &ListFilter) -> Result<Vec<NoteView>> {
-        let Some(db) = self.db(scope, project, false)? else { return Ok(vec![]) };
+        let Some(db) = self.db_opt(scope, project)? else { return Ok(vec![]) };
         Ok(db.list(f)?.into_iter().map(|n| self.view(project, n)).collect())
     }
 
@@ -740,11 +756,11 @@ impl Knowledge {
     /// Record a finding (see docs/knowledge.md): validates, refuses secrets, updates a
     /// near-duplicate instead of adding one. Global notes are created pending approval.
     pub fn remember(&self, r: RememberReq) -> Result<RememberOut> {
-        let tags = guard::clean_tags(&r.tags).map_err(|e| anyhow!(e))?;
+        let tags = guard::clean_tags(&r.tags)?;
         let (title, body) = (r.title.trim().to_string(), r.body.trim().to_string());
-        guard::check_text(&title, &body, &tags).map_err(|e| anyhow!(e))?;
+        guard::check_text(&title, &body, &tags)?;
         let refs = Self::clean_refs(&r.refs)?;
-        let db = self.db(r.scope, &r.project, true)?.unwrap();
+        let db = self.db_create(r.scope, &r.project)?;
         let text = Self::note_text(&title, &body);
         let vec = self.embed_one(&text);
 
@@ -864,7 +880,7 @@ impl Knowledge {
 
     /// The revisions of a note, oldest first.
     pub fn history(&self, scope: Scope, project: &str, id: &str) -> Result<Vec<Note>> {
-        match self.db(scope, project, false)? {
+        match self.db_opt(scope, project)? {
             Some(db) => db.history(id),
             None => Ok(vec![]),
         }
@@ -872,7 +888,7 @@ impl Knowledge {
 
     /// Remember which question approves a pending global note.
     pub fn attach_approval(&self, note_id: &str, project: &str, question: &str) -> Result<()> {
-        let db = self.db(Scope::Global, "", true)?.unwrap();
+        let db = self.db_create(Scope::Global, "")?;
         let mut n = db.get(note_id)?.ok_or_else(|| anyhow!("note `{note_id}` not found"))?;
         n.meta.approval = Some(Approval { project: project.to_string(), question: question.to_string() });
         db.put(&n).map(|_| ())
@@ -880,7 +896,7 @@ impl Knowledge {
 
     /// Partial update of a note by an agent (a project note) or the user.
     pub fn patch(&self, scope: Scope, project: &str, id: &str, p: NotePatch) -> Result<Note> {
-        let db = self.db(scope, project, false)?.ok_or_else(|| anyhow!("note `{id}` not found"))?;
+        let db = self.db_opt(scope, project)?.ok_or_else(|| anyhow!("note `{id}` not found"))?;
         let before = db.get(id)?.ok_or_else(|| anyhow!("note `{id}` not found"))?;
         let mut n = before.clone();
         if let Some(t) = p.title {
@@ -890,12 +906,12 @@ impl Knowledge {
             n.body = b.trim().to_string();
         }
         if let Some(t) = p.tags {
-            n.tags = guard::clean_tags(&t).map_err(|e| anyhow!(e))?;
+            n.tags = guard::clean_tags(&t)?;
         }
         if let Some(r) = p.refs {
             n.refs = Self::clean_refs(&r)?;
         }
-        guard::check_text(&n.title, &n.body, &n.tags).map_err(|e| anyhow!(e))?;
+        guard::check_text(&n.title, &n.body, &n.tags)?;
         if let Some(s) = p.status {
             if s == Status::PendingApproval && n.status != Status::PendingApproval {
                 bail!("a note can't be moved to pending approval");
@@ -927,7 +943,7 @@ impl Knowledge {
     }
 
     pub fn delete(&self, scope: Scope, project: &str, id: &str) -> Result<bool> {
-        match self.db(scope, project, false)? {
+        match self.db_opt(scope, project)? {
             Some(db) => {
                 let full = db.get(id)?.map(|n| n.id);
                 match full {
@@ -960,7 +976,7 @@ impl Knowledge {
         if out.duplicate_of.is_some() {
             return Ok(out);
         }
-        let db = self.db(Scope::Global, "", true)?.unwrap();
+        let db = self.db_create(Scope::Global, "")?;
         out.note.meta.promoted_from = Some(from.id);
         if by_user {
             out.note.status = Status::Active;
@@ -982,7 +998,7 @@ impl Knowledge {
         if self.answer_proposals(q, approve) {
             return;
         }
-        let Ok(Some(db)) = self.db(Scope::Global, "", false) else { return };
+        let Ok(Some(db)) = self.db_opt(Scope::Global, "") else { return };
         let Ok(Some(mut n)) = db.find_pending_by_question(project, &q.id) else { return };
         let text = q.answer.as_ref().and_then(|a| a.text.clone()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         if approve {
@@ -1041,7 +1057,7 @@ impl Knowledge {
     // -- status ----------------------------------------------------------------
 
     pub fn status(&self) -> Value {
-        let m = self.model.lock().unwrap().clone();
+        let m = lock(&self.model).clone();
         let counts = |db: &ScopeStore| serde_json::to_value(db.counts().unwrap_or_default()).unwrap_or(Value::Null);
         let mut projects = Vec::new();
         let mut global = Value::Null;
