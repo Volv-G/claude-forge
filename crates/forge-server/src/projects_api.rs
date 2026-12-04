@@ -164,7 +164,8 @@ pub(crate) async fn create_project(
     let resumed = match b.resume.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
         Some(r) => {
             let (file, expected) = resolve_session(&s, &p, r)?;
-            Some(sessions::install_session_file(&workspace, &file, expected.as_deref()).map_err(internal)?)
+            let ws = workspace.clone();
+            Some(s.blocking(move || sessions::install_session_file(&ws, &file, expected.as_deref())).await?.map_err(internal)?)
         }
         None => None,
     };
@@ -406,7 +407,8 @@ pub(crate) async fn import_prime_session(
     let sid = if let Some(resume) = q.session.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
         // A session id (or, for admins, a server path) the server can read itself: no upload.
         let (file, expected) = resolve_session(&s, &p, resume)?;
-        sessions::install_session_file(std::path::Path::new(&project.workspace), &file, expected.as_deref()).map_err(internal)?
+        let ws = std::path::PathBuf::from(&project.workspace);
+        s.blocking(move || sessions::install_session_file(&ws, &file, expected.as_deref())).await?.map_err(internal)?
     } else {
         // Borrow the received bytes as text: no second copy of a large transcript.
         let text = std::str::from_utf8(&body).map_err(|_| err(StatusCode::BAD_REQUEST, "the transcript is not valid UTF-8"))?;
@@ -697,7 +699,8 @@ pub(crate) async fn get_chat_image(State(s): State<AppState>, Path((id, file)): 
     if s.engine.projects().get(&id).is_none() {
         return Err(not_found(&id));
     }
-    let bytes = std::fs::read(s.chat.image_path(&id, &file)).map_err(|_| err(StatusCode::NOT_FOUND, "image not found"))?;
+    let path = s.chat.image_path(&id, &file);
+    let bytes = s.blocking(move || std::fs::read(path)).await?.map_err(|_| err(StatusCode::NOT_FOUND, "image not found"))?;
     Ok((
         StatusCode::OK,
         [

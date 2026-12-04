@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use subtle::ConstantTimeEq;
 
@@ -318,6 +319,10 @@ struct Session {
 pub struct SessionStore {
     path: PathBuf,
     sessions: Mutex<HashMap<String, Session>>,
+    /// Counts the snapshots taken (under the `sessions` lock).
+    version: AtomicU64,
+    /// The version last written; held while writing, so an older snapshot never overwrites a newer one.
+    written: Mutex<u64>,
 }
 
 impl SessionStore {
@@ -327,13 +332,24 @@ impl SessionStore {
             std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let now = Utc::now();
         sessions.retain(|_, s| s.expires_at > now);
-        SessionStore { path, sessions: Mutex::new(sessions) }
+        SessionStore { path, sessions: Mutex::new(sessions), version: AtomicU64::new(0), written: Mutex::new(0) }
     }
 
-    fn persist(&self, sessions: &HashMap<String, Session>) {
-        if let Err(e) = write_json_atomic(&self.path, sessions) {
+    /// A copy of the sessions to write, taken while the caller holds the `sessions` lock.
+    fn snapshot(&self, sessions: &HashMap<String, Session>) -> (u64, HashMap<String, Session>) {
+        (self.version.fetch_add(1, Ordering::SeqCst) + 1, sessions.clone())
+    }
+
+    /// Write a snapshot outside the `sessions` lock (a slow disk must not block lookups).
+    fn write(&self, (version, snapshot): (u64, HashMap<String, Session>)) {
+        let mut written = self.written.lock().unwrap();
+        if version <= *written {
+            return;
+        }
+        if let Err(e) = write_json_atomic(&self.path, &snapshot) {
             tracing::warn!("saving sessions: {e}");
         }
+        *written = version;
     }
 
     pub fn create(&self, username: &str) -> String {
@@ -345,7 +361,9 @@ impl SessionStore {
             sha256_hex(token.as_bytes()),
             Session { username: username.to_string(), created_at: now, expires_at: now + Duration::days(SESSION_TTL_DAYS) },
         );
-        self.persist(&s);
+        let snap = self.snapshot(&s);
+        drop(s);
+        self.write(snap);
         token
     }
 
@@ -357,7 +375,9 @@ impl SessionStore {
     pub fn revoke(&self, token: &str) {
         let mut s = self.sessions.lock().unwrap();
         if s.remove(&sha256_hex(token.as_bytes())).is_some() {
-            self.persist(&s);
+            let snap = self.snapshot(&s);
+        drop(s);
+        self.write(snap);
         }
     }
 
@@ -366,7 +386,9 @@ impl SessionStore {
         let before = s.len();
         s.retain(|_, v| !v.username.eq_ignore_ascii_case(username));
         if s.len() != before {
-            self.persist(&s);
+            let snap = self.snapshot(&s);
+        drop(s);
+        self.write(snap);
         }
     }
 }

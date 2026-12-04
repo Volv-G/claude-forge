@@ -90,7 +90,8 @@ pub(crate) async fn upload_image(State(s): State<AppState>, Extension(p): Extens
 pub(crate) async fn get_image(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(file): Path<String>) -> ApiResult<Response> {
     require(&s, &p, Need::Prime, "the overseer requires")?;
     let media = forge_engine::chat::valid_image_file(&file).ok_or_else(|| err(StatusCode::NOT_FOUND, "image not found"))?;
-    let bytes = std::fs::read(s.chat.image_path(OVERSEER_ID, &file)).map_err(|_| err(StatusCode::NOT_FOUND, "image not found"))?;
+    let path = s.chat.image_path(OVERSEER_ID, &file);
+    let bytes = s.blocking(move || std::fs::read(path)).await?.map_err(|_| err(StatusCode::NOT_FOUND, "image not found"))?;
     Ok((
         StatusCode::OK,
         [(header::CONTENT_TYPE, media), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::CACHE_CONTROL, "private, max-age=31536000, immutable")],

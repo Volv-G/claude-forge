@@ -1,7 +1,8 @@
 //! The shared state of the HTTP handlers.
 
 use crate::auth::Auth;
-use crate::ServerOptions;
+use crate::{err, ApiResult, ServerOptions};
+use axum::http::StatusCode;
 use forge_engine::chat::ChatManager;
 use forge_engine::Engine;
 use std::sync::Arc;
@@ -25,6 +26,14 @@ impl AppState {
         let triggers = forge_engine::triggers::Triggers::new(engine.clone(), chat.clone());
         let overseer = forge_engine::overseer::Overseer::new(chat.clone());
         AppState { engine, auth, opts: Arc::new(opts), chat, pages, triggers, overseer }
+    }
+}
+
+impl AppState {
+    /// Run blocking work (password hashing, file I/O) off the async workers. A join error
+    /// (a panic in `f`) becomes a 500.
+    pub(crate) async fn blocking<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> ApiResult<T> {
+        tokio::task::spawn_blocking(f).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))
     }
 }
 

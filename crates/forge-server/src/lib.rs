@@ -234,7 +234,16 @@ fn required_role(method: &Method, path: &str) -> Option<Role> {
 async fn guard(State(s): State<AppState>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
-    let identity = s.auth.identify(req.headers());
+    // Basic credentials may need a password hash check (a cache miss): not on an async worker.
+    let identity = if req.headers().get(header::AUTHORIZATION).is_some() {
+        let (auth, headers) = (s.auth.clone(), req.headers().clone());
+        match s.blocking(move || auth.identify(&headers)).await {
+            Ok(i) => i,
+            Err(e) => return e.into_response(),
+        }
+    } else {
+        s.auth.identify(req.headers())
+    };
     if let Identify::Ok(p) = &identity {
         req.extensions_mut().insert(p.clone());
     }

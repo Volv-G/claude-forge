@@ -46,7 +46,8 @@ async fn login(
         return Err(err(StatusCode::BAD_REQUEST, "authentication is not enabled on this server"));
     }
     let ip = auth::client_ip(&headers, peer);
-    match s.auth.login(b.username.trim(), &b.password, ip) {
+    let (auth, username, password) = (s.auth.clone(), b.username.trim().to_string(), b.password);
+    match s.blocking(move || auth.login(&username, &password, ip)).await? {
         Ok((user, token)) => {
             let cookie = s.auth.session_cookie(&token, auth::is_https(&headers));
             let body = Json(json!({"user": {"username": user.username, "role": user.role}}));
@@ -82,10 +83,13 @@ async fn change_password(
     if p.method == auth::AuthMethod::Open {
         return Err(err(StatusCode::BAD_REQUEST, "authentication is not enabled"));
     }
-    if s.auth.users.authenticate(&p.username, &b.current).is_none() {
+    let (auth, username) = (s.auth.clone(), p.username.clone());
+    let verified = s.blocking(move || auth.users.authenticate(&username, &b.current).is_some()).await?;
+    if !verified {
         return Err(err(StatusCode::FORBIDDEN, "current password is wrong"));
     }
-    s.auth.users.update(&p.username, None, Some(&b.new), None).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    let (auth, username, new) = (s.auth.clone(), p.username.clone(), b.new);
+    s.blocking(move || auth.users.update(&username, None, Some(&new), None)).await?.map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     tracing::info!("{} changed their password", p.username);
     Ok(Json(json!({"ok": true})))
 }
