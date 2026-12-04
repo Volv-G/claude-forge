@@ -1,0 +1,720 @@
+//! The engine: owns runs, executes their graphs, and exposes control/observe APIs.
+
+use crate::events::{Actor, EventSource, EventSourceKind, Events, ForgeEvent};
+use crate::library::FileLibrary;
+use crate::worktrees::{Housekeeping, MergeReport, Removed, WorktreeInfo};
+use crate::projects::{Project, ProjectStore, WorkerDefaults, Worktree};
+use crate::questions::{self, NewQuestion, Pending, Question, QuestionError, QuestionStore};
+use crate::model::*;
+use crate::process;
+use crate::runtime::claude_code::ClaudeCodeRuntime;
+use crate::runtime::{AgentError, AgentIo, AgentRequest, AgentRuntime, AgentSink};
+use crate::exec_sessions::ExecSessions;
+use crate::run_registry::{ExecControl, Persist, RunHandle, RunRegistry};
+pub use crate::run_questions::QuestionView;
+pub use crate::error::{anyhow_not_found, EngineError};
+pub(crate) use crate::error::invalid;
+pub use crate::run_registry::{ExecIdentity, GlobalEvent};
+use crate::run_questions::RunQuestions;
+use crate::store::Store;
+use crate::turn::{TurnCtx, TurnState, TurnStatus, Verdict, MAX_RETRIES};
+use anyhow::Result;
+use chrono::Utc;
+use forge_pipeline::expr::truthy;
+use forge_pipeline::graph::{resolve_node, InputDef, InputSource, NodeImpl, ResolvedNode};
+use forge_pipeline::template::render_str;
+use forge_pipeline::validate::{is_blocking, validate_component, ComponentLibrary, Diagnostic};
+use forge_pipeline::wire::{parse_wire, resolve_path, WireRef, PIPELINE};
+use forge_pipeline::{parse_component, AgentImpl, ComponentSpec, NodeKind, OutputSpec, TaskImpl, ValueType};
+use futures::future::BoxFuture;
+use futures::FutureExt;
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::sync::{broadcast, mpsc, Semaphore};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+mod handle;
+mod sched;
+mod drive;
+mod task;
+mod agent;
+mod agent_mcp;
+#[cfg(test)]
+mod tests;
+
+pub use handle::{ExecSink};
+pub use agent_mcp::{HUMAN_MCP_SERVER, HUMAN_TOOL, KNOWLEDGE_TOOLS, INVESTIGATOR_TOOLS};
+use handle::*;
+use sched::*;
+use drive::*;
+use task::*;
+use agent::*;
+use agent_mcp::*;
+
+// ---------------------------------------------------------------------------
+// Configuration & public API types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    pub data_dir: PathBuf,
+    pub pipeline_dirs: Vec<PathBuf>,
+    pub component_dirs: Vec<PathBuf>,
+    pub claude_bin: Option<PathBuf>,
+    /// Maximum agent sessions running at once (across all runs).
+    pub max_parallel_agents: usize,
+    /// Maximum deterministic tasks running at once (across all runs).
+    pub max_parallel_tasks: usize,
+    /// Remove `ANTHROPIC_API_KEY` from agent environments so the Claude Code
+    /// CLI uses its own login (e.g. a Claude subscription) instead.
+    pub strip_api_key: bool,
+    pub default_workspace: PathBuf,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StartRunRequest {
+    /// Name of a pipeline in the library.
+    #[serde(default)]
+    pub pipeline: Option<String>,
+    /// Inline pipeline (YAML or JSON text).
+    #[serde(default)]
+    pub yaml: Option<String>,
+    #[serde(default)]
+    pub arguments: Map<String, Value>,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Project to run in: its pipelines resolve first, its workspace is the
+    /// default, and `worker:` agent nodes use its workers.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Worktree (`<worker>/<name>`) of the project to run in: it becomes the run's workspace.
+    #[serde(default)]
+    pub worktree: Option<String>,
+    /// Who started the run. Set by the server from the authenticated user,
+    /// never taken from the request body.
+    #[serde(skip)]
+    pub created_by: Option<String>,
+    /// `user` (default) or `prime`. Set by the server, never from the body.
+    #[serde(skip)]
+    pub origin: Option<String>,
+    /// The trigger starting this run. Set by the trigger system, never from the body.
+    #[serde(skip)]
+    pub trigger: Option<crate::events::TriggerCause>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ValidationResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spec: Option<ComponentSpec>,
+    /// Resolved nodes/ports/wires for rendering (absent if a node can't be resolved).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph: Option<forge_pipeline::view::GraphView>,
+    pub diagnostics: Vec<Diagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Engine
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    config: EngineConfig,
+    store: Store,
+    library: Arc<FileLibrary>,
+    runtimes: RwLock<HashMap<String, Arc<dyn AgentRuntime>>>,
+    registry: Arc<RunRegistry>,
+    worktrees: crate::worktrees::WorktreeManager,
+    run_questions: Arc<RunQuestions>,
+    sessions: ExecSessions,
+    agent_slots: Arc<Semaphore>,
+    task_slots: Arc<Semaphore>,
+    projects: Arc<ProjectStore>,
+    global: broadcast::Sender<GlobalEvent>,
+    questions: Arc<QuestionStore>,
+    knowledge: Arc<crate::knowledge::Knowledge>,
+    events: Arc<crate::events::Events>,
+}
+
+/// Pipelines shipped inside the binary, `(name, yaml)`: the knowledge pipelines and the
+/// worker loops. The library only gets this list; it doesn't know what is in it.
+pub const BUILTIN_PIPELINES: &[(&str, &str)] = &[
+    (crate::knowledge::INVESTIGATE_PIPELINE_NAME, crate::knowledge::INVESTIGATE_PIPELINE),
+    (crate::knowledge::CONSOLIDATE_PIPELINE_NAME, crate::knowledge::CONSOLIDATE_PIPELINE),
+    ("dev-loop", include_str!("../pipelines/dev-loop.yaml")),
+    ("design-loop", include_str!("../pipelines/design-loop.yaml")),
+];
+
+impl Engine {
+    pub fn new(config: EngineConfig) -> Result<Self> {
+        let store = Store::new(&config.data_dir)?;
+        // Only a template: every use takes a fresh copy, so files are read again per use.
+        let library = Arc::new(FileLibrary::new(config.pipeline_dirs.clone(), config.component_dirs.clone(), BUILTIN_PIPELINES));
+        let mut runtimes: HashMap<String, Arc<dyn AgentRuntime>> = HashMap::new();
+        match ClaudeCodeRuntime::detect(config.claude_bin.clone()) {
+            Some(bin) => {
+                tracing::info!("claude-code runtime: {}", bin.display());
+                runtimes.insert("claude-code".into(), Arc::new(ClaudeCodeRuntime::new(bin, config.strip_api_key)));
+            }
+            None => tracing::warn!("Claude Code binary not found; agent nodes will fail (set --claude-bin or FORGE_CLAUDE_BIN)"),
+        }
+        let projects = Arc::new(ProjectStore::open(&config.data_dir)?);
+        let (global, _) = broadcast::channel(4096);
+        let questions = QuestionStore::new(projects.clone(), &config.data_dir);
+        let events = crate::events::Events::new(projects.clone());
+        let knowledge = crate::knowledge::Knowledge::new(&config.data_dir, projects.clone());
+        {
+            // The user's answer to "Approve global note …?" decides the note.
+            let k = knowledge.clone();
+            questions.add_observer(Arc::new(move |q| {
+                let (k, q) = (k.clone(), q.clone());
+                crate::knowledge::run_blocking(move || k.on_question(&q));
+            }));
+        }
+        let registry = Arc::new(RunRegistry::new(store.clone()));
+        let worktrees = crate::worktrees::WorktreeManager::new(projects.clone(), config.data_dir.clone(), registry.clone());
+        let run_questions = RunQuestions::install(questions.clone(), projects.clone(), registry.clone(), events.clone());
+        let inner = Arc::new(Inner {
+            events,
+            knowledge,
+            projects,
+            global,
+            questions,
+            agent_slots: Arc::new(Semaphore::new(config.max_parallel_agents.max(1))),
+            task_slots: Arc::new(Semaphore::new(config.max_parallel_tasks.max(1))),
+            config,
+            store,
+            library,
+            runtimes: RwLock::new(runtimes),
+            worktrees,
+            registry,
+            run_questions,
+            sessions: ExecSessions::default(),
+        });
+        let engine = Engine { inner };
+        engine.load_existing_runs();
+        Ok(engine)
+    }
+
+    // -- ask a human -------------------------------------------------------
+
+    pub fn questions(&self) -> &Arc<QuestionStore> {
+        &self.inner.questions
+    }
+
+    /// The knowledge base (see docs/knowledge.md).
+    pub fn knowledge(&self) -> &Arc<crate::knowledge::Knowledge> {
+        &self.inner.knowledge
+    }
+
+    /// Who an execution of a run is: its project, worker (if it runs as one) and
+    /// worktree. `NotFound` if the run or execution is unknown.
+    pub fn exec_identity(&self, run_id: &str, exec_id: &str) -> Result<ExecIdentity, EngineError> {
+        self.inner.registry.exec_identity(run_id, exec_id)
+    }
+
+    /// Add (or replace) an agent runtime, e.g. a fake one in tests.
+    pub fn register_runtime(&self, name: &str, runtime: Arc<dyn AgentRuntime>) {
+        self.inner.runtimes.write().unwrap().insert(name.to_string(), runtime);
+    }
+
+    /// The `end_turn` tool of an agent execution: validate and record what its turn
+    /// amounts to (see docs/turns.md). The execution's session ends normally afterwards.
+    pub fn end_turn_exec(&self, run_id: &str, exec_id: &str, args: &Value) -> Result<crate::turn::TurnStatus, EngineError> {
+        self.inner.sessions.end_turn(&self.inner.registry, &self.inner.questions, run_id, exec_id, args)
+    }
+
+    /// The event bus (see docs/events.md).
+    pub fn events(&self) -> &Arc<crate::events::Events> {
+        &self.inner.events
+    }
+
+    /// Base URL (loopback) agents use to reach Forge's MCP endpoints.
+    pub fn set_mcp_base(&self, base: String) {
+        self.inner.sessions.set_mcp_base(base);
+    }
+
+    /// A new bearer token for an execution's `forge-human` MCP endpoint (valid until
+    /// the agent session ends).
+    pub fn issue_exec_token(&self, run_id: &str, exec_id: &str) -> String {
+        self.inner.sessions.issue_token(run_id, exec_id)
+    }
+
+    /// (run id, execution id) a per-execution MCP token belongs to.
+    pub fn resolve_exec_token(&self, presented: &str) -> Option<(String, String)> {
+        self.inner.sessions.resolve_token(presented)
+    }
+
+    /// Prime of a project asks the user.
+    pub fn ask_human_prime(&self, project: &str, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
+        self.inner.run_questions.ask_prime(project, n)
+    }
+
+    /// The overseer asks the user (never triaged).
+    pub fn ask_human_overseer(&self, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
+        self.inner.run_questions.ask_overseer(n)
+    }
+
+    /// An agent node of a run asks the user.
+    pub fn ask_human_exec(&self, run_id: &str, exec_id: &str, n: &NewQuestion) -> Result<(Question, Option<Pending>), QuestionError> {
+        self.inner.run_questions.ask_exec(run_id, exec_id, n)
+    }
+
+    /// The scope (project id, or `run:<id>`) a run's questions are stored under.
+    pub fn run_question_scope(&self, run_id: &str) -> Result<String, EngineError> {
+        self.inner.run_questions.run_scope(run_id)
+    }
+
+    /// Questions of a scope with whether their asker is still there; a project's
+    /// scope restricted to one run if `run_id` is given.
+    pub fn question_views(&self, scope: &str, run_id: Option<&str>) -> Vec<QuestionView> {
+        self.inner.run_questions.views(scope, run_id)
+    }
+
+    fn load_existing_runs(&self) {
+        let mut runs = self.inner.store.load_runs();
+        runs.reverse(); // oldest first so the index map stays chronological
+        for mut run in runs {
+            if run.status == RunStatus::Running {
+                let now = Utc::now();
+                run.status = RunStatus::Failed;
+                run.error = Some("interrupted: the server stopped while this run was in progress".into());
+                run.ended_at = Some(now);
+                for e in run.executions.values_mut() {
+                    if !e.status.is_terminal() {
+                        e.status = ExecStatus::Cancelled;
+                        e.ended_at = Some(now);
+                        e.awaiting_human = false;
+                        if let Some(a) = e.agent.as_mut() {
+                            a.accepts_input = false;
+                            a.pid = None;
+                            if a.last_turn.as_ref().is_some_and(|t| t.status == crate::turn::TurnState::Running) {
+                                let mut t = a.last_turn.clone().unwrap();
+                                t.status = crate::turn::TurnState::Interrupted;
+                                t.ended_at = Some(now);
+                                t.summary = "interrupted by a server restart or crash".into();
+                                a.last_turn = Some(t.clone());
+                                if let (Some(project), Some(worker)) = (run.project_id.as_deref(), a.worker.as_deref()) {
+                                    self.inner.projects.interrupt_worker_turn(project, worker, run.worktree.as_deref().unwrap_or_default(), t);
+                                }
+                            }
+                        }
+                    }
+                }
+                let _ = self.inner.store.save_run(&run);
+            }
+            let handle = RunHandle::new(run, self.inner.store.clone(), self.inner.global.clone());
+            self.inner.registry.insert(handle);
+        }
+    }
+
+    pub fn config(&self) -> &EngineConfig {
+        &self.inner.config
+    }
+
+    /// Worktrees of a project (optionally one worker's). A read: it only prunes
+    /// stale git metadata (never work); deleting leftovers is [Self::worktree_housekeeping]'s job.
+    pub fn list_worktrees(&self, project: &str, worker: Option<&str>) -> Result<Vec<WorktreeInfo>, EngineError> {
+        self.inner.worktrees.list_worktrees(project, worker)
+    }
+
+    /// Worktrees with their (briefly cached) git status, without housekeeping.
+    pub fn worktree_infos(&self, project: &str, worker: Option<&str>) -> Result<Vec<WorktreeInfo>, EngineError> {
+        self.inner.worktrees.worktree_infos(project, worker)
+    }
+
+    pub fn create_worktree(&self, project: &str, worker: &str, name: &str, base: Option<&str>) -> Result<WorktreeInfo, EngineError> {
+        self.inner.worktrees.create_worktree(project, worker, name, base)
+    }
+
+    /// Like [Self::create_worktree], and sets the labels of the worker's new instance there.
+    pub fn create_worktree_labeled(&self, project: &str, worker: &str, name: &str, base: Option<&str>, labels: &[String]) -> Result<WorktreeInfo, EngineError> {
+        self.inner.worktrees.create_worktree_labeled(project, worker, name, base, labels)
+    }
+
+    /// Rebase the worktree's branch onto its base, fast-forward the base, then
+    /// (unless `keep`) remove the worktree, its branch and the workers' sessions in it.
+    pub fn merge_worktree(&self, project: &str, id: &str, keep: bool) -> Result<MergeReport, EngineError> {
+        self.inner.worktrees.merge_worktree(project, id, keep)
+    }
+
+    /// Abandon (or clean up) a worktree: delete its directory, its branch
+    /// (unless `delete_branch` is false) and the workers' sessions in it.
+    pub fn remove_worktree(&self, project: &str, id: &str, delete_branch: bool, force: bool) -> Result<Removed, EngineError> {
+        self.inner.worktrees.remove_worktree(project, id, delete_branch, force)
+    }
+
+    /// Where NEW worktrees of `p` go (`<worker>/<name>` below it). Only used at creation:
+    /// every other operation uses the path recorded in the registry.
+    pub fn new_worktree_root(&self, p: &Project) -> PathBuf {
+        self.inner.worktrees.new_worktree_root(p)
+    }
+
+    /// Validate a `worktrees_dir` value for `project`; `""` clears the setting (`Ok(None)`).
+    /// The folder must be absolute, outside the workspace, not be (or contain) the data dir,
+    pub fn validate_worktrees_dir(&self, project: &str, dir: &str) -> std::result::Result<Option<String>, String> {
+        self.inner.worktrees.validate_worktrees_dir(project, dir)
+    }
+
+    /// Folders a cleanup must never touch (see [crate::worktree_cleanup::protected_paths]).
+    pub fn cleanup_protected(&self, p: &Project) -> Vec<PathBuf> {
+        self.inner.worktrees.cleanup_protected(p)
+    }
+
+    /// Check `worktree_cleanup` templates of `project` against its data/workspace/profile folders.
+    pub fn validate_worktree_cleanup(&self, project: &str, templates: &[String]) -> std::result::Result<(), String> {
+        self.inner.worktrees.validate_worktree_cleanup(project, templates)
+    }
+
+    /// Fix stale state; never deletes unmerged work (that is only reported).
+    pub fn worktree_housekeeping(&self, project: &str) -> Result<Housekeeping, EngineError> {
+        self.inner.worktrees.worktree_housekeeping(project)
+    }
+
+    /// Housekeeping for one project unless it ran within the last 10 minutes (any caller).
+    pub fn worktree_sweep(&self, project: &str) -> Option<Housekeeping> {
+        self.inner.worktrees.worktree_sweep(project)
+    }
+
+    /// Rate-limited housekeeping for every project (the periodic background sweep).
+    pub fn worktree_sweep_all(&self) {
+        self.inner.worktrees.worktree_sweep_all()
+    }
+
+    /// Housekeeping for every project (run at server start).
+    pub fn worktree_housekeeping_all(&self) {
+        self.inner.worktrees.worktree_housekeeping_all()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn worktree_manager(&self) -> &crate::worktrees::WorktreeManager {
+        &self.inner.worktrees
+    }
+
+    /// The shared library (the configured directories and the built-in pipelines), read afresh.
+    pub fn library(&self) -> FileLibrary {
+        self.inner.library.as_ref().clone()
+    }
+
+    pub fn projects(&self) -> &Arc<ProjectStore> {
+        &self.inner.projects
+    }
+
+    /// Feed of run/execution updates across all runs.
+    pub fn subscribe_global(&self) -> broadcast::Receiver<GlobalEvent> {
+        self.inner.global.subscribe()
+    }
+
+    pub fn agent_runtime(&self, name: &str) -> Option<Arc<dyn AgentRuntime>> {
+        self.inner.runtimes.read().unwrap().get(name).cloned()
+    }
+
+    /// The library as seen from a project: its own pipelines first.
+    pub fn project_library(&self, project: &str) -> FileLibrary {
+        let mut pipeline_dirs = vec![self.inner.projects.pipelines_dir(project)];
+        pipeline_dirs.extend(self.inner.config.pipeline_dirs.iter().cloned());
+        FileLibrary::new(pipeline_dirs, self.inner.config.component_dirs.clone(), BUILTIN_PIPELINES)
+    }
+
+    /// Only the project's own pipelines.
+    pub fn project_pipelines(&self, project: &str) -> FileLibrary {
+        FileLibrary::new(vec![self.inner.projects.pipelines_dir(project)], self.inner.config.component_dirs.clone(), &[])
+    }
+
+    /// Validate pipeline text as it would be validated inside `project`.
+    pub fn validate_in_project(&self, project: Option<&str>, text: &str) -> ValidationResult {
+        let library = match project {
+            Some(p) => Arc::new(self.project_library(p)),
+            None => Arc::new(self.library()),
+        };
+        match parse_component(text) {
+            Ok(spec) => {
+                let diagnostics = validate_component(&spec, library.as_ref());
+                ValidationResult { graph: forge_pipeline::view::graph_view(&spec, library.as_ref()).ok(), spec: Some(spec), diagnostics, error: None }
+            }
+            Err(e) => ValidationResult { spec: None, graph: None, diagnostics: vec![], error: Some(e) },
+        }
+    }
+
+    pub fn agent_runtime_description(&self) -> Option<String> {
+        self.inner.runtimes.read().unwrap().get("claude-code").map(|r| r.describe())
+    }
+
+    pub fn validate_text(&self, text: &str) -> ValidationResult {
+        self.validate_in_project(None, text)
+    }
+
+    pub fn list_runs(&self) -> Vec<RunSummary> {
+        self.inner.registry.list_runs()
+    }
+
+    /// What a worker is doing and has done, per instance (busy first); see [`crate::activity::worker_activity`].
+    pub fn worker_activity(
+        &self,
+        project: &str,
+        worker: &str,
+        worktree: Option<&str>,
+        limit: usize,
+    ) -> Result<(crate::projects::Worker, Vec<crate::activity::InstanceActivity>), EngineError> {
+        crate::activity::worker_activity(&self.inner.projects, &self.inner.registry, project, worker, worktree, limit)
+    }
+
+    pub fn get_run(&self, run_id: &str) -> Result<Run, EngineError> {
+        self.inner.registry.get_run(run_id)
+    }
+
+    /// A consistent snapshot plus a receiver for every later event.
+    pub fn subscribe(&self, run_id: &str) -> Result<(Run, u64, broadcast::Receiver<EventEnvelope>), EngineError> {
+        self.inner.registry.subscribe(run_id)
+    }
+
+    pub fn read_log(&self, run_id: &str, exec_id: &str) -> Result<Vec<LogEntry>, EngineError> {
+        self.inner.registry.read_log(run_id, exec_id)
+    }
+
+    pub fn cancel_run(&self, run_id: &str, actor: &str) -> Result<RunSummary, EngineError> {
+        self.inner.registry.cancel_run(run_id, actor)
+    }
+
+    pub fn set_paused(&self, run_id: &str, paused: bool, actor: &str) -> Result<RunSummary, EngineError> {
+        self.inner.registry.set_paused(run_id, paused, actor)
+    }
+
+    pub fn cancel_execution(&self, run_id: &str, exec_id: &str, actor: &str) -> Result<(), EngineError> {
+        self.inner.registry.cancel_execution(run_id, exec_id, actor)
+    }
+
+    pub fn send_message(&self, run_id: &str, exec_id: &str, text: String, actor: &str) -> Result<(), EngineError> {
+        self.inner.registry.send_message(run_id, exec_id, text, actor)
+    }
+
+    pub fn start_run(&self, req: StartRunRequest) -> Result<Run, EngineError> {
+        let mut plan = self.plan_run(&req)?;
+        // Held until the run is registered as active, so remove/merge of this worktree can't slip in between.
+        let wt_lock = req.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()).zip(plan.project.as_ref()).map(|(id, p)| self.inner.worktrees.lock(&p.id, id));
+        let _wt_guard = wt_lock.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
+        if _wt_guard.is_some() {
+            // Look the project and worktree up again now that nobody can change them.
+            plan.project = plan.project.as_ref().and_then(|p| self.inner.projects.get(&p.id)).or(plan.project);
+            (plan.worktree, plan.workspace) = self.resolve_placement(&req, plan.project.as_ref())?;
+        }
+        Ok(self.launch(plan))
+    }
+
+    /// Everything that decides whether and how a run starts: project policy, pipeline
+    /// resolution and validation, argument coercion, worktree and workspace. Starts nothing.
+    pub fn plan_run(&self, req: &StartRunRequest) -> Result<RunPlan, EngineError> {
+        let project = match req.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => Some(self.inner.projects.get(id).ok_or_else(|| EngineError::NotFound(format!("project `{id}` not found")))?),
+            None => None,
+        };
+        if let Some(p) = project.as_ref().filter(|p| p.archived_at.is_some()) {
+            return Err(EngineError::Conflict(format!("project `{}` is archived; restore it to start runs", p.id)));
+        }
+        if let Some(p) = project.as_ref().filter(|p| p.paused_at.is_some()) {
+            return Err(EngineError::Conflict(format!("project `{}` is paused; resume it to start runs", p.id)));
+        }
+        let library: Arc<FileLibrary> = match &project {
+            Some(p) => Arc::new(self.project_library(&p.id)),
+            None => Arc::new(self.library()),
+        };
+        let (pipeline_name, spec) = match (&req.pipeline, &req.yaml) {
+            (Some(name), None) => {
+                let detail = library
+                    .pipeline(name)
+                    .ok_or_else(|| EngineError::NotFound(format!("pipeline `{name}` not found")))?;
+                let spec = detail.spec.ok_or_else(|| EngineError::Invalid {
+                    message: format!("pipeline `{name}` failed to parse"),
+                    diagnostics: detail.diagnostics.clone(),
+                })?;
+                (name.clone(), spec)
+            }
+            (None, Some(text)) => {
+                let spec = parse_component(text).map_err(invalid)?;
+                (spec.name.clone().unwrap_or_else(|| "inline".into()), spec)
+            }
+            _ => return Err(invalid("give exactly one of `pipeline` or `yaml`")),
+        };
+
+        let diagnostics = validate_component(&spec, library.as_ref());
+        if diagnostics.iter().any(is_blocking) {
+            return Err(EngineError::Invalid { message: "pipeline is invalid".into(), diagnostics });
+        }
+        if project.is_none() && uses_workers(&spec, library.as_ref()) {
+            return Err(invalid("`worker:` agent nodes only work in a project run (pass `project`)"));
+        }
+
+        // Arguments: defaults, then provided values; check required inputs.
+        let mut arguments = Map::new();
+        for input in &spec.body.inputs {
+            if let Some(d) = &input.default {
+                arguments.insert(input.name.clone(), d.clone());
+            }
+        }
+        for (k, v) in &req.arguments {
+            if !spec.body.inputs.iter().any(|i| &i.name == k) {
+                return Err(invalid(format!("pipeline has no input `{k}`")));
+            }
+            arguments.insert(k.clone(), coerce(v.clone(), spec.body.inputs.iter().find(|i| &i.name == k).map(|i| i.ty)));
+        }
+        crate::knowledge::check_run_preconditions(&pipeline_name, req.yaml.is_some(), &arguments, project.as_ref()).map_err(invalid)?;
+        let missing: Vec<&str> = spec
+            .body
+            .inputs
+            .iter()
+            .filter(|i| !i.optional && !arguments.contains_key(&i.name))
+            .map(|i| i.name.as_str())
+            .collect();
+        if !missing.is_empty() {
+            return Err(invalid(format!("missing required input(s): {}", missing.join(", "))));
+        }
+
+        let (worktree, workspace) = self.resolve_placement(req, project.as_ref())?;
+        Ok(RunPlan {
+            project,
+            library,
+            pipeline_name,
+            spec,
+            arguments,
+            worktree,
+            workspace,
+            label: req.label.clone().filter(|l| !l.trim().is_empty()),
+            created_by: req.created_by.clone(),
+            origin: req.origin.clone().unwrap_or_else(|| "user".into()),
+            trigger: req.trigger.clone(),
+        })
+    }
+
+    /// The worktree a request asks for (with its environment) and the directory the run works in.
+    fn resolve_placement(&self, req: &StartRunRequest, project: Option<&Project>) -> Result<(Option<(Worktree, Vec<(String, String)>)>, PathBuf), EngineError> {
+        let worktree = match req.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => None,
+            Some(id) => {
+                let p = project.ok_or_else(|| invalid("`worktree` needs a project run (pass `project`)"))?;
+                if req.workspace.as_deref().is_some_and(|w| !w.trim().is_empty()) {
+                    return Err(invalid("give either `worktree` or `workspace`, not both"));
+                }
+                let wt = p.worktrees.get(id).ok_or_else(|| EngineError::NotFound(format!("worktree `{id}` not found in project `{}`", p.id)))?;
+                let env = crate::worktrees::run_env(p, wt).map_err(invalid)?;
+                Some((wt.clone(), env))
+            }
+        };
+        let workspace = match req.workspace.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            _ if worktree.is_some() => PathBuf::from(&worktree.as_ref().unwrap().0.path),
+            Some(w) => PathBuf::from(w),
+            None => match project {
+                Some(p) => PathBuf::from(&p.workspace),
+                None => self.inner.config.default_workspace.clone(),
+            },
+        };
+        if !workspace.is_dir() {
+            return Err(invalid(format!("workspace `{}` is not a directory", workspace.display())));
+        }
+        Ok((worktree, dunce_canonicalize(&workspace)))
+    }
+
+    /// Build, register and spawn a planned run (needs a tokio runtime).
+    pub fn launch(&self, plan: RunPlan) -> Run {
+        let RunPlan { project, library, pipeline_name, spec, arguments, worktree, workspace, label, created_by, origin, trigger } = plan;
+        let id = format!("{}-{:04x}", Utc::now().format("%Y%m%d-%H%M%S"), rand::random::<u16>());
+        let mut root = Execution::new(ROOT_EXECUTION_ID.into(), None, ROOT_EXECUTION_ID.into(), pipeline_name.clone(), ExecKind::Pipeline);
+        root.status = ExecStatus::Running;
+        root.started_at = Some(Utc::now());
+        root.inputs = Value::Object(arguments.clone());
+        root.description = spec.description.clone();
+        let mut executions = IndexMap::new();
+        executions.insert(root.id.clone(), root);
+        let run = Run {
+            id: id.clone(),
+            pipeline_name,
+            label,
+            created_by,
+            project_id: project.as_ref().map(|p| p.id.clone()),
+            origin: Some(origin),
+            worktree: worktree.as_ref().map(|(w, _)| w.id()),
+            trigger,
+            spec: spec.clone(),
+            graph: forge_pipeline::view::graph_view(&spec, library.as_ref()).ok(),
+            arguments: Value::Object(arguments.clone()),
+            workspace: workspace.display().to_string(),
+            status: RunStatus::Running,
+            paused: false,
+            created_at: Utc::now(),
+            ended_at: None,
+            error: None,
+            outputs: Value::Null,
+            executions,
+        };
+        let handle = RunHandle::new(run.clone(), self.inner.store.clone(), self.inner.global.clone());
+        handle.persist_snapshot();
+        let _ = self.inner.global.send(GlobalEvent::Run(run.summary()));
+        self.inner.registry.insert(handle.clone());
+
+        let extra_env = worktree.map(|(_, env)| env).unwrap_or_default();
+        let ctx = Arc::new(RunCtx { inner: self.inner.clone(), run: handle.clone(), workspace, library, extra_env });
+        tokio::spawn(drive_run(ctx, spec, Value::Object(arguments)));
+        run
+    }
+}
+
+/// A run that passed every check and is ready to [`Engine::launch`].
+pub struct RunPlan {
+    project: Option<Project>,
+    library: Arc<FileLibrary>,
+    pipeline_name: String,
+    spec: ComponentSpec,
+    arguments: Map<String, Value>,
+    worktree: Option<(Worktree, Vec<(String, String)>)>,
+    workspace: PathBuf,
+    label: Option<String>,
+    created_by: Option<String>,
+    origin: String,
+    trigger: Option<crate::events::TriggerCause>,
+}
+
+fn dunce_canonicalize(p: &Path) -> PathBuf {
+    // Strip the `\\?\` verbatim prefix Windows adds; tools choke on it.
+    crate::util::paths::clean_verbatim(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
+}
+
+/// Light coercion of user-provided argument values toward the declared type
+/// (forms send strings).
+fn coerce(v: Value, ty: Option<ValueType>) -> Value {
+    match (ty, &v) {
+        (Some(ValueType::Number | ValueType::Integer), Value::String(s)) => {
+            s.trim().parse::<i64>().map(Value::from).or_else(|_| s.trim().parse::<f64>().map(Value::from)).unwrap_or(v)
+        }
+        (Some(ValueType::Boolean), Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => Value::Bool(true),
+            "false" | "0" | "no" | "" => Value::Bool(false),
+            _ => v,
+        },
+        (Some(ValueType::Object | ValueType::Array), Value::String(s)) => serde_json::from_str(s).unwrap_or(v),
+        _ => v,
+    }
+}
+
+/// True if any agent node (inline or in a referenced component) uses `worker:`.
+fn uses_workers(spec: &ComponentSpec, library: &FileLibrary) -> bool {
+    let Ok((nodes, _)) = spec.as_graph() else { return false };
+    nodes.values().any(|n| match &n.component {
+        Some(c) => library.get(c).is_some_and(|c| c.body.agent.as_ref().is_some_and(|a| a.worker.is_some())),
+        None => n.agent.as_ref().is_some_and(|a| a.worker.is_some()),
+    })
+}
