@@ -1,6 +1,6 @@
 //! Staging of a build for the privileged apply task: `forge deploy-stage` copies the binary and the
 //! built UI into the staging folder and writes a manifest with their hashes, last. The apply script
-//! (`deploy/apply-staged.ps1`) enforces the same path rules and verifies the hashes before it
+//! (`deploy/self-deploy/apply-staged.ps1`) enforces the same path rules and verifies the hashes before it
 //! replaces anything.
 
 use anyhow::{bail, Context, Result};
