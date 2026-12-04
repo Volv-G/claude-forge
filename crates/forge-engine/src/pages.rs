@@ -191,7 +191,7 @@ impl Pages {
     }
 
     pub fn create(&self, project: &str, id: &str, title: &str, source: &str, targets: Option<Vec<Target>>, created_by: &str) -> Result<PageInfo> {
-        ensure!(self.projects.get(project).is_some(), "project `{project}` not found");
+        ensure!(self.projects.exists(project), "project `{project}` not found");
         let dir = self.dir(project, id)?;
         check_source(source)?;
         let title = title.trim();

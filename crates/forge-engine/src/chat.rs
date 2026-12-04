@@ -494,7 +494,7 @@ impl ChatManager {
     }
 
     fn exists(&self, id: &str) -> bool {
-        id == OVERSEER_ID || self.projects().get(id).is_some()
+        id == OVERSEER_ID || self.projects().exists(id)
     }
 
     /// Base URL Prime uses to reach Forge's MCP endpoint, e.g. `http://127.0.0.1:7300`.

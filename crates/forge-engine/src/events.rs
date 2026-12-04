@@ -200,7 +200,7 @@ impl Events {
     /// Validate, complete (id), persist and broadcast an event. Returns the stored event.
     pub fn publish(&self, mut ev: ForgeEvent) -> Result<ForgeEvent> {
         anyhow::ensure!(valid_event_type(&ev.r#type), "invalid event type `{}`: use dotted lowercase names like `page.click` (max {MAX_TYPE_LEN} chars)", ev.r#type);
-        anyhow::ensure!(self.projects.get(&ev.project).is_some(), "project `{}` not found", ev.project);
+        anyhow::ensure!(self.projects.exists(&ev.project), "project `{}` not found", ev.project);
         if ev.id.trim().is_empty() {
             ev.id = uuid::Uuid::new_v4().to_string();
         }

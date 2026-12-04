@@ -375,7 +375,9 @@ pub struct ProjectStore {
     changes: tokio::sync::broadcast::Sender<ProjectChange>,
 }
 
-/// A project's stored state changed (`reason`: `workers`, `pipelines` or `settings`).
+/// A project's stored state changed. `reason` is the one thing that changed, the first that
+/// applies: `workers`, `worktrees`, `paused`, `status` or `settings` (a saved update), or
+/// `pipelines` (a pipeline file was saved or deleted).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectChange {
     pub project: String,
@@ -521,6 +523,11 @@ impl ProjectStore {
         Ok(p)
     }
 
+    /// Does the project exist?
+    pub fn exists(&self, id: &str) -> bool {
+        self.projects.read().unwrap().contains_key(id)
+    }
+
     /// Apply `f` and persist. Returns the updated project.
     pub fn update(&self, id: &str, f: impl FnOnce(&mut Project)) -> Result<Project> {
         self.try_update(id, |p| {
@@ -585,6 +592,10 @@ impl ProjectStore {
         let target = self.root.join(format!(".deleted-{id}-{}", Utc::now().format("%Y%m%d%H%M%S")));
         std::fs::rename(self.dir(id), &target).with_context(|| format!("moving project dir to {}", target.display()))?;
         projects.shift_remove(id);
+        // The project's in-memory worker state goes with it.
+        let prefix = format!("{id}/");
+        self.worker_locks.lock().unwrap().retain(|k, _| !k.starts_with(&prefix));
+        self.busy_workers.lock().unwrap().retain(|k| !k.starts_with(&prefix));
         Ok(())
     }
 
@@ -672,38 +683,30 @@ impl ProjectStore {
     /// the labels are invalid or the worker/worktree is unknown. Returns the worker.
     pub fn set_instance_labels(&self, project: &str, name: &str, worktree: &str, labels: &[String]) -> Result<Worker> {
         let labels = normalize_labels(labels)?;
-        let mut err = None;
-        let p = self.update(project, |p| {
-            if !worktree.is_empty() && !p.worktrees.contains_key(worktree) {
-                err = Some(anyhow::anyhow!("worktree `{worktree}` not found"));
-            } else if let Some(w) = p.workers.get_mut(name) {
-                if labels.is_empty() {
-                    // Don't leave an empty placeholder behind.
-                    if let Some(i) = w.instances.get_mut(worktree) {
-                        i.labels.clear();
-                        if *i == WorkerInstance::default() {
-                            w.instances.shift_remove(worktree);
-                        }
+        let (p, ()) = self.try_update(project, |p| {
+            anyhow::ensure!(worktree.is_empty() || p.worktrees.contains_key(worktree), "worktree `{worktree}` not found");
+            let w = p.workers.get_mut(name).with_context(|| format!("worker `{name}` not found"))?;
+            if labels.is_empty() {
+                // Don't leave an empty placeholder behind.
+                if let Some(i) = w.instances.get_mut(worktree) {
+                    i.labels.clear();
+                    if *i == WorkerInstance::default() {
+                        w.instances.shift_remove(worktree);
                     }
-                } else {
-                    w.instances.entry(worktree.to_string()).or_default().labels = labels;
                 }
             } else {
-                err = Some(anyhow::anyhow!("worker `{name}` not found"));
+                w.instances.entry(worktree.to_string()).or_default().labels = labels;
             }
+            Ok(())
         })?;
-        err.map_or_else(|| Ok(p.workers[name].clone()), Err)
+        Ok(p.workers[name].clone())
     }
 
     pub fn update_worker(&self, project: &str, name: &str, f: impl FnOnce(&mut Worker)) -> Result<Worker> {
-        let mut found = false;
-        let p = self.update(project, |p| {
-            if let Some(w) = p.workers.get_mut(name) {
-                found = true;
-                f(w);
-            }
+        let (p, ()) = self.try_update(project, |p| {
+            f(p.workers.get_mut(name).with_context(|| format!("worker `{name}` not found"))?);
+            Ok(())
         })?;
-        anyhow::ensure!(found, "worker `{name}` not found");
         Ok(p.workers[name].clone())
     }
 
@@ -809,17 +812,13 @@ impl ProjectStore {
     /// Record a new worktree (the git side is done by the caller).
     pub fn add_worktree(&self, project: &str, wt: Worktree) -> Result<()> {
         let id = wt.id();
-        let mut err = None;
-        self.update(project, |p| {
-            if !p.workers.contains_key(&wt.worker) {
-                err = Some(anyhow::anyhow!("worker `{}` not found", wt.worker));
-            } else if p.worktrees.contains_key(&id) {
-                err = Some(anyhow::anyhow!("worktree `{id}` already exists"));
-            } else {
-                p.worktrees.insert(id.clone(), wt);
-            }
+        self.try_update(project, |p| {
+            anyhow::ensure!(p.workers.contains_key(&wt.worker), "worker `{}` not found", wt.worker);
+            anyhow::ensure!(!p.worktrees.contains_key(&id), "worktree `{id}` already exists");
+            p.worktrees.insert(id.clone(), wt);
+            Ok(())
         })?;
-        err.map_or(Ok(()), Err)
+        Ok(())
     }
 
     /// Note (or, with `created: false`, forget) a branch Forge created for a worktree.
@@ -1204,5 +1203,17 @@ mod tests {
         assert_eq!(normalize_worker_context("  ").unwrap(), None);
         assert!(normalize_worker_context(&"x".repeat(MAX_WORKER_CONTEXT_CHARS + 1)).is_err());
         assert!(normalize_worker_context(&"x".repeat(MAX_WORKER_CONTEXT_CHARS)).is_ok());
+    }
+    #[test]
+    fn exists_and_delete_forgets_the_projects_worker_state() {
+        let (store, dir) = store_with_project();
+        assert!(store.exists("demo") && !store.exists("nope"));
+        store.define_worker("demo", typed("coder"), "coder").unwrap();
+        let _ = store.worker_lock("demo", "coder", "");
+        store.set_worker_busy("demo", "coder", "", true);
+        store.delete("demo").unwrap();
+        assert!(!store.exists("demo"));
+        assert!(store.worker_locks.lock().unwrap().is_empty() && store.busy_workers.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -68,6 +68,15 @@ impl Triggers {
         self.try_load(project)?.into_iter().find(|t| t.id == id).ok_or_else(|| TriggerError::NotFound(format!("trigger `{id}` not found")))
     }
 
+    /// The project must exist.
+    pub(super) fn require_project(&self, project: &str) -> Result<(), TriggerError> {
+        if self.engine.projects().exists(project) {
+            Ok(())
+        } else {
+            Err(TriggerError::NotFound(format!("project `{project}` not found")))
+        }
+    }
+
     pub(super) fn project_exists(&self, project: &str) -> Result<crate::projects::Project, TriggerError> {
         self.engine.projects().get(project).ok_or_else(|| TriggerError::NotFound(format!("project `{project}` not found")))
     }
@@ -164,7 +173,7 @@ impl Triggers {
     }
 
     pub fn delete(&self, project: &str, id: &str) -> Result<(), TriggerError> {
-        self.project_exists(project)?;
+        self.require_project(project)?;
         self.mutate(project, |list| {
             let n = list.len();
             list.retain(|t| t.id != id);
@@ -184,7 +193,7 @@ impl Triggers {
 
     /// A new webhook secret; returned in full (once).
     pub fn regenerate_secret(&self, project: &str, id: &str) -> Result<Trigger, TriggerError> {
-        self.project_exists(project)?;
+        self.require_project(project)?;
         self.mutate(project, |list| {
             let t = list.iter_mut().find(|t| t.id == id).ok_or_else(|| TriggerError::NotFound(format!("trigger `{id}` not found")))?;
             match &mut t.source {
