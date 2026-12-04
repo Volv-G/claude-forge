@@ -680,11 +680,11 @@ fn golden_notice_lines() {
     assert_eq!(fmt_duration(3599), "59m59s");
     assert_eq!(fmt_duration(3600), "1h00m");
 
-    let asker = |kind: &str, w: Option<&str>| crate::questions::Asker { kind: kind.into(), run_id: Some("r1".into()), exec_id: Some("dev#1".into()), worker: w.map(String::from), instance: None };
+    let asker = |kind: &str, w: Option<&str>| crate::questions::Asker { kind: kind.into(), run_id: Some("r1".into()), exec_id: Some("dev#1".into()), worker: w.map(String::from), instance: None, backlog: None };
     assert_eq!(log_asker(&crate::questions::Asker::prime()), "prime");
     assert_eq!(log_asker(&asker("agent", Some("coder"))), "r1/dev#1 (worker coder)");
     assert_eq!(log_asker(&asker("agent", None)), "r1/dev#1");
-    assert_eq!(log_asker(&crate::questions::Asker { kind: "agent".into(), run_id: None, exec_id: None, worker: None, instance: None }), "agent");
+    assert_eq!(log_asker(&crate::questions::Asker { kind: "agent".into(), run_id: None, exec_id: None, worker: None, instance: None, backlog: None }), "agent");
     for s in [RunStatus::Running, RunStatus::Succeeded, RunStatus::Failed, RunStatus::Cancelled] {
         assert_eq!(serde_json::to_value(s).unwrap(), s.as_str());
     }

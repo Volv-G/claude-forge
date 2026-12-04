@@ -8,6 +8,7 @@ use super::manager::{BacklogEvent, BacklogPatch, Command, ItemInput, ItemPatch, 
 use super::model::*;
 use super::sched::{self, Effect, Env};
 use crate::engine::Engine;
+use crate::questions::{Asker, NewQuestion, Question, QuestionStatus};
 use crate::model::{Run, RunOrigin, RunStatus};
 use crate::worker_runs::{start_worker_run_with_outputs, WorkerRunSpec};
 use crate::GlobalEvent;
@@ -76,6 +77,10 @@ impl Driver {
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 cmd = commands.recv() => match cmd {
+                    Some(Command::Question(q)) => {
+                        self.on_question(&q);
+                        self.settle();
+                    }
                     Some(Command::Mutate(m)) => {
                         let r = self.mutate(m.op, m.expected_rev, &m.actor);
                         let exit = matches!(&r, Ok(a) if a.exit);
@@ -384,6 +389,7 @@ impl Driver {
         for r in runs {
             self.on_run(&r);
         }
+        self.reconcile_questions();
         let merging: Vec<String> = self.b.items.values().filter(|i| i.status == ItemStatus::Merging).map(|i| i.id.clone()).collect();
         for id in merging {
             self.resume_merge(&id);
@@ -464,10 +470,10 @@ impl Driver {
                 i.status = ItemStatus::Queued;
                 ("item.retrying", None)
             }
+            // A real failure: the failure policy decides what happens to the item (below).
             _ => {
                 i.status = ItemStatus::Failed;
-                i.summary = Some(clip(&error, MAX_SUMMARY_BYTES));
-                ("item.failed", Some(ItemStatus::Failed))
+                ("item.attempt_failed", None)
             }
         };
         if let Some(status) = outcome.1 {
@@ -476,8 +482,199 @@ impl Driver {
         }
         self.record("system", outcome.0, Some(id), &format!("attempt {n}: {error}"));
         self.touch(id);
-        if self.b.items.get(id).is_some_and(|i| i.status == ItemStatus::Merging) {
+        let now = self.b.items.get(id).map(|i| i.status);
+        if outcome.0 == "item.attempt_failed" {
+            self.failure_policy(id, &error);
+        } else if now == Some(ItemStatus::Merging) {
             self.do_merge(id);
+        } else if now == Some(ItemStatus::WaitingForHuman) {
+            self.ask_merge(id);
+        }
+    }
+
+    // -- failure policies and questions -----------------------------------------------------
+
+    /// What happens to an item whose last attempt failed for good: the item's `on_failure`, else
+    /// the backlog's. `Retry` starts another attempt while attempts are left, then hands over.
+    fn failure_policy(&mut self, id: &str, error: &str) {
+        let Some(item) = self.b.items.get(id) else { return };
+        let counted = item.counted_attempts();
+        let mut policy = item.on_failure.clone().unwrap_or_else(|| self.b.settings.on_failure.clone());
+        loop {
+            match policy {
+                FailurePolicy::Retry { max, then } => {
+                    if counted < max {
+                        if let Some(i) = self.b.items.get_mut(id) {
+                            i.status = ItemStatus::Queued;
+                        }
+                        self.record("system", "item.retrying", Some(id), &format!("attempt {} of {max}", counted + 1));
+                        self.touch(id);
+                        return;
+                    }
+                    policy = *then;
+                }
+                FailurePolicy::Skip => return self.fail_item(id, error),
+                FailurePolicy::Stop => {
+                    self.fail_item(id, error);
+                    if self.b.state == BacklogState::Active {
+                        self.b.state = BacklogState::Paused;
+                        self.record("system", "paused", None, &format!("item {id} failed"));
+                    }
+                    return;
+                }
+                FailurePolicy::Ask => return self.ask_failure(id, error),
+            }
+        }
+    }
+
+    /// The item ends `Failed` (its dependents follow their `DepFail`).
+    fn fail_item(&mut self, id: &str, error: &str) {
+        let Some(i) = self.b.items.get_mut(id) else { return };
+        i.status = ItemStatus::Failed;
+        i.blocked_by = None;
+        i.question = None;
+        i.summary = Some(clip(error, MAX_SUMMARY_BYTES));
+        let entry = LedgerEntry { item: id.into(), title: i.title.clone(), status: Some(ItemStatus::Failed), summary: clip(error, MAX_SUMMARY_BYTES), at: Utc::now(), note: false };
+        self.b.push_ledger(entry);
+        self.record("system", "item.failed", Some(id), error);
+        self.touch(id);
+    }
+
+    fn skip_item(&mut self, id: &str, why: &str) {
+        let Some(i) = self.b.items.get_mut(id) else { return };
+        (i.status, i.blocked_by, i.question) = (ItemStatus::Skipped, None, None);
+        let entry = LedgerEntry { item: id.into(), title: i.title.clone(), status: Some(ItemStatus::Skipped), summary: why.into(), at: Utc::now(), note: false };
+        self.b.push_ledger(entry);
+        self.touch(id);
+    }
+
+    fn requeue(&mut self, id: &str) {
+        if let Some(i) = self.b.items.get_mut(id) {
+            (i.status, i.blocked_by, i.question) = (ItemStatus::Queued, None, None);
+        }
+        self.touch(id);
+    }
+
+    /// A non-blocking question to the user in the project's question scope, asked as
+    /// `backlog:<backlog>/<item>`. Returns its id.
+    fn ask(&self, id: &str, question: String, options: &[&str], context: String) -> Result<String, String> {
+        let n = NewQuestion { question, options: options.iter().map(|s| s.to_string()).collect(), context: Some(context), wait: false, direct: true, ..Default::default() };
+        self.engine().questions().ask(Some(self.b.project.clone()), None, Asker::backlog(&self.b.id, id), &n).map(|(q, _)| q.id).map_err(|e| format!("{e:?}"))
+    }
+
+    fn run_context(&self, id: &str) -> String {
+        let run = self.b.items.get(id).and_then(|i| i.last_attempt()).and_then(|a| a.run_id.clone());
+        format!("Backlog `{}`, item #{id}.{}", self.b.id, run.map(|r| format!(" Run: {r}.")).unwrap_or_default())
+    }
+
+    fn ask_failure(&mut self, id: &str, error: &str) {
+        let Some(i) = self.b.items.get(id) else { return };
+        let q = format!("Item #{id} ({}) failed on attempt {}: {}\nRetry it, skip it, or stop the backlog?", i.title, i.attempts.len(), clip(error, 600));
+        match self.ask(id, q, &["retry", "skip", "stop"], self.run_context(id)) {
+            Ok(qid) => self.wait_for_human(id, qid, "failure"),
+            Err(e) => {
+                // Nobody can be asked: the failure stands.
+                self.record("system", "ask_failed", Some(id), &e);
+                self.fail_item(id, error);
+            }
+        }
+    }
+
+    /// The merge question of an item with the `Ask` policy.
+    fn ask_merge(&mut self, id: &str) {
+        let Some(wt) = self.b.items.get(id).and_then(|i| i.worktree.clone()) else { return };
+        let info = self.engine().list_worktrees(&self.b.project, None).ok().and_then(|l| l.into_iter().find(|w| w.id == wt));
+        let what = match info {
+            Some(w) => format!("`{}` ({} commit(s)) into `{}`", w.branch, w.ahead.map(|n| n.to_string()).unwrap_or_else(|| "?".into()), w.base),
+            None => format!("worktree `{wt}`"),
+        };
+        let title = self.b.items[id].title.clone();
+        match self.ask(id, format!("Item #{id} ({title}) is done. Merge {what}?\nmerge it, keep the worktree for yourself, or abandon the item (skip it; the worktree stays)."), &["merge", "keep", "abandon"], self.run_context(id)) {
+            Ok(qid) => self.wait_for_human(id, qid, "merge"),
+            // No question: the item stays `WaitingForHuman` and the merge/keep/skip operations decide.
+            Err(e) => self.record("system", "ask_failed", Some(id), &e),
+        }
+    }
+
+    fn ask_merge_conflict(&mut self, id: &str, error: &str) {
+        let q = format!("Merging the worktree of item #{id} failed: {}\nRetry the merge, leave it for you to resolve, or skip the item?", clip(error, 600));
+        match self.ask(id, q, &["retry merge", "leave for manual", "skip"], self.run_context(id)) {
+            Ok(qid) => self.wait_for_human(id, qid, "merge conflict"),
+            Err(e) => self.record("system", "ask_failed", Some(id), &e),
+        }
+    }
+
+    fn wait_for_human(&mut self, id: &str, question: String, reason: &str) {
+        if let Some(i) = self.b.items.get_mut(id) {
+            i.question = Some(question.clone());
+            if i.status != ItemStatus::MergeConflict {
+                i.status = ItemStatus::WaitingForHuman;
+            }
+        }
+        self.record("system", "item.waiting", Some(id), &format!("{reason}: question {question}"));
+        self.touch(id);
+    }
+
+    /// Withdraw the open question of an item (it was settled another way).
+    fn close_question(&mut self, id: &str) {
+        let Some(q) = self.b.items.get_mut(id).and_then(|i| i.question.take()) else { return };
+        let _ = self.engine().questions().cancel(&self.b.project, &q);
+        self.touch(id);
+    }
+
+    /// The user (or Prime) answered, dismissed or cancelled the question of an item.
+    pub(super) fn on_question(&mut self, q: &Question) {
+        if q.status == QuestionStatus::Open {
+            return;
+        }
+        let Some(id) = self.b.items.values().find(|i| i.question.as_deref() == Some(q.id.as_str()) && matches!(i.status, ItemStatus::WaitingForHuman | ItemStatus::MergeConflict)).map(|i| i.id.clone()) else { return };
+        let item = &self.b.items[&id];
+        // What it was about: a failure, the merge decision or a refused merge.
+        let failure = item.status == ItemStatus::WaitingForHuman && item.last_attempt().is_some_and(|a| a.status != AttemptStatus::Succeeded);
+        let conflict = item.status == ItemStatus::MergeConflict;
+        let error = item.last_attempt().and_then(|a| a.error.clone()).unwrap_or_default();
+        if let Some(i) = self.b.items.get_mut(&id) {
+            i.question = None;
+        }
+        self.touch(&id);
+        let choice = if q.status == QuestionStatus::Answered { q.answer.as_ref().and_then(|a| a.choices.first()).map(|c| c.to_lowercase()) } else { None };
+        self.record("user", "question.closed", Some(&id), choice.as_deref().unwrap_or("no answer"));
+        // Without a recognised answer the item keeps waiting; the operations are still there.
+        match (failure, conflict, choice.as_deref()) {
+            (true, _, Some("retry")) => self.requeue(&id),
+            (true, _, Some("skip")) => self.skip_item(&id, "skipped by the user"),
+            (true, _, Some("stop")) => {
+                self.fail_item(&id, &error);
+                if self.b.state == BacklogState::Active {
+                    self.b.state = BacklogState::Paused;
+                    self.record("user", "paused", None, &format!("stopped after item {id} failed"));
+                }
+            }
+            (false, false, Some("merge")) | (_, true, Some("retry merge")) => self.do_merge(&id),
+            (false, false, Some("keep")) => self.finish_success(&id),
+            (false, false, Some("abandon")) | (_, true, Some("skip")) => self.skip_item(&id, "skipped by the user"),
+            _ => {}
+        }
+    }
+
+    /// Questions answered while no driver listened (a restart) are applied; vanished ones forgotten.
+    fn reconcile_questions(&mut self) {
+        let asked: Vec<String> = self.b.items.values().filter_map(|i| i.question.clone()).collect();
+        if asked.is_empty() {
+            return;
+        }
+        let list = self.engine().questions().list(&self.b.project);
+        for qid in asked {
+            match list.iter().find(|q| q.id == qid) {
+                Some(q) if q.status != QuestionStatus::Open => self.on_question(&q.clone()),
+                Some(_) => {}
+                None => {
+                    if let Some(i) = self.b.items.values_mut().find(|i| i.question.as_deref() == Some(qid.as_str())) {
+                        i.question = None;
+                    }
+                    self.dirty = true;
+                }
+            }
         }
     }
 
@@ -493,7 +690,8 @@ impl Driver {
         // Written before the merge, so a crash in the middle leaves a `Merging` item to re-check.
         self.touch(id);
         self.persist();
-        match self.engine().merge_worktree(&self.b.project, &wt, false) {
+        let (engine, project) = (self.engine().clone(), self.b.project.clone());
+        match blocking(move || engine.merge_worktree(&project, &wt, false)) {
             Ok(report) => {
                 self.record("system", "item.merged", Some(id), &format!("{} commit(s) of {} into {}", report.commits, report.branch, report.base));
                 self.finish_success(id);
@@ -509,6 +707,7 @@ impl Driver {
         }
         self.record("system", "item.merge_failed", Some(id), error);
         self.touch(id);
+        self.ask_merge_conflict(id, error);
     }
 
     /// The item's work is done and its worktree merged (or kept): it counts as succeeded.
@@ -538,6 +737,7 @@ impl Driver {
     /// Merge the worktree of an item waiting for the merge decision (or whose merge conflicted).
     fn merge_item(&mut self, id: &str, actor: &str) -> Result<Vec<String>, BacklogError> {
         self.check_merge_state(id)?;
+        self.close_question(id);
         self.record(actor, "merge", Some(id), "");
         self.do_merge(id);
         Ok(vec![id.to_string()])
@@ -546,6 +746,7 @@ impl Driver {
     /// Accept the item without merging: the worktree stays for the user.
     fn keep_item(&mut self, id: &str, actor: &str) -> Result<Vec<String>, BacklogError> {
         self.check_merge_state(id)?;
+        self.close_question(id);
         self.record(actor, "keep", Some(id), "");
         self.finish_success(id);
         Ok(vec![id.to_string()])
@@ -868,9 +1069,16 @@ impl Driver {
                 }
             }
             _ => {
-                let (title, i) = (it.title.clone(), self.b.items.get_mut(id).expect("checked"));
-                (i.status, i.blocked_by, i.question) = (ItemStatus::Cancelled, None, None);
-                self.b.push_ledger(LedgerEntry { item: id.into(), title, status: Some(ItemStatus::Cancelled), summary: "cancelled before it ran".into(), at: Utc::now(), note: false });
+                // Why it never finished depends on what it was waiting for.
+                let why = match (it.status, it.last_attempt().map(|a| a.status)) {
+                    (ItemStatus::Queued | ItemStatus::Blocked, _) => "cancelled before it ran",
+                    (ItemStatus::WaitingForHuman, Some(AttemptStatus::Succeeded)) | (ItemStatus::MergeConflict, _) => "cancelled while waiting for the merge decision",
+                    _ => "cancelled while waiting for a decision about its failure",
+                };
+                self.close_question(id);
+                let (title, i) = (self.b.items[id].title.clone(), self.b.items.get_mut(id).expect("checked"));
+                (i.status, i.blocked_by) = (ItemStatus::Cancelled, None);
+                self.b.push_ledger(LedgerEntry { item: id.into(), title, status: Some(ItemStatus::Cancelled), summary: why.into(), at: Utc::now(), note: false });
             }
         }
         self.record(actor, "cancel", Some(id), "");
@@ -884,13 +1092,11 @@ impl Driver {
         if !matches!(it.status, ItemStatus::Failed | ItemStatus::Cancelled | ItemStatus::WaitingForHuman | ItemStatus::MergeConflict) {
             return Err(Conflict(format!("item `{id}` is {}; only failed, cancelled or waiting items can be {verb}ed", status_word(it.status))));
         }
-        let (title, i) = (it.title.clone(), self.b.items.get_mut(id).expect("checked"));
-        (i.blocked_by, i.question) = (None, None);
+        self.close_question(id);
         if retry {
-            i.status = ItemStatus::Queued;
+            self.requeue(id);
         } else {
-            i.status = ItemStatus::Skipped;
-            self.b.push_ledger(LedgerEntry { item: id.into(), title, status: Some(ItemStatus::Skipped), summary: "skipped by the user".into(), at: Utc::now(), note: false });
+            self.skip_item(id, "skipped by the user");
         }
         self.record(actor, verb, Some(id), "");
         self.touch(id);
@@ -1019,4 +1225,12 @@ fn merge_settings(cur: &BacklogSettings, patch: &Value) -> Result<BacklogSetting
         return Err("budget_usd can't be negative".into());
     }
     Ok(s)
+}
+
+/// Run slow synchronous work (git) without holding up the runtime's other tasks.
+fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(f),
+        _ => f(),
+    }
 }

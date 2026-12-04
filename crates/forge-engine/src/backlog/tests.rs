@@ -96,6 +96,8 @@ fn pipeline_item(id: &str, pipeline: &str, deps: &[&str]) -> ItemInput {
 fn driver(fx: &Fx, id: &str, items: Vec<ItemInput>) -> Driver {
     let mut d = Driver::new(fx.mgr.shared.clone(), Backlog::new("demo", id, id, "test"));
     d.b.settings.max_concurrency = 4;
+    // The default policy asks the user; most tests want a plain failure.
+    d.b.settings.on_failure = FailurePolicy::Skip;
     d.add_items(items, None, "test").unwrap();
     d
 }
@@ -687,4 +689,167 @@ async fn a_merging_item_is_rechecked_after_a_restart() {
     assert_eq!((status(&d, "a"), status(&d, "b")), (ItemStatus::Succeeded, ItemStatus::Succeeded));
     assert!(worktree_ids(&fx).is_empty());
     assert!(fx.root.join("ws").join("a.txt").is_file() && fx.root.join("ws").join("b.txt").is_file());
+}
+
+// -- step 5: failure policies and questions -------------------------------------------------
+
+fn answer(fx: &Fx, qid: &str, choice: &str) {
+    let a = crate::questions::Answer { choices: vec![choice.into()], text: None };
+    fx.engine.questions().resolve("demo", qid, crate::questions::Reply::Answer(a), "user").unwrap();
+}
+
+fn open_question(fx: &Fx) -> crate::questions::Question {
+    let qs = fx.engine.questions().open_all();
+    assert_eq!(qs.len(), 1, "{qs:?}");
+    qs.into_iter().next().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_then_skip_and_stop_policies() {
+    let fx = fixture("policies");
+    let mut retry = pipeline_item("a", "bad", &[]);
+    retry.on_failure = Some(FailurePolicy::Retry { max: 3, then: Box::new(FailurePolicy::Skip) });
+    let mut d = driver(&fx, "one", vec![retry]);
+    drive(&fx, &mut d, |d| d.b.items["a"].status == ItemStatus::Failed).await;
+    assert_eq!(d.b.items["a"].attempts.len(), 3, "retried up to max, then handed over");
+    assert_eq!(d.b.state, BacklogState::Active);
+    // Stop: the item fails and the backlog pauses.
+    let mut stop = pipeline_item("b", "bad", &[]);
+    stop.on_failure = Some(FailurePolicy::Stop);
+    let mut d = driver(&fx, "two", vec![stop, pipeline_item("c", "ok", &[])]);
+    d.b.settings.max_concurrency = 1;
+    drive(&fx, &mut d, |d| d.b.items["b"].status == ItemStatus::Failed).await;
+    assert_eq!((d.b.state, status(&d, "c")), (BacklogState::Paused, ItemStatus::Queued));
+    // The backlog default applies to items without their own policy; Retry then Stop.
+    let mut d = driver(&fx, "three", vec![pipeline_item("d", "bad", &[])]);
+    d.b.settings.on_failure = FailurePolicy::Retry { max: 2, then: Box::new(FailurePolicy::Stop) };
+    drive(&fx, &mut d, |d| d.b.items["d"].status == ItemStatus::Failed).await;
+    assert_eq!((d.b.items["d"].attempts.len(), d.b.state), (2, BacklogState::Paused));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ask_policy_asks_and_the_answer_decides() {
+    let fx = fixture("ask-failure");
+    fx.mgr.create("demo", None, "Main", Some(BacklogSettings { on_failure: FailurePolicy::Ask, ..Default::default() }), None, "me").unwrap();
+    let wait = |f: Box<dyn Fn(&Backlog) -> bool>| {
+        let mgr = fx.mgr.clone();
+        async move {
+            for _ in 0..400 {
+                if mgr.get("demo", "main").is_some_and(|b| f(&b)) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("timed out");
+        }
+    };
+    fx.mgr.add_items("demo", "main", vec![pipeline_item("a", "bad", &[]), pipeline_item("b", "ok", &["a"])], None, "me").await.unwrap();
+    wait(Box::new(|b| b.items["a"].status == ItemStatus::WaitingForHuman)).await;
+    let q = open_question(&fx);
+    assert_eq!((q.asker.label().as_str(), q.options.clone(), q.wait, q.direct), ("backlog:main/a", vec!["retry".to_string(), "skip".into(), "stop".into()], false, true));
+    assert!(q.context.as_deref().unwrap().contains("Run: "), "{:?}", q.context);
+    assert_eq!(fx.mgr.get("demo", "main").unwrap().items["a"].question.as_deref(), Some(q.id.as_str()));
+    // retry: a new attempt (which fails and asks again).
+    answer(&fx, &q.id, "retry");
+    wait(Box::new(|b| b.items["a"].attempts.len() == 2 && b.items["a"].status == ItemStatus::WaitingForHuman && b.items["a"].question.is_some())).await;
+    let q2 = open_question(&fx);
+    assert_ne!(q2.id, q.id);
+    // stop: failed and the backlog pauses.
+    answer(&fx, &q2.id, "stop");
+    wait(Box::new(|b| b.items["a"].status == ItemStatus::Failed)).await;
+    let b = fx.mgr.get("demo", "main").unwrap();
+    assert_eq!((b.state, b.items["a"].question.clone()), (BacklogState::Paused, None));
+    // Retry through the operation, ask again, then skip: the dependent stays blocked on `skipped`.
+    fx.mgr.mutate("demo", "main", Op::Resume, None, "me").await.unwrap();
+    fx.mgr.mutate("demo", "main", Op::Retry("a".into()), None, "me").await.unwrap();
+    wait(Box::new(|b| b.items["a"].question.is_some())).await;
+    let q3 = open_question(&fx);
+    answer(&fx, &q3.id, "skip");
+    wait(Box::new(|b| b.items["a"].status == ItemStatus::Skipped)).await;
+    assert!(fx.mgr.get("demo", "main").unwrap().ledger.iter().any(|l| l.item == "a" && l.status == Some(ItemStatus::Skipped)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settled_item_withdraws_its_question_and_dismissing_leaves_it_waiting() {
+    let fx = fixture("ask-withdraw");
+    let mut d = driver(&fx, "main", vec![pipeline_item("a", "bad", &[]), pipeline_item("b", "bad", &[])]);
+    d.b.settings.on_failure = FailurePolicy::Ask;
+    d.b.settings.max_concurrency = 1;
+    drive(&fx, &mut d, |d| d.b.items["a"].status == ItemStatus::WaitingForHuman).await;
+    let q = open_question(&fx);
+    // Cancelling the waiting item closes the question and says what it was waiting for.
+    d.mutate(Op::Cancel("a".into()), None, "u").unwrap();
+    assert_eq!(fx.engine.questions().get("demo", &q.id).unwrap().status, crate::questions::QuestionStatus::Cancelled);
+    assert_eq!((status(&d, "a"), d.b.items["a"].question.clone()), (ItemStatus::Cancelled, None));
+    assert!(d.b.ledger.iter().any(|l| l.item == "a" && l.summary == "cancelled while waiting for a decision about its failure"), "{:?}", d.b.ledger);
+    // The next failure asks too; a dismissed question leaves the item waiting, and Retry still works.
+    drive(&fx, &mut d, |d| d.b.items["b"].status == ItemStatus::WaitingForHuman).await;
+    let q = open_question(&fx);
+    let dismissed = fx.engine.questions().resolve("demo", &q.id, crate::questions::Reply::Dismiss("later".into()), "user").unwrap();
+    d.on_question(&dismissed);
+    assert_eq!((status(&d, "b"), d.b.items["b"].question.clone()), (ItemStatus::WaitingForHuman, None));
+    d.mutate(Op::Retry("b".into()), None, "u").unwrap();
+    assert_eq!(status(&d, "b"), ItemStatus::Queued);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_given_while_nobody_listened_is_applied_on_reconcile() {
+    let fx = fixture("ask-restart");
+    let mut d = driver(&fx, "main", vec![pipeline_item("a", "bad", &[])]);
+    d.b.settings.on_failure = FailurePolicy::Ask;
+    drive(&fx, &mut d, |d| d.b.items["a"].status == ItemStatus::WaitingForHuman).await;
+    let q = open_question(&fx);
+    // This driver isn't registered with the manager, so it never hears the answer.
+    answer(&fx, &q.id, "skip");
+    assert_eq!(status(&d, "a"), ItemStatus::WaitingForHuman);
+    d.reconcile();
+    assert_eq!(status(&d, "a"), ItemStatus::Skipped);
+    // A question that is gone is forgotten.
+    let mut d = driver(&fx, "other", vec![pipeline_item("a", "bad", &[])]);
+    d.b.settings.on_failure = FailurePolicy::Ask;
+    drive(&fx, &mut d, |d| d.b.items["a"].status == ItemStatus::WaitingForHuman).await;
+    d.b.items["a"].question = Some("Q99".into());
+    d.reconcile();
+    assert_eq!((status(&d, "a"), d.b.items["a"].question.clone()), (ItemStatus::WaitingForHuman, None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn merge_questions_map_answers_to_the_operations() {
+    let fx = fixture_in("ask-merge", true);
+    let mut d = driver(&fx, "main", vec![wt_item("a", "commit", "a.txt", &[], MergePolicy::Ask), wt_item("b", "commit", "b.txt", &[], MergePolicy::Ask), wt_item("c", "commit", "c.txt", &[], MergePolicy::Ask)]);
+    d.b.settings.max_concurrency = 3;
+    let waiting = |d: &Driver| ["a", "b", "c"].iter().all(|i| d.b.items[*i].status == ItemStatus::WaitingForHuman && d.b.items[*i].question.is_some());
+    drive(&fx, &mut d, waiting).await;
+    let mut qs = fx.engine.questions().open_all();
+    qs.sort_by(|x, y| x.asker.backlog.cmp(&y.asker.backlog));
+    assert_eq!(qs.len(), 3);
+    assert_eq!(qs[0].options, ["merge", "keep", "abandon"]);
+    assert!(qs[0].question.contains("coder/main-a") && qs[0].question.contains("commit(s)"), "{}", qs[0].question);
+    for (q, choice) in qs.iter().zip(["merge", "keep", "abandon"]) {
+        answer(&fx, &q.id, choice);
+        let closed = fx.engine.questions().get("demo", &q.id).unwrap();
+        d.on_question(&closed);
+    }
+    assert_eq!((status(&d, "a"), status(&d, "b"), status(&d, "c")), (ItemStatus::Succeeded, ItemStatus::Succeeded, ItemStatus::Skipped));
+    assert!(fx.root.join("ws").join("a.txt").is_file() && !fx.root.join("ws").join("b.txt").exists());
+    assert!(worktree_ids(&fx).contains(&"coder/main-b".to_string()) && worktree_ids(&fx).contains(&"coder/main-c".to_string()), "keep and abandon leave the worktrees");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_conflict_asks_and_retry_merge_runs_the_merge_again() {
+    let fx = fixture_in("ask-conflict", true);
+    let ws = fx.root.join("ws");
+    let mut d = driver(&fx, "main", vec![wt_item("a", "commit", "base.txt", &[], MergePolicy::OnSuccess)]);
+    std::fs::write(ws.join("base.txt"), "dirty\n").unwrap();
+    drive(&fx, &mut d, |d| d.b.items["a"].status == ItemStatus::MergeConflict && d.b.items["a"].question.is_some()).await;
+    let q = open_question(&fx);
+    assert_eq!(q.options, ["retry merge", "leave for manual", "skip"]);
+    // "leave for manual": the item stays a merge conflict, without a question.
+    answer(&fx, &q.id, "leave for manual");
+    d.on_question(&fx.engine.questions().get("demo", &q.id).unwrap());
+    assert_eq!((status(&d, "a"), d.b.items["a"].question.clone()), (ItemStatus::MergeConflict, None));
+    // Fix the base; the merge operation merges (not a new attempt).
+    git(&ws, &["checkout", "--", "base.txt"]);
+    d.mutate(Op::Merge("a".into()), None, "u").unwrap();
+    assert_eq!((status(&d, "a"), d.b.items["a"].attempts.len()), (ItemStatus::Succeeded, 1));
 }

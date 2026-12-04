@@ -504,7 +504,7 @@ mod tests {
             }))
             .unwrap()
         };
-        let a = |kind: &str, run: Option<&str>, worker: Option<&str>| crate::questions::Asker { kind: kind.into(), run_id: run.map(String::from), exec_id: None, worker: worker.map(String::from), instance: None };
+        let a = |kind: &str, run: Option<&str>, worker: Option<&str>| crate::questions::Asker { kind: kind.into(), run_id: run.map(String::from), exec_id: None, worker: worker.map(String::from), instance: None, backlog: None };
         assert_eq!(mk(a("prime", None, None)).asker.label(), "Prime");
         assert_eq!(mk(a("agent", Some("r1"), Some("coder"))).asker.label(), "worker coder (run r1)");
         assert_eq!(mk(a("agent", Some("r1"), None)).asker.label(), "a pipeline agent (run r1)");

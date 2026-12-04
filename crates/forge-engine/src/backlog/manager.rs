@@ -129,6 +129,8 @@ pub(super) struct Mutation {
 
 pub(super) enum Command {
     Mutate(Mutation),
+    /// A backlog question was answered, dismissed or cancelled.
+    Question(crate::questions::Question),
 }
 
 pub(super) struct DriverHandle {
@@ -158,7 +160,21 @@ pub struct BacklogManager {
 impl BacklogManager {
     pub fn new(engine: Engine) -> BacklogManager {
         let store = BacklogStore::new(&engine.config().data_dir);
-        BacklogManager { shared: Arc::new(Shared { engine, store, drivers: Mutex::new(HashMap::new()), occupancy: Mutex::new(HashMap::new()) }) }
+        let shared = Arc::new(Shared { engine, store, drivers: Mutex::new(HashMap::new()), occupancy: Mutex::new(HashMap::new()) });
+        // A closed backlog question goes to the driver of its item (weakly held: the engine outlives us).
+        let weak = Arc::downgrade(&shared);
+        shared.engine.questions().add_observer(Arc::new(move |q| {
+            if q.asker.kind != crate::questions::AskerKind::Backlog || q.status == crate::questions::QuestionStatus::Open {
+                return;
+            }
+            let (Some(shared), Some(project), Some(label)) = (weak.upgrade(), q.project.as_ref(), q.asker.backlog.as_ref()) else { return };
+            let Some((backlog, _)) = label.split_once('/') else { return };
+            let tx = shared.drivers.lock().unwrap().get(&(project.clone(), backlog.to_string())).map(|h| h.tx.clone());
+            if let Some(tx) = tx {
+                let _ = tx.send(Command::Question(q.clone()));
+            }
+        }));
+        BacklogManager { shared }
     }
 
     /// Start the drivers of the stored backlogs. Call after the engine loaded its runs (so an

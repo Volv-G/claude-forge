@@ -6,7 +6,7 @@ export interface Question {
   id: string;
   project?: string;
   run_id?: string;
-  asker: { kind: "prime" | "agent"; run_id?: string; exec_id?: string; worker?: string; instance?: string };
+  asker: { kind: "prime" | "agent" | "backlog"; run_id?: string; exec_id?: string; worker?: string; instance?: string; backlog?: string };
   question: string;
   options: string[];
   multiple: boolean;

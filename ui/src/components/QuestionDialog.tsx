@@ -8,10 +8,11 @@ import { isSendEnter } from "../util/enterKey";
 import { Markdown } from "./Markdown";
 import "./question.css";
 
-/** Who asked, for people: `Prime`, `worker coder`, `agent <node>`. */
+/** Who asked, for people: `Prime`, `worker coder`, `agent <node>`, `backlog:<backlog>/<item>`. */
 export function askerLabel(q: Pick<Question, "asker">): string {
   const a = q.asker;
   if (a.kind === "prime") return "Prime";
+  if (a.kind === "backlog") return `backlog:${a.backlog ?? ""}`;
   const node = a.exec_id ?? "an agent";
   return a.worker ? `worker ${a.worker} (${node})` : `agent ${node}`;
 }

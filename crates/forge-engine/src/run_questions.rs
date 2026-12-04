@@ -149,7 +149,7 @@ impl RunQuestions {
             let e = st.executions.get(exec_id).ok_or_else(|| QuestionError::NotFound(format!("execution `{exec_id}` not found")))?;
             (e.agent.as_ref().and_then(|a| a.worker.clone()), st.worktree.clone().unwrap_or_default(), st.project_id.clone())
         };
-        let asker = Asker { kind: AskerKind::Agent, run_id: Some(run_id.into()), exec_id: Some(exec_id.into()), instance: worker.is_some().then_some(instance), worker };
+        let asker = Asker { kind: AskerKind::Agent, run_id: Some(run_id.into()), exec_id: Some(exec_id.into()), instance: worker.is_some().then_some(instance), worker, backlog: None };
         self.store.ask(project, Some(run_id.to_string()), asker, n)
     }
 

@@ -51,6 +51,8 @@ crate::util::wire::string_enum! {
         Prime = "prime",
         /// A pipeline agent node, possibly a worker.
         Agent = "agent",
+        /// A backlog item (failure or merge decision); see `Asker::backlog`.
+        Backlog = "backlog",
     }
 }
 
@@ -75,12 +77,20 @@ pub struct Asker {
     /// The worker's memory slot (worktree id; empty = main workspace).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
+    /// `<backlog id>/<item id>` of a backlog asker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backlog: Option<String>,
 }
 
 impl Asker {
     pub fn prime() -> Self {
-        Asker { kind: AskerKind::Prime, run_id: None, exec_id: None, worker: None, instance: None }
+        Asker { kind: AskerKind::Prime, run_id: None, exec_id: None, worker: None, instance: None, backlog: None }
     }
+    /// The asker of a backlog item's question, shown as `backlog:<backlog>/<item>`.
+    pub fn backlog(backlog: &str, item: &str) -> Self {
+        Asker { kind: AskerKind::Backlog, run_id: None, exec_id: None, worker: None, instance: None, backlog: Some(format!("{backlog}/{item}")) }
+    }
+
     pub fn is_prime(&self) -> bool {
         self.kind == AskerKind::Prime
     }
@@ -89,6 +99,9 @@ impl Asker {
     pub fn label(&self) -> String {
         if self.is_prime() {
             return "Prime".into();
+        }
+        if let Some(b) = &self.backlog {
+            return format!("backlog:{b}");
         }
         match (&self.worker, &self.run_id) {
             (Some(w), Some(r)) => format!("worker {w} (run {r})"),
@@ -697,7 +710,7 @@ mod tests {
     }
 
     fn agent(run: &str, exec: &str) -> Asker {
-        Asker { kind: AskerKind::Agent, run_id: Some(run.into()), exec_id: Some(exec.into()), worker: None, instance: None }
+        Asker { kind: AskerKind::Agent, run_id: Some(run.into()), exec_id: Some(exec.into()), worker: None, instance: None, backlog: None }
     }
 
     #[test]
