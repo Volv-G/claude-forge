@@ -1,0 +1,153 @@
+//! Guards the module layering inside forge-engine (docs/design/restructuring.md, step B19).
+//!
+//! Reads the non-test `src/` files, collects the `crate::<module>` references of every top-level
+//! module and checks them against the table below. The table says what the lower layers may NOT
+//! depend on, so a new upward edge (a store importing the engine, the engine importing chat, ...)
+//! fails here. Edges that exist today but are not listed as forbidden are left alone.
+//!
+//! Uppercase paths (`crate::Engine`, the re-exports in `lib.rs`) can't be mapped to a module and
+//! are skipped.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// The layers above the stores: nothing below may import them.
+const UPPER: &[&str] = &["chat", "overseer", "triggers"];
+
+/// Modules that depend on nothing (or only the listed modules) of this crate.
+fn only_allowed() -> Vec<(&'static str, &'static [&'static str])> {
+    vec![
+        // The leaf types and the error type depend on nothing upward.
+        ("types", &[]),
+        ("util", &[]),
+        ("process", &[]),
+        ("git", &["process"]),
+        // `error` names the question errors it converts from.
+        ("error", &["questions"]),
+        ("knowledge", &["types", "util", "git", "projects", "questions"]),
+    ]
+}
+
+/// Modules that may import anything except the listed ones.
+fn forbidden() -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut stores_no = vec!["engine"];
+    stores_no.extend(UPPER);
+    let mut engine_no = Vec::new();
+    engine_no.extend(UPPER);
+    vec![
+        ("projects", stores_no.clone()),
+        ("questions", stores_no.clone()),
+        ("store", stores_no.clone()),
+        ("pages", stores_no.clone()),
+        ("deliveries", stores_no.clone()),
+        ("events", stores_no),
+        ("engine", engine_no),
+    ]
+}
+
+fn is_test_file(name: &str) -> bool {
+    name == "tests.rs" || name.starts_with("tests_") || name.ends_with("_tests.rs") || name == "test_support.rs" || name == "tests"
+}
+
+fn collect(dir: &Path, top: &str, out: &mut BTreeMap<String, BTreeSet<String>>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if is_test_file(&name) {
+            continue;
+        }
+        if path.is_dir() {
+            collect(&path, top, out);
+        } else if name.ends_with(".rs") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let refs = out.entry(top.to_string()).or_default();
+            for line in text.lines() {
+                let t = line.trim_start();
+                if t.starts_with("#[cfg(test)]") {
+                    break; // the inline test module at the end of the file
+                }
+                if t.starts_with("//") {
+                    continue;
+                }
+                let mut rest = line;
+                while let Some(i) = rest.find("crate::") {
+                    rest = &rest[i + "crate::".len()..];
+                    let module: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                    if module.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+                        refs.insert(module);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn edges() -> BTreeMap<String, BTreeSet<String>> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut out = BTreeMap::new();
+    for entry in std::fs::read_dir(&src).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if path.is_dir() {
+            collect(&path, &name, &mut out);
+        } else if let Some(top) = name.strip_suffix(".rs") {
+            if is_test_file(&name) || top == "lib" {
+                continue;
+            }
+            // A single file is a module of its own.
+            let text = std::fs::read_to_string(&path).unwrap();
+            let refs = out.entry(top.to_string()).or_default();
+            for line in text.lines() {
+                let t = line.trim_start();
+                if t.starts_with("#[cfg(test)]") {
+                    break;
+                }
+                if t.starts_with("//") {
+                    continue;
+                }
+                let mut rest = line;
+                while let Some(i) = rest.find("crate::") {
+                    rest = &rest[i + "crate::".len()..];
+                    let module: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                    if module.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+                        refs.insert(module);
+                    }
+                }
+            }
+        }
+    }
+    for (m, refs) in out.iter_mut() {
+        refs.remove(m); // a module may name itself
+    }
+    out
+}
+
+#[test]
+fn modules_only_depend_downward() {
+    let edges = edges();
+    let mut problems = Vec::new();
+    for (module, allowed) in only_allowed() {
+        for dep in edges.get(module).into_iter().flatten() {
+            if !allowed.contains(&dep.as_str()) {
+                problems.push(format!("`{module}` must not import `{dep}` (allowed: {allowed:?})"));
+            }
+        }
+    }
+    for (module, no) in forbidden() {
+        for dep in edges.get(module).into_iter().flatten() {
+            if no.contains(&dep.as_str()) {
+                problems.push(format!("`{module}` must not import `{dep}`"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "layering violations (see docs/design/restructuring.md, B19):\n{}", problems.join("\n"));
+}
+
+#[test]
+fn the_scan_sees_the_known_edges() {
+    // Guards the guard: if the scan found nothing, the test above would pass vacuously.
+    let edges = edges();
+    assert!(edges["engine"].contains("projects"));
+    assert!(edges["projects"].contains("types"));
+    assert!(edges["chat"].contains("engine"));
+}

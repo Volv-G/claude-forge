@@ -22,6 +22,15 @@ Never make a lower crate depend on a higher one.
 
 ## Where things live (`crates/forge-engine/src`)
 
+- `engine/`: the `Engine` facade (`mod.rs`) and its parts: `sched.rs` (scheduling), `drive.rs` (`drive_run`/nodes), `task.rs`
+  (command nodes), `agent.rs` + `agent_mcp.rs` (agent nodes and their MCP registration), `approval.rs` (knowledge approval questions).
+- `worktrees/`: git worktree handling (`manager.rs`, `housekeeping.rs`, `status_cache.rs`). `triggers/`: triggers (model, store,
+  matching, schedule, firing, loops, webhook auth).
+- `types/`: shared leaf types (turn, events, cleanup, knowledge config). `util/`: small helpers (paths, ids, fsx, rate, secrets).
+  `error.rs`: the error types. `knowledge/`: the knowledge base (store, files, search, recall, write, approval, consolidation).
+- Layering (guarded by `crates/forge-engine/tests/layering.rs`): `types`/`error`/`util`/`git`/`process` are leaves; the stores
+  (`projects`, `questions`, `store`, `pages`, `deliveries`, `events`) don't import `engine`, `chat`, `overseer` or `triggers`;
+  `knowledge` imports only `types`, `util`, `git`, `projects`, `questions`; `engine` doesn't import `chat`, `overseer` or `triggers`.
 - `run_registry.rs`: every run's live handle (state, events, persistence) and the controls on runs and executions.
 - `exec_sessions.rs`: per-execution MCP tokens and the `end_turn` call an agent recorded.
 - `run_questions.rs`: questions that runs, Prime and the overseer ask the human; answer delivery.
