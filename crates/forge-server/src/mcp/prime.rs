@@ -278,7 +278,6 @@ impl Ctx {
                 for (k, v) in o {
                     map.insert(k.clone(), v.as_str().ok_or_else(|| format!("worktree_env value for `{k}` must be a string"))?.to_string());
                 }
-                forge_engine::worktrees::validate_worktree_env(&map)?;
                 Some(map)
             }
             Some(_) => return Err("`worktree_env` must be an object of strings (replaces the whole map; {} clears it)".into()),
@@ -290,68 +289,43 @@ impl Ctx {
                 for t in list {
                     v.push(t.as_str().ok_or("worktree_cleanup entries must be strings (path templates)")?.to_string());
                 }
-                self.s.engine.validate_worktree_cleanup(&self.project, &v)?;
                 Some(v)
             }
             Some(_) => return Err("`worktree_cleanup` must be an array of path templates ([] turns the default off)".into()),
         };
         let worktrees_dir = match a.get("worktrees_dir") {
             None | Some(Value::Null) => None,
-            Some(Value::String(d)) => Some(self.s.engine.validate_worktrees_dir(&self.project, d)?),
+            Some(Value::String(d)) => Some(d.clone()),
             Some(_) => return Err("`worktrees_dir` must be a string (absolute folder; empty = default under the data folder)".into()),
         };
         let git_identity = match a.get("git_identity") {
             None | Some(Value::Null) => None,
-            Some(v) => Some(forge_engine::projects::GitIdentity::from_json(v)?),
+            Some(v) => Some(v.clone()),
         };
         let knowledge = match a.get("knowledge") {
             None | Some(Value::Null) => None,
-            Some(v) => Some(crate::projects_api::knowledge_from_json(v)?),
+            Some(v) => Some(v.clone()),
         };
         let worker_context = match a.get("worker_context") {
             None | Some(Value::Null) => None,
-            Some(Value::String(c)) => Some(forge_engine::projects::normalize_worker_context(c)?),
+            Some(Value::String(c)) => Some(c.clone()),
             Some(_) => return Err("`worker_context` must be a string".into()),
         };
         if model.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() && worker_context.is_none() {
             return Err("give at least one of prime_model, worktree_env, worktree_cleanup, worktrees_dir, description, git_identity, knowledge, worker_context".into());
         }
-        let project = self
-            .s
-            .engine
-            .projects()
-            .update(&self.project, |p| {
-                if let Some(m) = model {
-                    p.prime.model = Some(m).filter(|m| !m.is_empty());
-                }
-                if let Some(d) = description {
-                    p.description = Some(d).filter(|d| !d.trim().is_empty());
-                }
-                if let Some(e) = env {
-                    p.worktree_env = e;
-                }
-                if let Some(c) = cleanup {
-                    p.worktree_cleanup = Some(c);
-                }
-                if let Some(d) = worktrees_dir {
-                    p.worktrees_dir = d;
-                }
-                if let Some(g) = git_identity {
-                    p.git_identity = g;
-                }
-                if let Some(c) = worker_context {
-                    p.worker_context = c;
-                }
-                if let Some((a, k)) = knowledge {
-                    if let Some(a) = a {
-                        p.knowledge.auto_recall = a;
-                    }
-                    if let Some(k) = k {
-                        p.knowledge.k = k;
-                    }
-                }
-            })
-            .map_err(|e| format!("{e:#}"))?;
+        let patch = forge_engine::projects::ProjectPatch {
+            description,
+            prime_model: model,
+            worktree_env: env,
+            worktree_cleanup: cleanup,
+            worktrees_dir,
+            git_identity,
+            knowledge,
+            worker_context,
+            ..Default::default()
+        };
+        let project = self.s.engine.patch_project(&self.project, patch, false).map_err(|e| e.message().to_string())?;
         self.s.chat.notice(&self.project, "Prime updated the project settings", "info", None);
         Ok(json!({"prime_model": project.prime.model, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity, "worker_context": project.worker_context}))
     }

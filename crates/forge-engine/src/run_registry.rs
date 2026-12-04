@@ -301,6 +301,18 @@ impl RunRegistry {
         self.runs.read().unwrap().values().cloned().collect()
     }
 
+    /// The runs of a project that are still running.
+    pub fn active_for_project(&self, project: &str) -> Vec<RunSummary> {
+        let runs = self.runs.read().unwrap();
+        runs.values()
+            .rev()
+            .filter_map(|h| {
+                let st = h.state.lock().unwrap();
+                (st.project_id.as_deref() == Some(project) && st.status == RunStatus::Running).then(|| st.summary())
+            })
+            .collect()
+    }
+
     /// The status of a run, if it exists (without copying the run).
     pub fn run_status(&self, run_id: &str) -> Option<RunStatus> {
         Some(self.find(run_id)?.state.lock().unwrap().status)
@@ -580,5 +592,17 @@ mod tests {
         let label = |id: &str| runs.iter().find(|r| r.id == id).and_then(|r| r.label.clone());
         assert_eq!(label("ra").as_deref(), Some("a-label-29"));
         assert_eq!(label("rb").as_deref(), Some("b-label-29"));
+    }
+    #[test]
+    fn active_for_project_lists_only_that_projects_running_runs() {
+        let f = fixture("active-project");
+        add_run(&f, "a", Some("p"), None);
+        add_run(&f, "b", Some("p"), Some("w/1"));
+        add_run(&f, "c", Some("q"), None);
+        let done = add_run(&f, "d", Some("p"), None);
+        done.update_run(|r| r.status = RunStatus::Succeeded);
+        let ids: Vec<String> = f.registry.active_for_project("p").into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec!["b".to_string(), "a".to_string()], "newest first");
+        assert!(f.registry.active_for_project("nope").is_empty());
     }
 }

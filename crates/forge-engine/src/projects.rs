@@ -282,6 +282,69 @@ fn resolve_kind(given: Option<&str>, new_type: Option<&str>, current: Option<&st
     })
 }
 
+/// What a project patch (REST `PATCH /api/projects/{id}`, Prime's and the overseer's tools) may
+/// change; `None` leaves a field alone.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectPatch {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    /// Model for Prime; empty = default.
+    pub prime_model: Option<String>,
+    pub prime_can_edit: Option<bool>,
+    /// Archive or restore.
+    pub archived: Option<bool>,
+    /// Replaces the whole map.
+    pub worktree_env: Option<IndexMap<String, String>>,
+    /// Replaces the list (`[]` turns the default off).
+    pub worktree_cleanup: Option<Vec<String>>,
+    /// Absolute folder for new worktrees; empty clears it.
+    pub worktrees_dir: Option<String>,
+    /// `{name, email}`; `{}` clears it.
+    pub git_identity: Option<serde_json::Value>,
+    /// `{auto_recall?, k?}`.
+    pub knowledge: Option<serde_json::Value>,
+    pub worker_context: Option<String>,
+}
+
+/// Why a project patch was refused. `message` is what the caller shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProjectPatchError {
+    NotFound(String),
+    /// The project is busy (archiving needs it idle).
+    Conflict(String),
+    Invalid(String),
+}
+
+impl ProjectPatchError {
+    pub fn message(&self) -> &str {
+        match self {
+            ProjectPatchError::NotFound(m) | ProjectPatchError::Conflict(m) | ProjectPatchError::Invalid(m) => m,
+        }
+    }
+}
+
+/// Parse `{auto_recall?: bool, k?: 1..=10}`.
+pub fn knowledge_from_json(v: &serde_json::Value) -> std::result::Result<(Option<bool>, Option<usize>), String> {
+    use serde_json::Value;
+    let o = v.as_object().ok_or("knowledge must be an object {auto_recall?, k?}")?;
+    if let Some(k) = o.keys().find(|k| *k != "auto_recall" && *k != "k") {
+        return Err(format!("knowledge: unknown field `{k}`"));
+    }
+    let auto = match o.get("auto_recall") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err("knowledge.auto_recall must be true or false".into()),
+    };
+    let k = match o.get("k") {
+        None => None,
+        Some(n) => match n.as_u64() {
+            Some(n) if (1..=crate::knowledge::MAX_AUTO_K as u64).contains(&n) => Some(n as usize),
+            _ => return Err(format!("knowledge.k must be an integer from 1 to {}", crate::knowledge::MAX_AUTO_K)),
+        },
+    };
+    Ok((auto, k))
+}
+
 /// A git identity (`Name <email>`), passed per command, never written to a git config.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitIdentity {
@@ -526,6 +589,74 @@ impl ProjectStore {
     /// Does the project exist?
     pub fn exists(&self, id: &str) -> bool {
         self.projects.read().unwrap().contains_key(id)
+    }
+
+    /// Apply a patch: validate what only needs the project data (git identity, knowledge,
+    /// worker context, the name) and change everything in one update. `worktrees_dir` is the
+    /// already validated value (`Some(None)` clears it); the checks that need the engine (the
+    /// worktree env, cleanup templates and folder, the archive guard) are
+    /// [`crate::Engine::patch_project`]'s.
+    pub fn apply_patch(&self, id: &str, patch: ProjectPatch, worktrees_dir: Option<Option<String>>) -> std::result::Result<Project, ProjectPatchError> {
+        let current = self.get(id).ok_or_else(|| ProjectPatchError::NotFound(format!("project `{id}` not found")))?;
+        let invalid = ProjectPatchError::Invalid;
+        let git_identity = match &patch.git_identity {
+            Some(v) => Some(GitIdentity::from_json(v).map_err(invalid)?),
+            None => None,
+        };
+        let knowledge = match &patch.knowledge {
+            Some(v) => Some(knowledge_from_json(v).map_err(ProjectPatchError::Invalid)?),
+            None => None,
+        };
+        let worker_context = match &patch.worker_context {
+            Some(c) => Some(normalize_worker_context(c).map_err(ProjectPatchError::Invalid)?),
+            None => None,
+        };
+        let edit_change = patch.prime_can_edit.filter(|e| *e != current.prime.can_edit);
+        let archive_change = patch.archived.filter(|a| *a != current.archived_at.is_some());
+        if patch.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+            return Err(ProjectPatchError::Invalid("name can't be empty".into()));
+        }
+        self.update(id, |proj| {
+            if let Some(n) = patch.name {
+                proj.name = n.trim().to_string();
+            }
+            if let Some(d) = patch.description {
+                proj.description = Some(d).filter(|d| !d.trim().is_empty());
+            }
+            if let Some(m) = patch.prime_model {
+                proj.prime.model = Some(m).filter(|m| !m.trim().is_empty());
+            }
+            if let Some(e) = edit_change {
+                proj.prime.can_edit = e;
+            }
+            if let Some(a) = archive_change {
+                proj.archived_at = a.then(chrono::Utc::now);
+            }
+            if let Some(env) = patch.worktree_env {
+                proj.worktree_env = env;
+            }
+            if let Some(list) = patch.worktree_cleanup {
+                proj.worktree_cleanup = Some(list);
+            }
+            if let Some(d) = worktrees_dir {
+                proj.worktrees_dir = d;
+            }
+            if let Some(g) = git_identity {
+                proj.git_identity = g;
+            }
+            if let Some(c) = worker_context {
+                proj.worker_context = c;
+            }
+            if let Some((a, k)) = knowledge {
+                if let Some(a) = a {
+                    proj.knowledge.auto_recall = a;
+                }
+                if let Some(k) = k {
+                    proj.knowledge.k = k;
+                }
+            }
+        })
+        .map_err(|e| ProjectPatchError::Invalid(format!("{e:#}")))
     }
 
     /// Apply `f` and persist. Returns the updated project.
@@ -1214,6 +1345,22 @@ mod tests {
         store.delete("demo").unwrap();
         assert!(!store.exists("demo"));
         assert!(store.worker_locks.lock().unwrap().is_empty() && store.busy_workers.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn apply_patch_changes_everything_in_one_update_and_refuses_bad_values() {
+        let (store, dir) = store_with_project();
+        let mut rx = store.subscribe_changes();
+        let patch = ProjectPatch { name: Some("  Renamed ".into()), description: Some("d".into()), prime_model: Some("opus".into()), knowledge: Some(serde_json::json!({"k": 5})), ..Default::default() };
+        let p = store.apply_patch("demo", patch, None).unwrap();
+        assert_eq!((p.name.as_str(), p.description.as_deref(), p.prime.model.as_deref(), p.knowledge.k), ("Renamed", Some("d"), Some("opus"), 5));
+        assert_eq!(rx.try_recv().unwrap().project, "demo");
+        assert!(rx.try_recv().is_err(), "one notification");
+        let bad = |patch: ProjectPatch| store.apply_patch("demo", patch, None).unwrap_err();
+        assert_eq!(bad(ProjectPatch { name: Some(" ".into()), ..Default::default() }), ProjectPatchError::Invalid("name can't be empty".into()));
+        assert!(bad(ProjectPatch { knowledge: Some(serde_json::json!({"k": 99})), ..Default::default() }).message().contains("knowledge.k"));
+        assert!(matches!(store.apply_patch("nope", ProjectPatch::default(), None), Err(ProjectPatchError::NotFound(_))));
+        assert_eq!(store.get("demo").unwrap().name, "Renamed", "a refused patch changes nothing");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

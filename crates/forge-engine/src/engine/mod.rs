@@ -3,7 +3,7 @@
 use crate::events::{Actor, EventSource, EventSourceKind, Events, ForgeEvent};
 use crate::library::FileLibrary;
 use crate::worktrees::{Housekeeping, MergeReport, Removed, WorktreeInfo};
-use crate::projects::{Project, ProjectStore, WorkerDefaults, Worktree};
+use crate::projects::{Project, ProjectPatch, ProjectPatchError, ProjectStore, WorkerDefaults, Worktree};
 use crate::questions::{self, NewQuestion, Pending, Question, QuestionError, QuestionStore};
 use crate::model::*;
 use crate::process;
@@ -475,6 +475,71 @@ impl Engine {
         crate::activity::worker_activity(&self.inner.projects, &self.inner.registry, project, worker, worktree, limit)
     }
 
+    /// The runs of a project that are still running.
+    pub fn active_runs_of_project(&self, project: &str) -> Vec<RunSummary> {
+        self.inner.registry.active_for_project(project)
+    }
+
+    /// Archiving needs the project idle: no active runs and no Prime turn (`prime_busy`; the
+    /// engine doesn't know the chats).
+    pub fn check_can_archive(&self, project: &str, prime_busy: bool) -> Result<(), ProjectPatchError> {
+        if !self.active_runs_of_project(project).is_empty() {
+            return Err(ProjectPatchError::Conflict("the project has active runs; wait for them or cancel them first".into()));
+        }
+        if prime_busy {
+            return Err(ProjectPatchError::Conflict("Prime is working; stop it first".into()));
+        }
+        Ok(())
+    }
+
+    /// Archive or restore a project (archiving is refused while it is busy, see
+    /// [`Self::check_can_archive`]).
+    pub fn archive_project(&self, project: &str, archive: bool, prime_busy: bool) -> Result<Project, ProjectPatchError> {
+        if archive {
+            self.check_can_archive(project, prime_busy)?;
+        }
+        self.inner.projects.update(project, |p| p.archived_at = archive.then(chrono::Utc::now)).map_err(|e| ProjectPatchError::Invalid(format!("{e:#}")))
+    }
+
+    /// Change a project's settings (see [`ProjectPatch`]) after checking them: the archive guard,
+    /// the worktree env, the cleanup templates and the worktrees folder, then what
+    /// [`ProjectStore::apply_patch`] checks. One update changes it all.
+    pub fn patch_project(&self, project: &str, patch: ProjectPatch, prime_busy: bool) -> Result<Project, ProjectPatchError> {
+        let current = self.inner.projects.get(project).ok_or_else(|| ProjectPatchError::NotFound(format!("project `{project}` not found")))?;
+        if patch.archived == Some(true) && current.archived_at.is_none() {
+            self.check_can_archive(project, prime_busy)?;
+        }
+        if let Some(env) = &patch.worktree_env {
+            crate::worktrees::validate_worktree_env(env).map_err(ProjectPatchError::Invalid)?;
+        }
+        if let Some(list) = &patch.worktree_cleanup {
+            self.validate_worktree_cleanup(project, list).map_err(ProjectPatchError::Invalid)?;
+        }
+        let worktrees_dir = match &patch.worktrees_dir {
+            Some(d) => Some(self.validate_worktrees_dir(project, d).map_err(ProjectPatchError::Invalid)?),
+            None => None,
+        };
+        self.inner.projects.apply_patch(project, patch, worktrees_dir)
+    }
+
+    /// Create a project: the workspace (default: the configured one) must be a folder; a session
+    /// file to resume is installed into it first, so a bad one creates nothing. Returns the project
+    /// and the installed session id (the caller hands it to the chat). Errors are messages.
+    pub fn create_project(&self, new: NewProject) -> Result<(Project, Option<String>), String> {
+        let workspace = new.workspace.unwrap_or_else(|| self.inner.config.default_workspace.clone());
+        if !workspace.is_dir() {
+            return Err(format!("workspace `{}` is not a directory", workspace.display()));
+        }
+        let canonical = std::fs::canonicalize(&workspace).map_err(|e| e.to_string())?.to_string_lossy().to_string();
+        let workspace = PathBuf::from(crate::util::paths::strip_verbatim(&canonical));
+        let resumed = match &new.resume_file {
+            Some((file, expected)) => Some(crate::sessions::install_session_file(&workspace, file, expected.as_deref()).map_err(|e| format!("{e:#}"))?),
+            None => None,
+        };
+        let project = self.inner.projects.create(&new.name, new.description, &workspace, Some(new.created_by)).map_err(|e| format!("{e:#}"))?;
+        Ok((project, resumed))
+    }
+
     /// The status of a run, if it exists.
     pub fn run_status(&self, run_id: &str) -> Option<RunStatus> {
         self.inner.registry.run_status(run_id)
@@ -691,6 +756,18 @@ impl Engine {
         tokio::spawn(drive_run(ctx, spec, Value::Object(arguments)));
         run
     }
+}
+
+/// What `Engine::create_project` needs.
+pub struct NewProject {
+    pub name: String,
+    pub description: Option<String>,
+    /// The workspace folder; `None`: the configured default.
+    pub workspace: Option<PathBuf>,
+    /// A Claude Code session file to resume in the new project (path and the session id it
+    /// must have), already looked up by the caller.
+    pub resume_file: Option<(PathBuf, Option<String>)>,
+    pub created_by: String,
 }
 
 /// A run that passed every check and is ready to [`Engine::launch`].

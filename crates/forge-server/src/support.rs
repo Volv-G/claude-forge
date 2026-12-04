@@ -9,7 +9,7 @@ use futures::Stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tokio::sync::broadcast::error::RecvError;
 
 /// The bearer token of a request (empty when there is none).
@@ -24,11 +24,6 @@ pub(crate) fn strip_verbatim(p: PathBuf) -> PathBuf {
         Some(rest) => PathBuf::from(rest),
         None => p,
     }
-}
-
-/// The canonical form of an existing workspace folder, without the `\\?\` prefix.
-pub(crate) fn canonical_workspace(p: &Path) -> std::io::Result<PathBuf> {
-    std::fs::canonicalize(p).map(strip_verbatim)
 }
 
 /// An image uploaded to a chat, as a message refers to it.

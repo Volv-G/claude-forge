@@ -1,7 +1,7 @@
 //! `/api/projects/...`: projects, their workers and pipelines, and the Prime chat.
 
 use crate::auth::{Principal, Role};
-use crate::support::{snapshot_stream, canonical_workspace, chat_images, require, ChatImageRef, Need};
+use crate::support::{snapshot_stream, chat_images, require, ChatImageRef, Need};
 use crate::error::{internal, not_found};
 use crate::{err, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
@@ -151,24 +151,13 @@ pub(crate) async fn create_project(
     require(&s, &p, Need::Prime, "projects and Prime require")?;
     let ws = b.workspace.as_deref().map(str::trim).filter(|w| !w.is_empty());
     crate::runs_api::check_workspace(&s.opts, &p, ws)?;
-    let workspace = match ws {
-        Some(w) => std::path::PathBuf::from(w),
-        None => s.engine.config().default_workspace.clone(),
-    };
-    if !workspace.is_dir() {
-        return Err(err(StatusCode::BAD_REQUEST, format!("workspace `{}` is not a directory", workspace.display())));
-    }
-    let workspace = canonical_workspace(&workspace).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
-    // Install the session before creating the project, so a bad one creates nothing.
-    let resumed = match b.resume.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
-        Some(r) => {
-            let (file, expected) = resolve_session(&s, &p, r)?;
-            let ws = workspace.clone();
-            Some(s.blocking(move || sessions::install_session_file(&ws, &file, expected.as_deref())).await?.map_err(internal)?)
-        }
+    // The session is resolved (and any bad one refused) before the project is created.
+    let resume_file = match b.resume.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => Some(resolve_session(&s, &p, r)?),
         None => None,
     };
-    let project = s.engine.projects().create(&b.name, b.description, &workspace, Some(p.username.clone())).map_err(internal)?;
+    let (engine, new) = (s.engine.clone(), forge_engine::engine::NewProject { name: b.name.clone(), description: b.description.clone(), workspace: ws.map(std::path::PathBuf::from), resume_file, created_by: p.username.clone() });
+    let (project, resumed) = s.blocking(move || engine.create_project(new)).await?.map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
     tracing::info!("{} created project {}", p.username, project.id);
     let project = match resumed {
         Some(sid) => {
@@ -201,7 +190,7 @@ pub(crate) async fn get_project(State(s): State<AppState>, Path(id): Path<String
 }
 
 #[derive(Deserialize)]
-pub(crate) struct ProjectPatch {
+pub(crate) struct ProjectPatchBody {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -237,114 +226,41 @@ pub(crate) struct ProjectPatch {
     worker_context: Option<String>,
 }
 
-/// Parse `{auto_recall?: bool, k?: 1..=10}`.
-pub(crate) fn knowledge_from_json(v: &Value) -> Result<(Option<bool>, Option<usize>), String> {
-    let o = v.as_object().ok_or("knowledge must be an object {auto_recall?, k?}")?;
-    if let Some(k) = o.keys().find(|k| *k != "auto_recall" && *k != "k") {
-        return Err(format!("knowledge: unknown field `{k}`"));
+/// The HTTP form of a refused project patch.
+fn patch_err(e: forge_engine::projects::ProjectPatchError) -> crate::ApiError {
+    use forge_engine::projects::ProjectPatchError as E;
+    match e {
+        E::NotFound(m) => err(StatusCode::NOT_FOUND, m),
+        E::Conflict(m) => err(StatusCode::CONFLICT, m),
+        E::Invalid(m) => err(StatusCode::BAD_REQUEST, m),
     }
-    let auto = match o.get("auto_recall") {
-        None => None,
-        Some(Value::Bool(b)) => Some(*b),
-        Some(_) => return Err("knowledge.auto_recall must be true or false".into()),
-    };
-    let k = match o.get("k") {
-        None => None,
-        Some(n) => match n.as_u64() {
-            Some(n) if (1..=forge_engine::knowledge::MAX_AUTO_K as u64).contains(&n) => Some(n as usize),
-            _ => return Err(format!("knowledge.k must be an integer from 1 to {}", forge_engine::knowledge::MAX_AUTO_K)),
-        },
-    };
-    Ok((auto, k))
 }
 
 pub(crate) async fn update_project(
     State(s): State<AppState>,
     Extension(p): Extension<Principal>,
     Path(id): Path<String>,
-    Json(b): Json<ProjectPatch>,
+    Json(b): Json<ProjectPatchBody>,
 ) -> ApiResult<Json<Value>> {
     require(&s, &p, Need::Prime, "projects and Prime require")?;
     let current = s.engine.projects().get(&id).ok_or_else(|| not_found(&id))?;
     let archive_change = b.archived.filter(|a| *a != current.archived_at.is_some());
-    if archive_change == Some(true) {
-        if project_runs(&s, &id).iter().any(|r| r.status == RunStatus::Running) {
-            return Err(err(StatusCode::CONFLICT, "the project has active runs; wait for them or cancel them first"));
-        }
-        if s.chat.status(&id).busy {
-            return Err(err(StatusCode::CONFLICT, "Prime is working; stop it first"));
-        }
-    }
-    if let Some(env) = &b.worktree_env {
-        forge_engine::worktrees::validate_worktree_env(env).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    }
-    if let Some(list) = &b.worktree_cleanup {
-        s.engine.validate_worktree_cleanup(&id, list).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    }
-    let worktrees_dir = match &b.worktrees_dir {
-        Some(d) => Some(s.engine.validate_worktrees_dir(&id, d).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
-        None => None,
-    };
-    let git_identity = match &b.git_identity {
-        Some(v) => Some(forge_engine::projects::GitIdentity::from_json(v).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
-        None => None,
-    };
-    let knowledge = match &b.knowledge {
-        Some(v) => Some(knowledge_from_json(v).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
-        None => None,
-    };
-    let worker_context = match &b.worker_context {
-        Some(c) => Some(forge_engine::projects::normalize_worker_context(c).map_err(|e| err(StatusCode::BAD_REQUEST, e))?),
-        None => None,
-    };
     let edit_change = b.prime_can_edit.filter(|e| *e != current.prime.can_edit);
-    if b.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
-        return Err(err(StatusCode::BAD_REQUEST, "name can't be empty"));
-    }
-    let project = s
-        .engine
-        .projects()
-        .update(&id, |proj| {
-            if let Some(n) = b.name {
-                proj.name = n.trim().to_string();
-            }
-            if let Some(d) = b.description {
-                proj.description = Some(d).filter(|d| !d.trim().is_empty());
-            }
-            if let Some(m) = b.prime_model {
-                proj.prime.model = Some(m).filter(|m| !m.trim().is_empty());
-            }
-            if let Some(e) = edit_change {
-                proj.prime.can_edit = e;
-            }
-            if let Some(a) = archive_change {
-                proj.archived_at = a.then(chrono::Utc::now);
-            }
-            if let Some(env) = b.worktree_env {
-                proj.worktree_env = env;
-            }
-            if let Some(list) = b.worktree_cleanup {
-                proj.worktree_cleanup = Some(list);
-            }
-            if let Some(d) = worktrees_dir {
-                proj.worktrees_dir = d;
-            }
-            if let Some(g) = git_identity {
-                proj.git_identity = g;
-            }
-            if let Some(c) = worker_context {
-                proj.worker_context = c;
-            }
-            if let Some((a, k)) = knowledge {
-                if let Some(a) = a {
-                    proj.knowledge.auto_recall = a;
-                }
-                if let Some(k) = k {
-                    proj.knowledge.k = k;
-                }
-            }
-        })
-        .map_err(internal)?;
+    let prime_busy = archive_change == Some(true) && s.chat.status(&id).busy;
+    let patch = forge_engine::projects::ProjectPatch {
+        name: b.name,
+        description: b.description,
+        prime_model: b.prime_model,
+        prime_can_edit: b.prime_can_edit,
+        archived: b.archived,
+        worktree_env: b.worktree_env,
+        worktree_cleanup: b.worktree_cleanup,
+        worktrees_dir: b.worktrees_dir,
+        git_identity: b.git_identity,
+        knowledge: b.knowledge,
+        worker_context: b.worker_context,
+    };
+    let project = s.engine.patch_project(&id, patch, prime_busy).map_err(patch_err)?;
     if let Some(a) = archive_change {
         let text = if a { format!("Project archived by {}", p.username) } else { format!("Project restored by {}", p.username) };
         s.chat.notice(&id, text, "info", None);

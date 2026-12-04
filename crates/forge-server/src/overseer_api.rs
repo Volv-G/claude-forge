@@ -5,7 +5,7 @@
 use crate::auth::Principal;
 use crate::mcp::rpc::{self, BatchMode};
 use crate::mcp::{self, ToolOut};
-use crate::support::{bearer_token, canonical_workspace, chat_images, opt_str, req_str, require, tool, Need};
+use crate::support::{bearer_token, chat_images, opt_str, req_str, require, tool, Need};
 use crate::projects_api::{self as pa};
 use crate::{err, ApiResult, AppState};
 use axum::body::Bytes;
@@ -410,25 +410,18 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
         }
         "create_project" => {
             let name = req_str(a, "name")?;
-            let workspace = match opt_str(a, "workspace") {
-                Some(w) => std::path::PathBuf::from(w),
-                None => s.engine.config().default_workspace.clone(),
-            };
-            if !workspace.is_dir() {
-                return Err(format!("workspace `{}` is not a directory", workspace.display()));
-            }
-            let workspace = canonical_workspace(&workspace).map_err(|e| e.to_string())?;
-            let resumed = match opt_str(a, "resume_session") {
+            let resume_file = match opt_str(a, "resume_session") {
                 Some(r) => {
                     if !forge_engine::sessions::is_session_id(r) {
                         return Err("resume_session must be a Claude Code session id (a UUID)".into());
                     }
                     let file = forge_engine::sessions::find_session(r, &s.opts.session_dirs).ok_or_else(|| format!("session {r} was not found"))?;
-                    Some(forge_engine::sessions::install_session_file(&workspace, &file, Some(r)).map_err(|e| format!("{e:#}"))?)
+                    Some((file, Some(r.to_string())))
                 }
                 None => None,
             };
-            let p = s.engine.projects().create(name, opt_str(a, "description").map(String::from), &workspace, Some("overseer".into())).map_err(|e| format!("{e:#}"))?;
+            let new = forge_engine::engine::NewProject { name: name.to_string(), description: opt_str(a, "description").map(String::from), workspace: opt_str(a, "workspace").map(std::path::PathBuf::from), resume_file, created_by: "overseer".into() };
+            let (p, resumed) = s.engine.create_project(new)?;
             if let Some(sid) = resumed {
                 s.chat.resume_from(&p.id, &sid, "overseer").map_err(|e| format!("{e:#}"))?;
             }
@@ -438,15 +431,8 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
             let id = project_of(a, "id")?;
             exists(s, &id)?;
             let archive = name == "archive_project";
-            if archive {
-                if s.engine.list_runs().iter().any(|r| r.project_id.as_deref() == Some(id.as_str()) && r.status == forge_engine::RunStatus::Running) {
-                    return Err("the project has active runs; wait for them or cancel them first".into());
-                }
-                if s.chat.status(&id).busy {
-                    return Err("Prime is working; stop it first".into());
-                }
-            }
-            s.engine.projects().update(&id, |p| p.archived_at = archive.then(chrono::Utc::now)).map_err(|e| format!("{e:#}"))?;
+            let prime_busy = archive && s.chat.status(&id).busy;
+            s.engine.archive_project(&id, archive, prime_busy).map_err(|e| e.message().to_string())?;
             s.chat.notice(&id, if archive { "Project archived by overseer" } else { "Project restored by overseer" }, "info", None);
             Ok(json!({"archived": archive}))
         }
