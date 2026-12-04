@@ -575,15 +575,14 @@ fn drain_input(input: &mut tokio::sync::mpsc::UnboundedReceiver<AgentMessage>) -
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_missing_session_is_told_apart_from_other_failures() {
-        assert!(matches!(classify_failure("agent exited (exit code: 1) without a result:
-Error: No conversation found with session ID: x".into()), AgentError::MissingSession(_)));
+        assert!(matches!(classify_failure("agent exited (exit code: 1) without a result:\nError: No conversation found with session ID: x".into()), AgentError::MissingSession(_)));
         assert!(matches!(classify_failure("Session not found".into()), AgentError::MissingSession(_)));
         assert!(matches!(classify_failure("agent exited (exit code: 1) without a result".into()), AgentError::Failed(_)));
     }
-
-    use super::*;
 
     #[test]
     fn closed_input_rejects_senders_but_keeps_buffered_messages() {

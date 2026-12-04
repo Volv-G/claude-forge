@@ -68,6 +68,12 @@ impl ExecSessions {
         self.ends.lock().unwrap().remove(&key(run_id, exec_id))
     }
 
+    /// How many tokens are valid (for tests).
+    #[cfg(test)]
+    pub(crate) fn token_count(&self) -> usize {
+        self.tokens.lock().unwrap().len()
+    }
+
     /// The agent session is over: drop its recorded `end_turn` and revoke its tokens.
     pub fn end(&self, run_id: &str, exec_id: &str) {
         self.ends.lock().unwrap().remove(&key(run_id, exec_id));

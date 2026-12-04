@@ -31,3 +31,59 @@ async fn a_lost_task_is_reported_not_forgotten() {
     assert_eq!(err.id(), id);
     assert!(lost_activation(&err).contains("aborted"), "{}", lost_activation(&err));
 }
+
+/// A runtime that panics in the middle of a session.
+struct PanickingRuntime;
+
+impl AgentRuntime for PanickingRuntime {
+    fn name(&self) -> &'static str {
+        "boom"
+    }
+    fn describe(&self) -> String {
+        "boom".into()
+    }
+    fn run<'a>(&'a self, _req: AgentRequest, _io: AgentIo) -> BoxFuture<'a, Result<crate::runtime::AgentResult, AgentError>> {
+        Box::pin(async { panic!("the runtime blew up") })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panicking_runtime_leaves_the_worker_free_and_the_token_revoked() {
+    let root = std::env::temp_dir().join(format!("forge-agent-session-{}-{}", std::process::id(), rand::random::<u32>()));
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let engine = Engine::new(EngineConfig {
+        data_dir: root.join("data"),
+        pipeline_dirs: vec![],
+        component_dirs: vec![],
+        claude_bin: None,
+        max_parallel_agents: 1,
+        max_parallel_tasks: 1,
+        strip_api_key: true,
+        default_workspace: ws.clone(),
+    })
+    .unwrap();
+    engine.set_mcp_base("http://127.0.0.1:1".into());
+    engine.register_runtime("claude-code", Arc::new(PanickingRuntime));
+    engine.projects().create("Demo", None, &ws, None).unwrap();
+    let yaml = "name: boom
+nodes:
+  a:
+    agent:
+      prompt: hi
+      worker: coder
+";
+    let run = engine.start_run(StartRunRequest { yaml: Some(yaml.into()), project: Some("demo".into()), ..Default::default() }).unwrap();
+    let mut finished = false;
+    for _ in 0..2400 {
+        if engine.get_run(&run.id).unwrap().status != RunStatus::Running {
+            finished = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(finished, "the run must end even though the runtime panicked");
+    assert!(!engine.projects().is_worker_busy("demo", "coder"), "the worker must be free again");
+    assert_eq!(engine.inner.sessions.token_count(), 0, "the execution's token must be revoked");
+    let _ = std::fs::remove_dir_all(&root);
+}
