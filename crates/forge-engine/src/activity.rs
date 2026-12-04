@@ -440,8 +440,8 @@ pub fn worker_activity(
     worker: &str,
     worktree: Option<&str>,
     limit: usize,
-) -> Result<(crate::projects::Worker, Vec<InstanceActivity>), crate::engine::EngineError> {
-    use crate::engine::EngineError;
+) -> Result<(crate::projects::Worker, Vec<InstanceActivity>), crate::error::EngineError> {
+    use crate::error::EngineError;
     let p = projects.get(project).ok_or_else(|| EngineError::NotFound(format!("project `{project}` not found")))?;
     let w = p.workers.get(worker).cloned().ok_or_else(|| EngineError::NotFound(format!("worker `{worker}` not found")))?;
     let only = worktree.map(|t| if t == "main" { "" } else { t });

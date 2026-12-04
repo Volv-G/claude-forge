@@ -1,0 +1,8 @@
+//! Plain data types of the engine that depend on nothing else in the crate, so the modules
+//! that store them (projects, model, deliveries, ...) don't have to import the modules that
+//! produce them. Each type is re-exported from the module it used to live in.
+
+pub mod cleanup;
+pub mod events;
+pub mod knowledge;
+pub mod turn;

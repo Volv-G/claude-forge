@@ -70,8 +70,7 @@ pub const CONSOLIDATE_PIPELINE: &str = include_str!("consolidate.yaml");
 pub const CLUSTER_COSINE: f32 = 0.85;
 /// Most topic wiki pages a consolidation maintains.
 pub const MAX_WIKI_PAGES: usize = 10;
-/// `Worker::kind` of the only role that writes knowledge.
-pub const KIND_INVESTIGATOR: &str = "investigator";
+pub use crate::types::knowledge::KIND_INVESTIGATOR;
 pub const NOT_INVESTIGATOR: &str = "only the investigator records knowledge; ask it via the `investigate` pipeline";
 
 /// Preconditions of starting one of the knowledge pipelines (`investigate`, `consolidate`):

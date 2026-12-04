@@ -2,7 +2,7 @@
 //! (the run registry knows the asking execution), whether the asker is still there, the
 //! "waiting for you" flag of the asking node, and delivery of answers to non-blocking askers.
 
-use crate::engine::EngineError;
+use crate::error::EngineError;
 use crate::events::Events;
 use crate::model::LogBody;
 use crate::projects::ProjectStore;

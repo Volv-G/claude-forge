@@ -2,7 +2,7 @@
 //! bearer tokens, the loopback base URL they are used against, and the `end_turn` call
 //! the agent recorded.
 
-use crate::engine::{invalid, EngineError};
+use crate::error::{invalid, EngineError};
 use crate::questions::{self, QuestionStore};
 use crate::run_registry::RunRegistry;
 use crate::turn::{self, EndTurn, TurnStatus};

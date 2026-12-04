@@ -3,7 +3,7 @@
 //! memory, a few records per page; shown by the page's header (docs/pages.md).
 //! Records carry only ids, the event type, the target label, status and times.
 
-use crate::events::Target;
+use crate::types::events::Target;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};

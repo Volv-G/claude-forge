@@ -94,7 +94,7 @@ pub struct AgentInfo {
     pub worker: Option<String>,
     /// How the agent's turn ended (see docs/turns.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_turn: Option<crate::turn::TurnStatus>,
+    pub last_turn: Option<crate::types::turn::TurnStatus>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -201,7 +201,7 @@ pub struct Run {
     pub worktree: Option<String>,
     /// The trigger that started this run (loop guard; see docs/triggers.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger: Option<crate::events::TriggerCause>,
+    pub trigger: Option<crate::types::events::TriggerCause>,
     #[serde(deserialize_with = "forge_pipeline::lenient_spec")]
     pub spec: ComponentSpec,
     /// The resolved graph (nodes with ports, wires) for rendering; absent for
@@ -388,7 +388,7 @@ pub enum LogBody {
         structured_output: Option<Value>,
         /// How the turn ended (project chats; see docs/turns.md).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        turn: Option<crate::turn::TurnStatus>,
+        turn: Option<crate::types::turn::TurnStatus>,
     },
 }
 

@@ -334,13 +334,7 @@ pub fn retry_pending(pending: &[PendingCleanup], protected: &[PathBuf]) -> (Clea
     (rep, left)
 }
 
-/// A cleanup path of a removed worktree that is still to be deleted.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PendingCleanup {
-    pub slug: String,
-    pub worktree_path: String,
-    pub path: String,
-}
+pub use crate::types::cleanup::PendingCleanup;
 
 #[cfg(test)]
 mod tests {

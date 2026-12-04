@@ -10,11 +10,13 @@ use crate::runtime::{AgentError, AgentIo, AgentRequest, AgentRuntime, AgentSink}
 use crate::exec_sessions::ExecSessions;
 use crate::run_registry::{ExecControl, Persist, RunHandle, RunRegistry};
 pub use crate::run_questions::QuestionView;
-pub use crate::run_registry::ExecIdentity;
+pub use crate::error::{anyhow_not_found, EngineError};
+pub(crate) use crate::error::invalid;
+pub use crate::run_registry::{ExecIdentity, GlobalEvent};
 use crate::run_questions::RunQuestions;
 use crate::store::Store;
 use crate::turn::{TurnCtx, TurnState, TurnStatus, Verdict, MAX_RETRIES};
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use chrono::Utc;
 use forge_pipeline::expr::truthy;
 use forge_pipeline::graph::{resolve_node, InputDef, InputSource, NodeImpl, ResolvedNode};
@@ -90,49 +92,6 @@ pub struct StartRunRequest {
     #[serde(skip)]
     pub trigger: Option<crate::events::TriggerCause>,
 }
-
-/// Engine-wide event feed (all runs), for project chats and dashboards.
-#[derive(Debug, Clone)]
-pub enum GlobalEvent {
-    Run(RunSummary),
-    Execution { run_id: String, project_id: Option<String>, origin: Option<String>, execution: Box<Execution> },
-}
-
-#[derive(Debug)]
-pub enum EngineError {
-    NotFound(String),
-    Invalid { message: String, diagnostics: Vec<Diagnostic> },
-    Conflict(String),
-    Internal(anyhow::Error),
-}
-
-impl std::fmt::Display for EngineError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            EngineError::NotFound(m) | EngineError::Conflict(m) => write!(f, "{m}"),
-            EngineError::Invalid { message, .. } => write!(f, "{message}"),
-            EngineError::Internal(e) => write!(f, "{e:#}"),
-        }
-    }
-}
-
-impl std::error::Error for EngineError {}
-
-
-impl From<QuestionError> for EngineError {
-    fn from(e: QuestionError) -> Self {
-        match e {
-            QuestionError::NotFound(m) => EngineError::NotFound(m),
-            QuestionError::Closed(m) => EngineError::Conflict(m),
-            QuestionError::Invalid(m) => invalid(m),
-        }
-    }
-}
-
-pub(crate) fn invalid(message: impl Into<String>) -> EngineError {
-    EngineError::Invalid { message: message.into(), diagnostics: vec![] }
-}
-
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ValidationResult {
@@ -2475,10 +2434,6 @@ async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[Outpu
             Outcome::ok(outputs)
         }
     }
-}
-
-pub fn anyhow_not_found(what: &str) -> anyhow::Error {
-    anyhow!("{what} not found")
 }
 
 #[cfg(test)]

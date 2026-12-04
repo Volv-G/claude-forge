@@ -4,7 +4,7 @@
 //! A typed worker is *linked*, not copied: the template is read from the binary on every
 //! turn, and the worker's own fields are project-level overrides on top of it ([resolve]).
 
-use crate::knowledge::KIND_INVESTIGATOR;
+use crate::types::knowledge::KIND_INVESTIGATOR;
 use crate::projects::{Project, Worker};
 use serde::Serialize;
 

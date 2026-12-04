@@ -1,7 +1,7 @@
 //! The registry of runs: every run's live handle (state, events, persistence) and the
 //! controls that act on a run or on one of its executions (cancel, pause, message).
 
-use crate::engine::{invalid, EngineError, GlobalEvent};
+use crate::error::{invalid, EngineError};
 use crate::model::*;
 use crate::store::Store;
 use chrono::Utc;
@@ -19,6 +19,13 @@ pub struct ExecIdentity {
     pub worker: Option<String>,
     /// Worktree id, or empty for the main workspace.
     pub worktree: String,
+}
+
+/// Engine-wide event feed (all runs), for project chats and dashboards.
+#[derive(Debug, Clone)]
+pub enum GlobalEvent {
+    Run(RunSummary),
+    Execution { run_id: String, project_id: Option<String>, origin: Option<String>, execution: Box<Execution> },
 }
 
 pub(crate) struct ExecControl {

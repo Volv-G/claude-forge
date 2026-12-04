@@ -81,7 +81,7 @@ pub struct WorkerInstance {
     pub pending_messages: Vec<String>,
     /// How the worker's latest turn in this directory ended (see docs/turns.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_turn: Option<crate::turn::TurnStatus>,
+    pub last_turn: Option<crate::types::turn::TurnStatus>,
 }
 
 impl Worker {
@@ -167,7 +167,7 @@ pub struct PrimeInfo {
     pub session_cost_usd: f64,
     /// How Prime's latest turn ended (see docs/turns.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_turn: Option<crate::turn::TurnStatus>,
+    pub last_turn: Option<crate::types::turn::TurnStatus>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -227,13 +227,13 @@ pub struct Project {
     pub worktrees_dir: Option<String>,
     /// Cleanup folders of removed worktrees that could not be deleted yet (retried by housekeeping).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cleanup_pending: Vec<crate::worktree_cleanup::PendingCleanup>,
+    pub cleanup_pending: Vec<crate::types::cleanup::PendingCleanup>,
     /// Committer identity for commits Forge makes (rebases in merge_worktree).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_identity: Option<GitIdentity>,
     /// Knowledge base settings (auto-recall).
     #[serde(default)]
-    pub knowledge: crate::knowledge::KnowledgeConfig,
+    pub knowledge: crate::types::knowledge::KnowledgeConfig,
     /// Deployment/operational rules added to every worker's prompt (max [MAX_WORKER_CONTEXT_CHARS]).
     /// Readable by every user of this Forge and part of the run logs: never put keys, tokens
     /// or passwords here.
@@ -256,7 +256,7 @@ pub fn normalize_worker_context(v: &str) -> std::result::Result<Option<String>, 
 pub fn normalize_kind(kind: Option<&str>) -> std::result::Result<Option<String>, String> {
     match kind.map(str::trim).filter(|k| !k.is_empty()) {
         None => Ok(None),
-        Some(crate::knowledge::KIND_INVESTIGATOR) => Ok(Some(crate::knowledge::KIND_INVESTIGATOR.to_string())),
+        Some(crate::types::knowledge::KIND_INVESTIGATOR) => Ok(Some(crate::types::knowledge::KIND_INVESTIGATOR.to_string())),
         Some(other) => Err(format!("unknown worker kind `{other}` (the only kind is `investigator`; omit it for a plain worker)")),
     }
 }
@@ -735,10 +735,10 @@ impl ProjectStore {
 
     /// A turn that was running when the server stopped: store `turn` (its interrupted
     /// form) as the instance's last turn, if the instance still shows a running one.
-    pub fn interrupt_worker_turn(&self, project: &str, worker: &str, instance: &str, turn: crate::turn::TurnStatus) {
+    pub fn interrupt_worker_turn(&self, project: &str, worker: &str, instance: &str, turn: crate::types::turn::TurnStatus) {
         let _ = self.update_worker(project, worker, |w| {
             if let Some(i) = w.instances.get_mut(instance) {
-                if i.last_turn.as_ref().is_some_and(|x| x.status == crate::turn::TurnState::Running) {
+                if i.last_turn.as_ref().is_some_and(|x| x.status == crate::types::turn::TurnState::Running) {
                     i.last_turn = Some(turn);
                 }
             }

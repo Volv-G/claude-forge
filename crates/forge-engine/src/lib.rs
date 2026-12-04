@@ -5,6 +5,7 @@ pub mod activity;
 pub mod chat;
 pub mod deliveries;
 pub mod engine;
+pub mod error;
 pub mod events;
 pub mod exec_sessions;
 pub mod git;
@@ -23,6 +24,7 @@ pub mod runtime;
 pub mod store;
 pub mod triggers;
 pub mod turn;
+pub mod types;
 pub mod worker_types;
 #[cfg(test)]
 mod turn_tests;
