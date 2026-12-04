@@ -280,63 +280,107 @@ struct Attempts {
     cost: f64,
 }
 
-/// Run the agent; a worker that ends its turn without end_turn is reminded, up to the retry cap.
-#[allow(clippy::too_many_arguments)]
-async fn run_with_turn_enforcement(ctx: &RunCtx, exec_id: &str, sink: &ExecSink, runtime: &Arc<dyn AgentRuntime>, mut attempt_req: AgentRequest, cancel: &CancellationToken, enforce: bool, has_schema: bool, mut resumed_worker_session: bool) -> Attempts {
-    let turn_sink = Arc::new(TurnSink { inner: sink.clone(), calls: AtomicU64::new(0), text: Mutex::new(String::new()) });
-    let mut turn_ctx = TurnCtx { started_at: Some(Utc::now()), ..Default::default() };
-    let mut final_turn: Option<TurnStatus> = None;
-    // Cost of all attempts (reprompts) of this execution.
-    let mut attempts_cost = 0.0f64;
-    let result = loop {
+/// The worker side of the shared attempt loop ([`crate::turn::drive`]): the request of the next
+/// attempt, the sink that counts tool calls, the cost of all attempts.
+struct WorkerTurn<'a> {
+    ctx: &'a RunCtx,
+    exec_id: &'a str,
+    sink: &'a ExecSink,
+    runtime: &'a Arc<dyn AgentRuntime>,
+    cancel: &'a CancellationToken,
+    req: AgentRequest,
+    enforce: bool,
+    has_schema: bool,
+    resumed_worker_session: bool,
+    turn_sink: Arc<TurnSink>,
+    turn_ctx: TurnCtx,
+    /// Cost of all attempts (reprompts) of this execution.
+    cost: f64,
+    /// The last attempt's result.
+    result: Option<Result<crate::runtime::AgentResult, AgentError>>,
+}
+
+impl crate::turn::TurnHost for WorkerTurn<'_> {
+    async fn attempt(&mut self) -> crate::turn::Step {
+        use crate::turn::Step;
+        let (ctx, exec_id) = (self.ctx, self.exec_id);
         let (tx, rx) = mpsc::unbounded_channel();
         if let Some(c) = ctx.run.controls.lock().unwrap().get_mut(exec_id) {
             c.input = Some(tx);
         }
-        let result = runtime.run(attempt_req.clone(), AgentIo { sink: turn_sink.clone(), input: rx, cancel: cancel.clone() }).await;
+        let result = self.runtime.run(self.req.clone(), AgentIo { sink: self.turn_sink.clone(), input: rx, cancel: self.cancel.clone() }).await;
         if let Some(c) = ctx.run.controls.lock().unwrap().get_mut(exec_id) {
             c.input = None;
         }
         if let Ok(r) = &result {
-            attempts_cost += r.cost_usd;
+            self.cost += r.cost_usd;
         }
-        match &result {
-            Err(AgentError::MissingSession(_)) if resumed_worker_session => {
+        let step = match &result {
+            Err(AgentError::MissingSession(_)) if self.resumed_worker_session => {
                 // The worker's stored session is gone (e.g. Claude data cleared):
                 // start it fresh rather than failing the node.
-                sink.system("the worker's previous session no longer exists; starting a fresh session");
-                resumed_worker_session = false;
-                attempt_req.resume = None;
-                continue;
+                self.sink.system("the worker's previous session no longer exists; starting a fresh session");
+                self.resumed_worker_session = false;
+                self.req.resume = None;
+                Step::Restart
             }
-            Ok(r) if enforce && !r.is_error => {
+            Ok(r) if self.enforce && !r.is_error => {
+                let turn_ctx = &mut self.turn_ctx;
                 turn_ctx.end = ctx.sessions.take_end(&ctx.run.id, exec_id);
-                turn_ctx.tool_calls = turn_sink.calls.swap(0, Ordering::SeqCst) as u32;
-                turn_ctx.last_text = std::mem::take(&mut *turn_sink.text.lock().unwrap());
-                turn_ctx.structured_ok = has_schema
+                turn_ctx.tool_calls = self.turn_sink.calls.swap(0, Ordering::SeqCst) as u32;
+                turn_ctx.last_text = std::mem::take(&mut *self.turn_sink.text.lock().unwrap());
+                turn_ctx.structured_ok = self.has_schema
                     && matches!(r.structured_output.clone().or_else(|| r.result.as_deref().and_then(|t| serde_json::from_str::<Value>(t.trim()).ok())), Some(Value::Object(_)));
-                match turn_ctx.decide() {
-                    Verdict::Final(t) => {
-                        final_turn = Some(t);
-                        break result;
-                    }
-                    Verdict::Reprompt => {
-                        turn_ctx.retries += 1;
-                        sink.system(format!("the worker ended its turn without end_turn; reminding it ({}/{})", turn_ctx.retries, MAX_RETRIES));
-                        // Same session, same node.
-                        attempt_req.resume = r.session_id.clone().or(attempt_req.resume.clone());
-                        attempt_req.prompt = crate::turn::REPROMPT.to_string();
-                        attempt_req.images = Vec::new();
-                        attempt_req.fork = false;
-                        attempt_req.prior_cost_usd = r.cumulative_cost_usd;
-                        resumed_worker_session = false;
-                        continue;
-                    }
-                }
+                Step::Verdict(turn_ctx.decide())
             }
-            _ => break result,
-        }
+            _ => Step::Stop,
+        };
+        self.result = Some(result);
+        step
+    }
+
+    fn reprompt(&mut self) {
+        self.turn_ctx.retries += 1;
+        self.sink.system(format!("the worker ended its turn without end_turn; reminding it ({}/{})", self.turn_ctx.retries, MAX_RETRIES));
+        // Same session, same node.
+        let (session_id, cumulative) = match &self.result {
+            Some(Ok(r)) => (r.session_id.clone(), r.cumulative_cost_usd),
+            _ => (None, 0.0),
+        };
+        self.req.resume = session_id.or(self.req.resume.clone());
+        self.req.prompt = crate::turn::REPROMPT.to_string();
+        self.req.images = Vec::new();
+        self.req.fork = false;
+        self.req.prior_cost_usd = cumulative;
+        self.resumed_worker_session = false;
+    }
+}
+
+/// Run the agent; a worker that ends its turn without end_turn is reminded, up to the retry cap.
+#[allow(clippy::too_many_arguments)]
+async fn run_with_turn_enforcement(ctx: &RunCtx, exec_id: &str, sink: &ExecSink, runtime: &Arc<dyn AgentRuntime>, attempt_req: AgentRequest, cancel: &CancellationToken, enforce: bool, has_schema: bool, resumed_worker_session: bool) -> Attempts {
+    let turn_sink = Arc::new(TurnSink { inner: sink.clone(), calls: AtomicU64::new(0), text: Mutex::new(String::new()) });
+    let mut host = WorkerTurn {
+        ctx,
+        exec_id,
+        sink,
+        runtime,
+        cancel,
+        req: attempt_req,
+        enforce,
+        has_schema,
+        resumed_worker_session,
+        turn_sink,
+        turn_ctx: TurnCtx { started_at: Some(Utc::now()), ..Default::default() },
+        cost: 0.0,
+        result: None,
     };
+    let final_turn = match crate::turn::drive(&mut host).await {
+        crate::turn::Driven::Final(t) => Some(t),
+        crate::turn::Driven::Stopped => None,
+    };
+    let WorkerTurn { turn_ctx, cost, result, .. } = host;
+    let result = result.expect("the driver ran at least one attempt");
     let final_turn = match (final_turn, &result) {
         (Some(t), _) => Some(t),
         (None, _) if enforce => {
@@ -349,7 +393,7 @@ async fn run_with_turn_enforcement(ctx: &RunCtx, exec_id: &str, sink: &ExecSink,
         }
         _ => None,
     };
-    Attempts { result, final_turn, cost: attempts_cost }
+    Attempts { result, final_turn, cost }
 }
 
 /// The node's outcome from how its attempts ended.

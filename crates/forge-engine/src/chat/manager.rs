@@ -26,6 +26,51 @@ pub struct ChatManager {
     pub(super) notified: Mutex<crate::util::seen::SeenSet>,
 }
 
+/// The chat side of the shared attempt loop ([`turn::drive`]): the prompt of the next attempt and
+/// the turn state kept in the chat; the sink decides the verdict while the attempt runs.
+struct ChatTurn<'a> {
+    mgr: &'a Arc<ChatManager>,
+    chat: &'a Arc<ProjectChat>,
+    who: &'static str,
+    prompt: String,
+    images: Vec<PromptImage>,
+    /// How the last attempt ended.
+    outcome: AttemptOutcome,
+    /// The reminders sent before the last attempt ended.
+    retries: u32,
+}
+
+impl turn::TurnHost for ChatTurn<'_> {
+    async fn attempt(&mut self) -> turn::Step {
+        let chat = self.chat;
+        chat.state.lock().unwrap().turn.begin_attempt();
+        let outcome = self.mgr.run_attempt(chat, std::mem::take(&mut self.prompt), std::mem::take(&mut self.images)).await;
+        let (verdict, retries) = {
+            let mut st = chat.state.lock().unwrap();
+            // The one place that records how the attempt went.
+            st.last_error = match &outcome {
+                AttemptOutcome::Failed(e) | AttemptOutcome::NotStarted(e) => Some(e.clone()),
+                AttemptOutcome::Completed | AttemptOutcome::Cancelled => None,
+            };
+            (st.turn.verdict.take(), st.turn.retries)
+        };
+        let verdict = if outcome == AttemptOutcome::Completed { verdict } else { None };
+        self.outcome = outcome;
+        self.retries = retries;
+        match verdict {
+            Some(v) => turn::Step::Verdict(v),
+            None => turn::Step::Stop,
+        }
+    }
+
+    fn reprompt(&mut self) {
+        self.chat.state.lock().unwrap().turn.retries += 1;
+        self.chat.notice(format!("{} ended its turn without end_turn; reminding it ({}/{})", self.who, self.retries + 1, turn::MAX_RETRIES), "warning", None);
+        self.prompt = turn::REPROMPT.to_string();
+        self.images = Vec::new();
+    }
+}
+
 impl ChatManager {
     /// Create the manager and start following engine events. Needs a Tokio runtime.
     pub fn new(engine: Engine) -> Arc<Self> {
@@ -659,44 +704,24 @@ impl ChatManager {
         chat.state.lock().unwrap().turn = TurnCtx { started_at: Some(started), recovery, ..Default::default() };
         self.primes.update_warn(&id, |p| p.last_turn = Some(TurnStatus::running(started, recovery)));
         self.emit_status(chat);
-        let (mut prompt, mut images) = (prompt, images);
-        let ok = loop {
-            chat.state.lock().unwrap().turn.begin_attempt();
-            let outcome = self.run_attempt(chat, prompt, images).await;
-            let (verdict, retries) = {
-                let mut st = chat.state.lock().unwrap();
-                // The one place that records how the attempt went.
-                st.last_error = match &outcome {
-                    AttemptOutcome::Failed(e) | AttemptOutcome::NotStarted(e) => Some(e.clone()),
-                    AttemptOutcome::Completed | AttemptOutcome::Cancelled => None,
+        let mut host = ChatTurn { mgr: self, chat, who, prompt, images, outcome: AttemptOutcome::Completed, retries: 0 };
+        let ok = match turn::drive(&mut host).await {
+            turn::Driven::Final(t) => {
+                if t.status == TurnState::Unfinished {
+                    self.on_unfinished(chat, &t);
+                }
+                true
+            }
+            turn::Driven::Stopped => {
+                // Failed, stopped or could not start: no verdict from the agent.
+                let summary = match host.outcome {
+                    AttemptOutcome::Cancelled => "stopped before it finished".to_string(),
+                    AttemptOutcome::Failed(e) | AttemptOutcome::NotStarted(e) => e,
+                    AttemptOutcome::Completed => "the turn did not run".into(),
                 };
-                (st.turn.verdict.take(), st.turn.retries)
-            };
-            let verdict = if outcome == AttemptOutcome::Completed { verdict } else { None };
-            match verdict {
-                Some(Verdict::Reprompt) => {
-                    chat.state.lock().unwrap().turn.retries += 1;
-                    chat.notice(format!("{who} ended its turn without end_turn; reminding it ({}/{})", retries + 1, turn::MAX_RETRIES), "warning", None);
-                    prompt = turn::REPROMPT.to_string();
-                    images = Vec::new();
-                }
-                Some(Verdict::Final(t)) => {
-                    if t.status == TurnState::Unfinished {
-                        self.on_unfinished(chat, &t);
-                    }
-                    break true;
-                }
-                None => {
-                    // Failed, stopped or could not start: no verdict from the agent.
-                    let summary = match outcome {
-                        AttemptOutcome::Cancelled => "stopped before it finished".to_string(),
-                        AttemptOutcome::Failed(e) | AttemptOutcome::NotStarted(e) => e,
-                        AttemptOutcome::Completed => "the turn did not run".into(),
-                    };
-                    let t = TurnStatus::finished(TurnState::Unfinished, summary, started, retries, recovery);
-                    self.primes.update_warn(&id, |p| p.last_turn = Some(t));
-                    break false;
-                }
+                let t = TurnStatus::finished(TurnState::Unfinished, summary, started, host.retries, recovery);
+                self.primes.update_warn(&id, |p| p.last_turn = Some(t));
+                false
             }
         };
         self.emit_status(chat);

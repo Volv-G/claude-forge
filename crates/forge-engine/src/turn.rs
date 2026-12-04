@@ -4,7 +4,10 @@ use crate::questions::{Question, QuestionStatus, QuestionStore};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
+mod driver;
+
 pub use crate::types::turn::{TurnState, TurnStatus};
+pub use driver::{drive, Driven, Step, TurnHost};
 
 /// Retries after a turn that ended without `end_turn`.
 pub const MAX_RETRIES: u32 = 2;

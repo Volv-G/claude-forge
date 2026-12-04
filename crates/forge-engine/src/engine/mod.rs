@@ -17,7 +17,7 @@ pub(crate) use crate::error::invalid;
 pub use crate::run_registry::{ExecIdentity, GlobalEvent};
 use crate::run_questions::RunQuestions;
 use crate::store::Store;
-use crate::turn::{TurnCtx, TurnState, TurnStatus, Verdict, MAX_RETRIES};
+use crate::turn::{TurnCtx, TurnState, TurnStatus, MAX_RETRIES};
 use anyhow::Result;
 use chrono::Utc;
 use forge_pipeline::expr::truthy;
