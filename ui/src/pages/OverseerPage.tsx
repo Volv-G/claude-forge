@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import { OVERSEER_ID, api } from "../api/client";
-import type { OverseerCard, Project } from "../api/types";
-import { ChatPanel } from "../components/ChatPanel";
+import type { OverseerCard } from "../api/types";
+import { ChatPanel } from "../components/chat/ChatPanel";
+import type { ChatTarget } from "../util/chatTarget";
 import { TurnChip } from "../components/TurnChip";
 import { NewProjectModal } from "../components/project/NewProjectModal";
 import { useAuth } from "../state/auth";
@@ -18,8 +19,8 @@ import { usePersistedPanel } from "../state/usePersistedPanel";
 
 const PANEL_KEYS = { view: "forge.overseerMobileView", width: "forge.overseerPanelWidth" };
 
-/** The overseer's chat as a (pseudo) project, so the project chat panel can show it. */
-const OVERSEER_AS_PROJECT: Project = { id: OVERSEER_ID, name: "Overseer", workspace: "", created_at: "", prime: {}, workers: {} };
+/** The overseer's chat as a chat target (its endpoints live under a pseudo project id). */
+const OVERSEER_TARGET: ChatTarget = { id: OVERSEER_ID, name: "Overseer", kind: "overseer", archived: false, paused: false, who: "the overseer" };
 
 function CardMenu({ card, onError }: { card: OverseerCard; onError: (m: string | null) => void }) {
   const [open, setOpen] = useState(false);
@@ -159,7 +160,7 @@ export function OverseerPage() {
   return (
     <div className={`projects-page mv-${view}`} ref={page} style={panelWidth ? ({ "--pp-w": `${panelWidth}px` } as React.CSSProperties) : undefined}>
       <div className="chat-pane">
-        <ChatPanel project={OVERSEER_AS_PROJECT} chat={state} switcher={<ViewSwitch view={view} onChange={setView} labels={["Chat", "Projects"]} />} />
+        <ChatPanel target={OVERSEER_TARGET} chat={state} switcher={<ViewSwitch view={view} onChange={setView} labels={["Chat", "Projects"]} />} />
       </div>
       <PanelResizer page={page} width={panelWidth} onCommit={commitWidth} />
       <div className="projects-panel ov-panel">

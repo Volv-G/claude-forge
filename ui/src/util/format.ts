@@ -118,9 +118,6 @@ export function useNow(active: boolean, ms = 1000): number {
   return active ? now : Date.now();
 }
 
-// Re-exported for callers that still import it from here.
-export { navigate } from "./nav";
-
 export function copyText(text: string) {
   void navigator.clipboard?.writeText(text).catch(() => {});
 }

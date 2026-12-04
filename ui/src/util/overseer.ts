@@ -1,5 +1,5 @@
 import type { ChatEvent, LogEntry, OverseerCard, OverseerSnapshot, Question } from "../api/types";
-import type { ChatState } from "../state/chatState";
+import type { ChatState } from "./chatReducer";
 
 // (Plain helpers here, no runtime imports: these files are unit-tested with node's type stripping.)
 function money(usd: number): string {

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { ProjectDetail, ProjectSummary } from "../api/types";
-import { ChatPanel } from "../components/ChatPanel";
+import { ChatPanel } from "../components/chat/ChatPanel";
+import { projectTarget } from "../util/chatTarget";
 import { NewProjectModal } from "../components/project/NewProjectModal";
 import { ProjectPanel } from "../components/project/ProjectPanel";
 import { useAuth } from "../state/auth";
@@ -115,7 +116,7 @@ export function ProjectsPage({ projectId, focusPages = false }: { projectId: str
             <div className="callout error">Project “{projectId}” not found.</div>
           </div>
         ) : project ? (
-          <ChatPanel project={project} chat={chat} switcher={<ViewSwitch view={view} onChange={setView} />} />
+          <ChatPanel target={projectTarget(project)} chat={chat} switcher={<ViewSwitch view={view} onChange={setView} />} />
         ) : detailError ? (
           <div className="pad">
             <div className="callout error">{detailError}</div>
