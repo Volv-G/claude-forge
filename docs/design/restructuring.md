@@ -2,6 +2,17 @@
 
 Status: **executed** (all steps A1-C10; the UI steps C8 and C9 were done and merged separately). Deviations from the text below, as noted while executing:
 
+- **A1:** `router_with` was made `pub`; the `route_policy` coverage test was edited in A9.
+- **A2:** `NodeImplRef` instead of `ImplRef`.
+- **A8:** the overseer's `str_list` stays local; the question handlers got distinct names.
+- **A13:** the overseer SSE stream keeps its own loop.
+- **A14:** `apply-staged.ps1` changed only in a comment.
+- **B3:** `Engine::library()` returns a fresh copy per call.
+- **B6:** `define_worker` keeps its workaround.
+- **B7:** `RunRegistry::active_runs` is used instead of a new `active_runs_in`.
+- **B9:** `TurnSink`'s `end_turn` match and the two output projections stay unmerged; `is_negative` is the shared predicate.
+- **B14:** `ExecSink::update_agent` is kept.
+- **B16:** the prime-busy guard is passed in by the adapters; the validation is split between the engine and the store, so the first error reported can differ when several fields are invalid; REST `create_project` resolves the resume session before the workspace check.
 - **B17/B18:** `questions.rs` itself had no dedupe sets; the unbounded ones (chat `notified`, overseer `reported`) are bounded by `util::seen::SeenSet` (last 20,000 ids) instead.
 - **B19/C10:** the layering table also forbids the upper layer (`chat`, `overseer`, `triggers`, `worker_runs`) to the stores and the engine; the scan skips only the item after each `#[cfg(test)]`.
 - **C1:** overseer's `clip` and its run-duration format stay separate from chat's `truncate`/`fmt_duration` (unifying them would change output); `Asker::label()` is the overseer's wording, the chat transcript keeps its own `log_asker`.
