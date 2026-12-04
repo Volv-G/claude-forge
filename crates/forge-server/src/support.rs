@@ -4,9 +4,13 @@
 use crate::auth::Principal;
 use crate::{err, ApiResult, AppState};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use futures::Stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
+use tokio::sync::broadcast::error::RecvError;
 
 /// The bearer token of a request (empty when there is none).
 pub(crate) fn bearer_token(headers: &HeaderMap) -> &str {
@@ -98,4 +102,32 @@ pub(crate) fn require(s: &AppState, p: &Principal, need: Need, what: &str) -> Ap
         return Err(err(StatusCode::FORBIDDEN, format!("{what} the {min} role")));
     }
     Ok(())
+}
+
+/// An SSE stream that starts with a snapshot and then forwards the events of `rx` as
+/// `event` messages. When the receiver lags, `resync` makes a fresh snapshot and receiver (the
+/// stream ends if it returns `None`); when the sender is gone the stream ends.
+pub(crate) fn snapshot_stream<T, R>(first: Event, rx: tokio::sync::broadcast::Receiver<T>, resync: R) -> Sse<impl Stream<Item = Result<Event, Infallible>>>
+where
+    T: serde::Serialize + Clone + Send + 'static,
+    R: Fn() -> Option<(Event, tokio::sync::broadcast::Receiver<T>)> + Send + 'static,
+{
+    let state = (rx, Some(first), resync);
+    let stream = futures::stream::unfold(state, |(mut rx, mut pending, resync)| async move {
+        if let Some(ev) = pending.take() {
+            return Some((Ok(ev), (rx, pending, resync)));
+        }
+        match rx.recv().await {
+            Ok(ev) => {
+                let data = serde_json::to_string(&ev).unwrap_or_default();
+                Some((Ok(Event::default().event("event").data(data)), (rx, pending, resync)))
+            }
+            Err(RecvError::Lagged(_)) => {
+                let (snapshot, new_rx) = resync()?;
+                Some((Ok(snapshot), (new_rx, pending, resync)))
+            }
+            Err(RecvError::Closed) => None,
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }

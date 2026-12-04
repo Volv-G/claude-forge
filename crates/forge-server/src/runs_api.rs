@@ -4,16 +4,16 @@ use crate::auth::{Principal, Role};
 use crate::{err, ApiResult, AppState, ServerOptions};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::sse::{Event, KeepAlive, Sse};
+use crate::support::snapshot_stream;
+use axum::response::sse::{Event, Sse};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use forge_engine::{Engine, EngineError, StartRunRequest};
+use forge_engine::{EngineError, StartRunRequest};
 use futures::Stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::path::{Path as FsPath, PathBuf};
-use tokio::sync::broadcast::error::RecvError;
 
 async fn list_pipelines(State(s): State<AppState>) -> Json<Value> {
     Json(serde_json::to_value(s.engine.library().list_pipelines()).unwrap_or_default())
@@ -151,13 +151,6 @@ async fn get_logs(State(s): State<AppState>, Path(id): Path<String>, Query(q): Q
     Ok(Json(json!({"entries": entries})))
 }
 
-struct SseState {
-    engine: Engine,
-    run_id: String,
-    rx: tokio::sync::broadcast::Receiver<forge_engine::EventEnvelope>,
-    pending: Option<Event>,
-}
-
 fn snapshot_event(run: &forge_engine::Run, seq: u64) -> Event {
     Event::default().event("snapshot").data(json!({"seq": seq, "run": run}).to_string())
 }
@@ -167,26 +160,12 @@ async fn run_events(
     Path(id): Path<String>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     let (run, seq, rx) = s.engine.subscribe(&id)?;
-    let state = SseState { engine: s.engine.clone(), run_id: id, rx, pending: Some(snapshot_event(&run, seq)) };
-    let stream = futures::stream::unfold(state, |mut st| async move {
-        if let Some(ev) = st.pending.take() {
-            return Some((Ok(ev), st));
-        }
-        match st.rx.recv().await {
-            Ok(env) => {
-                let data = serde_json::to_string(&env).unwrap_or_default();
-                Some((Ok(Event::default().event("event").data(data)), st))
-            }
-            Err(RecvError::Lagged(_)) => {
-                // The client fell behind: resynchronise with a fresh snapshot.
-                let (run, seq, rx) = st.engine.subscribe(&st.run_id).ok()?;
-                st.rx = rx;
-                Some((Ok(snapshot_event(&run, seq)), st))
-            }
-            Err(RecvError::Closed) => None,
-        }
-    });
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+    let engine = s.engine.clone();
+    // The client fell behind: resynchronise with a fresh snapshot.
+    Ok(snapshot_stream(snapshot_event(&run, seq), rx, move || {
+        let (run, seq, rx) = engine.subscribe(&id).ok()?;
+        Some((snapshot_event(&run, seq), rx))
+    }))
 }
 
 /// The `/api` routes of this module.

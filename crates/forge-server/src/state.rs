@@ -16,6 +16,8 @@ pub(crate) struct AppState {
     pub(crate) pages: Arc<forge_engine::pages::Pages>,
     pub(crate) triggers: Arc<forge_engine::triggers::Triggers>,
     pub(crate) overseer: Arc<forge_engine::overseer::Overseer>,
+    /// Open public page streams (see `pages_api`).
+    pub(crate) stream_counts: crate::pages_api::StreamCounts,
 }
 
 impl AppState {
@@ -25,7 +27,7 @@ impl AppState {
         let pages = forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone());
         let triggers = forge_engine::triggers::Triggers::new(engine.clone(), chat.clone());
         let overseer = forge_engine::overseer::Overseer::new(chat.clone());
-        AppState { engine, auth, opts: Arc::new(opts), chat, pages, triggers, overseer }
+        AppState { engine, auth, opts: Arc::new(opts), chat, pages, triggers, overseer, stream_counts: Default::default() }
     }
 }
 

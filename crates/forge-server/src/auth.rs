@@ -376,8 +376,8 @@ impl SessionStore {
         let mut s = self.sessions.lock().unwrap();
         if s.remove(&sha256_hex(token.as_bytes())).is_some() {
             let snap = self.snapshot(&s);
-        drop(s);
-        self.write(snap);
+            drop(s);
+            self.write(snap);
         }
     }
 
@@ -387,8 +387,8 @@ impl SessionStore {
         s.retain(|_, v| !v.username.eq_ignore_ascii_case(username));
         if s.len() != before {
             let snap = self.snapshot(&s);
-        drop(s);
-        self.write(snap);
+            drop(s);
+            self.write(snap);
         }
     }
 }

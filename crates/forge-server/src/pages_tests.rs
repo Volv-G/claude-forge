@@ -394,12 +394,13 @@ async fn public_stream_shows_only_agent_status_and_this_pages_delivery_fields() 
 
 #[test]
 fn stream_connections_are_capped_per_page_and_per_ip() {
-    let a1 = ConnGuard::acquire("cap-p", "pg", "1.1.1.1", 3, 2).unwrap();
-    let _a2 = ConnGuard::acquire("cap-p", "pg", "1.1.1.1", 3, 2).unwrap();
-    assert!(ConnGuard::acquire("cap-p", "pg", "1.1.1.1", 3, 2).is_none(), "per-IP cap");
-    let _b = ConnGuard::acquire("cap-p", "pg", "2.2.2.2", 3, 2).unwrap();
-    assert!(ConnGuard::acquire("cap-p", "pg", "3.3.3.3", 3, 2).is_none(), "per-page cap");
-    assert!(ConnGuard::acquire("cap-p", "other", "3.3.3.3", 3, 2).is_some(), "other pages are separate");
+    let counts = StreamCounts::default();
+    let a1 = ConnGuard::acquire(&counts, "cap-p", "pg", "1.1.1.1", 3, 2).unwrap();
+    let _a2 = ConnGuard::acquire(&counts, "cap-p", "pg", "1.1.1.1", 3, 2).unwrap();
+    assert!(ConnGuard::acquire(&counts, "cap-p", "pg", "1.1.1.1", 3, 2).is_none(), "per-IP cap");
+    let _b = ConnGuard::acquire(&counts, "cap-p", "pg", "2.2.2.2", 3, 2).unwrap();
+    assert!(ConnGuard::acquire(&counts, "cap-p", "pg", "3.3.3.3", 3, 2).is_none(), "per-page cap");
+    assert!(ConnGuard::acquire(&counts, "cap-p", "other", "3.3.3.3", 3, 2).is_some(), "other pages are separate");
     drop(a1);
-    assert!(ConnGuard::acquire("cap-p", "pg", "3.3.3.3", 3, 2).is_some(), "a slot frees on drop");
+    assert!(ConnGuard::acquire(&counts, "cap-p", "pg", "3.3.3.3", 3, 2).is_some(), "a slot frees on drop");
 }

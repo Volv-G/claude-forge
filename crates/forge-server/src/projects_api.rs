@@ -1,12 +1,12 @@
 //! `/api/projects/...`: projects, their workers and pipelines, and the Prime chat.
 
 use crate::auth::{Principal, Role};
-use crate::support::{canonical_workspace, chat_images, require, ChatImageRef, Need};
+use crate::support::{snapshot_stream, canonical_workspace, chat_images, require, ChatImageRef, Need};
 use crate::error::{internal, not_found};
 use crate::{err, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::sse::{Event, Sse};
 use axum::routing::{get, post};
 use axum::Router;
 use axum::{Extension, Json};
@@ -17,7 +17,6 @@ use futures::Stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
-use tokio::sync::broadcast::error::RecvError;
 
 fn project_runs(s: &AppState, id: &str) -> Vec<RunSummary> {
     s.engine.list_runs().into_iter().filter(|r| r.project_id.as_deref() == Some(id)).collect()
@@ -763,14 +762,6 @@ pub(crate) async fn compact_chat(State(s): State<AppState>, Extension(p): Extens
     Ok(Json(json!({"ok": true})))
 }
 
-struct ChatSse {
-    s: AppState,
-    id: String,
-    with_questions: bool,
-    rx: tokio::sync::broadcast::Receiver<ChatEvent>,
-    pending: Option<Event>,
-}
-
 /// `with_questions`: the questions are the same data as `GET /projects/{id}/questions`, which
 /// needs the prime role; the chat stream itself stays viewer-readable, so below that role the
 /// snapshot carries none.
@@ -789,25 +780,7 @@ pub(crate) async fn chat_events(
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     let with_questions = p.role >= s.opts.prime_role;
     let (snapshot, rx) = chat_snapshot(&s, &id, with_questions).ok_or_else(|| not_found(&id))?;
-    let st = ChatSse { s, id, with_questions, rx, pending: Some(snapshot) };
-    let stream = futures::stream::unfold(st, |mut st| async move {
-        if let Some(ev) = st.pending.take() {
-            return Some((Ok(ev), st));
-        }
-        match st.rx.recv().await {
-            Ok(ev) => {
-                let data = serde_json::to_string(&ev).unwrap_or_default();
-                Some((Ok(Event::default().event("event").data(data)), st))
-            }
-            Err(RecvError::Lagged(_)) => {
-                let (snapshot, rx) = chat_snapshot(&st.s, &st.id, st.with_questions)?;
-                st.rx = rx;
-                Some((Ok(snapshot), st))
-            }
-            Err(RecvError::Closed) => None,
-        }
-    });
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+    Ok(snapshot_stream(snapshot, rx, move || chat_snapshot(&s, &id, with_questions)))
 }
 
 // ---------------------------------------------------------------------------

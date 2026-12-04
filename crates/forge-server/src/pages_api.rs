@@ -156,7 +156,7 @@ pub(crate) async fn page_stream(State(s): State<AppState>, Path((project, page, 
     let Some(info) = check(&s, &project, &page, &secret) else { return not_found() };
     let peer = req.extensions().get::<axum::extract::ConnectInfo<SocketAddr>>().map(|c| c.0);
     let client = crate::auth::client_ip(req.headers(), peer).map(|i| i.to_string()).unwrap_or_else(|| "unknown".into());
-    let Some(guard) = ConnGuard::acquire(&project, &page, &client, MAX_STREAMS_PER_PAGE, MAX_STREAMS_PER_IP) else {
+    let Some(guard) = ConnGuard::acquire(&s.stream_counts, &project, &page, &client, MAX_STREAMS_PER_PAGE, MAX_STREAMS_PER_IP) else {
         return bad(StatusCode::TOO_MANY_REQUESTS, "too many open connections to this page");
     };
     let first = Event::default().event("hello").data(json!({"version": info.current_version}).to_string());
@@ -167,23 +167,21 @@ pub(crate) async fn page_stream(State(s): State<AppState>, Path((project, page, 
 const MAX_STREAMS_PER_PAGE: usize = 50;
 const MAX_STREAMS_PER_IP: usize = 5;
 
-type StreamCounts = HashMap<String, (usize, HashMap<String, usize>)>;
-
-fn stream_counts() -> &'static std::sync::Mutex<StreamCounts> {
-    static C: std::sync::OnceLock<std::sync::Mutex<StreamCounts>> = std::sync::OnceLock::new();
-    C.get_or_init(Default::default)
-}
+/// Open public streams per page: the total and per client. Lives in the `AppState`, so every
+/// router has its own counts.
+pub(crate) type StreamCounts = std::sync::Arc<std::sync::Mutex<HashMap<String, (usize, HashMap<String, usize>)>>>;
 
 /// One open public stream; releases its slot when the stream is dropped.
 struct ConnGuard {
+    counts: StreamCounts,
     page: String,
     client: String,
 }
 
 impl ConnGuard {
-    fn acquire(project: &str, page: &str, client: &str, max_page: usize, max_ip: usize) -> Option<ConnGuard> {
+    fn acquire(counts: &StreamCounts, project: &str, page: &str, client: &str, max_page: usize, max_ip: usize) -> Option<ConnGuard> {
         let key = format!("{project}/{page}");
-        let mut all = stream_counts().lock().unwrap();
+        let mut all = counts.lock().unwrap();
         let (total, ips) = all.entry(key.clone()).or_default();
         let mine = ips.entry(client.to_string()).or_default();
         if *total >= max_page || *mine >= max_ip {
@@ -191,13 +189,13 @@ impl ConnGuard {
         }
         *total += 1;
         *mine += 1;
-        Some(ConnGuard { page: key, client: client.to_string() })
+        Some(ConnGuard { counts: counts.clone(), page: key, client: client.to_string() })
     }
 }
 
 impl Drop for ConnGuard {
     fn drop(&mut self) {
-        let mut all = stream_counts().lock().unwrap();
+        let mut all = self.counts.lock().unwrap();
         if let Some((total, ips)) = all.get_mut(&self.page) {
             *total = total.saturating_sub(1);
             if let Some(n) = ips.get_mut(&self.client) {
@@ -218,7 +216,7 @@ fn delivery_event(rec: &DeliveryRec) -> Event {
     Event::default().event("delivery").data(serde_json::to_string(rec).unwrap_or_default())
 }
 
-struct Sse2 {
+struct PageStream {
     s: AppState,
     project: String,
     page: String,
@@ -245,7 +243,7 @@ async fn recv_event(ev: &mut Option<Receiver<ForgeEvent>>) -> Result<ForgeEvent,
 fn page_sse(s: AppState, project: String, page: String, with_events: bool, first: Event, guard: Option<ConnGuard>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut st = Sse2 {
+    let mut st = PageStream {
         rx: s.pages.subscribe(),
         ev: with_events.then(|| s.pages.events().subscribe()),
         dl: s.pages.events().deliveries().subscribe(),
@@ -304,7 +302,7 @@ fn page_sse(s: AppState, project: String, page: String, with_events: bool, first
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
-impl Sse2 {
+impl PageStream {
     /// Busy/idle of the page's targets; an `agents` event only when it changed.
     fn poll_agents(&mut self) {
         // The page's targets can change while the stream is open.
