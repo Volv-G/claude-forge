@@ -4,6 +4,7 @@
 //! [`parse`]; live facts about a target (does it exist, its status) come from the resolver
 //! (`pin_resolve`), which needs the chats and the run registry.
 
+
 use crate::events::{Actor, EventSource, EventSourceKind, Events, ForgeEvent, TriggerCause};
 use crate::projects::{normalize_labels, ProjectStore};
 use chrono::{DateTime, Utc};
@@ -384,6 +385,13 @@ impl Pins {
         self.list(scope).map(|l| l.len()).unwrap_or(0)
     }
 
+    /// Tell the project's watchers (the UI) that its pins changed.
+    fn changed(&self, scope: &Scope) {
+        if let Scope::Project(p) = scope {
+            self.projects.notify(p, "pins");
+        }
+    }
+
     fn event_for(&self, scope: &Scope, ty: &str, pin: &Pin, data: Value, cause: Option<TriggerCause>) {
         // The overseer's scope has no project to attach an event to.
         let Scope::Project(project) = scope else { return };
@@ -427,6 +435,7 @@ impl Pins {
             pins[i].updated_at = Utc::now();
             let out = pins[i].clone();
             self.save(scope, &pins)?;
+            self.changed(scope);
             return Ok((out, false));
         }
         if pins.len() >= MAX_PINS {
@@ -452,6 +461,7 @@ impl Pins {
         let at = new.position.unwrap_or(0).min(pins.len());
         pins.insert(at, pin.clone());
         self.save(scope, &pins)?;
+        self.changed(scope);
         drop(_g);
         let note_clip = pin.note.as_deref().map(|n| clip_chars(n, EVENT_NOTE_CHARS));
         self.event_for(
@@ -490,6 +500,7 @@ impl Pins {
         }
         let out = pins.iter().find(|p| p.id == id).cloned().expect("the pin is still there");
         self.save(scope, &pins)?;
+        self.changed(scope);
         Ok(out)
     }
 
@@ -503,6 +514,7 @@ impl Pins {
         p.meta = Some(meta);
         let out = p.clone();
         self.save(scope, &pins)?;
+        self.changed(scope);
         Ok(out)
     }
 
@@ -515,6 +527,7 @@ impl Pins {
         let i = pins.iter().position(|p| p.id == id).ok_or_else(|| PinError::NotFound(format!("pin `{id}` not found")))?;
         let pin = pins.remove(i);
         self.save(scope, &pins)?;
+        self.changed(scope);
         drop(_g);
         self.event_for(scope, "pin.removed", &pin, json!({"pin_id": pin.id, "kind": pin.target.kind(), "title": pin.title}), cause);
         Ok(pin)

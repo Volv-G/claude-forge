@@ -506,7 +506,7 @@ pub struct ProjectStore {
 }
 
 /// A project's stored state changed. `reason` is the one thing that changed, the first that
-/// applies: `workers`, `worktrees`, `paused`, `status` or `settings` (a saved update), or
+/// applies: `workers`, `worktrees`, `paused`, `status` or `settings` (a saved update), `pins`, or
 /// `pipelines` (a pipeline file was saved or deleted).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectChange {
@@ -575,7 +575,7 @@ impl ProjectStore {
         self.changes.subscribe()
     }
 
-    fn notify(&self, project: &str, reason: &'static str) {
+    pub(crate) fn notify(&self, project: &str, reason: &'static str) {
         let _ = self.changes.send(ProjectChange { project: project.to_string(), reason });
     }
 

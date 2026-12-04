@@ -38,6 +38,6 @@ export type ChatEvent =
   | { type: "entry"; entry: LogEntry }
   | { type: "status"; status: ChatStatus }
   | { type: "run"; run: RunSummary }
-  | { type: "project"; reason: "workers" | "pipelines" | "settings" | "worktrees" }
+  | { type: "project"; reason: "workers" | "pipelines" | "settings" | "worktrees" | "pins" }
   | { type: "question"; question: Question }
   | { type: "forge_event"; event: ForgeEvent };

@@ -99,3 +99,18 @@ impl ProjectChat {
         self.append(LogBody::Notice { text: text.into(), level: NoticeLevel::Info, run_id: None, steer: true });
     }
 }
+
+impl ProjectChat {
+    /// The entry with this `seq`, if the transcript has it.
+    pub fn entry(&self, seq: u64) -> Option<LogEntry> {
+        let entries = self.entries.lock().unwrap();
+        // Entries are in append order, so `seq` is increasing.
+        entries.binary_search_by_key(&seq, |e| e.seq).ok().map(|i| entries[i].clone())
+    }
+
+    /// The newest agent text (`user_only` false) or user message (`user_only` true).
+    pub fn latest(&self, user_only: bool) -> Option<LogEntry> {
+        let entries = self.entries.lock().unwrap();
+        entries.iter().rev().find(|e| if user_only { matches!(e.body, LogBody::UserMessage { .. }) } else { matches!(e.body, LogBody::AgentText { .. }) }).cloned()
+    }
+}

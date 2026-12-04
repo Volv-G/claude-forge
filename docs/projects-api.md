@@ -334,3 +334,24 @@ GET    /api/projects/{id}/pages/{page}/stream            (SSE: state, source, sh
 
 Public, outside `/api` and session auth (authorized by the secret in the URL, CORS `null` origin only):
 `GET /p/{project}/{page}/{secret}` (sandboxed HTML), `…/source`, `…/state`, `…/stream` (SSE), `POST …/events`.
+
+### Pins
+
+Pinned resources (see [design/pins.md](design/pins.md)): a short shared list per project, and one for the overseer.
+A `PinView` is the stored pin (`id, target, title, note?, labels, pinned_by, pinned_at, updated_at, meta?`) plus `href`
+(the hash route or external URL), `missing` (the target is gone) and `resolved` (live facts; chat/log `excerpt` only on a
+single pin). Writes are operator-only (overseer scope: the prime role); `pinned_by` is the logged-in user.
+
+```
+GET    /api/projects/{id}/pins?label=&kind=   -> { pins: PinView[] }
+POST   /api/projects/{id}/pins {ref,title?,note?,labels?,position?} -> PinView   (operator; 201, or 200 when the target was already pinned)
+GET    /api/projects/{id}/pins/{pin}          -> PinView (with excerpts)
+PATCH  /api/projects/{id}/pins/{pin} {title?,note?,labels?,position?} -> PinView  (operator; note "" clears it)
+DELETE /api/projects/{id}/pins/{pin}          -> { ok: true }   (operator)
+GET|POST|PATCH|DELETE /api/overseer/pins[/{pin}]   same shapes, prime role
+```
+
+`ref` is a URL (GitHub URLs become `github` pins), a Forge deep link (`…#/projects/p?msg=42`, `…#/runs/r?exec=e&msg=7`),
+or `run:<id>`, `exec:<run>/<exec>`, `log:<run>/<exec>#<seq>`; short forms are for agents. Errors: 400 bad ref, validation
+or secret guard; 404 unknown pin or missing target (also a run of another project); 409 list full (200) or archived
+project. A change notifies the project's watchers with reason `pins`.

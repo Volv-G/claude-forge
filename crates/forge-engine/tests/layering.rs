@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The layers above the stores: nothing below may import them.
-const UPPER: &[&str] = &["chat", "overseer", "triggers", "worker_runs", "backlog"];
+const UPPER: &[&str] = &["chat", "overseer", "triggers", "worker_runs", "backlog", "pin_resolve"];
 
 /// Modules that depend on nothing (or only the listed modules) of this crate.
 fn only_allowed() -> Vec<(&'static str, &'static [&'static str])> {
