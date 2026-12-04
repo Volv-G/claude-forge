@@ -226,7 +226,6 @@ impl PinResolver {
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // The pinned block of Prime's and the overseer's prompts (design section 9)
 // ---------------------------------------------------------------------------
@@ -259,19 +258,20 @@ fn prompt_state(engine: &Engine, pin: &Pin, runs: &HashMap<String, RunSummary>) 
     match &pin.target {
         PinTarget::Run { run_id } => run_state(run_id),
         PinTarget::Execution { run_id, exec_id } | PinTarget::LogEntry { run_id, exec_id, .. } => {
-            if !runs.contains_key(run_id) || engine.exec_facts(run_id, exec_id).is_err() {
+            let Ok(f) = engine.exec_facts(run_id, exec_id) else { return Some("missing") };
+            if !runs.contains_key(run_id) {
                 return Some("missing");
             }
-            if let (PinTarget::Execution { .. }, Ok(f)) = (&pin.target, engine.exec_facts(run_id, exec_id)) {
-                return Some(match f.status {
-                    ExecStatus::Running => "running",
-                    ExecStatus::Succeeded => "succeeded",
-                    ExecStatus::Failed => "failed",
-                    ExecStatus::Cancelled => "cancelled",
-                    _ => return None,
-                });
+            if !matches!(pin.target, PinTarget::Execution { .. }) {
+                return None;
             }
-            None
+            Some(match f.status {
+                ExecStatus::Running => "running",
+                ExecStatus::Succeeded => "succeeded",
+                ExecStatus::Failed => "failed",
+                ExecStatus::Cancelled => "cancelled",
+                _ => return None,
+            })
         }
         PinTarget::Github { .. } => match pin.meta.as_ref().and_then(|m| m.state.as_deref()).map(str::to_ascii_lowercase).as_deref() {
             Some("open") => Some("open"),
