@@ -15,6 +15,7 @@ pub mod library;
 pub mod model;
 pub mod overseer;
 pub mod pages;
+pub mod pins;
 pub mod process;
 pub mod projects;
 pub mod questions;

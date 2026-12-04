@@ -151,6 +151,7 @@ struct Inner {
     global: broadcast::Sender<GlobalEvent>,
     questions: Arc<QuestionStore>,
     knowledge: Arc<crate::knowledge::Knowledge>,
+    pins: Arc<crate::pins::Pins>,
     events: Arc<crate::events::Events>,
 }
 
@@ -192,7 +193,9 @@ impl Engine {
         let registry = Arc::new(RunRegistry::new(store.clone()));
         let worktrees = crate::worktrees::WorktreeManager::new(projects.clone(), config.data_dir.clone(), registry.clone());
         let run_questions = RunQuestions::install(questions.clone(), projects.clone(), registry.clone(), events.clone());
+        let pins = crate::pins::Pins::new(projects.clone(), events.clone(), config.data_dir.clone());
         let inner = Arc::new(Inner {
+            pins,
             events,
             knowledge,
             projects,
@@ -240,6 +243,11 @@ impl Engine {
     /// amounts to (see docs/turns.md). The execution's session ends normally afterwards.
     pub fn end_turn_exec(&self, run_id: &str, exec_id: &str, args: &Value) -> Result<crate::turn::TurnStatus, EngineError> {
         self.inner.sessions.end_turn(&self.inner.registry, &self.inner.questions, run_id, exec_id, args)
+    }
+
+    /// The pinned resources (see docs/design/pins.md).
+    pub fn pins(&self) -> &Arc<crate::pins::Pins> {
+        &self.inner.pins
     }
 
     /// The event bus (see docs/events.md).

@@ -50,6 +50,7 @@ Names in use:
 | `run.finished` / `run.failed` / `run.cancelled` | engine, when a run **of a project** ends | `run_id, pipeline, label, status, outputs (≤2 KB, else clipped string), worktree, origin, error` — source `run/<run id>`, actor system |
 | `question.answered` / `question.dismissed` | ask-human store, for questions of a project | `question_id, question, answer (or dismissal explanation), run_id, prime (bool), worker` — source `question/<Q id>`, actor the resolving user |
 | `page.*` (`page.question` {id,text}, `page.error` {kind,message,version,stack}, anything the page `emit`s) | interactive pages, see [pages.md](pages.md) — source `page/<page id>`, actor guest `guest`, targets = the page's | event-defined |
+| `pin.added` / `pin.removed` | the pins store, see [design/pins.md](design/pins.md), for pins of a project (not the overseer scope) | `pin_id, kind, title, href, labels, note (≤500 chars), target` / `pin_id, kind, title` - source `pin/<pin id>`, actor the user or agent that pinned, carries `cause` of a trigger-started turn. Edits and reorders emit nothing |
 | `trigger.fired` | the trigger system, on every firing | `trigger, name, source, outcome, run_id, reason` - source `system/<trigger id>`, carries `cause` |
 | `webhook.received` | webhooks (reserved) | request summary |
 | `schedule.tick` | schedules (reserved) | schedule-defined |

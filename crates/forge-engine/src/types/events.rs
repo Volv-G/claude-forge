@@ -13,6 +13,7 @@ pub enum EventSourceKind {
     Run,
     Page,
     Question,
+    Pin,
     Manual,
     System,
 }
@@ -25,6 +26,7 @@ impl EventSourceKind {
             Self::Run => "run",
             Self::Page => "page",
             Self::Question => "question",
+            Self::Pin => "pin",
             Self::Manual => "manual",
             Self::System => "system",
         }

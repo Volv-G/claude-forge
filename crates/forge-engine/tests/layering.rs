@@ -40,6 +40,7 @@ fn forbidden() -> Vec<(&'static str, Vec<&'static str>)> {
         ("questions", stores_no.clone()),
         ("store", stores_no.clone()),
         ("pages", stores_no.clone()),
+        ("pins", stores_no.clone()),
         ("deliveries", stores_no.clone()),
         ("events", stores_no),
         ("engine", engine_no),
