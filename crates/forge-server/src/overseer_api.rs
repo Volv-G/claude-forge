@@ -41,6 +41,7 @@ fn snapshot_json(s: &AppState) -> ApiResult<Value> {
     let (seq, entries, status, _rx) = s.chat.subscribe(OVERSEER_ID).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(json!({
         "seq": seq, "entries": entries, "status": status,
+        "prime": s.chat.primes().get(OVERSEER_ID).map(|p| json!({"model": p.model, "effort": p.effort})),
         "projects": s.overseer.cards(), "questions": user_questions(s), "available": s.overseer.available(),
     }))
 }

@@ -1,6 +1,6 @@
 import { SurfaceHeader } from "../components/ui/SurfaceHeader";
 import { Icon } from "../components/Icon";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { OVERSEER_ID, api } from "../api/client";
 import type { OverseerCard } from "../api/types";
 import { ChatPanel } from "../components/chat/ChatPanel";
@@ -17,6 +17,8 @@ import { PanelResizer } from "../components/ui/PanelResizer";
 import { ViewSwitch } from "../components/ui/ViewSwitch";
 import { useAction } from "../state/useAction";
 import { useOutsideClick } from "../state/useOutsideClick";
+import { ModelDialog } from "../components/ui/ModelDialog";
+import { modelLabel } from "../util/models";
 import { usePersistedPanel } from "../state/usePersistedPanel";
 
 const PANEL_KEYS = { view: "forge.overseerMobileView", width: "forge.overseerPanelWidth" };
@@ -26,6 +28,7 @@ const OVERSEER_TARGET: ChatTarget = { id: OVERSEER_ID, name: "Overseer", kind: "
 
 function CardMenu({ card, onError }: { card: OverseerCard; onError: (m: string | null) => void }) {
   const [open, setOpen] = useState(false);
+  const [picking, setPicking] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useOutsideClick(ref, open, () => setOpen(false));
   const { run: act } = useAction(onError);
@@ -67,8 +70,8 @@ function CardMenu({ card, onError }: { card: OverseerCard; onError: (m: string |
             <button
               className="row-menu-item"
               onClick={() => {
-                const m = prompt(`Model for ${card.name}'s Prime (e.g. opus, sonnet; empty = default)`, card.prime.model ?? "");
-                if (m !== null) void run(() => api.updateProject(card.id, { prime_model: m.trim() }));
+                setOpen(false);
+                setPicking(true);
               }}
             >
               Set model…
@@ -94,6 +97,16 @@ function CardMenu({ card, onError }: { card: OverseerCard; onError: (m: string |
           </button>
         </div>
       )}
+      {picking && (
+        <ModelDialog
+          title={`Model of ${card.name}'s Prime`}
+          model={card.prime.model}
+          effort={card.prime.effort}
+          inherit="Claude Code's default"
+          onSave={(model, effort) => api.updateProject(card.id, { prime_model: model, prime_effort: effort })}
+          onClose={() => setPicking(false)}
+        />
+      )}
     </div>
   );
 }
@@ -110,7 +123,7 @@ function ProjectCard({ card, now, onError }: { card: OverseerCard; now: number; 
         {card.paused && <span className="tag st-paused">paused</span>}
         {card.archived && <span className="tag">archived</span>}
         <div className="spacer" />
-        {card.prime.model && <span className="muted tiny ov-model">{card.prime.model}</span>}
+        {(card.prime.model || card.prime.effort) && <span className="muted tiny ov-model">{modelLabel(card.prime.model, card.prime.effort)}</span>}
         {!card.prime.can_edit && <span className="tag" title="Prime can't edit the workspace">read-only</span>}
         <CardMenu card={card} onError={onError} />
       </div>
@@ -146,6 +159,11 @@ export function OverseerPage() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
+  const [ownModel, setOwnModel] = useState<{ model?: string | null; effort?: string | null } | null | undefined>(undefined);
+  const [pickingOwn, setPickingOwn] = useState(false);
+  useEffect(() => {
+    if (allowed) void api.overseer().then((s) => setOwnModel(s.prime ?? null)).catch(() => {});
+  }, [allowed]);
   const { page, view, setView, panelWidth, commitWidth } = usePersistedPanel(PANEL_KEYS, clampPanelWidth);
 
   const active = useMemo(() => state.cards.filter((c) => !c.archived), [state.cards]);
@@ -174,6 +192,9 @@ export function OverseerPage() {
           actions={
             <>
               <ViewSwitch view={view} onChange={setView} labels={["Chat", "Projects"]} />
+              <button className="btn small" title="The overseer's own model and effort" onClick={() => setPickingOwn(true)}>
+                Overseer model{ownModel ? `: ${modelLabel(ownModel.model, ownModel.effort)}` : ""}
+              </button>
               <button className="btn small primary" onClick={() => setCreating(true)}>
                 + New project
               </button>
@@ -202,6 +223,19 @@ export function OverseerPage() {
           )}
         </div>
       </div>
+      {pickingOwn && (
+        <ModelDialog
+          title="The overseer's model"
+          model={ownModel?.model}
+          effort={ownModel?.effort}
+          inherit="Claude Code's default"
+          onSave={async (model, effort) => {
+            const r = await api.setOverseerModel({ model, effort });
+            setOwnModel(r);
+          }}
+          onClose={() => setPickingOwn(false)}
+        />
+      )}
       {creating && (
         <NewProjectModal
           onClose={() => setCreating(false)}

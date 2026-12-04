@@ -6,6 +6,7 @@ import { LogView } from "./LogView";
 import { agentHref } from "../util/agents";
 import { inputRows, nodeCost } from "../util/runNode";
 import { KIND_ICON, KIND_LABEL, elapsed, fmtCost, fmtTime } from "../util/format";
+import { execModelText } from "../util/models";
 
 interface Props {
   run: Run;
@@ -115,7 +116,7 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
             ],
             ["runtime", exec.agent?.runtime],
             ["session", exec.agent?.session_id ? <Copyable text={exec.agent.session_id} /> : undefined],
-            ["model", exec.agent?.model],
+            ["model", execModelText(exec.agent)],
             ["permissions", exec.agent?.permission_mode],
             ["turns / cost", exec.agent ? `${exec.agent.num_turns} · ${fmtCost(exec.agent.cost_usd)}` : undefined],
             ["all activations", nodeTotal > 0 ? `${activations.length} · ${fmtCost(nodeTotal)}` : undefined],

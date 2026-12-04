@@ -4,6 +4,7 @@
 // optional field, plain `Option<T>` may arrive as `null`.
 
 import type { ChatImage } from "./chat";
+import type { ModelSource } from "./workers";
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
@@ -193,6 +194,10 @@ export interface AgentInfo {
   runtime: string;
   session_id?: string;
   model?: string;
+  effort?: string;
+  /** An effort was configured but the model doesn't support it. */
+  effort_dropped?: boolean;
+  model_source?: ModelSource;
   permission_mode?: string;
   cwd?: string;
   num_turns: number;

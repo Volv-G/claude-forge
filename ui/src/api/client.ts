@@ -37,6 +37,8 @@ import type {
   StartRunRequest,
   UserInfo,
   ValidateResponse,
+  ModelsInfo,
+  ProjectModels,
   Worker,
   WorkerType,
   WorktreeInfo,
@@ -142,7 +144,19 @@ export const api = {
   createProject: (req: CreateProjectRequest) => request<Project>("POST", "api/projects", req),
   updateProject: (
     id: string,
-    patch: { name?: string; description?: string; prime_model?: string; archived?: boolean; prime_can_edit?: boolean; worktree_env?: Record<string, string>; worktree_cleanup?: string[] },
+    patch: {
+      name?: string;
+      description?: string;
+      /** "" = default. */
+      prime_model?: string;
+      prime_effort?: string;
+      /** type_defaults entries are merged (null removes one); allowed replaces the list. */
+      models?: { type_defaults?: Record<string, { model?: string; effort?: string } | null>; selection?: ProjectModels["selection"]; allowed?: string[] };
+      archived?: boolean;
+      prime_can_edit?: boolean;
+      worktree_env?: Record<string, string>;
+      worktree_cleanup?: string[];
+    },
   ) =>
     request<Project>("PATCH", `api/projects/${enc(id)}`, patch),
   /** Upload a Claude Code transcript (.jsonl) for Prime to continue. */
@@ -165,6 +179,13 @@ export const api = {
   pageEvents: (id: string, page: string) => request<{ events: ForgeEvent[] }>("GET", `api/projects/${enc(id)}/pages/${enc(page)}/events`),
   projectPipeline: (id: string, name: string) =>
     request<PipelineDetail>("GET", `api/projects/${enc(id)}/pipelines/${enc(name)}`),
+  /** The models and efforts the pickers offer. */
+  models: () => request<ModelsInfo>("GET", "api/models"),
+  /** Set a worker's own model and/or effort; "" clears it (inherit). */
+  setWorkerModel: (id: string, name: string, patch: { model?: string; effort?: string }) =>
+    request<Worker>("PATCH", `api/projects/${enc(id)}/workers/${enc(name)}`, patch),
+  /** The overseer's own model and effort; "" = default. */
+  setOverseerModel: (patch: { model?: string; effort?: string }) => request<{ model?: string | null; effort?: string | null }>("PATCH", "api/overseer", patch),
   workerTypes: () => request<WorkerType[]>("GET", "api/worker-types"),
   /** Add a role linked to a built-in type; `role` = extra instructions. */
   addWorker: (id: string, body: { name: string; type: string; role?: string }) =>

@@ -10,18 +10,40 @@ import { Modal } from "../ui/Modal";
 import { RowMenu } from "../ui/RowMenu";
 import { rowLink } from "../ui/rowLink";
 import { overrideLines, suggestWorkerName, typeBadge } from "../../util/workerTypes";
-import type { Worker, WorkerType, WorktreeInfo } from "../../api/types";
+import { inheritedChoice, modelLabel, sourceText } from "../../util/models";
+import { ModelDialog } from "../ui/ModelDialog";
+import type { ProjectModels, Worker, WorkerType, WorktreeInfo } from "../../api/types";
+
+/** The worker's model and effort; for users who manage Prime a button that opens the picker. The tooltip says where it comes from. */
+function ModelChip({ w, canManage, onPick }: { w: Worker; canManage: boolean; onPick: () => void }) {
+  const r = w.resolved;
+  const text = modelLabel(r?.model ?? w.model, r?.effort ?? w.effort);
+  const src = sourceText(r?.model_source, w.type);
+  const dropped = r?.effort_dropped ? ` Effort ${w.effort ?? ""} is dropped: not supported by ${r.model}.` : "";
+  const title = `${src}.${dropped}${canManage ? " Click to change." : ""}`;
+  return canManage ? (
+    <button className="link small" title={title} aria-label={`Model of ${w.name}: ${text}`} onClick={onPick}>
+      {text}
+    </button>
+  ) : (
+    <span className="muted small" title={title}>
+      {text}
+    </span>
+  );
+}
 
 /** The project's workers: label filter, one row per worker and the add-worker dialog. */
 export function WorkersSection({
   projectId,
   workers: allWorkers,
   worktrees: worktreesAll,
+  models,
   canManage,
   onChanged,
 }: {
   projectId: string;
   workers: Worker[];
+  models?: ProjectModels;
   worktrees: WorktreeInfo[];
   canManage: boolean;
   onChanged: () => void;
@@ -66,7 +88,7 @@ export function WorkersSection({
           )}
           {allWorkers.length === 0 && <div className="muted small">None yet. Built-in pipelines create the workers they need; or add one.</div>}
           {workers.map((w) => (
-            <WorkerRow key={w.name} projectId={projectId} types={types} worktrees={worktreesAll.filter((t) => t.worker === w.name)} w={w} canManage={canManage} onChanged={onChanged} onFilter={allWorkers.length > 6 ? toggleFilter : undefined} activeLabel={filter} />
+            <WorkerRow key={w.name} projectId={projectId} types={types} models={models} worktrees={worktreesAll.filter((t) => t.worker === w.name)} w={w} canManage={canManage} onChanged={onChanged} onFilter={allWorkers.length > 6 ? toggleFilter : undefined} activeLabel={filter} />
           ))}
         </div>
         {addingWorker && <AddWorkerModal projectId={projectId} types={types} existing={allWorkers.map((w) => w.name)} onClose={() => setAddingWorker(false)} onAdded={onChanged} />}
@@ -83,10 +105,12 @@ function WorkerRow({
   activeLabel,
   worktrees,
   types,
+  models,
 }: {
   projectId: string;
   worktrees: WorktreeInfo[];
   types: WorkerType[];
+  models?: ProjectModels;
   w: Worker;
   canManage: boolean;
   onChanged: () => void;
@@ -98,6 +122,7 @@ function WorkerRow({
   // Which worker's labels are being edited: "" = main workspace, a worktree id, or null.
   const [editing, setEditing] = useState<string | null>(null);
   const [showRole, setShowRole] = useState(false);
+  const [pickingModel, setPickingModel] = useState(false);
   // What the worker actually runs with: the type's role + project rules + its extras.
   const role = w.resolved?.role ?? w.role;
   const badge = typeBadge(w, types);
@@ -141,7 +166,13 @@ function WorkerRow({
               {badge.text}
             </span>
           )}
-          {(w.resolved?.model ?? w.model) && <span className="muted small">{w.resolved?.model ?? w.model}</span>}
+          {(w.resolved?.model ?? w.model ?? w.resolved?.effort ?? canManage) && (
+            <ModelChip
+              w={w}
+              canManage={canManage}
+              onPick={() => setPickingModel(true)}
+            />
+          )}
           <span className={`tag ${hasMemory ? "tag-mem" : ""}`} title={live?.tooltip ?? (hasMemory ? "has a session in at least one place (see below)" : "no session yet")}>
             {live?.short ?? (w.busy ? "working" : hasMemory ? "has memory" : "fresh")}
           </span>
@@ -173,6 +204,23 @@ function WorkerRow({
         )}
       </div>
       {role && showRole && <div className="worker-role muted small">{role}</div>}
+      {pickingModel && (
+        <ModelDialog
+          title={`Model of worker ${w.name}`}
+          model={w.model}
+          effort={w.effort}
+          allowAuto
+          inherit={(() => {
+            const i = inheritedChoice(w.type, models, types);
+            return `${modelLabel(i.model, i.effort)} from ${i.from}`;
+          })()}
+          onSave={async (model, effort) => {
+            await api.setWorkerModel(projectId, w.name, { model, effort });
+            onChanged();
+          }}
+          onClose={() => setPickingModel(false)}
+        />
+      )}
       {overrides.length > 0 && (
         <div className="muted tiny" title="Project-level overrides of the built-in type">
           overrides: {overrides.join(" · ")}

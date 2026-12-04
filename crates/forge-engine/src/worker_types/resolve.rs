@@ -13,6 +13,10 @@ pub struct ResolvedWorker {
     pub role: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Which level chose the model (the effort follows the same chain).
+    pub model_source: ModelSource,
+    /// An effort is configured but the model doesn't support it, so it is dropped.
+    pub effort_dropped: bool,
     pub permission_mode: Option<String>,
     pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
@@ -83,6 +87,8 @@ pub fn resolve(w: &Worker, p: &Project) -> ResolvedWorker {
         role: parts.join("\n\n"),
         model: m.model,
         effort: m.effort,
+        model_source: m.source,
+        effort_dropped: m.effort_dropped,
         permission_mode: or_tpl(&w.permission_mode, t.and_then(|t| t.permission_mode)),
         allowed_tools: if w.allowed_tools.is_empty() { t.map(|t| strs(t.allowed_tools)).unwrap_or_default() } else { w.allowed_tools.clone() },
         disallowed_tools: if w.disallowed_tools.is_empty() { t.map(|t| strs(t.disallowed_tools)).unwrap_or_default() } else { w.disallowed_tools.clone() },

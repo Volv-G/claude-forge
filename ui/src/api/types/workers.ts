@@ -7,16 +7,49 @@ export interface WorkerType {
   summary: string;
   role: string;
   model?: string | null;
+  effort?: string | null;
   permission_mode?: string | null;
   allowed_tools: string[];
   disallowed_tools: string[];
   kind?: string | null;
 }
 
+/** Where a resolved model came from. */
+export type ModelSource = "node" | "worker" | "project_type_default" | "type" | "default" | "advisor";
+
+/** A model and/or effort choice. */
+export interface ModelChoice {
+  model?: string;
+  effort?: string;
+}
+
+/** The project's model settings (Project.models; absent while at the defaults). */
+export interface ProjectModels {
+  /** Per built-in role (API: worker type), the project's default. */
+  type_defaults?: Record<string, ModelChoice>;
+  /** The model optimizer's mode. */
+  selection: "off" | "advise" | "auto";
+  /** Models the optimizer may choose from, cheapest first. */
+  allowed: string[];
+}
+
+/** GET /api/models: what the model and effort pickers offer. */
+export interface ModelsInfo {
+  aliases: string[];
+  efforts: string[];
+  effort_support: { model: string; efforts: string[] }[];
+  auto: string;
+  default_note: string;
+}
+
 /** A worker's effective definition: template + overrides + the project's worker_context. */
 export interface ResolvedWorker {
   role: string;
   model?: string | null;
+  effort?: string | null;
+  model_source?: ModelSource;
+  /** An effort is set but the model doesn't support it, so it is dropped. */
+  effort_dropped?: boolean;
   permission_mode?: string | null;
   allowed_tools: string[];
   disallowed_tools: string[];
@@ -30,6 +63,7 @@ export interface Worker {
   type?: string;
   resolved?: ResolvedWorker;
   model?: string;
+  effort?: string;
   permission_mode?: string;
   allowed_tools: string[];
   disallowed_tools: string[];

@@ -12,7 +12,7 @@ export interface OverseerCard {
   paused_at?: string;
   /** The project's one-line status, set by its Prime. */
   status?: string;
-  prime: { state: "idle" | "working" | "queued"; busy: boolean; queued: number; model?: string; can_edit: boolean; last_error?: string; last_turn?: TurnStatus };
+  prime: { state: "idle" | "working" | "queued"; busy: boolean; queued: number; model?: string; effort?: string; can_edit: boolean; last_error?: string; last_turn?: TurnStatus };
   active_runs: number;
   /** Open questions the user can see. */
   open_questions: number;
@@ -28,6 +28,8 @@ export interface OverseerSnapshot {
   seq: number;
   entries: LogEntry[];
   status: ChatStatus;
+  /** The overseer's own model and effort. */
+  prime?: { model?: string | null; effort?: string | null } | null;
   projects: OverseerCard[];
   questions: Question[];
   available: boolean;

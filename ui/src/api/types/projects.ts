@@ -1,6 +1,6 @@
 import type { ChatStatus } from "./chat";
 import type { PipelineListItem, RunSummary, TurnStatus } from "./runs";
-import type { Worker, WorktreeInfo } from "./workers";
+import type { ProjectModels, Worker, WorktreeInfo } from "./workers";
 
 export interface Project {
   id: string;
@@ -12,6 +12,7 @@ export interface Project {
   prime: {
     session_id?: string;
     model?: string;
+    effort?: string;
     /** Imported Claude Code session Prime's next conversation forks from. */
     fork_from?: string;
     /** Session the current conversation was forked from. */
@@ -33,6 +34,8 @@ export interface Project {
   status?: string;
   /** Knowledge base settings. */
   knowledge?: { auto_recall: boolean; k: number };
+  /** Model settings; absent while at the defaults. */
+  models?: ProjectModels;
 }
 
 export interface ProjectSummary {

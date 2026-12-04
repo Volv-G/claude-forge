@@ -11,6 +11,8 @@ import { GraphsSection } from "./GraphsSection";
 import { RunsSection } from "./RunsSection";
 import { ProjectActions } from "./ProjectActions";
 import { PrimeEditMode } from "./PrimeEditMode";
+import { PrimeModel } from "./PrimeModel";
+import { ModelsSection } from "./ModelsSection";
 import type { ChatStatus, ProjectDetail } from "../../api/types";
 
 export function ProjectDetails({
@@ -56,7 +58,8 @@ export function ProjectDetails({
             {status.busy ? <span className="st-running">◐ working</span> : <span className="muted">idle</span>}
             {status.queued > 0 && <span className="muted"> · {status.queued} queued</span>}
             <span className="muted"> · {fmtCost(status.total_cost_usd)}</span>
-            {p.prime.model && <span className="muted"> · {p.prime.model}</span>}
+            <span className="muted"> · </span>
+            <PrimeModel p={p} busy={status.busy} canManage={canManage} onChanged={onChanged} />
             <span className="muted"> · </span>
             <PrimeEditMode p={p} busy={status.busy} canManage={canManage} onChanged={onChanged} />
           </span>
@@ -81,7 +84,9 @@ export function ProjectDetails({
 
       <PagesSection projectId={p.id} canManage={canManage} />
 
-      <WorkersSection projectId={p.id} workers={allWorkers} worktrees={detail.worktrees ?? []} canManage={canManage} onChanged={onChanged} />
+      <WorkersSection projectId={p.id} workers={allWorkers} worktrees={detail.worktrees ?? []} models={p.models} canManage={canManage} onChanged={onChanged} />
+
+      <ModelsSection p={p} canManage={canManage} onChanged={onChanged} />
 
       <div className="pdetail-section">
         <div className="pdetail-h">
