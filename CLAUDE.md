@@ -31,6 +31,8 @@ Never make a lower crate depend on a higher one.
 - Layering (guarded by `crates/forge-engine/tests/layering.rs`): `types`/`error`/`util`/`git`/`process` are leaves; the stores
   (`projects`, `questions`, `store`, `pages`, `deliveries`, `events`) don't import `engine`, `chat`, `overseer` or `triggers`;
   `knowledge` imports only `types`, `util`, `git`, `projects`, `questions`; `engine` doesn't import `chat`, `overseer` or `triggers`.
+- `chat/`: Prime and overseer chats: `manager.rs` (`ChatManager`), `delivery.rs` (`route`, event/worker delivery), `steer.rs`,
+  `recovery.rs` (`end_turn`, interrupted turns), `watchers.rs`, `sink.rs`, `images.rs`, `prime_store.rs`, `progress.rs`; `ChatKind` in `mod.rs`.
 - `run_registry.rs`: every run's live handle (state, events, persistence) and the controls on runs and executions.
 - `exec_sessions.rs`: per-execution MCP tokens and the `end_turn` call an agent recorded.
 - `run_questions.rs`: questions that runs, Prime and the overseer ask the human; answer delivery.
