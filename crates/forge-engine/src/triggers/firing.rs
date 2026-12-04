@@ -170,9 +170,13 @@ impl Triggers {
     /// Atomically: if no run of the trigger is active, take the running slot (a placeholder
     /// that `execute` replaces with the run id). False when a run is active or being started.
     pub(super) fn try_reserve(&self, key: &Key) -> bool {
+        // Ask the engine without holding the lock; the check and the reservation below are one
+        // step, and ids that appeared meanwhile are kept.
+        let seen = self.running.lock().unwrap().get(key).cloned().unwrap_or_default();
+        let alive = self.live_runs(&seen);
         let mut map = self.running.lock().unwrap();
         let ids = map.entry(key.clone()).or_default();
-        ids.retain(|id| id == RESERVED || self.engine.get_run(id).is_ok_and(|r| r.status == crate::RunStatus::Running));
+        ids.retain(|id| id == RESERVED || alive.contains(id) || !seen.contains(id));
         if !ids.is_empty() {
             return false;
         }
@@ -180,17 +184,28 @@ impl Triggers {
         true
     }
 
+    /// Which of these runs are still running.
+    fn live_runs(&self, ids: &[String]) -> std::collections::HashSet<String> {
+        ids.iter().filter(|id| id.as_str() != RESERVED && self.engine.run_status(id) == Some(crate::RunStatus::Running)).cloned().collect()
+    }
+
     /// Give up the placeholder slot. Runs that already ended (instantly, before `execute` returned)
     /// are dropped too, since `run_ended` ran when the list was not yet empty. Returns whether
     /// the running list is now empty, i.e. a held firing may start.
     pub(super) fn release_reservation(&self, key: &Key) -> bool {
+        let Some(seen) = self.running.lock().unwrap().get(key).cloned() else { return true };
+        let alive = self.live_runs(&seen);
         let mut map = self.running.lock().unwrap();
         let Some(ids) = map.get_mut(key) else { return true };
         if let Some(i) = ids.iter().position(|id| id == RESERVED) {
             ids.remove(i);
         }
-        ids.retain(|id| self.engine.get_run(id).is_ok_and(|r| r.status == crate::RunStatus::Running));
-        ids.is_empty()
+        ids.retain(|id| alive.contains(id) || !seen.contains(id));
+        let empty = ids.is_empty();
+        if empty {
+            map.remove(key);
+        }
+        empty
     }
 
     /// Fire the held (queued) firing of a trigger, if any.
@@ -206,7 +221,18 @@ impl Triggers {
     /// Record a firing: history, last result, `trigger.fired` event.
     pub(super) fn record(&self, project: &str, t: &Trigger, input: &FireInput, outcome: Outcome) -> Outcome {
         let entry = HistoryEntry { at: Utc::now(), source: input.details.clone(), outcome: outcome.clone() };
-        self.append_history(project, &t.id, &entry);
+        {
+            // The history line and the day's count change together (a counter being seeded
+            // from the file sees the line or the count, not both).
+            let mut counts = self.today.lock().unwrap();
+            self.append_history(project, &t.id, &entry);
+            if outcome.fired() {
+                if let Some(c) = counts.get_mut(&(project.to_string(), t.id.clone())).filter(|c| c.day == entry.at.date_naive()) {
+                    c.firings += 1;
+                    c.run_ids.extend(outcome.run_id.clone());
+                }
+            }
+        }
         let (id, o, fired) = (t.id.clone(), outcome.clone(), outcome.fired());
         let _ = self.mutate(project, |list| {
             if let Some(x) = list.iter_mut().find(|x| x.id == id) {
@@ -230,18 +256,15 @@ impl Triggers {
         if t.caps.max_firings_per_day.is_none() && t.caps.max_cost_usd_per_day.is_none() {
             return None;
         }
-        let today = Utc::now().date_naive();
-        let history = self.read_history(project, &t.id, 5000);
-        let todays: Vec<&HistoryEntry> = history.iter().filter(|h| h.at.date_naive() == today && h.outcome.fired()).collect();
+        let (firings, run_ids) = self.todays_firings(project, &t.id);
         if let Some(max) = t.caps.max_firings_per_day {
-            if todays.len() as u32 >= max {
+            if firings >= max {
                 return Some(format!("{max} firings per day reached"));
             }
         }
         if let Some(max) = t.caps.max_cost_usd_per_day {
-            let cost: f64 = todays
+            let cost: f64 = run_ids
                 .iter()
-                .filter_map(|h| h.outcome.run_id.as_deref())
                 .filter_map(|id| self.engine.get_run(id).ok())
                 .map(|r| r.executions.values().filter_map(|e| e.agent.as_ref()).map(|a| a.cost_usd).sum::<f64>())
                 .sum();
@@ -250,6 +273,24 @@ impl Triggers {
             }
         }
         None
+    }
+
+    /// How often the trigger fired today and the runs that started: counted in memory, seeded
+    /// from the history file the first time (and on a new day).
+    fn todays_firings(&self, project: &str, id: &str) -> (u32, Vec<String>) {
+        let today = Utc::now().date_naive();
+        let key = (project.to_string(), id.to_string());
+        // Held while seeding, so a firing recorded meanwhile is counted once (see `record`).
+        let mut counts = self.today.lock().unwrap();
+        if let Some(c) = counts.get(&key).filter(|c| c.day == today) {
+            return (c.firings, c.run_ids.clone());
+        }
+        let history = self.read_history(project, id, 5000);
+        let todays: Vec<&HistoryEntry> = history.iter().filter(|h| h.at.date_naive() == today && h.outcome.fired()).collect();
+        let count = DayCount { day: today, firings: todays.len() as u32, run_ids: todays.iter().filter_map(|h| h.outcome.run_id.clone()).collect() };
+        let out = (count.firings, count.run_ids.clone());
+        counts.insert(key, count);
+        out
     }
 
     pub(super) fn pause_for_cap(&self, project: &str, t: &Trigger, why: &str) {

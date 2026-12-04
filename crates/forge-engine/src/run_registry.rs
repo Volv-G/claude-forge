@@ -301,6 +301,11 @@ impl RunRegistry {
         self.runs.read().unwrap().values().cloned().collect()
     }
 
+    /// The status of a run, if it exists (without copying the run).
+    pub fn run_status(&self, run_id: &str) -> Option<RunStatus> {
+        Some(self.find(run_id)?.state.lock().unwrap().status)
+    }
+
     pub fn get_run(&self, run_id: &str) -> Result<Run, EngineError> {
         Ok(self.handle(run_id)?.state.lock().unwrap().clone())
     }

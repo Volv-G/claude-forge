@@ -679,3 +679,20 @@ async fn a_firing_blocked_on_a_worktree_lock_does_not_stall_other_triggers() {
     assert!(!a_done, "the blocked firing must still be waiting");
     assert!(fired, "another trigger must fire while one firing is blocked");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_parsed_triggers_are_cached_but_a_changed_file_is_read_again() {
+    let e = env("cache");
+    let p = &e.project;
+    e.t.create(p, run_trigger("First", "quick", json!({"kind": "manual"})), "a").unwrap();
+    assert_eq!(e.t.list(p).len(), 1);
+    assert_eq!(e.t.list(p).len(), 1, "served from the cache");
+    // Edited behind our back (another length): seen at once.
+    let file = e.engine.projects().dir(p).join("triggers.json");
+    std::fs::write(&file, "[]").unwrap();
+    assert!(e.t.list(p).is_empty());
+    // Our own writes keep the cache right.
+    e.t.create(p, run_trigger("Second", "quick", json!({"kind": "manual"})), "a").unwrap();
+    assert_eq!(e.t.list(p).len(), 1);
+    assert_eq!(e.t.list(p)[0].name, "Second");
+}

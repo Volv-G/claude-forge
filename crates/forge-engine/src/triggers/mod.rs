@@ -63,11 +63,25 @@ const MASK_PREFIX: &str = "…";
 
 type Key = (String, String);
 
+/// What identifies a version of a file on disk: modification time and length.
+type FileStamp = (std::time::SystemTime, u64);
+
+/// The firings of one trigger on one day: how many, and their runs (for the cost cap).
+struct DayCount {
+    day: chrono::NaiveDate,
+    firings: u32,
+    run_ids: Vec<String>,
+}
+
 pub struct Triggers {
     engine: Engine,
     chat: Arc<ChatManager>,
-    /// Serializes read-modify-write of triggers.json files.
-    io: Mutex<()>,
+    /// Serializes read-modify-write of a project's triggers.json (one lock per project).
+    io: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// The parsed triggers.json of each project and the file stamp they were read at.
+    cache: Mutex<HashMap<String, (FileStamp, Vec<Trigger>)>>,
+    /// Today's firings per trigger (see `cap_reached`).
+    today: Mutex<HashMap<Key, DayCount>>,
     notify: Notify,
     /// Runs started by a trigger that haven't ended.
     running: Mutex<HashMap<Key, Vec<String>>>,
@@ -84,7 +98,9 @@ impl Triggers {
         Arc::new(Triggers {
             engine,
             chat,
-            io: Mutex::new(()),
+            io: Mutex::new(HashMap::new()),
+            cache: Mutex::new(HashMap::new()),
+            today: Mutex::new(HashMap::new()),
             notify: Notify::new(),
             running: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),

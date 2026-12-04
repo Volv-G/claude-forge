@@ -2,6 +2,11 @@
 
 use super::*;
 
+fn stamp_of(path: &std::path::Path) -> Option<FileStamp> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
 pub(super) fn valid_id(id: &str) -> bool {
     crate::util::ids::valid_slug(id, 40, false)
 }
@@ -24,6 +29,15 @@ impl Triggers {
     /// parsed is an error (callers must not treat it as "no triggers" and write over it).
     pub(super) fn try_load(&self, project: &str) -> Result<Vec<Trigger>, TriggerError> {
         let path = self.file(project);
+        // The parsed file is cached by its stamp: a file changed behind our back is read again.
+        let stamp = stamp_of(&path);
+        if let Some(stamp) = stamp {
+            if let Some((cached, list)) = self.cache.lock().unwrap().get(project) {
+                if *cached == stamp {
+                    return Ok(list.clone());
+                }
+            }
+        }
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
@@ -32,10 +46,14 @@ impl Triggers {
                 return Err(TriggerError::Invalid(format!("can't read triggers.json of project `{project}`: {e}")));
             }
         };
-        serde_json::from_str(&text).map_err(|e| {
+        let parsed: Result<Vec<Trigger>, TriggerError> = serde_json::from_str(&text).map_err(|e| {
             tracing::error!("triggers of project `{project}`: {} is unreadable ({e}); leaving the file untouched, no trigger of this project runs", path.display());
             TriggerError::Invalid(format!("triggers.json of project `{project}` is unreadable ({e}); fix or remove the file (it is not overwritten)"))
-        })
+        });
+        if let (Ok(list), Some(stamp)) = (&parsed, stamp) {
+            self.cache.lock().unwrap().insert(project.to_string(), (stamp, list.clone()));
+        }
+        parsed
     }
 
     /// Like [try_load], for readers that can only skip: an unreadable file is logged (by
@@ -48,11 +66,26 @@ impl Triggers {
         let path = self.file(project);
         let tmp = path.with_extension("json.tmp");
         let text = serde_json::to_string_pretty(list).map_err(|e| TriggerError::Invalid(e.to_string()))?;
-        crate::util::fsx::write_atomic_via(&path, &tmp, text.as_bytes()).map_err(|e| TriggerError::Invalid(format!("can't save triggers: {e}")))
+        crate::util::fsx::write_atomic_via(&path, &tmp, text.as_bytes()).map_err(|e| TriggerError::Invalid(format!("can't save triggers: {e}")))?;
+        match stamp_of(&path) {
+            Some(stamp) => {
+                self.cache.lock().unwrap().insert(project.to_string(), (stamp, list.to_vec()));
+            }
+            None => {
+                self.cache.lock().unwrap().remove(project);
+            }
+        }
+        Ok(())
+    }
+
+    /// The I/O lock of a project's triggers.json.
+    fn io_lock(&self, project: &str) -> Arc<Mutex<()>> {
+        self.io.lock().unwrap().entry(project.to_string()).or_default().clone()
     }
 
     pub(super) fn mutate<R>(&self, project: &str, f: impl FnOnce(&mut Vec<Trigger>) -> Result<R, TriggerError>) -> Result<R, TriggerError> {
-        let _g = self.io.lock().unwrap();
+        let lock = self.io_lock(project);
+        let _g = lock.lock().unwrap();
         // Never start from an unreadable file: saving would overwrite every trigger in it.
         let mut list = self.try_load(project)?;
         let r = f(&mut list)?;
@@ -186,6 +219,7 @@ impl Triggers {
         self.cursors.lock().unwrap().remove(&key);
         self.pending.lock().unwrap().remove(&key);
         self.running.lock().unwrap().remove(&key);
+        self.today.lock().unwrap().remove(&key);
         let _ = std::fs::remove_file(self.history_file(project, id));
         self.notify.notify_one();
         Ok(())

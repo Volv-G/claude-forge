@@ -79,6 +79,9 @@ impl Triggers {
                     }
                 }
             }
+            for k in &keys {
+                map.remove(k);
+            }
             keys
         };
         for key in keys {

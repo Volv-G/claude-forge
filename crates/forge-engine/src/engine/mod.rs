@@ -475,6 +475,11 @@ impl Engine {
         crate::activity::worker_activity(&self.inner.projects, &self.inner.registry, project, worker, worktree, limit)
     }
 
+    /// The status of a run, if it exists.
+    pub fn run_status(&self, run_id: &str) -> Option<RunStatus> {
+        self.inner.registry.run_status(run_id)
+    }
+
     pub fn get_run(&self, run_id: &str) -> Result<Run, EngineError> {
         self.inner.registry.get_run(run_id)
     }
