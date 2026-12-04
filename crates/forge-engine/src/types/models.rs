@@ -117,7 +117,7 @@ impl SelectionMode {
 /// Per-project settings (`Project::models`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelSettings {
-    /// Per built-in worker type, the project's default (overrides the type's shipped model).
+    /// Per built-in type, the project's default (overrides the type's shipped model).
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub type_defaults: IndexMap<String, ModelChoice>,
     #[serde(default)]
@@ -148,6 +148,8 @@ impl ModelSettings {
 #[serde(rename_all = "snake_case")]
 pub enum ModelSource {
     Node,
+    /// The role's own setting (the role is `Worker` in the code; the wire value is `role`).
+    #[serde(rename = "role")]
     Worker,
     ProjectTypeDefault,
     Type,

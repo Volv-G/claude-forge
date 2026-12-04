@@ -5,14 +5,14 @@ import { modelLabel, parseModelList } from "../../util/models";
 import { ModelDialog } from "../ui/ModelDialog";
 import type { Project, WorkerType } from "../../api/types";
 
-/** Project settings "Models": the default model/effort per built-in role, the optimizer's mode and the models it may choose from. */
+/** Project settings "Models": the default model/effort per built-in type, the optimizer's mode and the models it may choose from. */
 export function ModelsSection({ p, canManage, onChanged }: { p: Project; canManage: boolean; onChanged: () => void }) {
-  const [roles, setRoles] = useState<WorkerType[]>([]);
+  const [types, setTypes] = useState<WorkerType[]>([]);
   const [editing, setEditing] = useState<WorkerType | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const { working, run } = useAction(setErr);
   useEffect(() => {
-    void api.workerTypes().then(setRoles).catch(() => {});
+    void api.workerTypes().then(setTypes).catch(() => {});
   }, []);
   const m = p.models;
   const selection = m?.selection ?? "off";
@@ -23,19 +23,19 @@ export function ModelsSection({ p, canManage, onChanged }: { p: Project; canMana
   return (
     <div className="pdetail-section">
       <div className="pdetail-h">Models</div>
-      <div className="muted small">The model and effort each built-in role runs with in this project. A worker's own setting and a pipeline node's win over these.</div>
+      <div className="muted small">The model and effort roles of each built-in type run with in this project. A role's own setting and a pipeline node's win over these.</div>
       <div className="kv-mini">
-        {roles.map((t) => {
+        {types.map((t) => {
           const d = m?.type_defaults?.[t.id];
           return (
             <span key={t.id} style={{ display: "contents" }}>
               <span className="muted">{t.id}</span>
               <span className="small">
-                {d ? modelLabel(d.model ?? t.model, d.effort ?? t.effort) : <span className="muted">{modelLabel(t.model, t.effort)} (role default)</span>}
+                {d ? modelLabel(d.model ?? t.model, d.effort ?? t.effort) : <span className="muted">{modelLabel(t.model, t.effort)} (type default)</span>}
                 {edit && (
                   <>
                     {" "}
-                    <button className="link small" aria-label={`Change the default for the ${t.id} role`} onClick={() => setEditing(t)}>
+                    <button className="link small" aria-label={`Change the default for the ${t.id} type`} onClick={() => setEditing(t)}>
                       change
                     </button>
                   </>
@@ -76,11 +76,11 @@ export function ModelsSection({ p, canManage, onChanged }: { p: Project; canMana
       {err && <div className="err-line small">{err}</div>}
       {editing && (
         <ModelDialog
-          title={`Default for the ${editing.id} role`}
+          title={`Default for the ${editing.id} type`}
           model={m?.type_defaults?.[editing.id]?.model}
           effort={m?.type_defaults?.[editing.id]?.effort}
           allowAuto={editing.kind !== "investigator"}
-          inherit={`${modelLabel(editing.model, editing.effort)} from the role`}
+          inherit={`${modelLabel(editing.model, editing.effort)} from the type`}
           onSave={async (model, effort) => {
             await api.updateProject(p.id, { models: { type_defaults: { [editing.id]: model || effort ? { model, effort } : null } } });
             onChanged();

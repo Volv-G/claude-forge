@@ -25,7 +25,7 @@ const CUSTOM = "__custom__";
 
 /**
  * Pick a model and effort. `onSave` gets "" for "inherit / default" and the value otherwise; a rejected
- * promise shows its message. `inherit` says what "inherit" means here (e.g. "sonnet from the coder role").
+ * promise shows its message. `inherit` says what "inherit" means here (e.g. "sonnet from the coder type").
  */
 export function ModelDialog({
   title,

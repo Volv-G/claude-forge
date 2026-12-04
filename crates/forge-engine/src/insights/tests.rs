@@ -125,7 +125,7 @@ fn standard(d: &Data) {
                 0,
                 100,
                 "succeeded",
-                json!({"waits": [{"kind": "worker_lock", "ms": 5000}, {"kind": "human", "ms": 1000}], "agent": {"runtime": "claude-code", "session_id": "s1", "model": "opus", "model_source": "worker", "num_turns": 4, "cost_usd": 0.5, "worker": "coder",
+                json!({"waits": [{"kind": "worker_lock", "ms": 5000}, {"kind": "human", "ms": 1000}], "agent": {"runtime": "claude-code", "session_id": "s1", "model": "opus", "model_source": "role", "num_turns": 4, "cost_usd": 0.5, "worker": "coder",
                        "last_turn": {"status": "done", "started_at": ts(0), "retries": 1}}}),
             ),
             exec(
@@ -176,11 +176,11 @@ fn aggregates_executions_by_every_dimension() {
     assert_eq!(group(&r.groups.by_pipeline, "dev-loop").items, 4);
     assert_eq!(group(&r.groups.by_node, "dev-loop/code").items, 2);
     assert_eq!(group(&r.groups.by_node, "dev-loop/test").items, 2);
-    assert_eq!(group(&r.groups.by_worker, "demo/coder").items, 2);
-    assert_eq!(group(&r.groups.by_role, "coder").items, 2);
+    assert_eq!(group(&r.groups.by_role, "demo/coder").items, 2);
+    assert_eq!(group(&r.groups.by_type, "coder").items, 2);
     assert!((group(&r.groups.by_model, "opus").cost_usd - 0.5).abs() < 1e-9);
     assert!((group(&r.groups.by_model, "sonnet").cost_usd - 0.25).abs() < 1e-9);
-    assert_eq!(group(&r.groups.by_model_source, "worker").items, 1);
+    assert_eq!(group(&r.groups.by_model_source, "role").items, 1);
     assert_eq!(group(&r.groups.by_week, "2026-W49").items, 4);
     // model time = wall - tool - waits
     let code = group(&r.groups.by_node, "dev-loop/code");

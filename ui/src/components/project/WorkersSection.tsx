@@ -14,7 +14,7 @@ import { inheritedChoice, modelLabel, sourceText } from "../../util/models";
 import { ModelDialog } from "../ui/ModelDialog";
 import type { ProjectModels, Worker, WorkerType, WorktreeInfo } from "../../api/types";
 
-/** The worker's model and effort; for users who manage Prime a button that opens the picker. The tooltip says where it comes from. */
+/** The role's model and effort; for users who manage Prime a button that opens the picker. The tooltip says where it comes from. */
 function ModelChip({ w, canManage, onPick }: { w: Worker; canManage: boolean; onPick: () => void }) {
   const r = w.resolved;
   const text = modelLabel(r?.model ?? w.model, r?.effort ?? w.effort);
@@ -206,7 +206,7 @@ function WorkerRow({
       {role && showRole && <div className="worker-role muted small">{role}</div>}
       {pickingModel && (
         <ModelDialog
-          title={`Model of worker ${w.name}`}
+          title={`Model of role ${w.name}`}
           model={w.model}
           effort={w.effort}
           allowAuto

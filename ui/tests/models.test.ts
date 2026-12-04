@@ -30,21 +30,21 @@ test("labels and sources", () => {
   assert.equal(modelLabel("opus", "high"), "opus · high");
   assert.equal(modelLabel(undefined, "max"), "max");
   assert.equal(modelLabel(), "default");
-  assert.equal(sourceText("project_type_default", "coder"), "from the project default for the coder role");
-  assert.equal(sourceText("worker"), "set on this worker");
+  assert.equal(sourceText("project_type_default", "coder"), "from the project default for the coder type");
+  assert.equal(sourceText("role"), "set on this role");
   assert.equal(sourceText("default"), "Claude Code's default");
 });
 
 test("inherited choice: project default, then the role, then Claude's default", () => {
-  assert.deepEqual(inheritedChoice("coder", undefined, types), { model: "sonnet", effort: undefined, from: "the coder role" });
+  assert.deepEqual(inheritedChoice("coder", undefined, types), { model: "sonnet", effort: undefined, from: "the coder type" });
   const m = { selection: "off" as const, allowed: [], type_defaults: { coder: { model: "opus", effort: "high" } } };
-  assert.deepEqual(inheritedChoice("coder", m, types), { model: "opus", effort: "high", from: "the project default for the coder role" });
+  assert.deepEqual(inheritedChoice("coder", m, types), { model: "opus", effort: "high", from: "the project default for the coder type" });
   assert.equal(inheritedChoice(undefined, m, types).from, "Claude Code's default");
 });
 
 test("execution panel line", () => {
   assert.equal(execModelText(undefined), undefined);
-  assert.equal(execModelText({ model: "opus", effort: "high", model_source: "worker" }), "opus · high (worker)");
+  assert.equal(execModelText({ model: "opus", effort: "high", model_source: "role" }), "opus · high (role)");
   assert.equal(execModelText({ model: "sonnet", model_source: "default" }), "sonnet");
   assert.equal(execModelText({ model: "haiku", effort_dropped: true, model_source: "project_type_default" }), "haiku (project type default) — effort dropped: not supported by haiku");
 });

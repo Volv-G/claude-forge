@@ -9,17 +9,17 @@ export function supportedEfforts(info: ModelsInfo, model: string | null | undefi
   return hit ? hit.efforts : info.efforts;
 }
 
-/** Where a resolved model came from, in words ("role" = a built-in worker role, a "type" in the API). */
-export function sourceText(source: ModelSource | undefined, role?: string): string {
+/** Where a resolved model came from, in words. */
+export function sourceText(source: ModelSource | undefined, type?: string): string {
   switch (source) {
     case "node":
       return "set by the pipeline node";
-    case "worker":
-      return "set on this worker";
+    case "role":
+      return "set on this role";
     case "project_type_default":
-      return role ? `from the project default for the ${role} role` : "from the project default for its role";
+      return type ? `from the project default for the ${type} type` : "from the project default for its type";
     case "type":
-      return role ? `from the ${role} role` : "from its role";
+      return type ? `from the ${type} type` : "from its type";
     case "advisor":
       return "chosen by the model optimizer";
     case "default":
@@ -34,19 +34,19 @@ export function modelLabel(model?: string | null, effort?: string | null): strin
   return [model, effort].filter(Boolean).join(" · ") || "default";
 }
 
-/** What a worker inherits when it has no model/effort of its own: the project default for its role, then the role's. */
-export function inheritedChoice(roleId: string | undefined, models: ProjectModels | undefined, types: WorkerType[]): ModelChoice & { from: string } {
-  if (!roleId) return { from: "Claude Code's default" };
-  const pd = models?.type_defaults?.[roleId];
-  const t = types.find((x) => x.id === roleId);
+/** What a role inherits when it has no model/effort of its own: the project default for its type, then the type's. */
+export function inheritedChoice(typeId: string | undefined, models: ProjectModels | undefined, types: WorkerType[]): ModelChoice & { from: string } {
+  if (!typeId) return { from: "Claude Code's default" };
+  const pd = models?.type_defaults?.[typeId];
+  const t = types.find((x) => x.id === typeId);
   return {
     model: pd?.model ?? t?.model ?? undefined,
     effort: pd?.effort ?? t?.effort ?? undefined,
-    from: pd?.model || pd?.effort ? `the project default for the ${roleId} role` : `the ${roleId} role`,
+    from: pd?.model || pd?.effort ? `the project default for the ${typeId} type` : `the ${typeId} type`,
   };
 }
 
-/** The execution panel's model line: `opus · high (set on this worker)`, noting a dropped effort. */
+/** The execution panel's model line: `opus · high (set on this role)`, noting a dropped effort. */
 export function execModelText(a: Pick<AgentInfo, "model" | "effort" | "effort_dropped" | "model_source"> | undefined): string | undefined {
   if (!a?.model && !a?.effort) return undefined;
   const src = a.model_source && a.model_source !== "default" ? ` (${a.model_source.replace(/_/g, " ")})` : "";

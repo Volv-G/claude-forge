@@ -81,7 +81,7 @@ interface Project {
   worktrees_dir?: string;                 // absolute root for NEW worktrees (<dir>/<project>/<worker>/<name>); PATCH "" clears; see docs/worktrees.md
   worker_context?: string;                // rules added to EVERY worker's prompt (max 4000 chars). Readable by all signed-in users and in run logs: no secrets. PATCH "" clears; MCP update_project takes it too
   models?: {                              // model settings; omitted while at the defaults
-    type_defaults?: Record<string, { model?: string; effort?: string }>;  // per built-in worker type; beats the type's shipped model, loses to the worker's own and a node's
+    type_defaults?: Record<string, { model?: string; effort?: string }>;  // per built-in type; beats the type's shipped model, loses to the role's own and a node's
     selection: "off" | "advise" | "auto"; // the model optimizer's mode (docs/design/self-improvement.md section 7)
     allowed: string[];                    // models the optimizer may choose from, cheapest first (default haiku, sonnet, opus)
   };
@@ -205,7 +205,7 @@ PATCH  /api/projects/{id}/roles/{name} {labels?, kind?, worktree?, model?, effor
           model/effort: "" clears the override (inherit); model may be `auto`; a bad value or an unsupported pair is a 400.
           Model resolution of a turn (`role` = the role's own setting): node > role > project models.type_defaults[type] > the type's > Claude Code's default;
           effort follows the same chain and is dropped (AgentInfo.effort_dropped) when the model doesn't support it.
-          AgentInfo has effort, effort_dropped and model_source (node|worker|project_type_default|type|default|advisor).
+          AgentInfo has effort, effort_dropped and model_source (node|role|project_type_default|type|default|advisor).
 PATCH  /api/overseer {model?, effort?} -> {model, effort}   (prime_role; "" = default; `auto` refused; MCP `set_overseer_model`)
 GET    /api/worker-types -> WorkerType[]     (any signed-in user) {id, display_name, summary, role, model?, effort?, permission_mode?, allowed_tools, disallowed_tools, kind?}
 POST   /api/projects/{id}/roles {name, type, role?} -> Worker (201)  (prime_role; 400 bad name or unknown type, 409 exists)

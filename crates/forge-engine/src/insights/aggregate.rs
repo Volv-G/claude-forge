@@ -1,6 +1,6 @@
 //! The usage report: metrics of section 4.2 of docs/design/self-improvement.md over runs, project
 //! chats and (for an authorised `all` scope) the overseer's chat, grouped by project, pipeline,
-//! node, worker, role, model and week. It only reads: JSON/JSONL files, streamed line by line, within
+//! node, role, type, model and week. It only reads: JSON/JSONL files, streamed line by line, within
 //! the size limits of section 6. The report holds counts, sizes, durations, tool names, file paths
 //! and command names, never the contents of tool output.
 
@@ -151,10 +151,10 @@ pub struct Groups {
     pub by_pipeline: Vec<Group>,
     /// `<pipeline>/<node>`
     pub by_node: Vec<Group>,
-    /// `<project>/<worker>`
-    pub by_worker: Vec<Group>,
-    /// The built-in role of a worker (its `type` in `project.json`), or `custom`.
+    /// `<project>/<role>`
     pub by_role: Vec<Group>,
+    /// The built-in type of a role (its `type` in `project.json`), or `custom`.
+    pub by_type: Vec<Group>,
     pub by_model: Vec<Group>,
     /// Which level chose the model (`node`, `worker`, ...), for executions that recorded it.
     pub by_model_source: Vec<Group>,
@@ -211,10 +211,10 @@ pub struct SlowTask {
     pub max_ms: u64,
 }
 
-/// Prompt size of a worker: its own role text and the first user message of its executions.
+/// Prompt size of a role: its own instructions and the first user message of its executions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PromptSize {
-    /// `<project>/<worker>`
+    /// `<project>/<role>`
     pub worker: String,
     pub role_chars: u64,
     pub first_message_avg: u64,
@@ -265,7 +265,7 @@ struct Item {
 
 #[derive(Default)]
 struct ProjectInfo {
-    /// worker name -> (role/type, chars of its own role text)
+    /// role name -> (type, chars of its own instructions)
     workers: HashMap<String, (Option<String>, u64)>,
 }
 
@@ -609,8 +609,8 @@ pub fn aggregate(opts: &Options) -> anyhow::Result<Report> {
         by_project: group(&items, |i| Some(i.project.clone())),
         by_pipeline: group(&items, |i| Some(i.pipeline.clone())),
         by_node: group(&items, |i| Some(format!("{}/{}", i.pipeline, i.node))),
-        by_worker: group(&items, |i| (!i.worker.is_empty()).then(|| format!("{}/{}", i.project, i.worker))),
-        by_role: group(&items, |i| (!i.worker.is_empty()).then(|| i.role.clone())),
+        by_role: group(&items, |i| (!i.worker.is_empty()).then(|| format!("{}/{}", i.project, i.worker))),
+        by_type: group(&items, |i| (!i.worker.is_empty()).then(|| i.role.clone())),
         by_model: group(&items, |i| (!i.model.is_empty()).then(|| i.model.clone())),
         by_model_source: group(&items, |i| i.model_source.clone().filter(|s| !s.is_empty())),
         by_week: {

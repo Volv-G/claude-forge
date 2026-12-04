@@ -15,7 +15,7 @@ export interface WorkerType {
 }
 
 /** Where a resolved model came from. */
-export type ModelSource = "node" | "worker" | "project_type_default" | "type" | "default" | "advisor";
+export type ModelSource = "node" | "role" | "project_type_default" | "type" | "default" | "advisor";
 
 /** A model and/or effort choice. */
 export interface ModelChoice {
