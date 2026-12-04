@@ -5,22 +5,22 @@ use forge_pipeline::view::{graph_view, GraphView};
 use forge_pipeline::{parse_component, ComponentSpec, InputSpec};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
+/// A pipeline or component file (or built-in pipeline): name, file, text, parse result.
+type Entry = (String, PathBuf, String, Result<ComponentSpec, String>);
+
+/// The pipelines and components of some directories, plus built-in pipelines. Each file is
+/// read and parsed once per value (lazily); build a new value to see changed files.
 #[derive(Debug, Clone)]
 pub struct FileLibrary {
     pub pipeline_dirs: Vec<PathBuf>,
     pub component_dirs: Vec<PathBuf>,
-    /// Also offer the pipelines embedded in Forge (`investigate`, `consolidate`, `dev-loop`, `design-loop`).
-    pub builtin: bool,
+    /// Also offer these built-in pipelines, `(name, yaml)`; a file of the same name wins.
+    pub builtin: &'static [(&'static str, &'static str)],
+    pipelines: OnceLock<Vec<Entry>>,
+    components: OnceLock<Vec<Entry>>,
 }
-
-/// Pipelines shipped inside the binary: `(name, yaml)`.
-pub const BUILTIN_PIPELINES: &[(&str, &str)] = &[
-    (crate::knowledge::INVESTIGATE_PIPELINE_NAME, crate::knowledge::INVESTIGATE_PIPELINE),
-    (crate::knowledge::CONSOLIDATE_PIPELINE_NAME, crate::knowledge::CONSOLIDATE_PIPELINE),
-    ("dev-loop", include_str!("pipelines/dev-loop.yaml")),
-    ("design-loop", include_str!("pipelines/design-loop.yaml")),
-];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PipelineEntry {
@@ -64,6 +64,10 @@ fn file_stem(p: &Path) -> String {
 }
 
 impl FileLibrary {
+    pub fn new(pipeline_dirs: Vec<PathBuf>, component_dirs: Vec<PathBuf>, builtin: &'static [(&'static str, &'static str)]) -> Self {
+        FileLibrary { pipeline_dirs, component_dirs, builtin, pipelines: OnceLock::new(), components: OnceLock::new() }
+    }
+
     fn load(path: &Path) -> (String, Result<ComponentSpec, String>) {
         match std::fs::read_to_string(path) {
             Ok(text) => {
@@ -74,8 +78,8 @@ impl FileLibrary {
         }
     }
 
-    fn entries(dirs: &[PathBuf]) -> Vec<(String, PathBuf, String, Result<ComponentSpec, String>)> {
-        let mut out: Vec<(String, PathBuf, String, Result<ComponentSpec, String>)> = Vec::new();
+    fn entries(dirs: &[PathBuf]) -> Vec<Entry> {
+        let mut out: Vec<Entry> = Vec::new();
         for dir in dirs {
             for path in spec_files(dir) {
                 let (text, spec) = Self::load(&path);
@@ -89,63 +93,67 @@ impl FileLibrary {
         out
     }
 
-    /// Pipelines of the directories, then the embedded ones (a file of the same name wins).
-    fn pipeline_entries(&self) -> Vec<(String, PathBuf, String, Result<ComponentSpec, String>)> {
-        let mut out = Self::entries(&self.pipeline_dirs);
-        if self.builtin {
-            for (name, yaml) in BUILTIN_PIPELINES {
+    /// Pipelines of the directories, then the built-in ones (a file of the same name wins).
+    fn pipeline_entries(&self) -> &[Entry] {
+        self.pipelines.get_or_init(|| {
+            let mut out = Self::entries(&self.pipeline_dirs);
+            for (name, yaml) in self.builtin {
                 if !out.iter().any(|(n, ..)| n == name) {
                     out.push((name.to_string(), PathBuf::from("(built in)"), yaml.to_string(), parse_component(yaml)));
                 }
             }
-        }
-        out
+            out
+        })
+    }
+
+    fn component_entries(&self) -> &[Entry] {
+        self.components.get_or_init(|| Self::entries(&self.component_dirs))
     }
 
     pub fn list_pipelines(&self) -> Vec<PipelineEntry> {
         self.pipeline_entries()
-            .into_iter()
+            .iter()
             .map(|(name, path, _, spec)| match spec {
                 Ok(spec) => PipelineEntry {
-                    name,
+                    name: name.clone(),
                     description: spec.description.clone(),
                     file: path.display().to_string(),
                     inputs: spec.body.inputs.clone(),
-                    diagnostics: validate_component(&spec, self),
+                    diagnostics: validate_component(spec, self),
                 },
                 Err(e) => PipelineEntry {
-                    name,
+                    name: name.clone(),
                     description: None,
                     file: path.display().to_string(),
                     inputs: vec![],
-                    diagnostics: vec![Diagnostic { path: "/".into(), message: e }],
+                    diagnostics: vec![Diagnostic { path: "/".into(), message: e.clone() }],
                 },
             })
             .collect()
     }
 
     pub fn pipeline(&self, name: &str) -> Option<PipelineDetail> {
-        self.pipeline_entries().into_iter().find(|(n, ..)| n == name).map(|(name, path, yaml, spec)| {
-            let diagnostics = match &spec {
+        self.pipeline_entries().iter().find(|(n, ..)| n == name).map(|(name, path, yaml, spec)| {
+            let diagnostics = match spec {
                 Ok(s) => validate_component(s, self),
                 Err(e) => vec![Diagnostic { path: "/".into(), message: e.clone() }],
             };
             let graph = spec.as_ref().ok().and_then(|s| graph_view(s, self).ok());
-            PipelineDetail { name, file: path.display().to_string(), spec: spec.ok(), graph, yaml, diagnostics }
+            PipelineDetail { name: name.clone(), file: path.display().to_string(), spec: spec.clone().ok(), graph, yaml: yaml.clone(), diagnostics }
         })
     }
 
     pub fn list_components(&self) -> Vec<(String, String)> {
-        Self::entries(&self.component_dirs).into_iter().map(|(n, p, ..)| (n, p.display().to_string())).collect()
+        self.component_entries().iter().map(|(n, p, ..)| (n.clone(), p.display().to_string())).collect()
     }
 }
 
 impl ComponentLibrary for FileLibrary {
     fn get(&self, name: &str) -> Option<ComponentSpec> {
-        Self::entries(&self.component_dirs)
-            .into_iter()
+        self.component_entries()
+            .iter()
             .chain(self.pipeline_entries())
             .find(|(n, ..)| n == name)
-            .and_then(|(_, _, _, spec)| spec.ok())
+            .and_then(|(_, _, _, spec)| spec.clone().ok())
     }
 }

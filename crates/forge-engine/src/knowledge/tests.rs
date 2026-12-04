@@ -290,12 +290,12 @@ fn user_edits_write_revisions_and_status_changes_do_not() {
 
 #[test]
 fn the_investigate_pipeline_is_embedded_and_valid() {
-    let lib = crate::library::FileLibrary { pipeline_dirs: vec![], component_dirs: vec![], builtin: true };
+    let lib = crate::library::FileLibrary::new(vec![], vec![], crate::engine::BUILTIN_PIPELINES);
     let d = lib.pipeline(INVESTIGATE_PIPELINE_NAME).expect("embedded");
     assert!(d.spec.is_some(), "{:?}", d.diagnostics);
     assert!(!d.diagnostics.iter().any(forge_pipeline::validate::is_blocking), "{:?}", d.diagnostics);
     assert!(lib.list_pipelines().iter().any(|p| p.name == "investigate"));
-    let plain = crate::library::FileLibrary { builtin: false, ..lib };
+    let plain = crate::library::FileLibrary::new(vec![], vec![], &[]);
     assert!(plain.pipeline("investigate").is_none());
 }
 
@@ -348,14 +348,14 @@ fn a_missing_investigator_named_like_the_type_can_be_created_by_the_run() {
 
 #[test]
 fn all_builtin_pipelines_are_embedded_and_valid() {
-    let lib = crate::library::FileLibrary { pipeline_dirs: vec![], component_dirs: vec![], builtin: true };
+    let lib = crate::library::FileLibrary::new(vec![], vec![], crate::engine::BUILTIN_PIPELINES);
     for name in ["investigate", "consolidate", "dev-loop", "design-loop"] {
         let d = lib.pipeline(name).unwrap_or_else(|| panic!("{name} embedded"));
         assert!(d.spec.is_some(), "{name}: {:?}", d.diagnostics);
         assert!(!d.diagnostics.iter().any(forge_pipeline::validate::is_blocking), "{name}: {:?}", d.diagnostics);
     }
     // Built-in workers named in the pipelines are built-in types.
-    for (name, yaml) in crate::library::BUILTIN_PIPELINES {
+    for (name, yaml) in crate::engine::BUILTIN_PIPELINES {
         for line in yaml.lines().filter_map(|l| l.trim().strip_prefix("worker: ")) {
             if !line.contains("{{") && !line.starts_with("pipeline.") {
                 assert!(crate::worker_types::worker_type(line.trim()).is_some(), "{name}: worker {line}");

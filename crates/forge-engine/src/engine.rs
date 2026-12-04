@@ -131,14 +131,20 @@ struct Inner {
     events: Arc<crate::events::Events>,
 }
 
+/// Pipelines shipped inside the binary, `(name, yaml)`: the knowledge pipelines and the
+/// worker loops. The library only gets this list; it doesn't know what is in it.
+pub const BUILTIN_PIPELINES: &[(&str, &str)] = &[
+    (crate::knowledge::INVESTIGATE_PIPELINE_NAME, crate::knowledge::INVESTIGATE_PIPELINE),
+    (crate::knowledge::CONSOLIDATE_PIPELINE_NAME, crate::knowledge::CONSOLIDATE_PIPELINE),
+    ("dev-loop", include_str!("pipelines/dev-loop.yaml")),
+    ("design-loop", include_str!("pipelines/design-loop.yaml")),
+];
+
 impl Engine {
     pub fn new(config: EngineConfig) -> Result<Self> {
         let store = Store::new(&config.data_dir)?;
-        let library = Arc::new(FileLibrary {
-            pipeline_dirs: config.pipeline_dirs.clone(),
-            component_dirs: config.component_dirs.clone(),
-            builtin: true,
-        });
+        // Only a template: every use takes a fresh copy, so files are read again per use.
+        let library = Arc::new(FileLibrary::new(config.pipeline_dirs.clone(), config.component_dirs.clone(), BUILTIN_PIPELINES));
         let mut runtimes: HashMap<String, Arc<dyn AgentRuntime>> = HashMap::new();
         match ClaudeCodeRuntime::detect(config.claude_bin.clone()) {
             Some(bin) => {
@@ -299,8 +305,9 @@ impl Engine {
         &self.inner.config
     }
 
-    pub fn library(&self) -> &FileLibrary {
-        &self.inner.library
+    /// The shared library (the configured directories and the built-in pipelines), read afresh.
+    pub fn library(&self) -> FileLibrary {
+        self.inner.library.as_ref().clone()
     }
 
     pub fn projects(&self) -> &Arc<ProjectStore> {
@@ -320,19 +327,19 @@ impl Engine {
     pub fn project_library(&self, project: &str) -> FileLibrary {
         let mut pipeline_dirs = vec![self.inner.projects.pipelines_dir(project)];
         pipeline_dirs.extend(self.inner.config.pipeline_dirs.iter().cloned());
-        FileLibrary { pipeline_dirs, component_dirs: self.inner.config.component_dirs.clone(), builtin: true }
+        FileLibrary::new(pipeline_dirs, self.inner.config.component_dirs.clone(), BUILTIN_PIPELINES)
     }
 
     /// Only the project's own pipelines.
     pub fn project_pipelines(&self, project: &str) -> FileLibrary {
-        FileLibrary { pipeline_dirs: vec![self.inner.projects.pipelines_dir(project)], component_dirs: self.inner.config.component_dirs.clone(), builtin: false }
+        FileLibrary::new(vec![self.inner.projects.pipelines_dir(project)], self.inner.config.component_dirs.clone(), &[])
     }
 
     /// Validate pipeline text as it would be validated inside `project`.
     pub fn validate_in_project(&self, project: Option<&str>, text: &str) -> ValidationResult {
         let library = match project {
             Some(p) => Arc::new(self.project_library(p)),
-            None => self.inner.library.clone(),
+            None => Arc::new(self.library()),
         };
         match parse_component(text) {
             Ok(spec) => {
@@ -427,7 +434,7 @@ impl Engine {
         }
         let library: Arc<FileLibrary> = match &project {
             Some(p) => Arc::new(self.project_library(&p.id)),
-            None => self.inner.library.clone(),
+            None => Arc::new(self.library()),
         };
         let (pipeline_name, spec) = match (&req.pipeline, &req.yaml) {
             (Some(name), None) => {

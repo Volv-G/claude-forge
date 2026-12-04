@@ -322,7 +322,7 @@ fn rarely_useful_filter_lists_only_such_notes() {
 
 #[test]
 fn the_consolidate_pipeline_is_embedded_and_valid() {
-    let lib = crate::library::FileLibrary { pipeline_dirs: vec![], component_dirs: vec![], builtin: true };
+    let lib = crate::library::FileLibrary::new(vec![], vec![], crate::engine::BUILTIN_PIPELINES);
     let d = lib.pipeline(CONSOLIDATE_PIPELINE_NAME).expect("embedded");
     assert!(d.spec.is_some(), "{:?}", d.diagnostics);
     assert!(!d.diagnostics.iter().any(forge_pipeline::validate::is_blocking), "{:?}", d.diagnostics);
