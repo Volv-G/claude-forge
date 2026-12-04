@@ -99,11 +99,7 @@ pub(crate) fn normalize(p: &Path) -> PathBuf {
             },
         }
     };
-    let s = base.to_string_lossy().to_string();
-    let mut out = PathBuf::from(match s.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.starts_with("UNC") => rest.to_string(),
-        _ => s,
-    });
+    let mut out = crate::util::paths::clean_verbatim(base);
     for t in tail.iter().rev() {
         out.push(t);
     }

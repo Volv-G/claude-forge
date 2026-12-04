@@ -1,0 +1,8 @@
+//! Small helpers shared by several modules. Each caller keeps its own limits and
+//! fallbacks and passes them as parameters; nothing here picks a default for them.
+
+pub mod fsx;
+pub mod ids;
+pub mod paths;
+pub mod rate;
+pub mod secrets;

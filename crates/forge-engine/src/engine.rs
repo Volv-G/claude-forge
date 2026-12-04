@@ -592,13 +592,8 @@ pub struct RunPlan {
 }
 
 fn dunce_canonicalize(p: &Path) -> PathBuf {
-    let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     // Strip the `\\?\` verbatim prefix Windows adds; tools choke on it.
-    let s = c.to_string_lossy();
-    match s.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
-        _ => c,
-    }
+    crate::util::paths::clean_verbatim(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
 }
 
 /// Light coercion of user-provided argument values toward the declared type

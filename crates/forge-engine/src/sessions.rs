@@ -19,7 +19,7 @@ pub fn claude_config_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(d));
     }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    let home = crate::util::paths::home_dir()?;
     Some(PathBuf::from(home).join(".claude"))
 }
 

@@ -25,6 +25,7 @@ pub mod store;
 pub mod triggers;
 pub mod turn;
 pub mod types;
+pub mod util;
 pub mod worker_types;
 #[cfg(test)]
 mod turn_tests;

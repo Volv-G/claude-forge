@@ -166,7 +166,7 @@ pub fn decode_folder_name(folder: &str) -> String {
 /// Lowercase, `/` → `\`, no trailing separators and no `\\?\` prefix.
 pub fn normalize_path(p: &str) -> String {
     let p = p.trim().replace('/', "\\");
-    let p = p.strip_prefix("\\\\?\\").unwrap_or(&p);
+    let p = crate::util::paths::strip_verbatim(&p);
     p.trim_end_matches('\\').to_lowercase()
 }
 

@@ -202,11 +202,7 @@ fn trim_message(m: &str) -> String {
 }
 
 fn clean_path(p: &Path) -> PathBuf {
-    let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    match c.to_string_lossy().strip_prefix(r"\\?\") {
-        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
-        _ => c,
-    }
+    crate::util::paths::clean_verbatim(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
 }
 
 /// Check `worktree_env`: variable names and that the templates render.

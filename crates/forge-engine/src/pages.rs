@@ -5,11 +5,12 @@
 
 use crate::events::{valid_event_type, Actor, ActorKind, Events, EventSource, EventSourceKind, ForgeEvent, Target};
 use crate::projects::{valid_name, ProjectStore};
+use crate::util::rate::RateLimiter;
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -73,13 +74,13 @@ pub struct Pages {
     tx: broadcast::Sender<PageNotice>,
     /// Serializes writes (state patches, versions, deletes).
     write: Mutex<()>,
-    rate: Mutex<HashMap<(String, String, String), VecDeque<Instant>>>,
+    rate: RateLimiter<(String, String, String)>,
 }
 
 impl Pages {
     pub fn new(projects: Arc<ProjectStore>, events: Arc<Events>) -> Arc<Self> {
         let (tx, _) = broadcast::channel(256);
-        Arc::new(Pages { projects, events, tx, write: Mutex::new(()), rate: Mutex::new(HashMap::new()) })
+        Arc::new(Pages { projects, events, tx, write: Mutex::new(()), rate: RateLimiter::new(Duration::from_secs(60)).gc_above(10_000) })
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<PageNotice> {
@@ -299,19 +300,7 @@ impl Pages {
     }
 
     fn rate_ok_at(&self, project: &str, page: &str, client: &str, now: Instant) -> bool {
-        let mut m = self.rate.lock().unwrap();
-        if m.len() > 10_000 {
-            m.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) < Duration::from_secs(60)));
-        }
-        let q = m.entry((project.into(), page.into(), client.into())).or_default();
-        while q.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {
-            q.pop_front();
-        }
-        if q.len() >= MAX_EVENTS_PER_MINUTE {
-            return false;
-        }
-        q.push_back(now);
-        true
+        self.rate.hit((project.into(), page.into(), client.into()), MAX_EVENTS_PER_MINUTE, now)
     }
 
     /// Publish an event from a page. `ty` gets the `page.` prefix when missing;
@@ -353,19 +342,13 @@ pub fn page_event_type(ty: &str) -> Result<String> {
 }
 
 pub fn new_secret() -> String {
-    use base64::Engine as _;
-    let bytes: Vec<u8> = (0..24).map(|_| rand::random::<u8>()).collect();
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    crate::util::secrets::generate_base64(24)
 }
 
-pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
+pub use crate::util::secrets::ct_eq;
 
 fn write_atomic(path: &std::path::Path, text: &str) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)?;
+    crate::util::fsx::write_atomic(path, text.as_bytes())?;
     Ok(())
 }
 

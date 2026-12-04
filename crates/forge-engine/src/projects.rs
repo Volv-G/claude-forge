@@ -389,34 +389,16 @@ fn worker_key(project: &str, worker: &str, worktree: &str) -> String {
 
 /// Names usable as ids/file names: `[a-z0-9_-]`, 1..=64 chars, starting alphanumeric.
 pub fn valid_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    crate::util::ids::valid_slug(s, 64, true)
 }
 
 fn slugify(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.trim().chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.ends_with('-') && !out.is_empty() {
-            out.push('-');
-        }
-    }
-    let out = out.trim_end_matches('-').chars().take(48).collect::<String>();
-    if out.is_empty() {
-        "project".into()
-    } else {
-        out
-    }
+    crate::util::ids::slugify(name, 48, "project")
 }
 
 fn write_project(dir: &Path, p: &Project) -> Result<()> {
     std::fs::create_dir_all(dir.join("pipelines"))?;
-    let tmp = dir.join("project.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(p)?)?;
-    std::fs::rename(&tmp, dir.join("project.json"))?;
+    crate::util::fsx::write_atomic_via(&dir.join("project.json"), &dir.join("project.json.tmp"), &serde_json::to_vec_pretty(p)?)?;
     Ok(())
 }
 

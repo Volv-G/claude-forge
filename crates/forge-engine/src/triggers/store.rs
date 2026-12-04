@@ -3,21 +3,12 @@
 use super::*;
 
 pub(super) fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 40 && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    crate::util::ids::valid_slug(id, 40, false)
 }
 
 pub(super) fn slugify(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.trim().chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.ends_with('-') && !out.is_empty() {
-            out.push('-');
-        }
-    }
-    let out: String = out.trim_end_matches('-').chars().take(36).collect();
-    let out = out.trim_end_matches('-').to_string();
-    if out.is_empty() { "trigger".into() } else { out }
+    // The cut at 36 characters may leave a trailing dash.
+    crate::util::ids::slugify(name, 36, "trigger").trim_end_matches('-').to_string()
 }
 
 impl Triggers {
@@ -57,7 +48,7 @@ impl Triggers {
         let path = self.file(project);
         let tmp = path.with_extension("json.tmp");
         let text = serde_json::to_string_pretty(list).map_err(|e| TriggerError::Invalid(e.to_string()))?;
-        std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| TriggerError::Invalid(format!("can't save triggers: {e}")))
+        crate::util::fsx::write_atomic_via(&path, &tmp, text.as_bytes()).map_err(|e| TriggerError::Invalid(format!("can't save triggers: {e}")))
     }
 
     pub(super) fn mutate<R>(&self, project: &str, f: impl FnOnce(&mut Vec<Trigger>) -> Result<R, TriggerError>) -> Result<R, TriggerError> {

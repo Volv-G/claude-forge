@@ -3,10 +3,7 @@
 use super::*;
 
 /// Constant-time string comparison (hashes first so lengths don't leak).
-pub fn ct_eq(a: &str, b: &str) -> bool {
-    let (ha, hb) = (Sha256::digest(a.as_bytes()), Sha256::digest(b.as_bytes()));
-    ha.ct_eq(&hb).into()
-}
+pub use crate::util::secrets::ct_eq_str as ct_eq;
 
 pub(super) fn hex_decode(s: &str) -> Option<Vec<u8>> {
     if s.len() % 2 != 0 || !s.is_ascii() {
@@ -54,10 +51,7 @@ pub fn verify_webhook(secret: &str, github_secret: Option<&str>, p: &Presented, 
 }
 
 pub(super) fn generate_secret() -> String {
-    use rand::RngCore;
-    let mut b = [0u8; SECRET_BYTES];
-    rand::rngs::OsRng.fill_bytes(&mut b);
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    crate::util::secrets::generate_hex(SECRET_BYTES)
 }
 
 pub(super) fn mask(s: &str) -> String {
