@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { turnChip, turnChipHref } from "../src/util/turnStatus.ts";
-import type { TurnStatus } from "../src/api/types.ts";
+import type { TurnStatus } from "../src/api/types/index.ts";
 
 const t = (status: string, over: Partial<TurnStatus> = {}): TurnStatus => ({ status, summary: "", started_at: "2026-01-01T00:00:00Z", retries: 0, ...over });
 

@@ -1,0 +1,34 @@
+import type { ChatStatus } from "./chat";
+import type { Question } from "./questions";
+import type { LogEntry, TurnStatus } from "./runs";
+
+export interface OverseerCard {
+  id: string;
+  name: string;
+  description?: string;
+  workspace: string;
+  archived: boolean;
+  paused: boolean;
+  paused_at?: string;
+  /** The project's one-line status, set by its Prime. */
+  status?: string;
+  prime: { state: "idle" | "working" | "queued"; busy: boolean; queued: number; model?: string; can_edit: boolean; last_error?: string; last_turn?: TurnStatus };
+  active_runs: number;
+  /** Open questions the user can see. */
+  open_questions: number;
+  escalated_questions: number;
+  /** Questions the overseer still decides on. */
+  triage_questions: number;
+  workers: number;
+  last_activity?: string;
+  spend: { today: number; week: number; total: number };
+}
+
+export interface OverseerSnapshot {
+  seq: number;
+  entries: LogEntry[];
+  status: ChatStatus;
+  projects: OverseerCard[];
+  questions: Question[];
+  available: boolean;
+}

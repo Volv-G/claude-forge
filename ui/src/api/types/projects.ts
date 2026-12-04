@@ -1,0 +1,91 @@
+import type { ChatStatus } from "./chat";
+import type { PipelineListItem, RunSummary, TurnStatus } from "./runs";
+import type { Worker, WorktreeInfo } from "./workers";
+
+export interface Project {
+  id: string;
+  name: string;
+  description?: string;
+  workspace: string;
+  created_at: string;
+  created_by?: string;
+  prime: {
+    session_id?: string;
+    model?: string;
+    /** Imported Claude Code session Prime's next conversation forks from. */
+    fork_from?: string;
+    /** Session the current conversation was forked from. */
+    resumed_from?: string;
+    /** Prime may edit the workspace and run commands (default true); false = read-only. */
+    can_edit?: boolean;
+    last_turn?: TurnStatus;
+  };
+  workers: Record<string, Worker>;
+  /** Env var templates for runs in a worktree ({{ worktree.id|name|worker|slug|path }}). */
+  worktree_env?: Record<string, string>;
+  /** Folders (path templates) deleted when a worktree is merged/removed; unset: the CARGO_TARGET_DIR template of worktree_env. */
+  worktree_cleanup?: string[];
+  /** Archived projects are read-only (no chat, no new runs). */
+  archived_at?: string;
+  /** Paused: no new Prime turns and no new runs (messages queue). */
+  paused_at?: string;
+  /** One-line status set by Prime (what the project is focused on / waiting for). */
+  status?: string;
+  /** Knowledge base settings. */
+  knowledge?: { auto_recall: boolean; k: number };
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  description?: string;
+  workspace: string;
+  created_at: string;
+  worker_count: number;
+  pipeline_count: number;
+  run_count: number;
+  active_runs: number;
+  prime_busy: boolean;
+  last_activity?: string;
+  archived_at?: string;
+  paused_at?: string;
+  status?: string;
+}
+
+export interface ProjectDetail {
+  project: Project;
+  pipelines: PipelineListItem[];
+  runs: RunSummary[];
+  chat: ChatStatus;
+  worktrees?: WorktreeInfo[];
+}
+
+export interface CreateProjectRequest {
+  name: string;
+  description?: string;
+  workspace?: string;
+  /** Claude Code session id (or, for admins, a server path to a .jsonl) for Prime to continue. */
+  resume?: string;
+}
+
+/** A Claude Code session the server can read (GET /api/sessions). */
+export interface SessionInfo {
+  session_id: string;
+  folder: string;
+  workspace: string;
+  workspace_exact: boolean;
+  title?: string | null;
+  first_user_message?: string | null;
+  last_modified?: string | null;
+  size_bytes: number;
+  message_count: number;
+  store: string;
+  path: string;
+}
+
+export interface SessionList {
+  sessions: SessionInfo[];
+  total: number;
+  searched: string[];
+  note?: string;
+}

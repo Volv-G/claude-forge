@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { projectCost, projectCostTitle } from "../src/util/projectCost.ts";
-import type { ChatStatus, RunSummary } from "../src/api/types.ts";
+import type { ChatStatus, RunSummary } from "../src/api/types/index.ts";
 
 const status = (prime: number, runs?: number): ChatStatus => ({ busy: false, queued: 0, total_cost_usd: prime, runs_cost_usd: runs });
 const run = (id: string, cost: number) => ({ id, cost_usd: cost }) as RunSummary;

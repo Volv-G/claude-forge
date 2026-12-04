@@ -1,0 +1,14 @@
+// The API types by domain; `import … from "../api/types"` gets all of them.
+export * from "./auth";
+export * from "./chat";
+export * from "./knowledge";
+export * from "./overseer";
+export * from "./pages";
+export * from "./projects";
+export * from "./questions";
+export * from "./runs";
+export * from "./triggers";
+export * from "./workers";
+// Helpers that used to live here (now in util/).
+export { ROLE_RANK, hasRole } from "../../util/auth";
+export { workerHasMemory, workerLastUsed } from "../../util/workers";

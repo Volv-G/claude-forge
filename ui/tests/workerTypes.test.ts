@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { overrideLines, suggestWorkerName, typeBadge } from "../src/util/workerTypes.ts";
-import type { Worker, WorkerType } from "../src/api/types.ts";
+import type { Worker, WorkerType } from "../src/api/types/index.ts";
 
 const types: WorkerType[] = [
   { id: "coder", display_name: "Coder", summary: "s", role: "r", model: "sonnet", permission_mode: "acceptEdits", allowed_tools: ["Read", "Edit"], disallowed_tools: [] },

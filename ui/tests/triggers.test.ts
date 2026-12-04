@@ -12,7 +12,7 @@ import {
   targetSummary,
   webhookUrl,
 } from "../src/util/triggers.ts";
-import type { Trigger } from "../src/api/types.ts";
+import type { Trigger } from "../src/api/types/index.ts";
 
 test("webhook URLs are full and keep the app prefix", () => {
   assert.equal(webhookUrl("https://host.example/forge/", "my proj", "push"), "https://host.example/forge/hooks/my%20proj/push");

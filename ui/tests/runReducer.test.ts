@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { initialRunState, pickNewer, runReducer, type RunState } from "../src/util/runReducer.ts";
-import type { EventEnvelope, Execution, LogEntry, Run, RunSummary } from "../src/api/types.ts";
+import type { EventEnvelope, Execution, LogEntry, Run, RunSummary } from "../src/api/types/index.ts";
 
 function exec(id: string, extra: Partial<Execution> = {}): Execution {
   return { id, node_id: id, name: id, kind: "task", status: "running", depends_on: [], inputs: null, outputs: null, attempt: 1, max_attempts: 1, ...extra } as Execution;

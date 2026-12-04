@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { addEntry, chatInitial, chatReducer, type ChatState } from "../src/util/chatReducer.ts";
 import { projectTarget } from "../src/util/chatTarget.ts";
-import type { ChatSnapshot, ChatStatus, LogEntry, Question, RunSummary } from "../src/api/types.ts";
+import type { ChatSnapshot, ChatStatus, LogEntry, Question, RunSummary } from "../src/api/types/index.ts";
 
 const entry = (seq: number, text = `m${seq}`): LogEntry => ({ seq, ts: "2026-01-01T00:00:00Z", kind: "agent_text", text }) as LogEntry;
 const status = (busy: boolean) => ({ busy, queued: 0 }) as unknown as ChatStatus;

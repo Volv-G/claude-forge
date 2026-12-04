@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { groupNotices, worstLevel } from "../src/util/notices.ts";
-import type { LogEntry } from "../src/api/types.ts";
+import type { LogEntry } from "../src/api/types/index.ts";
 
 let seq = 0;
 const notice = (run_id: string | undefined, level: "info" | "success" | "warning" | "error" = "info", text = "t"): LogEntry => ({

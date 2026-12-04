@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { activityLabel, primeDot, primeLabel, questionSummary, overseerReducer, sortCards, spendLine, upsertCard, upsertQuestion, userQuestions } from "../src/util/overseer.ts";
-import type { OverseerCard, Question } from "../src/api/types.ts";
+import type { OverseerCard, Question } from "../src/api/types/index.ts";
 
 const card = (id: string, over: Partial<OverseerCard> = {}): OverseerCard => ({
   id,

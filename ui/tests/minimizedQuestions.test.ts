@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { isMinimized, minimize, parseMinimized, pruneMinimized, restore, MINIMIZED_MAX_AGE_MS } from "../src/util/minimizedQuestions.ts";
-import type { Question } from "../src/api/types.ts";
+import type { Question } from "../src/api/types/index.ts";
 
 const q = (id: string, over: Partial<Question> = {}): Question =>
   ({ id, project: "p", status: "open", asker: { kind: "prime" }, ...over }) as Question;

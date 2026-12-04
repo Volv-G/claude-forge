@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { agentHref, busyInstances, entriesSince, execHref, sortInstances, tailEntries, workerStatusLine } from "../src/util/agents.ts";
-import type { InstanceActivity, LogEntry, Worker } from "../src/api/types.ts";
+import type { InstanceActivity, LogEntry, Worker } from "../src/api/types/index.ts";
 
 const inst = (worktree: string, busy: boolean, last?: string): InstanceActivity => ({
   worktree,
