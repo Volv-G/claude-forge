@@ -351,6 +351,7 @@ pub fn apply_models_patch(cur: &crate::types::models::ModelSettings, v: &serde_j
                 }
             };
             let model = match field("model")? {
+                // `auto` stays off for the investigator: knowledge writing runs on a fixed model (design 7.1).
                 Some(m) => normalize_model(m, ty != crate::types::knowledge::KIND_INVESTIGATOR).map_err(|e| format!("models.type_defaults.{ty}: {e}"))?,
                 None => None,
             };

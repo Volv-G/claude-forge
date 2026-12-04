@@ -67,7 +67,7 @@ pub struct ModelChoice { pub model: Option<String>, pub effort: Option<String> }
 **Validation:**
 
 - A model is a known alias (`haiku`, `sonnet`, `opus`), the special `auto` (section 7), or a full model id matching `^claude-[a-z0-9.-]+$`.
-- Effort must be one of the const `EFFORT_LEVELS` (`low`, `medium`, `high`, `xhigh`, `max`). Step B1 checks this list against the `--effort` values the bundled Claude Code accepts and adjusts it.
+- Effort must be one of the const `EFFORT_LEVELS` (`low`, `medium`, `high`, `xhigh`, `max`), which is what `claude --help` lists for `--effort`. Model aliases are `haiku`, `sonnet`, `opus` and `fable`.
 - **Model and effort compatibility.** One const table, `EFFORT_SUPPORT: &[(model alias or id prefix, &[effort])]`, says which efforts a model supports. Unknown full ids are assumed to support all. Like `EFFORT_LEVELS`, it is checked against the installed Claude Code in step B1.
   - **Where the pair is known when it is saved** (`define_worker` with both model and effort, `update_project`, a type default, the pickers), an unsupported pair is **refused**, e.g. "effort `high` isn't supported by `haiku` (supported: none)".
   - **Where the pair only comes about at resolution** (e.g. a project type default of `haiku` plus a worker's own effort, or an advisor choosing `haiku` for a worker with effort set), the effort is **dropped**. `AgentInfo.effort_dropped = true` records it and the execution panel shows "effort dropped: not supported by haiku". A turn never fails because of it.
@@ -319,7 +319,7 @@ Writes need `prime_role`, because proposals change roles and pipelines, which is
   | `auto` | the advisor's choice is applied |
 
 - **Bounds:** the advisor chooses only from `models.allowed`, never below an optional floor (`type_defaults[type].min`, e.g. the reviewer never below `sonnet`), and never changes effort below the floor's effort.
-- **The investigator and the optimizer** are never `auto` in v1: knowledge writing and self-analysis stay on fixed models.
+- **The investigator and the optimizer** are never `auto` in v1: knowledge writing and self-analysis stay on fixed models. Implemented in B1: a type default of `auto` is refused for the `investigator` type (`apply_models_patch`); a worker's own model can still be `auto`.
 - **Prime and the overseer** have no advisor in v1: `auto` is refused for their model (section 2.1), and their turns make no advisor call (open question 1).
 - **Session stickiness:**
   - The prompt cache is per model, so switching a resumed session to another model makes the next turn re-read the whole context.

@@ -4,10 +4,15 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+// Source of the three lists below: the installed Claude Code CLI (`claude --help`): `--effort <level>`
+// takes low, medium, high, xhigh or max; `--model` takes an alias ('fable', 'opus', 'sonnet', ...) or a
+// full model name. Re-check them when Claude Code is upgraded.
+
 /// Effort levels Claude Code's `--effort` accepts.
 pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-/// Model aliases Claude Code accepts for `--model`.
-pub const MODEL_ALIASES: &[&str] = &["haiku", "sonnet", "opus"];
+/// Model aliases Claude Code accepts for `--model`, cheapest first (the optimizer's default `allowed` list
+/// is the first three: `fable` is a choice to make by hand).
+pub const MODEL_ALIASES: &[&str] = &["haiku", "sonnet", "opus", "fable"];
 /// The model value that means "let the advisor pick" (section 7). Valid for workers, type
 /// defaults and pipeline nodes only.
 pub const AUTO_MODEL: &str = "auto";
@@ -123,7 +128,7 @@ pub struct ModelSettings {
 }
 
 fn default_allowed() -> Vec<String> {
-    MODEL_ALIASES.iter().map(|s| s.to_string()).collect()
+    ["haiku", "sonnet", "opus"].iter().map(|s| s.to_string()).collect()
 }
 
 impl Default for ModelSettings {
@@ -168,6 +173,8 @@ mod tests {
     #[test]
     fn model_and_effort_validation() {
         assert_eq!(normalize_model(" opus ", false).unwrap().as_deref(), Some("opus"));
+        assert_eq!(normalize_model("fable", false).unwrap().as_deref(), Some("fable"));
+        assert_eq!(ModelSettings::default().allowed, vec!["haiku", "sonnet", "opus"]);
         assert_eq!(normalize_model("claude-opus-4-5", false).unwrap().as_deref(), Some("claude-opus-4-5"));
         assert_eq!(normalize_model("", false).unwrap(), None);
         assert!(normalize_model("gpt-4", false).is_err());

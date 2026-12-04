@@ -295,7 +295,7 @@ async fn model_and_effort_settings() {
     assert_eq!(e.http("PATCH", "/api/projects/demo", None, Some(json!({"prime_effort": "turbo"}))).await.0, StatusCode::BAD_REQUEST);
     let (st, v) = e.http("GET", "/api/models", None, None).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(v["aliases"], json!(["haiku", "sonnet", "opus"]));
+    assert_eq!(v["aliases"], json!(["haiku", "sonnet", "opus", "fable"]));
     assert_eq!(v["efforts"], json!(["low", "medium", "high", "xhigh", "max"]));
 }
 
