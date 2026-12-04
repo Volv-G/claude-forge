@@ -25,6 +25,8 @@ crate::util::wire::string_enum! {
         Prime = "prime",
         Trigger = "trigger",
         Event = "event",
+        /// A backlog item (docs/design/backlog.md).
+        Backlog = "backlog",
     }
 }
 

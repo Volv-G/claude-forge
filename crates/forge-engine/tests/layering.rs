@@ -162,6 +162,7 @@ fn the_scan_sees_the_known_edges() {
     assert!(edges["engine"].contains("projects"));
     assert!(edges["projects"].contains("types"));
     assert!(edges["chat"].contains("engine"));
+    assert!(edges["backlog"].contains("engine") && edges["backlog"].contains("worker_runs"));
 }
 
 #[test]

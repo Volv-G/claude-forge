@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn variants_round_trip_to_their_old_strings() {
         round_trip(vec![(NoticeLevel::Info, "info"), (NoticeLevel::Success, "success"), (NoticeLevel::Warning, "warning"), (NoticeLevel::Error, "error")]);
-        round_trip(vec![(RunOrigin::User, "user"), (RunOrigin::Prime, "prime"), (RunOrigin::Trigger, "trigger"), (RunOrigin::Event, "event")]);
+        round_trip(vec![(RunOrigin::User, "user"), (RunOrigin::Prime, "prime"), (RunOrigin::Trigger, "trigger"), (RunOrigin::Event, "event"), (RunOrigin::Backlog, "backlog")]);
         round_trip(vec![(Triage::Overseer, "overseer"), (Triage::Escalated, "escalated")]);
         round_trip(vec![(AskerKind::Prime, "prime"), (AskerKind::Agent, "agent")]);
         round_trip(vec![(DeliveryHow::Started, "started"), (DeliveryHow::Steered, "steered"), (DeliveryHow::Queued, "queued")]);
