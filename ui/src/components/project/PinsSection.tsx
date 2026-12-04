@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api/client";
-import type { PinScope, PinView } from "../api/types";
-import { useAction } from "../state/useAction";
-import { usePolling } from "../state/usePolling";
-import { copyText, fmtRelative } from "../util/format";
+import { api } from "../../api/client";
+import type { PinScope, PinView } from "../../api/types";
+import { useAction } from "../../state/useAction";
+import { usePolling } from "../../state/usePolling";
+import { copyText, fmtRelative } from "../../util/format";
 import {
   FILTER_FROM,
   PINS_CHANGED,
@@ -18,10 +18,10 @@ import {
   pinGlyph,
   pinKindText,
   safeHref,
-} from "../util/pins";
-import { LabelChip } from "./Labels";
-import { Modal } from "./ui/Modal";
-import { RowMenu } from "./ui/RowMenu";
+} from "../../util/pins";
+import { LabelChip } from "../Labels";
+import { Modal } from "../ui/Modal";
+import { RowMenu } from "../ui/RowMenu";
 import "./pins.css";
 
 export const UNPIN_CONFIRM = (title: string) => `Unpin “${title}”?\n\nOnly the pin goes away, not what it points at.`;
@@ -154,10 +154,10 @@ function PinRow({ pin, canManage, menu }: { pin: PinView; canManage: boolean; me
 
 /**
  * The "Pinned" section of a project panel (and of the overseer page): what matters right now,
- * shared by users and agents (docs/design/pins.md). `version` changes when the project's stored
- * state changed (the change notification), which reloads the list.
+ * shared by users and agents (docs/design/pins.md). It loads when opened and reloads on PINS_CHANGED, which
+ * the `pins` project change notification (and the chat's own pin actions) fire; there is no polling.
  */
-export function PinsSection({ scope, canManage, version }: { scope: PinScope; canManage: boolean; version?: unknown }) {
+export function PinsSection({ scope, canManage }: { scope: PinScope; canManage: boolean }) {
   const [pins, setPins] = useState<PinView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(true);
@@ -168,14 +168,9 @@ export function PinsSection({ scope, canManage, version }: { scope: PinScope; ca
   const key = scope === "overseer" ? "overseer" : scope.project;
   const reload = usePolling(
     () => api.pins(scope),
-    { onData: (r) => (setPins(r.pins), setError(null)), onError: (e) => setError(e.message), intervalMs: 15000, onReset: () => (setPins(null), setLabel(null)) },
+    { onData: (r) => (setPins(r.pins), setError(null)), onError: (e) => setError(e.message), onReset: () => (setPins(null), setLabel(null)) },
     [key],
   );
-  const first = useRef(true);
-  useEffect(() => {
-    if (first.current) first.current = false;
-    else void reload();
-  }, [version, reload]);
   // Pinned or unpinned elsewhere (a chat message's menu): reload.
   useEffect(() => {
     window.addEventListener(PINS_CHANGED, reload);

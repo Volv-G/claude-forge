@@ -27,7 +27,7 @@ export function useChatPins(chatId: string, scope: PinScope, canPin: boolean, fo
   const key = scope === "overseer" ? "overseer" : scope.project;
   const reload = usePolling(
     () => api.pins(scope, { kind: "chat_message" }),
-    { onData: (r) => setPins(r.pins), onError: () => {}, intervalMs: 20000, onReset: () => setPins([]) },
+    { onData: (r) => setPins(r.pins), onError: () => {}, onReset: () => setPins([]) },
     [key],
   );
   useEffect(() => {

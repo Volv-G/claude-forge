@@ -8,6 +8,7 @@ import { ProjectPanel } from "../components/project/ProjectPanel";
 import { useAuth } from "../state/auth";
 import { useChatStream } from "../state/chatState";
 import { navigate } from "../util/nav";
+import { announcePinsChanged } from "../util/pins";
 import { PanelResizer } from "../components/ui/PanelResizer";
 import { ViewSwitch } from "../components/ui/ViewSwitch";
 import { useDebouncedCallback } from "../state/useDebouncedCallback";
@@ -89,7 +90,11 @@ export function ProjectsPage({ projectId, focusPages = false, msg = null }: { pr
     void loadProjects();
   }, 600);
 
-  const chat = useChatStream(projectId, scheduleRefresh);
+  // The `pins` change notification (an agent or another user pinned or unpinned): tell the lists to reload.
+  const chat = useChatStream(projectId, (ev) => {
+    if (ev.type === "project" && ev.reason === "pins") announcePinsChanged();
+    scheduleRefresh();
+  });
   const project = detail?.project.id === projectId ? detail.project : null;
   const known = !projectId || !projects || projects.some((p) => p.id === projectId);
 

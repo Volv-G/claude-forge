@@ -11,8 +11,6 @@ interface Picked {
   bottom: number;
 }
 
-
-
 /** The text selection if it lies within ONE chat message (with its source), else null. */
 function readSelection(sourceOf: (seq: number) => string | undefined): Picked | null {
   const sel = window.getSelection();

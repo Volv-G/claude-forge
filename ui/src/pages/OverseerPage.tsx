@@ -1,5 +1,5 @@
 import { SurfaceHeader } from "../components/ui/SurfaceHeader";
-import { PinsSection } from "../components/PinsSection";
+import { PinsSection } from "../components/project/PinsSection";
 import { Icon } from "../components/Icon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { OVERSEER_ID, api } from "../api/client";

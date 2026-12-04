@@ -159,6 +159,7 @@ function PinMark({ seq }: { seq: number }) {
   ) : null;
 }
 
+/** Compact time on phones (full date in the tooltip), the full stamp on desktop. */
 function Time({ ts, className }: { ts: string; className?: string }) {
   const mobile = useIsMobile();
   return (
