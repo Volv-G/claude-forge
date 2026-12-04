@@ -110,9 +110,12 @@ impl RunHandle {
         handle
     }
 
-    pub(crate) fn emit_locked(&self, event: RunEvent) {
+    /// Broadcast an event of the run. The caller holds the state lock (the guard proves it), so
+    /// events are numbered in the order the state changed. Returns the event's seq.
+    pub(crate) fn emit(&self, _state: &MutexGuard<'_, Run>, event: RunEvent) -> u64 {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.events.send(EventEnvelope { seq, run_id: self.id.clone(), event });
+        seq
     }
 
     pub(crate) fn persist_snapshot(&self) {
@@ -123,7 +126,7 @@ impl RunHandle {
         let mut st = self.state.lock().unwrap();
         f(&mut st);
         let summary = st.summary();
-        self.emit_locked(RunEvent::Run { run: summary.clone() });
+        self.emit(&st, RunEvent::Run { run: summary.clone() });
         drop(st);
         self.persist_snapshot();
         let _ = self.global.send(GlobalEvent::Run(summary));
@@ -132,7 +135,7 @@ impl RunHandle {
     pub(crate) fn insert_exec(&self, exec: Execution) {
         let mut st = self.state.lock().unwrap();
         st.executions.insert(exec.id.clone(), exec.clone());
-        self.emit_locked(RunEvent::Execution { execution: exec.clone() });
+        self.emit(&st, RunEvent::Execution { execution: exec.clone() });
         drop(st);
         self.persist_snapshot();
         self.emit_global_exec(exec);
@@ -149,7 +152,7 @@ impl RunHandle {
         let e = st.executions.get_mut(exec_id)?;
         let out = f(e);
         let snapshot = e.clone();
-        self.emit_locked(RunEvent::Execution { execution: snapshot.clone() });
+        self.emit(&st, RunEvent::Execution { execution: snapshot.clone() });
         drop(st);
         self.persist_snapshot();
         self.emit_global_exec(snapshot);
@@ -175,9 +178,11 @@ impl RunHandle {
     }
 
     /// Emit a log entry; the caller holds the state lock (the guard proves it) and persists the returned entry.
-    fn log_locked(&self, _state: &MutexGuard<'_, Run>, exec_id: &str, body: LogBody) -> LogEntry {
+    fn log_locked(&self, state: &MutexGuard<'_, Run>, exec_id: &str, body: LogBody) -> LogEntry {
+        // The entry carries the seq its event is about to get (the state lock is held).
         let entry = LogEntry { seq: self.seq.load(Ordering::SeqCst) + 1, ts: Utc::now(), body };
-        self.emit_locked(RunEvent::Log { execution_id: exec_id.to_string(), entry: entry.clone() });
+        let seq = self.emit(state, RunEvent::Log { execution_id: exec_id.to_string(), entry: entry.clone() });
+        debug_assert_eq!(seq, entry.seq);
         entry
     }
 
@@ -193,7 +198,7 @@ impl RunHandle {
         let changed = f(self, &mut st);
         let summary = st.summary();
         if changed {
-            self.emit_locked(RunEvent::Run { run: summary.clone() });
+            self.emit(&st, RunEvent::Run { run: summary.clone() });
         }
         drop(st);
         let _ = self.persist.send(Persist::Log(ROOT_EXECUTION_ID.to_string(), entry));

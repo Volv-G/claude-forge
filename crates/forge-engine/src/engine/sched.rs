@@ -11,6 +11,20 @@ pub(super) fn is_negative(rn: &ResolvedNode, outputs: &Map<String, Value>) -> bo
     }
 }
 
+/// A change of the run's record that a scheduler step asks for. The scheduler only decides;
+/// `drive_run` applies the effects, in the order they were returned.
+pub(super) enum Effect {
+    InsertExec(Execution),
+}
+
+pub(super) fn apply_effects(run: &RunHandle, effects: Vec<Effect>) {
+    for e in effects {
+        match e {
+            Effect::InsertExec(exec) => run.insert_exec(exec),
+        }
+    }
+}
+
 pub(super) fn set_path(scope: &mut Value, key: &str, v: Value) {
     if !scope.is_object() {
         *scope = json!({});
@@ -469,7 +483,7 @@ impl Sched {
     }
 
     /// Start an activation of a node.
-    pub(super) fn begin(&mut self, ctx: &RunCtx, id: &str, stamp: Stamp, consumed: HashMap<String, u64>, token: CancellationToken) -> (String, Arc<ResolvedNode>) {
+    pub(super) fn begin(&mut self, id: &str, stamp: Stamp, consumed: HashMap<String, u64>, token: CancellationToken) -> (String, Arc<ResolvedNode>, Vec<Effect>) {
         self.take(id, consumed, &stamp);
         let n = self.nodes.get_mut(id).unwrap();
         n.activations += 1;
@@ -482,8 +496,7 @@ impl Sched {
         let exec = self.new_exec(id, activation);
         let exec_id = exec.id.clone();
         self.nodes.get_mut(id).unwrap().run_exec = exec_id.clone();
-        ctx.run.insert_exec(exec);
-        (exec_id, rn)
+        (exec_id, rn, vec![Effect::InsertExec(exec)])
     }
 
     /// An `any` node just fired round `count`: activations still running on an
@@ -523,8 +536,8 @@ impl Sched {
     /// required input nobody produced are skipped ("inputs never arrived"), so
     /// normal skip propagation resolves everything downstream. Returns whether
     /// anything changed.
-    pub(super) fn resolve_unarrived(&mut self, ctx: &RunCtx) -> bool {
-        let mut changed = false;
+    pub(super) fn resolve_unarrived(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
         for id in self.order.clone() {
             let n = &self.nodes[&id];
             if n.running || n.activations > 0 {
@@ -540,10 +553,9 @@ impl Sched {
                     merge_stamp(&mut stamp, &st);
                 }
             }
-            self.skip(ctx, &id, Some("inputs never arrived".into()), stamp, HashMap::new());
-            changed = true;
+            effects.extend(self.skip(&id, Some("inputs never arrived".into()), stamp, HashMap::new()));
         }
-        changed
+        effects
     }
 
     pub(super) fn new_exec(&self, id: &str, activation: u32) -> Execution {
@@ -593,7 +605,7 @@ impl Sched {
         merge_stamp(&mut n.consumed_stamp, stamp);
     }
 
-    pub(super) fn skip(&mut self, ctx: &RunCtx, id: &str, reason: Option<String>, stamp: Stamp, consumed: HashMap<String, u64>) {
+    pub(super) fn skip(&mut self, id: &str, reason: Option<String>, stamp: Stamp, consumed: HashMap<String, u64>) -> Vec<Effect> {
         self.take(id, consumed, &stamp);
         let n = self.nodes.get_mut(id).unwrap();
         n.activations += 1;
@@ -605,12 +617,12 @@ impl Sched {
         e.skip_reason = reason;
         e.ended_at = Some(Utc::now());
         e.outputs = json!({"enabled": false});
-        ctx.run.insert_exec(e);
         self.publish(id, HashMap::from([("enabled".to_string(), json!(false))]), &stamp);
+        vec![Effect::InsertExec(e)]
     }
 
     /// An `any` node fires. Returns the error if the activation failed (guard).
-    pub(super) fn fire(&mut self, ctx: &RunCtx, id: &str, step: Step) -> Option<String> {
+    pub(super) fn fire(&mut self, id: &str, step: Step) -> (Option<String>, Vec<Effect>) {
         match step {
             Step::Fire { source, value, mut stamp, consumed } => {
                 self.take(id, consumed, &stamp);
@@ -627,7 +639,7 @@ impl Sched {
                 e.outputs = outputs.clone();
                 e.started_at = Some(Utc::now());
                 e.ended_at = Some(Utc::now());
-                ctx.run.insert_exec(e);
+                let effects = vec![Effect::InsertExec(e)];
                 let values = HashMap::from([
                     ("value".to_string(), value),
                     ("source".to_string(), json!(source)),
@@ -635,7 +647,7 @@ impl Sched {
                     ("enabled".to_string(), json!(true)),
                 ]);
                 self.publish(id, values, &stamp);
-                None
+                (None, effects)
             }
             Step::Exhaust { stamp, consumed } => {
                 self.take(id, consumed, &stamp);
@@ -653,22 +665,20 @@ impl Sched {
                 if wired {
                     e.status = ExecStatus::Succeeded;
                     e.outputs = json!({"exhausted": true, "enabled": true});
-                    ctx.run.insert_exec(e);
                     let values = HashMap::from([("exhausted".to_string(), json!(true)), ("enabled".to_string(), json!(true))]);
                     self.publish_only(id, values, &stamp);
-                    None
+                    (None, vec![Effect::InsertExec(e)])
                 } else {
                     e.status = ExecStatus::Failed;
                     let error = format!("`{id}` received an input after its {max} allowed activation(s) (max_activations); wire its `exhausted` output to handle this");
                     e.error = Some(error.clone());
                     e.outputs = json!({"enabled": false});
                     let exec_id = e.id.clone();
-                    ctx.run.insert_exec(e);
                     self.publish(id, HashMap::from([("enabled".to_string(), json!(false))]), &stamp);
-                    Some(format!("{exec_id}: {error}"))
+                    (Some(format!("{exec_id}: {error}")), vec![Effect::InsertExec(e)])
                 }
             }
-            _ => None,
+            _ => (None, Vec::new()),
         }
     }
 
@@ -870,5 +880,65 @@ nodes:
         let b = sched("nodes:\n  f: { task: { script: x }, inputs: { n: w.count } }\n  w: { any: { max_activations: 2 }, inputs: { a: f.stdout } }\n");
         assert_eq!(a.order, b.order);
         assert_eq!(a.order, vec!["w", "f"]);
+    }
+    fn inserted(effects: Vec<Effect>) -> Vec<Execution> {
+        effects.into_iter().map(|Effect::InsertExec(e)| e).collect()
+    }
+
+    #[test]
+    fn skip_records_a_skipped_execution_and_publishes_enabled_false() {
+        let mut s = sched(JOIN2);
+        let ex = inserted(s.skip("n", Some("why".into()), Stamp::new(), HashMap::new()));
+        assert_eq!(ex.len(), 1);
+        assert_eq!((ex[0].id.as_str(), ex[0].status, ex[0].skip_reason.as_deref()), ("n#1", ExecStatus::Skipped, Some("why")));
+        assert_eq!(ex[0].outputs, json!({"enabled": false}));
+        assert!(s.nodes["n"].out_skipped && s.nodes["n"].activations == 1);
+        assert_eq!(s.vals[&("n".to_string(), "enabled".to_string())].v, Some(json!(false)));
+    }
+
+    #[test]
+    fn firing_an_any_node_records_a_succeeded_execution_and_publishes_its_outputs() {
+        let mut s = sched(LOOP);
+        let step = Step::Fire { source: "a".into(), value: json!(7), stamp: Stamp::new(), consumed: HashMap::new() };
+        let (error, effects) = s.fire("w", step);
+        assert!(error.is_none());
+        let ex = inserted(effects);
+        assert_eq!(ex.len(), 1);
+        assert_eq!(ex[0].status, ExecStatus::Succeeded);
+        assert_eq!(ex[0].outputs, json!({"value": 7, "source": "a", "count": 1, "enabled": true}));
+        assert_eq!(s.nodes["w"].firings, 1);
+        assert_eq!(s.vals[&("w".to_string(), "count".to_string())].v, Some(json!(1)));
+        // The round is part of the stamp of what it published.
+        assert_eq!(s.vals[&("w".to_string(), "count".to_string())].stamp, stamp(&[("w", 1)]));
+    }
+
+    #[test]
+    fn exhausting_an_any_node_fails_unless_its_exhausted_output_is_wired() {
+        let mut s = sched(LOOP);
+        let (error, effects) = s.fire("w", Step::Exhaust { stamp: Stamp::new(), consumed: HashMap::new() });
+        let error = error.expect("the guard trips");
+        assert!(error.starts_with("w#1: ") && error.contains("max_activations"), "{error}");
+        let ex = inserted(effects);
+        assert_eq!((ex.len(), ex[0].status), (1, ExecStatus::Failed));
+        // Wired: a normal activation carrying exhausted = true.
+        let mut s = sched(LOOP);
+        s.nodes.get_mut("w").unwrap().exhausted_wired = true;
+        let (error, effects) = s.fire("w", Step::Exhaust { stamp: Stamp::new(), consumed: HashMap::new() });
+        assert!(error.is_none());
+        let ex = inserted(effects);
+        assert_eq!((ex.len(), ex[0].status), (1, ExecStatus::Succeeded));
+        assert_eq!(ex[0].outputs, json!({"exhausted": true, "enabled": true}));
+    }
+
+    #[test]
+    fn nodes_whose_inputs_never_arrive_are_skipped_once() {
+        let mut s = sched("nodes:
+  a: { task: { script: x } }
+  b: { task: { script: x }, inputs: { v: a.stdout } }
+");
+        let ex = inserted(s.resolve_unarrived());
+        assert_eq!(ex.len(), 1);
+        assert_eq!((ex[0].node_id.as_str(), ex[0].status, ex[0].skip_reason.as_deref()), ("b", ExecStatus::Skipped, Some("inputs never arrived")));
+        assert!(s.resolve_unarrived().is_empty(), "a node that was handled is not skipped again");
     }
 }

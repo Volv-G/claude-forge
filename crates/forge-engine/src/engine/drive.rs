@@ -60,16 +60,18 @@ pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: 
                         if sched.ancestors_busy(&id, &pending) {
                             continue;
                         }
-                        sched.skip(&ctx, &id, Some(reason), stamp, consumed);
+                        apply_effects(&ctx.run, sched.skip(&id, Some(reason), stamp, consumed));
                         progressed = true;
                     }
                     Step::Skip { reason, stamp, consumed } => {
-                        sched.skip(&ctx, &id, Some(reason), stamp, consumed);
+                        apply_effects(&ctx.run, sched.skip(&id, Some(reason), stamp, consumed));
                         progressed = true;
                     }
                     step @ (Step::Fire { .. } | Step::Exhaust { .. }) => {
                         let fired = matches!(step, Step::Fire { .. });
-                        if let Some(e) = sched.fire(&ctx, &id, step) {
+                        let (error, effects) = sched.fire(&id, step);
+                        apply_effects(&ctx.run, effects);
+                        if let Some(e) = error {
                             failed = true;
                             halted = true;
                             guard_error.get_or_insert(e);
@@ -89,7 +91,8 @@ pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: 
                             continue;
                         }
                         let token = cancel.child_token();
-                        let (exec_id, rn) = sched.begin(&ctx, &id, stamp, consumed, token.clone());
+                        let (exec_id, rn, effects) = sched.begin(&id, stamp, consumed, token.clone());
+                        apply_effects(&ctx.run, effects);
                         let fut = exec_node(ctx.clone(), exec_id, rn, inputs, token);
                         let id2 = id.clone();
                         let handle = joinset.spawn(async move {
@@ -122,7 +125,10 @@ pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: 
                 continue;
             }
             // Nothing is ready or running: resolve nodes that can never run.
-            if sched.resolve_unarrived(&ctx) {
+            let effects = sched.resolve_unarrived();
+            let changed = !effects.is_empty();
+            apply_effects(&ctx.run, effects);
+            if changed {
                 continue;
             }
             break;
