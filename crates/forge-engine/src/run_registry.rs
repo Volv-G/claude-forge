@@ -8,7 +8,7 @@ use chrono::Utc;
 use indexmap::IndexMap;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -33,10 +33,103 @@ pub(crate) struct ExecControl {
     pub(crate) input: Option<mpsc::UnboundedSender<crate::runtime::AgentMessage>>,
 }
 
+/// What a run asks the persister to write.
 pub(crate) enum Persist {
     Snapshot,
     Log(String, LogEntry),
     Raw(String, String),
+}
+
+enum Job {
+    Snapshot { run_id: String, handle: Weak<RunHandle> },
+    Log { run_id: String, exec_id: String, entry: LogEntry },
+    Raw { run_id: String, exec_id: String, line: String },
+    /// Answered once everything queued before it has been written.
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+/// The one thread that writes every run's files: it appends logs in the order they were
+/// queued and coalesces snapshots (the latest state of a run at write time wins). It keeps
+/// running until every sender is gone, and then has written everything queued.
+pub(crate) struct Persister {
+    tx: std::sync::mpsc::Sender<Job>,
+}
+
+impl Persister {
+    pub(crate) fn new(store: Store) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("persist-runs".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    let mut batch = vec![first];
+                    while let Ok(more) = rx.try_recv() {
+                        batch.push(more);
+                    }
+                    let mut snapshots: Vec<(String, Weak<RunHandle>)> = Vec::new();
+                    let mut flushes = Vec::new();
+                    for job in batch {
+                        match job {
+                            Job::Snapshot { run_id, handle } => {
+                                if !snapshots.iter().any(|(id, _)| *id == run_id) {
+                                    snapshots.push((run_id, handle));
+                                }
+                            }
+                            Job::Log { run_id, exec_id, entry } => {
+                                if let Err(e) = store.append_log(&run_id, &exec_id, &entry) {
+                                    tracing::warn!("log write failed: {e}");
+                                }
+                            }
+                            Job::Raw { run_id, exec_id, line } => {
+                                let _ = store.append_raw(&run_id, &exec_id, &line);
+                            }
+                            Job::Flush(done) => flushes.push(done),
+                        }
+                    }
+                    for (_, handle) in snapshots {
+                        let Some(h) = handle.upgrade() else { continue };
+                        let run = h.state.lock().unwrap().clone();
+                        drop(h);
+                        if let Err(e) = store.save_run(&run) {
+                            tracing::warn!("snapshot write failed: {e}");
+                        }
+                    }
+                    for done in flushes {
+                        let _ = done.send(());
+                    }
+                }
+            })
+            .expect("spawn persistence thread");
+        Persister { tx }
+    }
+
+    /// Wait until everything queued so far has been written.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn flush(&self) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        if self.tx.send(Job::Flush(tx)).is_ok() {
+            let _ = rx.recv();
+        }
+    }
+}
+
+/// A run's way to the persister.
+pub(crate) struct RunPersist {
+    tx: std::sync::mpsc::Sender<Job>,
+    run_id: String,
+    handle: Weak<RunHandle>,
+}
+
+impl RunPersist {
+    pub(crate) fn send(&self, p: Persist) -> Result<(), ()> {
+        let run_id = self.run_id.clone();
+        let job = match p {
+            Persist::Snapshot => Job::Snapshot { run_id, handle: self.handle.clone() },
+            Persist::Log(exec_id, entry) => Job::Log { run_id, exec_id, entry },
+            Persist::Raw(exec_id, line) => Job::Raw { run_id, exec_id, line },
+        };
+        self.tx.send(job).map_err(|_| ())
+    }
 }
 
 pub struct RunHandle {
@@ -50,64 +143,26 @@ pub struct RunHandle {
     pub(crate) cancel: CancellationToken,
     pub(crate) paused_tx: watch::Sender<bool>,
     pub(crate) controls: Mutex<HashMap<String, ExecControl>>,
-    pub(crate) persist: std::sync::mpsc::Sender<Persist>,
+    pub(crate) persist: RunPersist,
 }
 
 impl RunHandle {
-    pub(crate) fn new(run: Run, store: Store, global: broadcast::Sender<GlobalEvent>) -> Arc<Self> {
+    pub(crate) fn new(run: Run, persister: &Persister, global: broadcast::Sender<GlobalEvent>) -> Arc<Self> {
         let (events, _) = broadcast::channel(8192);
         let (paused_tx, _) = watch::channel(run.paused);
-        let (ptx, prx) = std::sync::mpsc::channel::<Persist>();
-        let handle = Arc::new(RunHandle {
+        Arc::new_cyclic(|weak| RunHandle {
             id: run.id.clone(),
             project_id: run.project_id.clone(),
             origin: run.origin.clone(),
             global,
+            persist: RunPersist { tx: persister.tx.clone(), run_id: run.id.clone(), handle: weak.clone() },
             state: Mutex::new(run),
             seq: AtomicU64::new(0),
             events,
             cancel: CancellationToken::new(),
             paused_tx,
             controls: Mutex::new(HashMap::new()),
-            persist: ptx,
-        });
-        // Persistence thread: appends logs in order, coalesces snapshots.
-        let weak = Arc::downgrade(&handle);
-        let run_id = handle.id.clone();
-        std::thread::Builder::new()
-            .name(format!("persist-{run_id}"))
-            .spawn(move || {
-                while let Ok(first) = prx.recv() {
-                    let mut snapshot = false;
-                    let mut batch = vec![first];
-                    while let Ok(more) = prx.try_recv() {
-                        batch.push(more);
-                    }
-                    for m in batch {
-                        match m {
-                            Persist::Snapshot => snapshot = true,
-                            Persist::Log(exec, entry) => {
-                                if let Err(e) = store.append_log(&run_id, &exec, &entry) {
-                                    tracing::warn!("log write failed: {e}");
-                                }
-                            }
-                            Persist::Raw(exec, line) => {
-                                let _ = store.append_raw(&run_id, &exec, &line);
-                            }
-                        }
-                    }
-                    if snapshot {
-                        let Some(h) = weak.upgrade() else { break };
-                        let run = h.state.lock().unwrap().clone();
-                        drop(h);
-                        if let Err(e) = store.save_run(&run) {
-                            tracing::warn!("snapshot write failed: {e}");
-                        }
-                    }
-                }
-            })
-            .expect("spawn persistence thread");
-        handle
+        })
     }
 
     /// Broadcast an event of the run. The caller holds the state lock (the guard proves it), so
@@ -214,11 +269,18 @@ impl RunHandle {
 pub struct RunRegistry {
     runs: RwLock<IndexMap<String, Arc<RunHandle>>>,
     store: Store,
+    persister: Persister,
 }
 
 impl RunRegistry {
     pub fn new(store: Store) -> Self {
-        RunRegistry { runs: RwLock::new(IndexMap::new()), store }
+        let persister = Persister::new(store.clone());
+        RunRegistry { runs: RwLock::new(IndexMap::new()), store, persister }
+    }
+
+    /// The persister every run of this registry writes through.
+    pub(crate) fn persister(&self) -> &Persister {
+        &self.persister
     }
 
     pub(crate) fn insert(&self, handle: Arc<RunHandle>) {
@@ -385,7 +447,7 @@ mod tests {
             executions: IndexMap::new(),
         };
         let (global, _) = broadcast::channel(16);
-        let h = RunHandle::new(run, f.registry.store.clone(), global);
+        let h = RunHandle::new(run, f.registry.persister(), global);
         f.registry.insert(h.clone());
         h
     }
@@ -483,5 +545,35 @@ mod tests {
         done.update_run(|r| r.status = RunStatus::Succeeded);
         assert_eq!(f.registry.active_runs("p", "w/1"), vec!["a".to_string()]);
         assert!(f.registry.active_runs("p", "").is_empty());
+    }
+
+    #[test]
+    fn one_persister_writes_interleaved_runs_completely_and_in_order() {
+        let f = fixture("persist");
+        let a = add_run(&f, "ra", None, None);
+        let b = add_run(&f, "rb", None, None);
+        let say = |h: &Arc<RunHandle>, exec: &str, text: String| h.log(exec, LogBody::System { text });
+        for i in 0..30 {
+            say(&a, "n#1", format!("a{i}"));
+            say(&b, "n#1", format!("b{i}"));
+            a.update_run(|r| r.label = Some(format!("a-label-{i}")));
+            b.update_run(|r| r.label = Some(format!("b-label-{i}")));
+            say(&a, "m#1", format!("am{i}"));
+        }
+        f.registry.persister().flush();
+        let store = f.registry.store.clone();
+        let texts = |run: &str, exec: &str| -> Vec<String> {
+            store.read_log(run, exec).into_iter().map(|e| match e.body { LogBody::System { text } => text, _ => String::new() }).collect()
+        };
+        let seq = |p: &str, n: usize| (0..n).map(|i| format!("{p}{i}")).collect::<Vec<_>>();
+        assert_eq!(texts("ra", "n#1"), seq("a", 30));
+        assert_eq!(texts("rb", "n#1"), seq("b", 30));
+        assert_eq!(texts("ra", "m#1"), seq("am", 30));
+        assert!(texts("rb", "m#1").is_empty());
+        // The snapshots are the latest state of each run.
+        let runs = store.load_runs();
+        let label = |id: &str| runs.iter().find(|r| r.id == id).and_then(|r| r.label.clone());
+        assert_eq!(label("ra").as_deref(), Some("a-label-29"));
+        assert_eq!(label("rb").as_deref(), Some("b-label-29"));
     }
 }

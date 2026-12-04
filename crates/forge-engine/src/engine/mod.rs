@@ -319,7 +319,7 @@ impl Engine {
                 }
                 let _ = self.inner.store.save_run(&run);
             }
-            let handle = RunHandle::new(run, self.inner.store.clone(), self.inner.global.clone());
+            let handle = RunHandle::new(run, self.inner.registry.persister(), self.inner.global.clone());
             self.inner.registry.insert(handle);
         }
     }
@@ -661,7 +661,7 @@ impl Engine {
             outputs: Value::Null,
             executions,
         };
-        let handle = RunHandle::new(run.clone(), self.inner.store.clone(), self.inner.global.clone());
+        let handle = RunHandle::new(run.clone(), self.inner.registry.persister(), self.inner.global.clone());
         handle.persist_snapshot();
         let _ = self.inner.global.send(GlobalEvent::Run(run.summary()));
         self.inner.registry.insert(handle.clone());

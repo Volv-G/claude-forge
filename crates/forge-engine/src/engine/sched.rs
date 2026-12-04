@@ -881,6 +881,7 @@ nodes:
         assert_eq!(a.order, b.order);
         assert_eq!(a.order, vec!["w", "f"]);
     }
+
     fn inserted(effects: Vec<Effect>) -> Vec<Execution> {
         effects.into_iter().map(|Effect::InsertExec(e)| e).collect()
     }
