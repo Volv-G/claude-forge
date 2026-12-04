@@ -6,7 +6,7 @@ use crate::projects::ProjectStore;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -110,7 +110,7 @@ impl ForgeEvent {
     }
 }
 
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
@@ -215,12 +215,6 @@ impl Events {
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).context("can't write the events file")?;
             writeln!(f, "{line}")?;
         }
-        // Recorded before the broadcast: the delivery watcher updates these records.
-        if ev.source.kind == EventSourceKind::Page && !ev.targets.is_empty() {
-            if let Some(page) = &ev.source.id {
-                self.deliveries.sent(&ev.project, page, &ev.id, &ev.r#type, &ev.targets);
-            }
-        }
         let _ = self.tx.send(ev.clone());
         Ok(ev)
     }
@@ -258,61 +252,12 @@ impl Events {
         out.drain(..skip);
         out
     }
-
-    // -- events Forge itself produces ------------------------------------------
-
-    /// `run.finished` / `run.failed` / `run.cancelled` for a run of a project.
-    pub fn emit_run_finished(&self, run: &crate::model::Run) {
-        use crate::model::RunStatus;
-        let Some(project) = run.project_id.as_deref() else { return };
-        let (ty, status) = match run.status {
-            RunStatus::Succeeded => ("run.finished", "succeeded"),
-            RunStatus::Failed => ("run.failed", "failed"),
-            RunStatus::Cancelled => ("run.cancelled", "cancelled"),
-            RunStatus::Running => return,
-        };
-        let outputs = if run.outputs.is_null() {
-            Value::Null
-        } else {
-            let s = run.outputs.to_string();
-            if s.len() <= 2000 { run.outputs.clone() } else { Value::String(clip(&s, 2000)) }
-        };
-        let data = json!({
-            "run_id": run.id, "pipeline": run.pipeline_name, "label": run.label, "status": status,
-            "outputs": outputs, "worktree": run.worktree, "origin": run.origin, "error": run.error,
-        });
-        self.emit(
-            ForgeEvent::new(project, EventSource::new(EventSourceKind::Run, Some(run.id.clone())), ty, data)
-                .with_actor(Actor::system())
-                .with_cause(run.trigger.clone()),
-        );
-    }
-
-    /// `question.answered` / `question.dismissed` for a question of a project.
-    pub fn emit_question(&self, q: &crate::questions::Question) {
-        use crate::questions::QuestionStatus;
-        let Some(project) = q.project.as_deref() else { return };
-        let ty = match q.status {
-            QuestionStatus::Answered => "question.answered",
-            QuestionStatus::Dismissed => "question.dismissed",
-            _ => return,
-        };
-        let answer = match q.status {
-            QuestionStatus::Answered => q.answer.as_ref().map(|a| a.display()),
-            _ => q.explanation.clone(),
-        };
-        let data = json!({
-            "question_id": q.id, "question": q.question, "answer": answer, "run_id": q.run_id,
-            "prime": q.asker.is_prime(), "worker": q.asker.worker,
-        });
-        let actor = q.resolved_by.as_deref().map(|n| Actor::new(ActorKind::User, n)).unwrap_or_else(Actor::system);
-        self.emit(ForgeEvent::new(project, EventSource::new(EventSourceKind::Question, Some(q.id.clone())), ty, data).with_actor(actor));
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn store(tag: &str) -> (Arc<ProjectStore>, String, PathBuf) {
         let root = std::env::temp_dir().join(format!("forge-events-{tag}-{}", rand::random::<u32>()));

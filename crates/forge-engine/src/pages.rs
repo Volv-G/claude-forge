@@ -328,7 +328,14 @@ impl Pages {
                 t
             }
         };
-        let ev = ForgeEvent::new(project, EventSource::new(EventSourceKind::Page, Some(info.id.clone())), &ty, data).with_actor(actor).with_targets(targets);
+        let mut ev = ForgeEvent::new(project, EventSource::new(EventSourceKind::Page, Some(info.id.clone())), &ty, data).with_actor(actor).with_targets(targets);
+        if ev.id.trim().is_empty() {
+            ev.id = uuid::Uuid::new_v4().to_string();
+        }
+        // Recorded before the publish: the delivery watcher updates these records.
+        if !ev.targets.is_empty() {
+            self.events.deliveries().sent(project, &info.id, &ev.id, &ev.r#type, &ev.targets);
+        }
         self.events.publish(ev)
     }
 }

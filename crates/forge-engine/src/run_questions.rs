@@ -3,13 +3,34 @@
 //! "waiting for you" flag of the asking node, and delivery of answers to non-blocking askers.
 
 use crate::error::EngineError;
-use crate::events::Events;
+use crate::events::{Actor, ActorKind, EventSource, EventSourceKind, Events, ForgeEvent};
 use crate::model::LogBody;
 use crate::projects::ProjectStore;
 use crate::questions::{self, Asker, NewQuestion, Pending, Question, QuestionError, QuestionStatus, QuestionStore};
 use crate::run_registry::{RunHandle, RunRegistry};
 use serde::Serialize;
+use serde_json::json;
 use std::sync::{Arc, Weak};
+
+/// `question.answered` / `question.dismissed` for a question of a project.
+fn emit_question(events: &Events, q: &crate::questions::Question) {
+    let Some(project) = q.project.as_deref() else { return };
+    let ty = match q.status {
+        QuestionStatus::Answered => "question.answered",
+        QuestionStatus::Dismissed => "question.dismissed",
+        _ => return,
+    };
+    let answer = match q.status {
+        QuestionStatus::Answered => q.answer.as_ref().map(|a| a.display()),
+        _ => q.explanation.clone(),
+    };
+    let data = json!({
+        "question_id": q.id, "question": q.question, "answer": answer, "run_id": q.run_id,
+        "prime": q.asker.is_prime(), "worker": q.asker.worker,
+    });
+    let actor = q.resolved_by.as_deref().map(|n| Actor::new(ActorKind::User, n)).unwrap_or_else(Actor::system);
+    events.emit(ForgeEvent::new(project, EventSource::new(EventSourceKind::Question, Some(q.id.clone())), ty, data).with_actor(actor));
+}
 
 /// A question plus whether the node that asked it still exists.
 #[derive(Debug, Clone, Serialize)]
@@ -71,7 +92,7 @@ impl RunQuestions {
     /// Keep the node's "waiting for you" flag right and deliver answers to
     /// non-blocking askers (called after every question change).
     fn on_question_changed(&self, q: &Question) {
-        self.events.emit_question(q);
+        emit_question(&self.events, q);
         if q.asker.is_prime() {
             return; // the chat manager follows Prime's questions
         }

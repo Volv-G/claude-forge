@@ -1,5 +1,6 @@
 //! The engine: owns runs, executes their graphs, and exposes control/observe APIs.
 
+use crate::events::{Actor, EventSource, EventSourceKind, Events, ForgeEvent};
 use crate::library::FileLibrary;
 use crate::projects::{Project, ProjectStore, WorkerDefaults, Worktree};
 use crate::questions::{self, NewQuestion, Pending, Question, QuestionError, QuestionStore};
@@ -1647,7 +1648,34 @@ fn finish_run(ctx: &RunCtx, status: ExecStatus, outputs: Value, out_err: Option<
         }
     });
     let run = ctx.run.state.lock().unwrap().clone();
-    ctx.inner.events.emit_run_finished(&run);
+    emit_run_finished(&ctx.inner.events, &run);
+}
+
+/// `run.finished` / `run.failed` / `run.cancelled` for a run of a project.
+fn emit_run_finished(events: &Events, run: &crate::model::Run) {
+    use crate::model::RunStatus;
+    let Some(project) = run.project_id.as_deref() else { return };
+    let (ty, status) = match run.status {
+        RunStatus::Succeeded => ("run.finished", "succeeded"),
+        RunStatus::Failed => ("run.failed", "failed"),
+        RunStatus::Cancelled => ("run.cancelled", "cancelled"),
+        RunStatus::Running => return,
+    };
+    let outputs = if run.outputs.is_null() {
+        Value::Null
+    } else {
+        let s = run.outputs.to_string();
+        if s.len() <= 2000 { run.outputs.clone() } else { Value::String(crate::events::clip(&s, 2000)) }
+    };
+    let data = json!({
+        "run_id": run.id, "pipeline": run.pipeline_name, "label": run.label, "status": status,
+        "outputs": outputs, "worktree": run.worktree, "origin": run.origin, "error": run.error,
+    });
+    events.emit(
+        ForgeEvent::new(project, EventSource::new(EventSourceKind::Run, Some(run.id.clone())), ty, data)
+            .with_actor(Actor::system())
+            .with_cause(run.trigger.clone()),
+    );
 }
 
 /// Execute one activation of a node (with retries and timeout) and record its result.
