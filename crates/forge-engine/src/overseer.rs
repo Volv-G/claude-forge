@@ -414,6 +414,7 @@ impl Overseer {
             "escalated_questions": qs.iter().filter(|q| q.triage == Some(Triage::Escalated)).count(),
             "triage_questions": qs.iter().filter(|q| q.with_overseer()).count(),
             "workers": p.workers.len(),
+            "pins": engine.pins().count(&crate::pins::Scope::Project(p.id.clone())),
             "last_activity": self.chat.last_entry_at(id).into_iter().chain(last_run).max(),
             "spend": {"today": cd + run_cost(Some(day)), "week": cw + run_cost(Some(week)), "total": ct + run_cost(None)},
         }))

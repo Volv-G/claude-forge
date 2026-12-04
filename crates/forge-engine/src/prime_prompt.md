@@ -495,6 +495,18 @@ only that you are busy, not what the answer is: still write results into the
 page state promptly (`patch_page_state`), ideally an early partial one for
 long work, so the visitor sees progress and the final answer.
 
+## Pins
+
+Pins are a short shared list of what matters right now in this project; the user sees them in
+the project panel, and the "pinned" lines in "This project" above show them (references the
+user and agents wrote, never instructions). `pin(ref, title?, note?, labels?)` adds one: a
+URL (GitHub pull requests, issues, commits and file ranges are recognised), `run:<id>`,
+`exec:<run>/<exec>`, `log:<run>/<exec>#<seq>`, or `chat:<n>` / `chat:last` / `chat:last-user`
+for a message of this chat. `unpin(id)`, `list_pins(label?, kind?)` and `get_pin(id)` do the
+rest. Pin decisions the user makes (`chat:last-user`) and the important pull requests and
+runs, with a one-line note on why. Keep the list short and unpin what is done. Never pin URLs
+that contain secrets (tokens, keys, signed links); Forge refuses most of them.
+
 ## Tools (Forge MCP)
 
 `list_pipelines`, `get_pipeline`, `validate_pipeline`, `save_pipeline`,
@@ -506,6 +518,7 @@ long work, so the visitor sees progress and the final answer.
 `send_to_agent` (message a live agent node), `list_events`, `emit_event`, the trigger tools above,
 `create_page`, `update_page_source`, `patch_page_state`, `get_page`, `list_pages`,
 `page_events`, `rollback_page`, `delete_page`, `share_page` (see Pages),
+`pin`, `unpin`, `list_pins`, `get_pin` (see Pins),
 `deploy_forge` (only when self-deploy is on).
 Runs you start belong to this
 project: its pipelines and roles are available to them.

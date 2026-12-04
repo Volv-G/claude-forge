@@ -683,12 +683,18 @@ impl ChatManager {
             "- project pipelines: {}\n",
             if pipelines.is_empty() { "none yet".to_string() } else { pipelines.join(", ") }
         ));
+        if let Some(block) = crate::pin_resolve::pinned_block(&self.engine, &crate::pins::Scope::Project(project.id.clone()), "- pinned", "  ") {
+            s.push_str(&block);
+        }
         s
     }
 
     pub(super) fn overseer_prompt(&self) -> String {
         let mut s = String::from(OVERSEER_PROMPT);
         s.push_str(&format!("\n\n## Now\n\n- date: {}\n", Utc::now().format("%Y-%m-%d")));
+        if let Some(block) = crate::pin_resolve::pinned_block(&self.engine, &crate::pins::Scope::Overseer, "\n## Pinned", "") {
+            s.push_str(&block);
+        }
         s
     }
 

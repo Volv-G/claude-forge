@@ -258,6 +258,7 @@ pub(crate) fn prime_surface(self_deploy: bool) -> Surface {
         Box::new(crate::knowledge_api::KnowledgeTools { writer: false }),
         Box::new(ConsolidateTools),
         Box::new(crate::pages_api::PageTools),
+        Box::new(crate::pins_api::PinTools { overseer: false }),
         Box::new(crate::triggers_api::TriggerTools),
         Box::new(DeployTools { enabled: self_deploy }),
     ])

@@ -187,3 +187,189 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/overseer/pins", get(o_list).post(o_create))
         .route("/overseer/pins/{pin}", get(o_get).patch(o_patch).delete(o_delete))
 }
+
+// ---------------------------------------------------------------------------
+// MCP tools (design section 7)
+// ---------------------------------------------------------------------------
+
+use crate::mcp::ToolOut;
+use crate::support::{opt_str, req_str, str_list, tool};
+use forge_engine::events::TriggerCause;
+use forge_engine::pins::{Pin, OVERSEER_CHAT};
+
+/// At most this many pins per agent execution and per Prime turn (a looping agent's brake).
+const EXEC_QUOTA: u32 = 20;
+const TURN_QUOTA: u32 = 50;
+
+/// Who calls a pin tool, by the endpoint it came through.
+pub(crate) enum Who<'a> {
+    /// A project's Prime: its project's list.
+    Prime(&'a str),
+    /// The overseer: a project's list with `project`, else its own.
+    Overseer,
+    /// A worker or pipeline agent: its run's project, identified by its execution token.
+    Exec { run_id: &'a str, exec_id: &'a str },
+}
+
+/// `pin`, `unpin`, `list_pins`, `get_pin`. On the overseer's endpoint they take a `project`.
+pub(crate) struct PinTools {
+    pub(crate) overseer: bool,
+}
+
+impl crate::mcp::ToolSet for PinTools {
+    fn defs(&self) -> Vec<Value> {
+        let st = |d: &str| json!({"type": "string", "description": d});
+        let mut pin_props = json!({
+            "ref": st("what to pin: a URL (GitHub PRs/issues/commits/files are recognised), `run:<id>`, `exec:<run>/<exec>`, `log:<run>/<exec>#<seq>`, a Forge link, or a chat message (`chat:<n>`, `chat:last`, `chat:last-user` for Prime; `overseer-chat:<n>` for the overseer; workers use `log:<seq>` / `exec:` for their own transcript)"),
+            "title": st("optional; default made from the target"),
+            "note": st("optional: why it is pinned"),
+            "labels": {"type": "array", "items": {"type": "string"}},
+        });
+        let mut id_props = json!({"id": st("pin id (pin_xxxxxxxx)")});
+        let mut list_props = json!({"label": st("only pins with this label"), "kind": st("only this kind: chat_message, github, url, run, execution, log_entry")});
+        if self.overseer {
+            let p = st("project id; omit for your own (overseer) list");
+            for props in [&mut pin_props, &mut id_props, &mut list_props] {
+                props["project"] = p.clone();
+            }
+        }
+        vec![
+            tool("pin", "Pin something to the shared list of what matters now. Pinning a target that is already pinned returns the existing pin (`created: false`).", pin_props, &["ref"]),
+            tool("unpin", "Remove a pin.", id_props.clone(), &["id"]),
+            tool("list_pins", "The pinned list in display order: id, kind, title, note, labels, state, missing, href.", list_props, &[]),
+            tool("get_pin", "One pin with its resolved facts (status, excerpt of a message or log entry, ...).", id_props, &["id"]),
+        ]
+    }
+}
+
+/// What a tool call resolved to: where, who, and what that caller may do.
+struct Ctx {
+    scope: Scope,
+    caller: Caller,
+    actor: Actor,
+    cause: Option<TriggerCause>,
+    /// Quota key and limit for new pins.
+    quota: (String, u32),
+    /// Workers may only edit and unpin what they pinned themselves.
+    own_only: bool,
+}
+
+fn context(s: &AppState, who: &Who, a: &Value) -> Result<Ctx, String> {
+    let agent = |name: &str| Actor::new(ActorKind::Agent, name);
+    match who {
+        Who::Prime(project) => {
+            let turn = s.chat.chat(project).ok().and_then(|c| c.turn_started_at()).map(|t| t.timestamp_millis()).unwrap_or(0);
+            Ok(Ctx {
+                scope: Scope::Project(project.to_string()),
+                caller: Caller::Prime,
+                actor: agent("prime"),
+                cause: s.triggers.prime_cause(project),
+                quota: (format!("prime:{project}:{turn}"), TURN_QUOTA),
+                own_only: false,
+            })
+        }
+        Who::Overseer => {
+            let scope = match opt_str(a, "project") {
+                Some(p) => {
+                    if s.engine.projects().get(p).is_none() {
+                        return Err(format!("project `{p}` not found"));
+                    }
+                    Scope::Project(p.to_string())
+                }
+                None => Scope::Overseer,
+            };
+            let turn = s.chat.chat(OVERSEER_CHAT).ok().and_then(|c| c.turn_started_at()).map(|t| t.timestamp_millis()).unwrap_or(0);
+            Ok(Ctx { scope, caller: Caller::Overseer, actor: agent("overseer"), cause: None, quota: (format!("overseer:{turn}"), TURN_QUOTA), own_only: false })
+        }
+        Who::Exec { run_id, exec_id } => {
+            let id = s.engine.exec_identity(run_id, exec_id).map_err(|e| e.to_string())?;
+            let project = id.project.ok_or("pin tools need a run that belongs to a project")?;
+            let name = id.worker.unwrap_or_else(|| format!("agent {run_id}/{exec_id}"));
+            let cause = s.engine.get_run(run_id).ok().and_then(|r| r.trigger);
+            Ok(Ctx {
+                scope: Scope::Project(project),
+                caller: Caller::Worker { run_id: run_id.to_string(), exec_id: exec_id.to_string() },
+                actor: agent(&name),
+                cause,
+                quota: (format!("exec:{run_id}/{exec_id}"), EXEC_QUOTA),
+                own_only: true,
+            })
+        }
+    }
+}
+
+/// The compact line of `list_pins`.
+fn compact(v: &Value) -> Value {
+    let r = &v["resolved"];
+    let state = r.get("status").cloned().or_else(|| v["meta"].get("state").cloned()).unwrap_or(Value::Null);
+    json!({"id": v["id"], "kind": v["target"]["kind"], "title": v["title"], "note": v["note"], "labels": v["labels"], "state": state, "missing": v["missing"], "href": v["href"]})
+}
+
+/// `get_pin`: GitHub's own title is marked and clipped (it was written by anyone on the internet).
+fn mark_github_title(v: &mut Value) {
+    if let Some(t) = v["meta"]["title"].as_str().map(str::to_string) {
+        v["meta"]["title"] = json!(format!("(from GitHub) {}", forge_engine::pins::clip_chars(&t, 200)));
+    }
+}
+
+/// Run a pin tool; `None` when `name` is not one.
+pub(crate) fn mcp_call(s: &AppState, who: Who, name: &str, a: &Value) -> Option<ToolOut> {
+    if !crate::mcp::ToolSet::handles(&PinTools { overseer: true }, name) {
+        return None;
+    }
+    Some(call_inner(s, who, name, a))
+}
+
+fn call_inner(s: &AppState, who: Who, name: &str, a: &Value) -> ToolOut {
+    let cx = context(s, &who, a)?;
+    let (pins, resolver) = (s.engine.pins().clone(), s.pin_resolver.clone());
+    let e = |e: PinError| e.to_string();
+    match name {
+        "pin" => {
+            let parsed = parse_ref(req_str(a, "ref")?, &cx.scope, &cx.caller).map_err(e)?;
+            let prepared = resolver.prepare(&cx.scope, parsed).map_err(e)?;
+            let labels = match a.get("labels") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(str_list(a, "labels")?),
+            };
+            pins.check_quota(&cx.quota.0, cx.quota.1).map_err(e)?;
+            let new = NewPin { target: Some(prepared.target), title: opt_str(a, "title").map(String::from).or(prepared.title), note: a.get("note").and_then(Value::as_str).map(String::from), labels, position: None };
+            let me = cx.actor.clone();
+            let own_only = cx.own_only;
+            let (pin, created) = pins.add(&cx.scope, new, cx.actor, cx.cause, &move |p: &Pin| !own_only || p.pinned_by == me).map_err(e)?;
+            if created {
+                pins.bump_quota(&cx.quota.0);
+            }
+            let mut v = resolver.view(&pin, true);
+            v["created"] = json!(created);
+            Ok(v)
+        }
+        "unpin" => {
+            let id = req_str(a, "id")?;
+            let pin = pins.get(&cx.scope, id).map_err(e)?;
+            if cx.own_only && pin.pinned_by != cx.actor {
+                return Err(format!("pin `{id}` was pinned by {}; you can only unpin pins you pinned yourself", pin.pinned_by.name));
+            }
+            pins.remove(&cx.scope, id, cx.actor, cx.cause).map_err(e)?;
+            Ok(json!({"unpinned": id}))
+        }
+        "list_pins" => {
+            let mut list = pins.list(&cx.scope).map_err(e)?;
+            if let Some(l) = opt_str(a, "label").map(str::to_lowercase) {
+                list.retain(|p| p.labels.iter().any(|x| x.to_lowercase() == l));
+            }
+            if let Some(k) = opt_str(a, "kind") {
+                list.retain(|p| p.target.kind() == k);
+            }
+            let views: Vec<Value> = resolver.views(&list, false).iter().map(compact).collect();
+            Ok(json!({"count": views.len(), "pins": views}))
+        }
+        "get_pin" => {
+            let pin = pins.get(&cx.scope, req_str(a, "id")?).map_err(e)?;
+            let mut v = resolver.view(&pin, true);
+            mark_github_title(&mut v);
+            Ok(v)
+        }
+        _ => unreachable!(),
+    }
+}

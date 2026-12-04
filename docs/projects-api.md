@@ -355,3 +355,9 @@ GET|POST|PATCH|DELETE /api/overseer/pins[/{pin}]   same shapes, prime role
 or `run:<id>`, `exec:<run>/<exec>`, `log:<run>/<exec>#<seq>`; short forms are for agents. Errors: 400 bad ref, validation
 or secret guard; 404 unknown pin or missing target (also a run of another project); 409 list full (200) or archived
 project. A change notifies the project's watchers with reason `pins`.
+
+MCP tools (`pin`, `unpin`, `list_pins`, `get_pin`): Prime (its project), the overseer (`project` argument, or its own list when
+omitted) and pipeline agents/workers on `/mcp-human` (the run's project). Workers can't use `chat:` refs, use `log:<seq>`/`exec:`
+for their own transcript, can't change a pin someone else made (a re-pin returns it unchanged with `created: false`) and only
+unpin their own. Limits: 20 new pins per agent execution, 50 per Prime/overseer turn. Prime's and the overseer's prompts list
+the pinned items (stored titles, notes, labels and a fixed-set state only).

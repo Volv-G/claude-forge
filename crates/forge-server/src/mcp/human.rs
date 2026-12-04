@@ -48,6 +48,8 @@ impl rpc::ToolHost for HumanHost {
             req_str(args, "qid").and_then(|q| cancel_question(s, Asking::Exec(run_id, exec_id), q))
         } else if name == "end_turn" {
             s.engine.end_turn_exec(run_id, exec_id, args).map(end_turn_ack).map_err(|e| e.to_string())
+        } else if let Some(r) = crate::pins_api::mcp_call(s, crate::pins_api::Who::Exec { run_id, exec_id }, name, args) {
+            r
         } else if let Some(r) = crate::knowledge_api::mcp_call(s, project.as_deref(), crate::knowledge_api::Who::Exec { run_id, exec_id }, name, args).await {
             r
         } else {
@@ -68,5 +70,5 @@ impl rpc::ToolHost for HumanHost {
 
 /// The tools of a pipeline agent's endpoint; investigators also get the knowledge write tools.
 pub(crate) fn human_surface(investigator: bool) -> Surface {
-    Surface::new(vec![Box::new(QuestionTools), Box::new(PageTools), Box::new(crate::knowledge_api::KnowledgeTools { writer: investigator })])
+    Surface::new(vec![Box::new(QuestionTools), Box::new(PageTools), Box::new(crate::pins_api::PinTools { overseer: false }), Box::new(crate::knowledge_api::KnowledgeTools { writer: investigator })])
 }

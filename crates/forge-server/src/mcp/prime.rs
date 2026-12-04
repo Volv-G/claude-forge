@@ -82,7 +82,8 @@ impl Ctx {
             other if (crate::knowledge_api::KnowledgeTools { writer: false }).handles(other) => {
                 crate::knowledge_api::mcp_call(&self.s, Some(&self.project), crate::knowledge_api::Who::Prime, other, a).await.unwrap_or_else(|| Err(format!("unknown tool `{other}`")))
             }
-            other => pages_api::call(&self.s, &self.project, "prime", other, a)
+            other => crate::pins_api::mcp_call(&self.s, crate::pins_api::Who::Prime(&self.project), other, a)
+                .or_else(|| pages_api::call(&self.s, &self.project, "prime", other, a))
                 .or_else(|| crate::triggers_api::mcp_call(&self.s, &self.project, other, a))
                 .unwrap_or_else(|| Err(format!("unknown tool `{other}`"))),
         }

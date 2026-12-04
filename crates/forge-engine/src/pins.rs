@@ -278,6 +278,7 @@ pub struct Pins {
     /// The data directory: `overseer/pins.json` lives under it.
     data_dir: PathBuf,
     locks: Mutex<HashMap<Scope, Arc<Mutex<()>>>>,
+    quotas: Mutex<HashMap<String, u32>>,
 }
 
 fn guard_text(what: &str, text: &str) -> Result<(), PinError> {
@@ -322,7 +323,7 @@ fn clean_labels(labels: &[String]) -> Result<Vec<String>, PinError> {
 
 impl Pins {
     pub fn new(projects: Arc<ProjectStore>, events: Arc<Events>, data_dir: PathBuf) -> Arc<Self> {
-        Arc::new(Pins { projects, events, data_dir, locks: Mutex::new(HashMap::new()) })
+        Arc::new(Pins { projects, events, data_dir, locks: Mutex::new(HashMap::new()), quotas: Mutex::new(HashMap::new()) })
     }
 
     fn file(&self, scope: &Scope) -> PathBuf {
@@ -382,6 +383,25 @@ impl Pins {
 
     pub fn count(&self, scope: &Scope) -> usize {
         self.list(scope).map(|l| l.len()).unwrap_or(0)
+    }
+
+    /// Per-agent limits (design section 4: at most 20 pins per agent execution, 50 per Prime
+    /// turn), to stop a looping agent. `key` names the execution or turn. Refuses when `limit`
+    /// pins were already created under it.
+    pub fn check_quota(&self, key: &str, limit: u32) -> Result<(), PinError> {
+        if self.quotas.lock().unwrap().get(key).copied().unwrap_or(0) >= limit {
+            return Err(PinError::Conflict(format!("pin limit reached ({limit} per run of this agent); stop pinning, or ask the user")));
+        }
+        Ok(())
+    }
+
+    /// Count a pin created under `key`.
+    pub fn bump_quota(&self, key: &str) {
+        let mut q = self.quotas.lock().unwrap();
+        if q.len() > 10_000 {
+            q.clear();
+        }
+        *q.entry(key.to_string()).or_insert(0) += 1;
     }
 
     /// Tell the project's watchers (the UI) that its pins changed.

@@ -137,6 +137,10 @@ async fn mcp_human_endpoint() {
 }
 
 const PRIME_TOOLS: &[&str] = &[
+    "get_pin",
+    "list_pins",
+    "pin",
+    "unpin",
     "abandon_worktree",
     "ask_human",
     "cancel_question",
@@ -191,6 +195,10 @@ const PRIME_TOOLS: &[&str] = &[
 ];
 
 const OVERSEER_TOOLS: &[&str] = &[
+    "get_pin",
+    "list_pins",
+    "pin",
+    "unpin",
     "answer_question",
     "archive_project",
     "ask_human",
@@ -216,6 +224,10 @@ const OVERSEER_TOOLS: &[&str] = &[
 ];
 
 const HUMAN_TOOLS: &[&str] = &[
+    "get_pin",
+    "list_pins",
+    "pin",
+    "unpin",
     "ask_human",
     "cancel_question",
     "create_page",

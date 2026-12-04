@@ -114,3 +114,10 @@ impl ProjectChat {
         entries.iter().rev().find(|e| if user_only { matches!(e.body, LogBody::UserMessage { .. }) } else { matches!(e.body, LogBody::AgentText { .. }) }).cloned()
     }
 }
+
+impl ProjectChat {
+    /// When the running (or last) turn started: the identity of "this turn" for per-turn limits.
+    pub fn turn_started_at(&self) -> Option<chrono::DateTime<Utc>> {
+        self.state.lock().unwrap().turn.started_at
+    }
+}

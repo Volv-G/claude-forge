@@ -240,7 +240,7 @@ impl crate::mcp::ToolSet for OverseerTools {
 
 /// The tools of the overseer's endpoint.
 pub(crate) fn overseer_surface() -> crate::mcp::Surface {
-    crate::mcp::Surface::new(vec![Box::new(OverseerTools), Box::new(mcp::QuestionTools)])
+    crate::mcp::Surface::new(vec![Box::new(OverseerTools), Box::new(mcp::QuestionTools), Box::new(crate::pins_api::PinTools { overseer: true })])
 }
 
 pub(crate) fn tool_defs() -> Vec<Value> {
@@ -540,6 +540,7 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
         "ask_human" => mcp::ask_human(s, mcp::Asking::Overseer, a).await,
         "cancel_question" => mcp::cancel_question(s, mcp::Asking::Overseer, req_str(a, "qid")?),
         "end_turn" => mcp::end_turn_prime(s, forge_engine::chat::OVERSEER_ID, a),
+        "pin" | "unpin" | "list_pins" | "get_pin" => crate::pins_api::mcp_call(s, crate::pins_api::Who::Overseer, name, a).unwrap_or_else(|| Err(format!("unknown tool `{name}`"))),
         other => Err(format!("unknown tool `{other}`")),
     }
 }
