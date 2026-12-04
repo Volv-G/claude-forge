@@ -4,8 +4,17 @@
 //! `consolidate` pipeline; this module gives it the data and applies what it decides.
 //! Changes to the global scope are collected per run and approved with ONE question.
 
-use super::*;
+use super::guard;
+use super::recall::short_id;
+use super::scope::ScopeStore;
+use super::search::excerpt;
+use super::types::*;
+use super::{embed, Knowledge, CLUSTER_COSINE, MAX_WIKI_PAGES};
+use anyhow::{anyhow, bail, Result};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
 
 /// Most notes looked at for duplicates (the comparison is quadratic).
 const MAX_CLUSTER_NOTES: usize = 1500;
@@ -37,24 +46,6 @@ impl Change {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct RateOut {
-    pub id: String,
-    pub scope: Scope,
-    pub title: String,
-    pub used: u64,
-    pub irrelevant: u64,
-    pub wrong: u64,
-}
-
-#[derive(Serialize, Deserialize)]
-struct ProposalFile {
-    project: String,
-    author: Author,
-    source: Source,
-    changes: Vec<Change>,
-}
-
 /// `Wiki: topic` (the prefix is added once).
 pub fn wiki_title(topic: &str) -> String {
     let t = topic.trim();
@@ -74,26 +65,6 @@ fn consolidation_author(worker: Option<&str>) -> Author {
 }
 
 impl Knowledge {
-    // -- feedback ------------------------------------------------------------
-
-    /// Record an agent's verdict on a recalled note (project note first, then global).
-    pub fn rate(&self, project: &str, id: &str, verdict: Verdict, comment: &str, who: &str) -> Result<RateOut> {
-        let comment: String = comment.trim().chars().take(500).collect();
-        for scope in [Scope::Project, Scope::Global] {
-            if scope == Scope::Project && project.is_empty() {
-                continue;
-            }
-            let Some(db) = self.db_opt(scope, project)? else { continue };
-            let Some(n) = db.get(id)? else { continue };
-            db.rate(&n.id, verdict, &comment, who)?;
-            let n = db.get(&n.id)?.unwrap_or(n);
-            return Ok(RateOut { id: n.id, scope, title: n.title, used: n.used, irrelevant: n.irrelevant, wrong: n.wrong });
-        }
-        bail!("note `{id}` not found")
-    }
-
-    // -- candidates ----------------------------------------------------------
-
     /// Groups of active notes that say the same: same normalised title or vector similarity
     /// above [`CLUSTER_COSINE`]. Oldest note first in each group. Wiki pages are left alone.
     pub fn duplicate_clusters(&self, scope: Scope, project: &str) -> Result<Vec<Vec<Note>>> {
@@ -196,9 +167,7 @@ impl Knowledge {
         }))
     }
 
-    // -- applying decisions ----------------------------------------------------
-
-    fn active_note(&self, db: &ScopeStore, id: &str) -> Result<Note> {
+    pub(super) fn active_note(&self, db: &ScopeStore, id: &str) -> Result<Note> {
         let n = db.get(id)?.ok_or_else(|| anyhow!("note `{id}` not found"))?;
         if n.status != Status::Active {
             bail!("note `{}` is {}, not active", n.id, n.status.as_str());
@@ -286,7 +255,7 @@ impl Knowledge {
 
     /// The active wiki page called `title`, if any; `Err` when a new page would exceed the cap.
     /// Shared by `write_wiki` and `check_global_change`, so they cannot disagree.
-    fn wiki_target(db: &ScopeStore, title: &str) -> Result<Option<Note>> {
+    pub(super) fn wiki_target(db: &ScopeStore, title: &str) -> Result<Option<Note>> {
         let existing = db.find_all_by_norm_title(&guard::normalize_title(title))?.into_iter().find(|n| n.status == Status::Active && is_wiki(n));
         if existing.is_none() {
             let pages = db.list(&ListFilter { status: Some(Status::Active), tags: vec![WIKI_TAG.to_string()], ..Default::default() })?;
@@ -312,108 +281,9 @@ impl Knowledge {
             }
         })
     }
-
-    // -- global changes: one question per run ----------------------------------
-
-    /// Collect a proposed change to the global scope for `run_id` (nothing is written).
-    pub fn propose_global(&self, run_id: &str, c: Change) -> usize {
-        let mut p = lock(&self.proposals);
-        let v = p.entry(run_id.to_string()).or_default();
-        v.push(c);
-        v.len()
-    }
-
-    /// The changes proposed so far in `run_id`, now removed from the collection.
-    pub fn take_proposals(&self, run_id: &str) -> Vec<Change> {
-        lock(&self.proposals).remove(run_id).unwrap_or_default()
-    }
-
-    fn proposal_path(&self, project: &str, question: &str) -> PathBuf {
-        let clean = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect::<String>();
-        self.data_dir.join("knowledge").join("proposals").join(format!("{}__{}.json", clean(project), clean(question)))
-    }
-
-    /// Remember the changes waiting for the answer to `question` of `project`.
-    pub fn save_proposals(&self, project: &str, question: &str, changes: &[Change], author: &Author, source: &Source) -> Result<()> {
-        let f = ProposalFile { project: project.to_string(), author: author.clone(), source: source.clone(), changes: changes.to_vec() };
-        files::write_atomic(&self.proposal_path(project, question), &serde_json::to_vec_pretty(&f)?)
-    }
-
-    /// The answer to the batched question of a global consolidation: apply all or none.
-    /// `true` when `q` was such a question.
-    pub(super) fn answer_proposals(&self, q: &Question, approve: bool) -> bool {
-        let Some(project) = q.project.as_deref() else { return false };
-        // Read and remove under one lock: of several concurrent answers only one gets the batch.
-        let path = self.proposal_path(project, &q.id);
-        let text = {
-            let _claim = lock(&self.batch_claim);
-            let Ok(text) = std::fs::read_to_string(&path) else { return false };
-            let _ = std::fs::remove_file(&path);
-            text
-        };
-        let Ok(f) = serde_json::from_str::<ProposalFile>(&text) else { return true };
-        if !approve {
-            return true;
-        }
-        for c in &f.changes {
-            if let Err(e) = self.apply_change(Scope::Global, "", c, &f.author, &f.source) {
-                tracing::warn!("knowledge: applying approved global change ({}): {e:#}", c.describe());
-            }
-        }
-        true
-    }
 }
 
 /// The author recorded for notes written by a consolidation run.
 pub fn author_of(worker: Option<&str>) -> Author {
     consolidation_author(worker)
-}
-
-impl Knowledge {
-    /// Check a change against the global scope without writing anything, so a bad
-    /// proposal fails when it is made, not after the user approved the batch.
-    pub fn check_global_change(&self, c: &Change) -> Result<()> {
-        let db = self.db_opt(Scope::Global, "")?;
-        let active = |id: &str| -> Result<Note> {
-            let db = db.as_ref().ok_or_else(|| anyhow!("no global notes yet"))?;
-            self.active_note(db, id)
-        };
-        match c {
-            Change::Merge { ids, title, body, tags, refs } => {
-                let tags = guard::clean_tags(tags)?;
-                guard::check_text(title.trim(), body.trim(), &tags)?;
-                Self::clean_refs(refs)?;
-                let mut seen: Vec<String> = Vec::new();
-                for id in ids {
-                    let n = active(id)?;
-                    if !seen.contains(&n.id) {
-                        seen.push(n.id);
-                    }
-                }
-                if seen.len() < 2 || seen.len() > 10 {
-                    bail!("a merge needs 2 to 10 distinct active notes");
-                }
-            }
-            Change::Confirm { id } => {
-                active(id)?;
-            }
-            Change::Archive { id, reason } => {
-                active(id)?;
-                if reason.trim().is_empty() {
-                    bail!("give a reason for archiving");
-                }
-            }
-            Change::Wiki { title, body, tags, refs } => {
-                let mut tags = tags.clone();
-                tags.push(WIKI_TAG.into());
-                let tags = guard::clean_tags(&tags)?;
-                guard::check_text(title.trim(), body.trim(), &tags)?;
-                Self::clean_refs(refs)?;
-                if let Some(db) = db.as_ref() {
-                    Self::wiki_target(db, title.trim())?;
-                }
-            }
-        }
-        Ok(())
-    }
 }
