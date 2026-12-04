@@ -208,6 +208,39 @@ pub struct Execution {
     /// The node is blocked on a question it asked the user (`ask_human`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_human: bool,
+    /// Time spent waiting for something other than work (worker lock, slots, the user).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<Wait>,
+    /// Runtime only: when the current `ask_human` wait began.
+    #[serde(default, skip)]
+    pub human_since: Option<DateTime<Utc>>,
+}
+
+/// What an execution waited for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitKind {
+    /// Another node held the worker.
+    WorkerLock,
+    AgentSlot,
+    TaskSlot,
+    /// A question to the user.
+    Human,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    pub kind: WaitKind,
+    pub ms: u64,
+}
+
+impl Execution {
+    /// Record a wait (zero waits are not recorded).
+    pub fn add_wait(&mut self, kind: WaitKind, ms: u64) {
+        if ms > 0 {
+            self.waits.push(Wait { kind, ms });
+        }
+    }
 }
 
 impl Execution {
@@ -234,6 +267,8 @@ impl Execution {
             agent: None,
             task: None,
             awaiting_human: false,
+            waits: vec![],
+            human_since: None,
         }
     }
 }
@@ -444,6 +479,9 @@ pub enum LogBody {
         /// How the turn ended (project chats; see docs/turns.md).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<crate::types::turn::TurnStatus>,
+        /// Token usage of the turn (from the runtime's result event); absent in older logs and for runtimes that don't report it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<crate::types::usage::Usage>,
     },
 }
 
@@ -461,4 +499,48 @@ pub struct EventEnvelope {
     pub run_id: String,
     #[serde(flatten)]
     pub event: RunEvent,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_result_usage_is_additive() {
+        // A log line from before `usage` existed still parses; one with usage round-trips.
+        let old = r#"{"kind":"agent_result","subtype":"success","is_error":false,"num_turns":2,"cost_usd":0.1,"result":null,"structured_output":null}"#;
+        let b: LogBody = serde_json::from_str(old).unwrap();
+        assert!(matches!(&b, LogBody::AgentResult { usage: None, .. }));
+        assert!(!serde_json::to_string(&b).unwrap().contains("usage"));
+        let ev = serde_json::json!({"usage": {"input_tokens": 4, "output_tokens": 5, "cache_read_input_tokens": 6, "cache_creation_input_tokens": 7}});
+        let with = LogBody::AgentResult {
+            subtype: "success".into(),
+            is_error: false,
+            num_turns: 1,
+            cost_usd: 0.0,
+            cumulative_cost_usd: None,
+            result: None,
+            structured_output: None,
+            turn: None,
+            usage: crate::types::usage::Usage::from_result_event(&ev, None),
+        };
+        let back: LogBody = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back, with);
+    }
+
+    #[test]
+    fn waits_are_recorded_and_zero_waits_are_not() {
+        let mut e = Execution::new("n#1".into(), None, "n".into(), "n".into(), ExecKind::Task);
+        e.add_wait(WaitKind::WorkerLock, 0);
+        assert!(e.waits.is_empty());
+        e.add_wait(WaitKind::AgentSlot, 1500);
+        e.add_wait(WaitKind::Human, 20);
+        let back: Execution = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+        assert_eq!(back.waits, vec![Wait { kind: WaitKind::AgentSlot, ms: 1500 }, Wait { kind: WaitKind::Human, ms: 20 }]);
+        assert!(serde_json::to_string(&e).unwrap().contains(r#""kind":"agent_slot""#));
+        // an older run.json without `waits` parses
+        let mut v = serde_json::to_value(&e).unwrap();
+        v.as_object_mut().unwrap().remove("waits");
+        assert!(serde_json::from_value::<Execution>(v).unwrap().waits.is_empty());
+    }
 }

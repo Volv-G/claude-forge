@@ -61,6 +61,13 @@ impl ExecSink {
     pub fn update_agent(&self, f: impl FnOnce(&mut AgentInfo)) {
         self.run.update_exec(&self.exec_id, |e| f(e.agent.get_or_insert_with(AgentInfo::default)));
     }
+    /// Record that this execution waited since `since` for `kind` (waits under a millisecond aren't recorded).
+    pub fn add_wait(&self, kind: crate::model::WaitKind, since: std::time::Instant) {
+        let ms = since.elapsed().as_millis() as u64;
+        if ms > 0 {
+            self.run.update_exec(&self.exec_id, |e| e.add_wait(kind, ms));
+        }
+    }
     pub fn update_task(&self, f: impl FnOnce(&mut TaskInfo)) {
         self.run.update_exec(&self.exec_id, |e| f(e.task.get_or_insert_with(TaskInfo::default)));
     }

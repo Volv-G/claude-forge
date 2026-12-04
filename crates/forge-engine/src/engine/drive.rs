@@ -373,7 +373,10 @@ pub(super) async fn acquire(sem: &Arc<Semaphore>, sink: &ExecSink, what: &str) -
         Ok(p) => p,
         Err(_) => {
             sink.system(format!("waiting for a free {what} slot"));
-            sem.clone().acquire_owned().await.expect("semaphore closed")
+            let since = std::time::Instant::now();
+            let permit = sem.clone().acquire_owned().await.expect("semaphore closed");
+            sink.add_wait(if what == "task" { crate::model::WaitKind::TaskSlot } else { crate::model::WaitKind::AgentSlot }, since);
+            permit
         }
     }
 }

@@ -46,7 +46,15 @@ pub struct QuestionView {
 fn set_awaiting(h: &RunHandle, exec_id: &str, waiting: bool) {
     let current = h.state.lock().unwrap().executions.get(exec_id).map(|e| e.awaiting_human);
     if current.is_some_and(|c| c != waiting) {
-        h.update_exec(exec_id, |e| e.awaiting_human = waiting);
+        h.update_exec(exec_id, |e| {
+            e.awaiting_human = waiting;
+            if waiting {
+                e.human_since = Some(chrono::Utc::now());
+            } else if let Some(since) = e.human_since.take() {
+                let ms = (chrono::Utc::now() - since).num_milliseconds().max(0) as u64;
+                e.add_wait(crate::model::WaitKind::Human, ms);
+            }
+        });
     }
 }
 

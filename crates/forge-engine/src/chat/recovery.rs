@@ -48,7 +48,7 @@ impl ChatManager {
             t.ended_at = Some(Utc::now());
             t.summary = "interrupted by a server restart or crash".into();
             self.primes.update_warn(&id, |p| p.last_turn = Some(t.clone()));
-            chat.append(LogBody::AgentResult { subtype: "interrupted".into(), is_error: true, num_turns: 0, cost_usd: 0.0, cumulative_cost_usd: None, result: None, structured_output: None, turn: Some(t.clone()) });
+            chat.append(LogBody::AgentResult { subtype: "interrupted".into(), is_error: true, num_turns: 0, cost_usd: 0.0, cumulative_cost_usd: None, result: None, structured_output: None, turn: Some(t.clone()), usage: None });
             if last.recovery {
                 chat.notice("The recovery turn was interrupted too; not retrying again. Look at what it was doing.", "error", None);
                 if ChatKind::of(&id) == ChatKind::Prime {

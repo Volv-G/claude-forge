@@ -69,6 +69,8 @@ pub struct AgentResult {
     pub num_turns: u32,
     /// Input tokens of the last model call (an estimate of the context size), when reported.
     pub context_tokens: Option<u64>,
+    /// Token usage of the turn, when reported.
+    pub usage: Option<crate::types::usage::Usage>,
 }
 
 #[derive(Debug, Clone)]

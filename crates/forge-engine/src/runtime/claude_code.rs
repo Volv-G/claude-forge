@@ -456,7 +456,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                 // Only a continued session carries over its earlier total (a fork starts anew).
                                 let continued = req.resume.is_some() && !req.fork && session_id == req.resume;
                                 let turn_cost = costs.record(if continued { req.prior_cost_usd } else { 0.0 }, cumulative);
-                                let r = AgentResult {
+                                let mut r = AgentResult {
                                     session_id: session_id.clone(),
                                     subtype: ev.get("subtype").and_then(Value::as_str).unwrap_or("unknown").to_string(),
                                     is_error: ev.get("is_error").and_then(Value::as_bool).unwrap_or(false),
@@ -465,8 +465,10 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     cost_usd: turn_cost,
                                     cumulative_cost_usd: cumulative,
                                     num_turns: ev.get("num_turns").and_then(Value::as_u64).unwrap_or(0) as u32,
-                                    context_tokens: last_context.take(),
+                                    usage: None,
+                                    context_tokens: last_context,
                                 };
+                                r.usage = crate::types::usage::Usage::from_result_event(&ev, last_context.take());
                                 sink.log(LogBody::AgentResult {
                                     subtype: r.subtype.clone(),
                                     is_error: r.is_error,
@@ -476,6 +478,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     result: r.result.clone(),
                                     structured_output: r.structured_output.clone(),
                                     turn: None,
+                                    usage: r.usage.clone(),
                                 });
                                 let (cost, turns) = (r.cost_usd, r.num_turns);
                                 sink.update_agent(|a| {

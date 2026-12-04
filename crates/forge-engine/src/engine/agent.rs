@@ -87,10 +87,13 @@ impl WorkerLease {
             Ok(g) => g,
             Err(_) => {
                 sink.system(format!("waiting for the worker of role `{name}` (busy in another node{})", if instance.is_empty() { String::new() } else { format!(", worktree `{instance}`") }));
-                tokio::select! {
+                let since = std::time::Instant::now();
+                let g = tokio::select! {
                     g = lock.lock_owned() => g,
                     _ = cancel.cancelled() => return Err(Outcome::cancelled()),
-                }
+                };
+                sink.add_wait(crate::model::WaitKind::WorkerLock, since);
+                g
             }
         };
         // Re-read after waiting: the previous user may have advanced the session.

@@ -68,7 +68,7 @@ impl AgentRuntime for Fake {
                     Act::Fail(m) => return Err(AgentError::Failed(m.into())),
                 }
             }
-            io.sink.log(LogBody::AgentResult { subtype: "success".into(), is_error: false, num_turns: 1, cost_usd: 0.0, cumulative_cost_usd: None, result: last.clone(), structured_output: None, turn: None });
+            io.sink.log(LogBody::AgentResult { subtype: "success".into(), is_error: false, num_turns: 1, cost_usd: 0.0, cumulative_cost_usd: None, result: last.clone(), structured_output: None, turn: None, usage: None });
             Ok(AgentResult { session_id: Some("sess-1".into()), subtype: "success".into(), is_error: false, result: last, ..Default::default() })
         })
     }

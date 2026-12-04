@@ -41,7 +41,7 @@ fn load_sums_deltas_of_legacy_and_new_entries() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("chat.jsonl");
     let line = |seq: u64, cost: f64, cum: Option<f64>| {
-        let body = LogBody::AgentResult { subtype: "success".into(), is_error: false, num_turns: 1, cost_usd: cost, cumulative_cost_usd: cum, result: None, structured_output: None, turn: None };
+        let body = LogBody::AgentResult { subtype: "success".into(), is_error: false, num_turns: 1, cost_usd: cost, cumulative_cost_usd: cum, result: None, structured_output: None, turn: None, usage: None };
         serde_json::to_string(&LogEntry { seq, ts: Utc::now(), body }).unwrap()
     };
     // Legacy running totals 1, 3, 6, then (restart after Forge upgrade) deltas 0.5 and 0.25.
