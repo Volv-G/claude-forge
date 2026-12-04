@@ -96,7 +96,7 @@ pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: 
                             let out = AssertUnwindSafe(fut)
                                 .catch_unwind()
                                 .await
-                                .unwrap_or_else(|_| Outcome::failed(Value::Null, "internal error: executor panicked"));
+                                .unwrap_or_else(|_| Outcome::lost("internal error: executor panicked"));
                             (id2, out)
                         });
                         task_nodes.insert(handle.id(), id.clone());
@@ -138,7 +138,7 @@ pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: 
                     // The task was aborted or panicked outside the executor's own guard:
                     // the activation is lost; mark it failed rather than leaving it running.
                     Err(e) => match task_nodes.remove(&e.id()) {
-                        Some(node) => (node, Outcome::failed(Value::Null, lost_activation(&e))),
+                        Some(node) => (node, Outcome::lost(lost_activation(&e))),
                         None => continue,
                     },
                 };
@@ -156,7 +156,7 @@ pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: 
                     });
                     sched.discard(&node);
                 } else {
-                    if outcome.status == ExecStatus::Failed && outcome.outputs.is_null() && outcome.error.as_deref().is_some_and(|m| m.starts_with("executor ") || m.starts_with("internal error")) {
+                    if outcome.lost {
                         // Make sure a lost activation shows its failure.
                         let err = outcome.error.clone();
                         ctx.run.update_exec(&exec_id, |e| {
@@ -265,14 +265,11 @@ pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<Resolve
                     m.insert("enabled".into(), json!(true));
                     // An `if` node whose primary output is falsy: declared outputs are
                     // skipped and `negative` carries true.
-                    if rn.kind == NodeKind::If {
-                        let primary = rn.declared_outputs.first().map(|o| o.name.clone()).unwrap_or_default();
-                        if !is_truthy(m.get(&primary)) {
-                            for o in &rn.declared_outputs {
-                                m.remove(&o.name);
-                            }
-                            m.insert("negative".into(), json!(true));
+                    if is_negative(&rn, m) {
+                        for o in &rn.declared_outputs {
+                            m.remove(&o.name);
                         }
+                        m.insert("negative".into(), json!(true));
                     }
                 }
                 e.outputs = outs;

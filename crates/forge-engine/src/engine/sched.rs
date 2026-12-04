@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// An `if` node whose primary output (its first declared one) is falsy: its declared outputs
+/// are skipped and `negative` carries true.
+pub(super) fn is_negative(rn: &ResolvedNode, outputs: &Map<String, Value>) -> bool {
+    rn.kind == NodeKind::If && {
+        let primary = rn.declared_outputs.first().map(|o| o.name.as_str()).unwrap_or("");
+        !is_truthy(outputs.get(primary))
+    }
+}
+
 pub(super) fn set_path(scope: &mut Value, key: &str, v: Value) {
     if !scope.is_object() {
         *scope = json!({});
@@ -674,10 +683,7 @@ impl Sched {
         if outcome.status == ExecStatus::Succeeded {
             let map = outcome.outputs.as_object().cloned().unwrap_or_default();
             let rn = self.nodes[id].rn.clone();
-            let negative = rn.kind == NodeKind::If && {
-                let primary = rn.declared_outputs.first().map(|o| o.name.as_str()).unwrap_or("");
-                !is_truthy(map.get(primary))
-            };
+            let negative = is_negative(&rn, &map);
             for o in &rn.outputs {
                 let name = o.name.as_str();
                 let declared = rn.declared_outputs.iter().any(|d| d.name == name);

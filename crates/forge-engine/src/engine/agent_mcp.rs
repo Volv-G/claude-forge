@@ -3,6 +3,8 @@
 use super::*;
 
 /// Name of the per-node MCP server and the tool it offers.
+/// The `end_turn` tool of the human MCP server, as the runtime names it.
+pub(super) const END_TURN_TOOL: &str = "mcp__forge-human__end_turn";
 pub const HUMAN_MCP_SERVER: &str = "forge-human";
 pub const HUMAN_TOOL: &str = "mcp__forge-human__ask_human";
 
@@ -58,7 +60,7 @@ pub(super) fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentReq
     if !req.allowed_tools.iter().any(|t| t == HUMAN_TOOL) {
         req.allowed_tools.push(HUMAN_TOOL.to_string());
     }
-    let end_turn = format!("mcp__{HUMAN_MCP_SERVER}__end_turn");
+    let end_turn = END_TURN_TOOL.to_string();
     if !req.allowed_tools.contains(&end_turn) {
         req.allowed_tools.push(end_turn);
     }

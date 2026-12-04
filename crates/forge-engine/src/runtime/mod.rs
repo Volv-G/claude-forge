@@ -75,6 +75,8 @@ pub struct AgentResult {
 pub enum AgentError {
     Cancelled,
     Failed(String),
+    /// The session to resume does not exist (any more); the message is what the runtime said.
+    MissingSession(String),
 }
 
 /// Where a runtime reports a session: an execution of a run, or a project chat.

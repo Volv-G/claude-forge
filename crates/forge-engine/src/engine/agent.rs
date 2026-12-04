@@ -21,12 +21,6 @@ pub(super) fn output_schema(declared: &[OutputSpec]) -> Option<Value> {
     Some(json!({"type": "object", "properties": props, "required": required, "additionalProperties": false}))
 }
 
-/// Text that marks a resumed session that no longer exists.
-pub(super) fn is_missing_session_error(msg: &str) -> bool {
-    let m = msg.to_ascii_lowercase();
-    m.contains("no conversation found") || m.contains("session not found")
-}
-
 /// Counts the tool calls and keeps the last text of an agent session (for turn enforcement) while passing everything on.
 pub(super) struct TurnSink {
     pub(super) inner: ExecSink,
@@ -259,7 +253,7 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
             attempts_cost += r.cost_usd;
         }
         match &result {
-            Err(AgentError::Failed(msg)) if resumed_worker_session && is_missing_session_error(msg) => {
+            Err(AgentError::MissingSession(_)) if resumed_worker_session => {
                 // The worker's stored session is gone (e.g. Claude data cleared):
                 // start it fresh rather than failing the node.
                 sink.system("the worker's previous session no longer exists; starting a fresh session");
@@ -300,7 +294,7 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
         (None, _) if enforce => {
             let why = match &result {
                 Err(AgentError::Cancelled) => "stopped before it finished".to_string(),
-                Err(AgentError::Failed(m)) => m.clone(),
+                Err(AgentError::Failed(m) | AgentError::MissingSession(m)) => m.clone(),
                 Ok(r) => format!("ended with `{}`", r.subtype),
             };
             Some(TurnStatus::finished(if matches!(result, Err(AgentError::Cancelled)) { TurnState::Interrupted } else { TurnState::Unfinished }, why, turn_ctx.started_at.unwrap_or_else(Utc::now), turn_ctx.retries, false))
@@ -327,7 +321,7 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
 
     match result {
         Err(AgentError::Cancelled) => Outcome::cancelled(),
-        Err(AgentError::Failed(msg)) => Outcome::failed(Value::Null, msg),
+        Err(AgentError::Failed(msg) | AgentError::MissingSession(msg)) => Outcome::failed(Value::Null, msg),
         Ok(r) => {
             let mut outputs = Map::new();
             outputs.insert("result".into(), r.result.clone().map(Value::String).unwrap_or(Value::Null));

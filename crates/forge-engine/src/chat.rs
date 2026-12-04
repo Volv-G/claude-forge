@@ -1298,7 +1298,7 @@ impl ChatManager {
                     }
                     break;
                 }
-                Err(AgentError::Failed(msg)) if attempt == 0 && resume.is_some() && is_missing_session(&msg) => {
+                Err(AgentError::MissingSession(_)) if attempt == 0 && resume.is_some() => {
                     let text = if fork {
                         "Claude Code couldn't find the imported session; starting a new conversation."
                     } else {
@@ -1312,7 +1312,7 @@ impl ChatManager {
                     resume = None;
                     fork = false;
                 }
-                Err(AgentError::Failed(msg)) => {
+                Err(AgentError::Failed(msg) | AgentError::MissingSession(msg)) => {
                     chat.notice(format!("{} failed: {msg}", if overseer { "The overseer" } else { "Prime" }), "error", None);
                     outcome = AttemptOutcome::Failed(msg);
                     break;
@@ -1746,11 +1746,6 @@ impl AgentSink for ChatSink {
             }
         }
     }
-}
-
-fn is_missing_session(msg: &str) -> bool {
-    let m = msg.to_ascii_lowercase();
-    m.contains("no conversation found") || m.contains("session not found")
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -2482,7 +2477,6 @@ mod tests {
         assert_eq!(fmt_duration(125), "2m05s");
         assert_eq!(fmt_duration(7300), "2h01m");
         assert_eq!(first_line("\n  hello\nworld", 100), "hello");
-        assert!(is_missing_session("Error: No conversation found with session ID: x"));
     }
 
     #[test]

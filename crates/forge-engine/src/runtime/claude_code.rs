@@ -541,7 +541,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                 }
                 None => {
                     let tail: Vec<String> = stderr_tail.lock().unwrap().iter().cloned().collect();
-                    Err(AgentError::Failed(format!(
+                    Err(classify_failure(format!(
                         "agent exited ({}) without a result{}",
                         status.map(|s| s.to_string()).unwrap_or_else(|| "unknown status".into()),
                         if tail.is_empty() { String::new() } else { format!(":\n{}", tail.join("\n")) }
@@ -550,6 +550,17 @@ impl AgentRuntime for ClaudeCodeRuntime {
             }
         }
         .boxed()
+    }
+}
+
+/// A failure of the process: a resumed session that does not exist is told apart by what
+/// Claude Code printed.
+fn classify_failure(msg: String) -> AgentError {
+    let m = msg.to_ascii_lowercase();
+    if m.contains("no conversation found") || m.contains("session not found") {
+        AgentError::MissingSession(msg)
+    } else {
+        AgentError::Failed(msg)
     }
 }
 
@@ -564,6 +575,14 @@ fn drain_input(input: &mut tokio::sync::mpsc::UnboundedReceiver<AgentMessage>) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_session_is_told_apart_from_other_failures() {
+        assert!(matches!(classify_failure("agent exited (exit code: 1) without a result:
+Error: No conversation found with session ID: x".into()), AgentError::MissingSession(_)));
+        assert!(matches!(classify_failure("Session not found".into()), AgentError::MissingSession(_)));
+        assert!(matches!(classify_failure("agent exited (exit code: 1) without a result".into()), AgentError::Failed(_)));
+    }
+
     use super::*;
 
     #[test]

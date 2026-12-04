@@ -24,6 +24,8 @@ pub(super) struct Outcome {
     pub(super) status: ExecStatus,
     pub(super) outputs: Value,
     pub(super) error: Option<String>,
+    /// The activation never reported (its task panicked or was aborted).
+    pub(super) lost: bool,
 }
 
 impl ExecSink {
@@ -67,12 +69,16 @@ impl RunCtx {
 
 impl Outcome {
     pub(super) fn ok(outputs: Value) -> Self {
-        Outcome { status: ExecStatus::Succeeded, outputs, error: None }
+        Outcome { status: ExecStatus::Succeeded, outputs, error: None, lost: false }
     }
     pub(super) fn failed(outputs: Value, error: impl Into<String>) -> Self {
-        Outcome { status: ExecStatus::Failed, outputs, error: Some(error.into()) }
+        Outcome { status: ExecStatus::Failed, outputs, error: Some(error.into()), lost: false }
     }
     pub(super) fn cancelled() -> Self {
-        Outcome { status: ExecStatus::Cancelled, outputs: Value::Null, error: None }
+        Outcome { status: ExecStatus::Cancelled, outputs: Value::Null, error: None, lost: false }
+    }
+    /// A failed activation that never reported an outcome.
+    pub(super) fn lost(error: impl Into<String>) -> Self {
+        Outcome { status: ExecStatus::Failed, outputs: Value::Null, error: Some(error.into()), lost: true }
     }
 }
