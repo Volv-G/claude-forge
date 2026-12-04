@@ -2,10 +2,13 @@
 
 use crate::auth::{Principal, Role};
 use crate::support::{canonical_workspace, chat_images, require, ChatImageRef, Need};
-use crate::{err, ApiError, ApiResult, AppState};
+use crate::error::{internal, not_found};
+use crate::{err, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::routing::{get, post};
+use axum::Router;
 use axum::{Extension, Json};
 use forge_engine::chat::{ChatEvent, ChatStatus};
 use forge_engine::sessions;
@@ -15,14 +18,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
 use tokio::sync::broadcast::error::RecvError;
-
-pub(crate) fn not_found(id: &str) -> ApiError {
-    EngineError::NotFound(format!("project `{id}` not found")).into()
-}
-
-fn internal(e: anyhow::Error) -> ApiError {
-    err(StatusCode::BAD_REQUEST, format!("{e:#}"))
-}
 
 fn project_runs(s: &AppState, id: &str) -> Vec<RunSummary> {
     s.engine.list_runs().into_iter().filter(|r| r.project_id.as_deref() == Some(id)).collect()
@@ -156,7 +151,7 @@ pub(crate) async fn create_project(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     require(&s, &p, Need::Prime, "projects and Prime require")?;
     let ws = b.workspace.as_deref().map(str::trim).filter(|w| !w.is_empty());
-    crate::check_workspace(&s.opts, &p, ws)?;
+    crate::runs_api::check_workspace(&s.opts, &p, ws)?;
     let workspace = match ws {
         Some(w) => std::path::PathBuf::from(w),
         None => s.engine.config().default_workspace.clone(),
@@ -903,4 +898,37 @@ pub(crate) fn parse_compact_body(body: &[u8]) -> ApiResult<Option<String>> {
     }
     let b: CompactBody = serde_json::from_slice(body).map_err(|e| err(StatusCode::BAD_REQUEST, format!("invalid body: {e}")))?;
     Ok(b.instructions)
+}
+
+/// The `/api` routes of this module.
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/activity", get(activity))
+        .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/{id}", get(get_project).patch(update_project).delete(delete_project))
+        .route("/projects/{id}/pipelines/{name}", get(get_project_pipeline))
+        .route("/worker-types", get(worker_types))
+        .route("/projects/{id}/workers", post(create_worker))
+        .route("/projects/{id}/workers/{name}", axum::routing::delete(delete_worker).patch(patch_worker))
+        .route("/projects/{id}/workers/{name}/reset", post(reset_worker))
+        .route("/projects/{id}/workers/{name}/activity", get(worker_activity))
+        .route("/projects/{id}/prime/activity", get(prime_activity))
+        .route("/projects/{id}/worktrees", get(list_worktrees).post(create_worktree))
+        .route("/projects/{id}/worktrees/{worker}/{name}", axum::routing::delete(remove_worktree))
+        .route("/projects/{id}/worktrees/{worker}/{name}/merge", post(merge_worktree))
+        .route("/projects/{id}/chat", get(get_chat).post(post_chat))
+        .route("/projects/{id}/chat/events", get(chat_events))
+        .route("/projects/{id}/events", get(list_events))
+        .route(
+            "/projects/{id}/chat/images",
+            post(upload_chat_image).layer(axum::extract::DefaultBodyLimit::max(MAX_IMAGE_UPLOAD)),
+        )
+        .route("/projects/{id}/chat/images/{file}", get(get_chat_image))
+        .route("/projects/{id}/chat/stop", post(stop_chat))
+        .route("/projects/{id}/chat/reset", post(reset_chat))
+        .route("/projects/{id}/chat/compact", post(compact_chat))
+        .route(
+            "/projects/{id}/prime/session",
+            post(import_prime_session).layer(axum::extract::DefaultBodyLimit::max(MAX_SESSION_BYTES)),
+        )
 }

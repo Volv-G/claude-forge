@@ -40,15 +40,7 @@ async fn env() -> Env {
     engine.projects().create("Demo", None, &dir, None).unwrap();
     engine.knowledge().set_embedder(Arc::new(HashEmbedder::new()));
     let chat = forge_engine::chat::ChatManager::new(engine.clone());
-    let s = AppState {
-        triggers: forge_engine::triggers::Triggers::new(engine.clone(), chat.clone()),
-        auth: crate::auth::Auth::new(&dir.join("data"), false, false),
-        chat: chat.clone(),
-        pages: forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone()),
-        engine: engine.clone(),
-        opts: Arc::new(crate::ServerOptions::default()),
-        overseer: forge_engine::overseer::Overseer::new(chat.clone()),
-    };
+    let s = AppState::new(engine.clone(), crate::auth::Auth::new(&dir.join("data"), false, false), crate::ServerOptions::default(), chat.clone());
     let app = crate::router_with(engine.clone(), s.auth.clone(), crate::ServerOptions::default(), chat);
     let yaml = "name: slow\nnodes:\n  wait:\n    task:\n      command: [\"powershell\", \"-NoProfile\", \"-Command\", \"Start-Sleep -Seconds 60\"]\n";
     let run = engine.start_run(StartRunRequest { yaml: Some(yaml.into()), project: Some("demo".into()), ..Default::default() }).unwrap();

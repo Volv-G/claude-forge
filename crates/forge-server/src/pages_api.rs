@@ -12,6 +12,8 @@ use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, patch};
+use axum::Router;
 use axum::Json;
 use forge_engine::deliveries::{DeliveryNote, DeliveryRec};
 use forge_engine::events::{EventSourceKind, ForgeEvent, Target};
@@ -624,6 +626,30 @@ fn call_inner(s: &AppState, project: &str, who: &str, name: &str, a: &Value) -> 
 }
 
 
+/// The `/api` routes of this module.
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/projects/{id}/pages", get(list_pages).post(create_page))
+        .route("/projects/{id}/pages/{page}", get(get_page).delete(delete_page).patch(rename_page))
+        .route("/projects/{id}/pages/{page}/source", axum::routing::put(put_source))
+        .route("/projects/{id}/pages/{page}/versions/{v}", get(page_version))
+        .route("/projects/{id}/pages/{page}/rollback", post(rollback_page))
+        .route("/projects/{id}/pages/{page}/share/regenerate", post(regenerate_share))
+        .route("/projects/{id}/pages/{page}/state", patch(patch_state_api))
+        .route("/projects/{id}/pages/{page}/events", get(page_events_api))
+        .route("/projects/{id}/pages/{page}/stream", get(stream_api))
+}
+
 #[cfg(test)]
 #[path = "pages_tests.rs"]
 mod tests;
+
+/// The public page routes, authorized by the secret in the URL.
+pub(crate) fn page_routes() -> Router<AppState> {
+    Router::new()
+        .route("/p/{project}/{page}/{secret}", get(page_html))
+        .route("/p/{project}/{page}/{secret}/source", get(page_source).options(page_options))
+        .route("/p/{project}/{page}/{secret}/state", get(page_state).options(page_options))
+        .route("/p/{project}/{page}/{secret}/stream", get(page_stream).options(page_options))
+        .route("/p/{project}/{page}/{secret}/events", post(page_emit).options(page_options))
+}

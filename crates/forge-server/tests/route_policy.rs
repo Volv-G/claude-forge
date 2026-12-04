@@ -167,18 +167,31 @@ async fn every_api_route_answers_per_role() {
     assert!(mismatches.is_empty(), "route policy changed:\n{}", mismatches.join("\n"));
 }
 
-/// Every `.route(` path of `lib.rs` is in the table (so a new route needs a row).
+/// Every `/api` route (the `.route(` paths of `lib.rs` and of the `routes()` of each
+/// `*_api.rs`) is in the table, so a new route needs a row.
 #[test]
-fn table_covers_every_route_of_lib_rs() {
-    let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("lib.rs")).unwrap();
-    let api = src.split("let api = Router::new()").nth(1).unwrap().split("// Prime's MCP endpoint").next().unwrap();
+fn table_covers_every_api_route() {
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let lib = std::fs::read_to_string(src_dir.join("lib.rs")).unwrap();
+    let mut sources = vec![lib.split("let api = Router::new()").nth(1).unwrap().split(".layer(").next().unwrap().to_string()];
+    for entry in std::fs::read_dir(&src_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            if let Some(body) = text.split("pub(crate) fn routes() -> Router<AppState> {").nth(1) {
+                sources.push(body.split("\n}\n").next().unwrap().to_string());
+            }
+        }
+    }
     let mut paths = Vec::new();
-    let mut rest = api;
-    while let Some(i) = rest.find(".route(") {
-        rest = &rest[i + ".route(".len()..];
-        let q = rest.find('"').unwrap();
-        let end = rest[q + 1..].find('"').unwrap();
-        paths.push(rest[q + 1..q + 1 + end].to_string());
+    for api in &sources {
+        let mut rest = api.as_str();
+        while let Some(i) = rest.find(".route(") {
+            rest = &rest[i + ".route(".len()..];
+            let q = rest.find('"').unwrap();
+            let end = rest[q + 1..].find('"').unwrap();
+            paths.push(rest[q + 1..q + 1 + end].to_string());
+        }
     }
     assert_eq!(paths.len(), 80, "number of /api routes changed: update route_policy.rs");
     for p in &paths {

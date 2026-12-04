@@ -12,6 +12,8 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::Router;
 use axum::{Extension, Json};
 use forge_engine::chat::{ChatEvent, Delivery, OVERSEER_ID};
 use forge_engine::engine::QuestionView;
@@ -185,6 +187,11 @@ pub(crate) async fn events(State(s): State<AppState>, Extension(p): Extension<Pr
 // ---------------------------------------------------------------------------
 // MCP endpoint
 // ---------------------------------------------------------------------------
+
+/// The overseer's MCP endpoint.
+pub(crate) fn mcp_routes() -> Router<AppState> {
+    Router::new().route("/mcp/overseer", post(mcp_post).get(mcp::mcp_get))
+}
 
 pub(crate) async fn mcp_post(State(s): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     if crate::auth::came_through_proxy(&headers) {
@@ -497,6 +504,21 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
         "end_turn" => mcp::end_turn_prime(s, forge_engine::chat::OVERSEER_ID, a),
         other => Err(format!("unknown tool `{other}`")),
     }
+}
+
+/// The `/api` routes of this module.
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/projects/{id}/pause", post(pause_project))
+        .route("/projects/{id}/resume", post(resume_project))
+        .route("/overseer", get(get_overseer))
+        .route("/overseer/events", get(events))
+        .route("/overseer/chat", post(post_chat))
+        .route("/overseer/chat/stop", post(stop_chat))
+        .route("/overseer/chat/reset", post(reset_chat))
+        .route("/overseer/chat/compact", post(compact_chat))
+        .route("/overseer/chat/images", post(upload_image).layer(axum::extract::DefaultBodyLimit::max(forge_engine::chat::MAX_IMAGE_BYTES + 64 * 1024)))
+        .route("/overseer/chat/images/{file}", get(get_image))
 }
 
 #[cfg(test)]

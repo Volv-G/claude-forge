@@ -99,11 +99,17 @@ impl Triggers {
     /// Needs a Tokio runtime.
     pub fn start(engine: Engine, chat: Arc<ChatManager>) -> Arc<Self> {
         let t = Self::new(engine, chat);
-        tokio::spawn(t.clone().scheduler_loop());
-        // Subscribe before spawning: events published right after `start` must not be missed.
-        let rx = t.engine.events().subscribe();
-        tokio::spawn(t.clone().event_loop(rx));
+        t.spawn_loops();
         t
+    }
+
+    /// Start the scheduler and the event watcher of a trigger system made with `new`.
+    /// Needs a Tokio runtime.
+    pub fn spawn_loops(self: &Arc<Self>) {
+        tokio::spawn(self.clone().scheduler_loop());
+        // Subscribe before spawning: events published right after `start` must not be missed.
+        let rx = self.engine.events().subscribe();
+        tokio::spawn(self.clone().event_loop(rx));
     }
 }
 

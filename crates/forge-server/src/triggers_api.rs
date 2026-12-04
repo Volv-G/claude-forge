@@ -8,6 +8,8 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::Router;
 use axum::{Extension, Json};
 use forge_engine::triggers::{FireInput, TriggerError, WebhookRequest, WebhookResult};
 use serde::Deserialize;
@@ -210,4 +212,22 @@ pub(crate) fn mcp_tool_defs() -> Vec<Value> {
         ),
         tool("trigger_history", "A trigger's recent firings, newest first: when, source details and outcome (started run id, delivered, skipped, failed).", json!({"id": {"type": "string"}, "limit": {"type": "integer", "description": "default 20, max 100"}}), &["id"]),
     ]
+}
+
+/// The `/api` routes of this module.
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/projects/{id}/triggers", axum::routing::get(list).post(create))
+        .route("/projects/{id}/triggers/{tid}", axum::routing::get(get).patch(update).delete(delete))
+        .route("/projects/{id}/triggers/{tid}/fire", post(fire))
+        .route("/projects/{id}/triggers/{tid}/secret", post(regenerate_secret))
+        .route("/projects/{id}/triggers/{tid}/history", axum::routing::get(history))
+}
+
+/// The public webhook endpoint (the trigger's secret is the credential), 1 MB body limit.
+pub(crate) fn hook_routes() -> Router<AppState> {
+    Router::new().route(
+        "/hooks/{project}/{trigger}",
+        post(webhook).layer(axum::extract::DefaultBodyLimit::max(forge_engine::triggers::MAX_WEBHOOK_BODY)),
+    )
 }

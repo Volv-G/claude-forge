@@ -1,0 +1,53 @@
+//! The shared state of the HTTP handlers.
+
+use crate::auth::Auth;
+use crate::ServerOptions;
+use forge_engine::chat::ChatManager;
+use forge_engine::Engine;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub(crate) struct AppState {
+    pub(crate) engine: Engine,
+    pub(crate) auth: Arc<Auth>,
+    pub(crate) opts: Arc<ServerOptions>,
+    pub(crate) chat: Arc<ChatManager>,
+    pub(crate) pages: Arc<forge_engine::pages::Pages>,
+    pub(crate) triggers: Arc<forge_engine::triggers::Triggers>,
+    pub(crate) overseer: Arc<forge_engine::overseer::Overseer>,
+}
+
+impl AppState {
+    /// The state around an engine and a chat manager. Nothing runs in the background
+    /// yet (see [`start_background`]).
+    pub(crate) fn new(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<ChatManager>) -> AppState {
+        let pages = forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone());
+        let triggers = forge_engine::triggers::Triggers::new(engine.clone(), chat.clone());
+        let overseer = forge_engine::overseer::Overseer::new(chat.clone());
+        AppState { engine, auth, opts: Arc::new(opts), chat, pages, triggers, overseer }
+    }
+}
+
+/// Start the background services: worktree housekeeping and sweeps, and the triggers'
+/// scheduler and event watcher. Needs a Tokio runtime (without one only the triggers
+/// would fail, as before: housekeeping is skipped).
+pub(crate) fn start_background(s: &AppState) {
+    let engine = &s.engine;
+    // Fix stale worktree state left by a previous run (never deletes unmerged work).
+    if let Ok(h) = tokio::runtime::Handle::try_current() {
+        let e = engine.clone();
+        h.spawn_blocking(move || e.worktree_housekeeping_all());
+        // ...and an explicit background sweep (each project at most every 10 minutes).
+        let e = engine.clone();
+        h.spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                let e = e.clone();
+                let _ = tokio::task::spawn_blocking(move || e.worktree_sweep_all()).await;
+            }
+        });
+    }
+    s.triggers.spawn_loops();
+}

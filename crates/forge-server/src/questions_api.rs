@@ -2,11 +2,13 @@
 //! for projects, runs and the overseer (see docs/questions.md).
 
 use crate::auth::Principal;
-use crate::projects_api::not_found;
+use crate::error::not_found;
 use crate::support::{require, Need};
 use crate::{err, ApiError, ApiResult, AppState};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::Router;
 use axum::{Extension, Json};
 use forge_engine::questions::{Answer, QuestionError, Reply, OVERSEER_SCOPE};
 use serde::Deserialize;
@@ -149,4 +151,17 @@ pub(crate) async fn overseer_answer_question(State(s): State<AppState>, Extensio
 pub(crate) async fn overseer_dismiss_question(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(qid): Path<String>, Json(b): Json<DismissBody>) -> ApiResult<Json<Value>> {
     require(&s, &p, Need::Prime, "the overseer requires")?;
     dismiss_in(&s, OVERSEER_SCOPE, &qid, b, &p.username)
+}
+
+/// The `/api` routes of this module.
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/runs/{id}/questions", get(run_questions))
+        .route("/runs/{id}/questions/{qid}/answer", post(run_answer_question))
+        .route("/runs/{id}/questions/{qid}/dismiss", post(run_dismiss_question))
+        .route("/overseer/questions/{qid}/answer", post(overseer_answer_question))
+        .route("/overseer/questions/{qid}/dismiss", post(overseer_dismiss_question))
+        .route("/projects/{id}/questions", get(project_questions))
+        .route("/projects/{id}/questions/{qid}/answer", post(project_answer_question))
+        .route("/projects/{id}/questions/{qid}/dismiss", post(project_dismiss_question))
 }

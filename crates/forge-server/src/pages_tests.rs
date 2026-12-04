@@ -5,7 +5,6 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request};
 use forge_engine::events::Actor;
 use forge_engine::{Engine, EngineConfig, ExecKind, StartRunRequest};
-use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
 
@@ -38,10 +37,7 @@ fn env() -> Env {
     let chat = forge_engine::chat::ChatManager::new(engine.clone());
     let auth = crate::auth::Auth::new(&dir.join("data"), false, false);
     let app = crate::router_with(engine.clone(), auth.clone(), crate::ServerOptions::default(), chat.clone());
-    let pages = forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone());
-    let triggers = forge_engine::triggers::Triggers::new(engine.clone(), chat.clone());
-    let overseer = forge_engine::overseer::Overseer::new(chat.clone());
-    let s = AppState { auth, chat, engine, opts: Arc::new(crate::ServerOptions::default()), pages, triggers, overseer };
+    let s = AppState::new(engine, auth, crate::ServerOptions::default(), chat);
     Env { app, s, dir }
 }
 

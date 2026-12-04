@@ -11,6 +11,8 @@ use crate::support::{req_str, require, str_list, tool, Need};
 use crate::{err, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::Router;
 use axum::{Extension, Json};
 use forge_engine::knowledge::{self as kb, Author, Hit, ListFilter, NotePatch, NoteView, RecallOpts, Refs, RememberReq, Scope, ScopeSel, Source, Status};
 use forge_engine::questions::NewQuestion;
@@ -622,4 +624,15 @@ async fn propose(k: &std::sync::Arc<kb::Knowledge>, run_id: &str, c: kb::Change)
         .await
         .map_err(|e| format!("{e:#}"))?;
     Ok(json!({"proposed": true, "pending_changes": n, "change": c.describe(), "message": "proposed; call submit_global_changes once at the end to ask the user about all proposals at once"}))
+}
+
+/// The `/api` routes of this module.
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/knowledge/status", get(status))
+        .route("/knowledge/global", get(list_global))
+        .route("/knowledge/global/notes/{nid}", get(get_global_note).patch(patch_global_note).delete(delete_global_note))
+        .route("/projects/{id}/knowledge", get(list_project))
+        .route("/projects/{id}/knowledge/notes/{nid}", get(get_project_note).patch(patch_project_note).delete(delete_project_note))
+        .route("/projects/{id}/knowledge/notes/{nid}/promote", post(promote_note))
 }

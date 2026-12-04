@@ -7,6 +7,8 @@ use crate::support::{opt_str, require, tool, Need};
 use crate::{err, ApiResult, AppState};
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::routing::{get};
+use axum::Router;
 use axum::{Extension, Json};
 use serde_json::{json, Value};
 
@@ -48,4 +50,10 @@ pub(crate) async fn list_sessions_api(State(s): State<AppState>, Extension(p): E
     require(&s, &p, Need::Prime, "the overseer requires")?;
     let out = run_list_sessions(&s, q.q, q.workspace, q.limit).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(serde_json::to_value(out).unwrap_or(Value::Null)))
+}
+
+/// The `/api` routes of this module.
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/sessions", get(list_sessions_api))
 }

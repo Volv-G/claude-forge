@@ -40,15 +40,7 @@ fn env() -> Env {
     auth.users.add("op", "pw-operator-123", Role::Operator).unwrap();
     let opts = crate::ServerOptions { require_auth: true, ..Default::default() };
     let app = crate::router_with(engine.clone(), auth.clone(), opts.clone(), chat.clone());
-    let s = AppState {
-        triggers: forge_engine::triggers::Triggers::new(engine.clone(), chat.clone()),
-        auth,
-        overseer: forge_engine::overseer::Overseer::new(chat.clone()),
-        chat,
-        pages: forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone()),
-        engine,
-        opts: Arc::new(opts),
-    };
+    let s = AppState::new(engine, auth, opts, chat);
     Env { app, s, dir }
 }
 

@@ -16,34 +16,36 @@
 
 pub mod auth;
 pub mod deploy;
+mod error;
 mod knowledge_api;
 mod mcp;
 mod overseer_api;
 mod pages_api;
 mod projects_api;
 mod questions_api;
+mod runs_api;
 mod sessions_api;
+mod state;
 mod support;
 mod triggers_api;
+mod users_api;
 
-use auth::{Auth, Identify, LoginError, Principal, Role, CSRF_HEADER};
-use axum::extract::{ConnectInfo, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, Method, StatusCode};
+pub(crate) use error::{err, ApiError, ApiResult};
+pub(crate) use state::AppState;
+use state::start_background;
+use auth::{Auth, Identify, Role, CSRF_HEADER};
+use axum::extract::{Request, State};
+use axum::http::{header, Method, StatusCode};
 use axum::middleware::Next;
-use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
-use axum::{Extension, Json, Router};
+use axum::routing::get;
+use axum::{Json, Router};
 use forge_engine::chat::ChatManager;
-use forge_engine::{Engine, EngineError, StartRunRequest};
-use futures::Stream;
-use serde::Deserialize;
+use forge_engine::Engine;
 use serde_json::{json, Value};
-use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::path::{Path as FsPath, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::broadcast::error::RecvError;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -98,59 +100,6 @@ impl Default for ServerOptions {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct AppState {
-    engine: Engine,
-    auth: Arc<Auth>,
-    opts: Arc<ServerOptions>,
-    chat: Arc<ChatManager>,
-    pages: Arc<forge_engine::pages::Pages>,
-    triggers: Arc<forge_engine::triggers::Triggers>,
-    overseer: Arc<forge_engine::overseer::Overseer>,
-}
-
-// ---------------------------------------------------------------------------
-// Errors
-// ---------------------------------------------------------------------------
-
-pub(crate) enum ApiError {
-    Engine(EngineError),
-    Status(StatusCode, String),
-}
-
-impl From<EngineError> for ApiError {
-    fn from(e: EngineError) -> Self {
-        ApiError::Engine(e)
-    }
-}
-
-pub(crate) fn err(status: StatusCode, msg: impl Into<String>) -> ApiError {
-    ApiError::Status(status, msg.into())
-}
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let (status, body) = match &self {
-            ApiError::Engine(EngineError::NotFound(m)) => (StatusCode::NOT_FOUND, json!({"error": m})),
-            ApiError::Engine(EngineError::Conflict(m)) => (StatusCode::CONFLICT, json!({"error": m})),
-            ApiError::Engine(EngineError::Invalid { message, diagnostics }) => {
-                (StatusCode::BAD_REQUEST, json!({"error": message, "diagnostics": diagnostics}))
-            }
-            ApiError::Engine(EngineError::Internal(e)) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, json!({"error": format!("{e:#}")}))
-            }
-            ApiError::Status(s, m) => (*s, json!({"error": m})),
-        };
-        (status, Json(body)).into_response()
-    }
-}
-
-pub(crate) type ApiResult<T> = Result<T, ApiError>;
-
-// ---------------------------------------------------------------------------
-// Router
-// ---------------------------------------------------------------------------
-
 /// Build the app. Creates the project chat manager (needs a Tokio runtime);
 /// Prime's MCP endpoint is only wired up by [`serve`], which knows the port.
 pub fn router(engine: Engine, auth: Arc<Auth>, opts: ServerOptions) -> Router {
@@ -159,142 +108,32 @@ pub fn router(engine: Engine, auth: Arc<Auth>, opts: ServerOptions) -> Router {
 }
 
 pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<ChatManager>) -> Router {
-    use projects_api as pa;
-    use knowledge_api as ka;
-    use triggers_api as ta;
-    use overseer_api as oa;
-    // Fix stale worktree state left by a previous run (never deletes unmerged work).
-    if let Ok(h) = tokio::runtime::Handle::try_current() {
-        let e = engine.clone();
-        h.spawn_blocking(move || e.worktree_housekeeping_all());
-        // ...and an explicit background sweep (each project at most every 10 minutes).
-        let e = engine.clone();
-        h.spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
-            tick.tick().await;
-            loop {
-                tick.tick().await;
-                let e = e.clone();
-                let _ = tokio::task::spawn_blocking(move || e.worktree_sweep_all()).await;
-            }
-        });
-    }
-    let pages = forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone());
-    let triggers = forge_engine::triggers::Triggers::start(engine.clone(), chat.clone());
-    let overseer = forge_engine::overseer::Overseer::new(chat.clone());
-    let state = AppState { engine, auth, opts: Arc::new(opts.clone()), chat, pages, triggers, overseer };
+    let state = AppState::new(engine, auth, opts.clone(), chat);
+    start_background(&state);
     let api = Router::new()
         .route("/health", get(health))
-        .route("/auth/me", get(me))
-        .route("/auth/login", post(login))
-        .route("/auth/logout", post(logout))
-        .route("/auth/password", post(change_password))
-        .route("/users", get(list_users).post(add_user))
-        .route("/users/{name}", patch(update_user).delete(delete_user))
-        .route("/pipelines", get(list_pipelines))
-        .route("/pipelines/{name}", get(get_pipeline))
-        .route("/validate", post(validate))
-        .route("/runs", get(list_runs).post(start_run))
-        .route("/runs/{id}", get(get_run))
-        .route("/runs/{id}/events", get(run_events))
-        .route("/runs/{id}/cancel", post(cancel_run))
-        .route("/runs/{id}/pause", post(pause_run))
-        .route("/runs/{id}/resume", post(resume_run))
-        .route("/runs/{id}/executions/cancel", post(cancel_execution))
-        .route("/runs/{id}/executions/message", post(send_message))
-        .route("/runs/{id}/logs", get(get_logs))
-        .route("/runs/{id}/questions", get(questions_api::run_questions))
-        .route("/runs/{id}/questions/{qid}/answer", post(questions_api::run_answer_question))
-        .route("/runs/{id}/questions/{qid}/dismiss", post(questions_api::run_dismiss_question))
-        .route("/activity", get(pa::activity))
-        .route("/sessions", get(sessions_api::list_sessions_api))
-        .route("/projects", get(pa::list_projects).post(pa::create_project))
-        .route("/projects/{id}", get(pa::get_project).patch(pa::update_project).delete(pa::delete_project))
-        .route("/projects/{id}/pipelines/{name}", get(pa::get_project_pipeline))
-        .route("/worker-types", get(pa::worker_types))
-        .route("/projects/{id}/workers", post(pa::create_worker))
-        .route("/projects/{id}/workers/{name}", axum::routing::delete(pa::delete_worker).patch(pa::patch_worker))
-        .route("/projects/{id}/workers/{name}/reset", post(pa::reset_worker))
-        .route("/projects/{id}/workers/{name}/activity", get(pa::worker_activity))
-        .route("/projects/{id}/prime/activity", get(pa::prime_activity))
-        .route("/projects/{id}/worktrees", get(pa::list_worktrees).post(pa::create_worktree))
-        .route("/projects/{id}/worktrees/{worker}/{name}", axum::routing::delete(pa::remove_worktree))
-        .route("/projects/{id}/worktrees/{worker}/{name}/merge", post(pa::merge_worktree))
-        .route("/projects/{id}/chat", get(pa::get_chat).post(pa::post_chat))
-        .route("/projects/{id}/chat/events", get(pa::chat_events))
-        .route("/projects/{id}/pause", post(oa::pause_project))
-        .route("/projects/{id}/resume", post(oa::resume_project))
-        .route("/overseer", get(oa::get_overseer))
-        .route("/overseer/events", get(oa::events))
-        .route("/overseer/chat", post(oa::post_chat))
-        .route("/overseer/chat/stop", post(oa::stop_chat))
-        .route("/overseer/chat/reset", post(oa::reset_chat))
-        .route("/overseer/chat/compact", post(oa::compact_chat))
-        .route("/overseer/chat/images", post(oa::upload_image).layer(axum::extract::DefaultBodyLimit::max(forge_engine::chat::MAX_IMAGE_BYTES + 64 * 1024)))
-        .route("/overseer/chat/images/{file}", get(oa::get_image))
-        .route("/overseer/questions/{qid}/answer", post(questions_api::overseer_answer_question))
-        .route("/overseer/questions/{qid}/dismiss", post(questions_api::overseer_dismiss_question))
-        .route("/projects/{id}/events", get(pa::list_events))
-        .route("/projects/{id}/pages", get(pages_api::list_pages).post(pages_api::create_page))
-        .route("/projects/{id}/pages/{page}", get(pages_api::get_page).delete(pages_api::delete_page).patch(pages_api::rename_page))
-        .route("/projects/{id}/pages/{page}/source", axum::routing::put(pages_api::put_source))
-        .route("/projects/{id}/pages/{page}/versions/{v}", get(pages_api::page_version))
-        .route("/projects/{id}/pages/{page}/rollback", post(pages_api::rollback_page))
-        .route("/projects/{id}/pages/{page}/share/regenerate", post(pages_api::regenerate_share))
-        .route("/projects/{id}/pages/{page}/state", patch(pages_api::patch_state_api))
-        .route("/projects/{id}/pages/{page}/events", get(pages_api::page_events_api))
-        .route("/projects/{id}/pages/{page}/stream", get(pages_api::stream_api))
-        .route("/knowledge/status", get(ka::status))
-        .route("/knowledge/global", get(ka::list_global))
-        .route("/knowledge/global/notes/{nid}", get(ka::get_global_note).patch(ka::patch_global_note).delete(ka::delete_global_note))
-        .route("/projects/{id}/knowledge", get(ka::list_project))
-        .route("/projects/{id}/knowledge/notes/{nid}", get(ka::get_project_note).patch(ka::patch_project_note).delete(ka::delete_project_note))
-        .route("/projects/{id}/knowledge/notes/{nid}/promote", post(ka::promote_note))
-        .route("/projects/{id}/triggers", get(ta::list).post(ta::create))
-        .route("/projects/{id}/triggers/{tid}", get(ta::get).patch(ta::update).delete(ta::delete))
-        .route("/projects/{id}/triggers/{tid}/fire", post(ta::fire))
-        .route("/projects/{id}/triggers/{tid}/secret", post(ta::regenerate_secret))
-        .route("/projects/{id}/triggers/{tid}/history", get(ta::history))
-        .route(
-            "/projects/{id}/chat/images",
-            post(pa::upload_chat_image).layer(axum::extract::DefaultBodyLimit::max(pa::MAX_IMAGE_UPLOAD)),
-        )
-        .route("/projects/{id}/chat/images/{file}", get(pa::get_chat_image))
-        .route("/projects/{id}/chat/stop", post(pa::stop_chat))
-        .route("/projects/{id}/questions", get(questions_api::project_questions))
-        .route("/projects/{id}/questions/{qid}/answer", post(questions_api::project_answer_question))
-        .route("/projects/{id}/questions/{qid}/dismiss", post(questions_api::project_dismiss_question))
-        .route("/projects/{id}/chat/reset", post(pa::reset_chat))
-        .route("/projects/{id}/chat/compact", post(pa::compact_chat))
-        .route(
-            "/projects/{id}/prime/session",
-            post(pa::import_prime_session).layer(axum::extract::DefaultBodyLimit::max(pa::MAX_SESSION_BYTES)),
-        )
+        .merge(users_api::routes())
+        .merge(runs_api::routes())
+        .merge(projects_api::routes())
+        .merge(sessions_api::routes())
+        .merge(overseer_api::routes())
+        .merge(questions_api::routes())
+        .merge(pages_api::routes())
+        .merge(knowledge_api::routes())
+        .merge(triggers_api::routes())
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state.clone());
 
-    // Prime's MCP endpoint: outside /api (own bearer-token auth, loopback only).
+    // The MCP endpoints (outside /api: own bearer-token auth, loopback only) and the public
+    // webhooks (the trigger's secret is the credential).
     let mcp = Router::new()
-        .route("/mcp/overseer", post(overseer_api::mcp_post).get(mcp::mcp_get))
-        .route("/mcp/{project}", post(mcp::mcp_post).get(mcp::mcp_get))
-        // Per-execution endpoint of pipeline agent nodes: `ask_human` and the page tools.
-        .route("/mcp-human", post(mcp::mcp_human_post).get(mcp::mcp_get))
-        // Webhooks: public (the trigger's secret is the credential), 1 MB body limit.
-        .route(
-            "/hooks/{project}/{trigger}",
-            post(ta::webhook).layer(axum::extract::DefaultBodyLimit::max(forge_engine::triggers::MAX_WEBHOOK_BODY)),
-        )
+        .merge(overseer_api::mcp_routes())
+        .merge(mcp::routes())
+        .merge(triggers_api::hook_routes())
         .with_state(state.clone());
 
-    let pages_state = state;
     // Interactive pages: public, authorized by the secret in the URL (see pages_api).
-    let page_routes = Router::new()
-        .route("/p/{project}/{page}/{secret}", get(pages_api::page_html))
-        .route("/p/{project}/{page}/{secret}/source", get(pages_api::page_source).options(pages_api::page_options))
-        .route("/p/{project}/{page}/{secret}/state", get(pages_api::page_state).options(pages_api::page_options))
-        .route("/p/{project}/{page}/{secret}/stream", get(pages_api::page_stream).options(pages_api::page_options))
-        .route("/p/{project}/{page}/{secret}/events", post(pages_api::page_emit).options(pages_api::page_options))
-        .with_state(pages_state);
+    let page_routes = pages_api::page_routes().with_state(state);
 
     let mut app = Router::new().nest("/api", api).merge(mcp).merge(page_routes);
     if let Some(dir) = opts.ui_dir.filter(|d| d.join("index.html").is_file()) {
@@ -427,10 +266,6 @@ async fn guard(State(s): State<AppState>, mut req: Request, next: Next) -> Respo
     next.run(req).await
 }
 
-// ---------------------------------------------------------------------------
-// Auth endpoints
-// ---------------------------------------------------------------------------
-
 async fn health(State(s): State<AppState>) -> Json<Value> {
     Json(json!({
         "ok": true,
@@ -440,329 +275,4 @@ async fn health(State(s): State<AppState>) -> Json<Value> {
         "commit": s.opts.commit,
         "self_deploy": s.opts.self_deploy,
     }))
-}
-
-async fn me(State(s): State<AppState>, principal: Option<Extension<Principal>>) -> Json<Value> {
-    match principal {
-        Some(Extension(p)) => Json(json!({
-            "authenticated": true,
-            "auth_enabled": s.auth.enabled(),
-            "user": {"username": p.username, "role": p.role},
-            "policy": {
-                "inline_pipelines_role": s.opts.inline_pipelines_role,
-                "prime_role": s.opts.prime_role,
-                "workspace_roots": s.opts.workspace_roots,
-                "default_workspace": s.engine.config().default_workspace,
-                "session_dirs": s.opts.session_dirs,
-            },
-        })),
-        None => Json(json!({"authenticated": false, "auth_enabled": s.auth.enabled()})),
-    }
-}
-
-#[derive(Deserialize)]
-struct LoginBody {
-    username: String,
-    password: String,
-}
-
-async fn login(
-    State(s): State<AppState>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    headers: HeaderMap,
-    Json(b): Json<LoginBody>,
-) -> ApiResult<Response> {
-    let peer = peer.map(|Extension(ConnectInfo(addr))| addr);
-    if !s.auth.enabled() {
-        return Err(err(StatusCode::BAD_REQUEST, "authentication is not enabled on this server"));
-    }
-    let ip = auth::client_ip(&headers, peer);
-    match s.auth.login(b.username.trim(), &b.password, ip) {
-        Ok((user, token)) => {
-            let cookie = s.auth.session_cookie(&token, auth::is_https(&headers));
-            let body = Json(json!({"user": {"username": user.username, "role": user.role}}));
-            Ok(([(header::SET_COOKIE, cookie)], body).into_response())
-        }
-        Err(LoginError::Invalid) => Err(err(StatusCode::UNAUTHORIZED, "invalid username or password")),
-        Err(LoginError::Locked(secs)) => Err(err(
-            StatusCode::TOO_MANY_REQUESTS,
-            format!("too many failed attempts; try again in {} min", (secs + 59) / 60),
-        )),
-    }
-}
-
-async fn logout(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    if let Some(token) = auth::cookie_value(&headers, auth::SESSION_COOKIE) {
-        s.auth.sessions.revoke(&token);
-    }
-    let cookie = s.auth.clear_cookie(auth::is_https(&headers));
-    ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response()
-}
-
-#[derive(Deserialize)]
-struct PasswordBody {
-    current: String,
-    new: String,
-}
-
-async fn change_password(
-    State(s): State<AppState>,
-    Extension(p): Extension<Principal>,
-    Json(b): Json<PasswordBody>,
-) -> ApiResult<Json<Value>> {
-    if p.method == auth::AuthMethod::Open {
-        return Err(err(StatusCode::BAD_REQUEST, "authentication is not enabled"));
-    }
-    if s.auth.users.authenticate(&p.username, &b.current).is_none() {
-        return Err(err(StatusCode::FORBIDDEN, "current password is wrong"));
-    }
-    s.auth.users.update(&p.username, None, Some(&b.new), None).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    tracing::info!("{} changed their password", p.username);
-    Ok(Json(json!({"ok": true})))
-}
-
-// ---------------------------------------------------------------------------
-// User administration (admin)
-// ---------------------------------------------------------------------------
-
-async fn list_users(State(s): State<AppState>) -> Json<Value> {
-    Json(json!(s.auth.users.list()))
-}
-
-#[derive(Deserialize)]
-struct NewUser {
-    username: String,
-    password: String,
-    role: Role,
-}
-
-async fn add_user(
-    State(s): State<AppState>,
-    Extension(p): Extension<Principal>,
-    Json(b): Json<NewUser>,
-) -> ApiResult<(StatusCode, Json<Value>)> {
-    let info = s.auth.users.add(b.username.trim(), &b.password, b.role).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    tracing::info!("{} created user {} ({})", p.username, info.username, info.role);
-    Ok((StatusCode::CREATED, Json(json!(info))))
-}
-
-#[derive(Deserialize)]
-struct UserPatch {
-    #[serde(default)]
-    role: Option<Role>,
-    #[serde(default)]
-    password: Option<String>,
-    #[serde(default)]
-    disabled: Option<bool>,
-}
-
-async fn update_user(
-    State(s): State<AppState>,
-    Extension(p): Extension<Principal>,
-    Path(name): Path<String>,
-    Json(b): Json<UserPatch>,
-) -> ApiResult<Json<Value>> {
-    let info = s
-        .auth
-        .users
-        .update(&name, b.role, b.password.as_deref(), b.disabled)
-        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    // Role changes, password resets and disabling end existing sessions.
-    if b.password.is_some() || b.disabled == Some(true) || b.role.is_some() {
-        s.auth.sessions.revoke_user(&name);
-    }
-    tracing::info!("{} updated user {name}", p.username);
-    Ok(Json(json!(info)))
-}
-
-async fn delete_user(
-    State(s): State<AppState>,
-    Extension(p): Extension<Principal>,
-    Path(name): Path<String>,
-) -> ApiResult<Json<Value>> {
-    if name.eq_ignore_ascii_case(&p.username) {
-        return Err(err(StatusCode::BAD_REQUEST, "you can't delete your own account"));
-    }
-    s.auth.users.remove(&name).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    s.auth.sessions.revoke_user(&name);
-    tracing::info!("{} deleted user {name}", p.username);
-    Ok(Json(json!({"ok": true})))
-}
-
-// ---------------------------------------------------------------------------
-// Pipelines & runs
-// ---------------------------------------------------------------------------
-
-async fn list_pipelines(State(s): State<AppState>) -> Json<Value> {
-    Json(serde_json::to_value(s.engine.library().list_pipelines()).unwrap_or_default())
-}
-
-async fn get_pipeline(State(s): State<AppState>, Path(name): Path<String>) -> ApiResult<Json<Value>> {
-    let detail = s
-        .engine
-        .library()
-        .pipeline(&name)
-        .ok_or_else(|| EngineError::NotFound(format!("pipeline `{name}` not found")))?;
-    Ok(Json(serde_json::to_value(detail).unwrap_or_default()))
-}
-
-#[derive(Deserialize)]
-struct ValidateBody {
-    yaml: String,
-}
-
-async fn validate(State(s): State<AppState>, Json(b): Json<ValidateBody>) -> Json<Value> {
-    Json(serde_json::to_value(s.engine.validate_text(&b.yaml)).unwrap_or_default())
-}
-
-#[derive(Deserialize)]
-struct RunsQuery {
-    #[serde(default)]
-    project: Option<String>,
-}
-
-async fn list_runs(State(s): State<AppState>, Query(q): Query<RunsQuery>) -> Json<Value> {
-    let mut runs = s.engine.list_runs();
-    if let Some(p) = q.project.as_deref().filter(|p| !p.is_empty()) {
-        runs.retain(|r| r.project_id.as_deref() == Some(p));
-    }
-    Json(serde_json::to_value(runs).unwrap_or_default())
-}
-
-fn normalize(p: &FsPath) -> PathBuf {
-    let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    PathBuf::from(support::strip_verbatim(c).to_string_lossy().to_ascii_lowercase())
-}
-
-/// Non-admins may only pick a workspace under one of the configured roots.
-pub(crate) fn check_workspace(opts: &ServerOptions, principal: &Principal, workspace: Option<&str>) -> ApiResult<()> {
-    let Some(ws) = workspace.map(str::trim).filter(|w| !w.is_empty()) else { return Ok(()) };
-    if principal.role >= Role::Admin {
-        return Ok(());
-    }
-    let ws = normalize(FsPath::new(ws));
-    if opts.workspace_roots.iter().any(|root| ws.starts_with(normalize(root))) {
-        return Ok(());
-    }
-    Err(err(
-        StatusCode::FORBIDDEN,
-        if opts.workspace_roots.is_empty() {
-            "only admins can choose a workspace".to_string()
-        } else {
-            format!(
-                "workspace must be inside: {}",
-                opts.workspace_roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join(", ")
-            )
-        },
-    ))
-}
-
-async fn start_run(
-    State(s): State<AppState>,
-    Extension(p): Extension<Principal>,
-    Json(mut req): Json<StartRunRequest>,
-) -> ApiResult<(StatusCode, Json<Value>)> {
-    if req.yaml.is_some() && p.role < s.opts.inline_pipelines_role {
-        return Err(err(
-            StatusCode::FORBIDDEN,
-            format!("running pasted pipelines requires the {} role", s.opts.inline_pipelines_role),
-        ));
-    }
-    check_workspace(&s.opts, &p, req.workspace.as_deref())?;
-    req.created_by = Some(p.username.clone());
-    req.origin = Some("user".into());
-    let run = s.engine.start_run(req)?;
-    tracing::info!("{} started run {} ({})", p.username, run.id, run.pipeline_name);
-    Ok((StatusCode::CREATED, Json(serde_json::to_value(run).unwrap_or_default())))
-}
-
-async fn get_run(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    Ok(Json(serde_json::to_value(s.engine.get_run(&id)?).unwrap_or_default()))
-}
-
-async fn cancel_run(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    Ok(Json(serde_json::to_value(s.engine.cancel_run(&id, &p.username)?).unwrap_or_default()))
-}
-
-async fn pause_run(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    Ok(Json(serde_json::to_value(s.engine.set_paused(&id, true, &p.username)?).unwrap_or_default()))
-}
-
-async fn resume_run(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    Ok(Json(serde_json::to_value(s.engine.set_paused(&id, false, &p.username)?).unwrap_or_default()))
-}
-
-#[derive(Deserialize)]
-struct ExecBody {
-    execution_id: String,
-    #[serde(default)]
-    text: Option<String>,
-}
-
-async fn cancel_execution(
-    State(s): State<AppState>,
-    Extension(p): Extension<Principal>,
-    Path(id): Path<String>,
-    Json(b): Json<ExecBody>,
-) -> ApiResult<Json<Value>> {
-    s.engine.cancel_execution(&id, &b.execution_id, &p.username)?;
-    Ok(Json(json!({"ok": true})))
-}
-
-async fn send_message(
-    State(s): State<AppState>,
-    Extension(p): Extension<Principal>,
-    Path(id): Path<String>,
-    Json(b): Json<ExecBody>,
-) -> ApiResult<Json<Value>> {
-    s.engine.send_message(&id, &b.execution_id, b.text.unwrap_or_default(), &p.username)?;
-    Ok(Json(json!({"ok": true})))
-}
-
-#[derive(Deserialize)]
-struct LogQuery {
-    execution_id: String,
-}
-
-async fn get_logs(State(s): State<AppState>, Path(id): Path<String>, Query(q): Query<LogQuery>) -> ApiResult<Json<Value>> {
-    let entries = s.engine.read_log(&id, &q.execution_id)?;
-    Ok(Json(json!({"entries": entries})))
-}
-
-struct SseState {
-    engine: Engine,
-    run_id: String,
-    rx: tokio::sync::broadcast::Receiver<forge_engine::EventEnvelope>,
-    pending: Option<Event>,
-}
-
-fn snapshot_event(run: &forge_engine::Run, seq: u64) -> Event {
-    Event::default().event("snapshot").data(json!({"seq": seq, "run": run}).to_string())
-}
-
-async fn run_events(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    let (run, seq, rx) = s.engine.subscribe(&id)?;
-    let state = SseState { engine: s.engine.clone(), run_id: id, rx, pending: Some(snapshot_event(&run, seq)) };
-    let stream = futures::stream::unfold(state, |mut st| async move {
-        if let Some(ev) = st.pending.take() {
-            return Some((Ok(ev), st));
-        }
-        match st.rx.recv().await {
-            Ok(env) => {
-                let data = serde_json::to_string(&env).unwrap_or_default();
-                Some((Ok(Event::default().event("event").data(data)), st))
-            }
-            Err(RecvError::Lagged(_)) => {
-                // The client fell behind: resynchronise with a fresh snapshot.
-                let (run, seq, rx) = st.engine.subscribe(&st.run_id).ok()?;
-                st.rx = rx;
-                Some((Ok(snapshot_event(&run, seq)), st))
-            }
-            Err(RecvError::Closed) => None,
-        }
-    });
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }

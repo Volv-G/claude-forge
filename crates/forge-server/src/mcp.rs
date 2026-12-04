@@ -20,6 +20,14 @@ use std::time::{Duration, Instant};
 
 pub(crate) const PROTOCOL_FALLBACK: &str = "2025-06-18";
 
+/// The per-project and per-execution MCP endpoints.
+pub(crate) fn routes() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/mcp/{project}", axum::routing::post(mcp_post).get(mcp_get))
+        // Per-execution endpoint of pipeline agent nodes: `ask_human` and the page tools.
+        .route("/mcp-human", axum::routing::post(mcp_human_post).get(mcp_get))
+}
+
 pub(crate) async fn mcp_get() -> Response {
     // No server-initiated SSE stream.
     StatusCode::METHOD_NOT_ALLOWED.into_response()
@@ -1280,7 +1288,6 @@ mod label_tests {
 mod self_deploy_tests {
     use super::*;
     use forge_engine::{Engine, EngineConfig};
-    use std::sync::Arc;
 
     fn ctx(self_deploy: bool) -> (Ctx, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("forge-mcp-deploy-{}", rand::random::<u32>()));
@@ -1300,16 +1307,7 @@ mod self_deploy_tests {
         engine.projects().create("Demo", None, &dir, None).unwrap();
         let opts = crate::ServerOptions { self_deploy, staging_dir: Some(dir.join("staging")), ..Default::default() };
         let chat = forge_engine::chat::ChatManager::new(engine.clone());
-        let overseer = forge_engine::overseer::Overseer::new(chat.clone());
-        let s = AppState {
-            overseer,
-            triggers: forge_engine::triggers::Triggers::new(engine.clone(), chat.clone()),
-            auth: crate::auth::Auth::new(&dir.join("data"), false, false),
-            chat,
-            pages: forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone()),
-            engine,
-            opts: Arc::new(opts),
-        };
+        let s = AppState::new(engine, crate::auth::Auth::new(&dir.join("data"), false, false), opts, chat);
         (Ctx { s, project: "demo".into() }, dir)
     }
 
