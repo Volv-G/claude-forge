@@ -2,6 +2,7 @@
 //! `any` nodes connected by wires; see docs/graph-model.md); persists runs; streams events.
 
 pub mod activity;
+pub mod backlog;
 pub mod chat;
 pub mod deliveries;
 pub mod engine;

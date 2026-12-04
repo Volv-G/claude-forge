@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The layers above the stores: nothing below may import them.
-const UPPER: &[&str] = &["chat", "overseer", "triggers", "worker_runs"];
+const UPPER: &[&str] = &["chat", "overseer", "triggers", "worker_runs", "backlog"];
 
 /// Modules that depend on nothing (or only the listed modules) of this crate.
 fn only_allowed() -> Vec<(&'static str, &'static [&'static str])> {
@@ -44,8 +44,10 @@ fn forbidden() -> Vec<(&'static str, Vec<&'static str>)> {
         ("events", stores_no),
         ("engine", engine_no),
         // The upper layer imports the engine; nothing below it may import it.
-        ("worker_runs", vec!["chat", "overseer", "triggers"]),
-        ("chat", vec!["overseer", "triggers"]),
+        ("worker_runs", vec!["chat", "overseer", "triggers", "backlog"]),
+        ("chat", vec!["overseer", "triggers", "backlog"]),
+        // The backlog sits above the engine, worker runs and chat, beside (not above) overseer and triggers.
+        ("backlog", vec!["overseer", "triggers"]),
     ]
 }
 
