@@ -79,7 +79,6 @@ fn markdown_round_trips_front_matter_and_unicode() {
 
 #[test]
 fn files_are_written_atomically_and_temp_files_are_ignored() {
-    use files::NoteStore;
     let dir = std::env::temp_dir().join(format!("forge-kf-{}", rand::random::<u64>()));
     let store = files::FileStore::open(Scope::Project, &dir).unwrap();
     let mut n = sample_note("aaaa1111", "First", "one");

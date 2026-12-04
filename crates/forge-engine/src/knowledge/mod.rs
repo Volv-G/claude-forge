@@ -24,7 +24,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use scope::ScopeStore;
-use store::ScopeDb;
 pub use consolidate::{Change, RateOut};
 pub use types::*;
 
@@ -556,7 +555,7 @@ impl Knowledge {
 
     // -- search --------------------------------------------------------------
 
-    fn search_scope(&self, db: &ScopeDb, query: &str, q: Option<&(String, Vec<f32>)>, o: &RecallOpts) -> Result<Vec<Hit>> {
+    fn search_scope(&self, db: &ScopeStore, query: &str, q: Option<&(String, Vec<f32>)>, o: &RecallOpts) -> Result<Vec<Hit>> {
         let expr = fts_expr(query, &[]);
         let mut fts = db.fts(&expr, CANDIDATES)?;
         if fts.len() < o.k.max(3) {
@@ -1088,10 +1087,6 @@ impl Knowledge {
     pub fn is_investigator(&self, project: &str, worker: Option<&str>) -> bool {
         let Some(w) = worker else { return false };
         self.projects.get(project).and_then(|p| p.workers.get(w).map(|w| w.kind.as_deref() == Some(KIND_INVESTIGATOR))).unwrap_or(false)
-    }
-
-    pub fn project_has_investigator(&self, project: &str, worker: &str) -> bool {
-        self.is_investigator(project, Some(worker))
     }
 }
 

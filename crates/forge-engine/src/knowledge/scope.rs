@@ -2,13 +2,12 @@
 //! index built from them. Writes go file first, then index; files changed behind our
 //! back are found by a cheap mtime/size comparison ([`ScopeStore::sync`]).
 
-use super::files::{FileStamp, FileStore, NoteStore};
+use super::files::{FileStamp, FileStore};
 use super::lock;
 use super::store::ScopeDb;
 use super::types::*;
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
-use std::ops::Deref;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -32,13 +31,6 @@ pub struct SyncReport {
     pub changed: Vec<String>,
     pub indexed: usize,
     pub removed: usize,
-}
-
-impl Deref for ScopeStore {
-    type Target = ScopeDb;
-    fn deref(&self) -> &ScopeDb {
-        &self.ix
-    }
 }
 
 impl ScopeStore {
@@ -65,16 +57,6 @@ impl ScopeStore {
         lock(&self.lock)
     }
 
-    pub fn files(&self) -> &FileStore {
-        &self.files
-    }
-
-    /// The index (search, counters).
-    pub fn index(&self) -> &ScopeDb {
-        &self.ix
-    }
-
-    /// A note by id or unique id prefix, read from its file, with the index's counters.
     pub fn get(&self, id: &str) -> Result<Option<Note>> {
         let Some(full) = self.files.resolve(id)? else { return Ok(None) };
         let Some((mut n, _)) = self.files.read(&full)? else { return Ok(None) };
@@ -106,7 +88,75 @@ impl ScopeStore {
     }
 
     pub fn history(&self, id: &str) -> Result<Vec<Note>> {
-        NoteStore::history(&self.files, id)
+        self.files.history(id)
+    }
+
+    // -- the index's reads and counters (the files are not involved) -----------------
+
+    pub fn counts(&self) -> Result<super::store::ScopeCounts> {
+        self.ix.counts()
+    }
+
+    pub fn bump_recalled(&self, ids: &[String]) -> Result<()> {
+        self.ix.bump_recalled(ids)
+    }
+
+    pub fn rate(&self, id: &str, verdict: Verdict, comment: &str, who: &str) -> Result<bool> {
+        self.ix.rate(id, verdict, comment, who)
+    }
+
+    pub fn rating_comments(&self, id: &str, verdict: Verdict) -> Result<Vec<String>> {
+        self.ix.rating_comments(id, verdict)
+    }
+
+    pub fn clear_wrong(&self, id: &str) -> Result<()> {
+        self.ix.clear_wrong(id)
+    }
+
+    pub fn find_pending_by_question(&self, project: &str, question: &str) -> Result<Option<Note>> {
+        self.ix.find_pending_by_question(project, question)
+    }
+
+    pub fn find_by_norm_title(&self, norm: &str) -> Result<Option<Note>> {
+        self.ix.find_by_norm_title(norm)
+    }
+
+    pub fn find_all_by_norm_title(&self, norm: &str) -> Result<Vec<Note>> {
+        self.ix.find_all_by_norm_title(norm)
+    }
+
+    pub fn fts(&self, expr: &str, limit: usize) -> Result<Vec<(String, f64, String)>> {
+        self.ix.fts(expr, limit)
+    }
+
+    pub fn similar_terms(&self, word: &str, max: usize) -> Result<Vec<String>> {
+        self.ix.similar_terms(word, max)
+    }
+
+    pub fn notes_by_ids(&self, ids: &[String]) -> Result<std::collections::HashMap<String, Note>> {
+        self.ix.notes_by_ids(ids)
+    }
+
+    // -- vectors ---------------------------------------------------------------------
+
+    pub fn set_vector(&self, id: &str, model: &str, v: &[f32]) -> Result<()> {
+        self.ix.set_vector(id, model, v)
+    }
+
+    pub fn needing_vectors(&self, model: &str, limit: usize) -> Result<Vec<(String, String)>> {
+        self.ix.needing_vectors(model, limit)
+    }
+
+    pub fn vector_search(&self, q: &[f32], model: &str, limit: usize) -> Result<Vec<(String, f32)>> {
+        self.ix.vector_search(q, model, limit)
+    }
+
+    pub fn vector_of(&self, id: &str, model: &str) -> Result<Option<Vec<f32>>> {
+        self.ix.vector_of(id, model)
+    }
+
+    pub fn active_vectors(&self, model: &str) -> Result<Vec<(String, Vec<f32>)>> {
+        self.ix.active_vectors(model)
     }
 
     /// Indexed notes, newest first (UI lists).

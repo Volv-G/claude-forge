@@ -11,18 +11,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Where notes live (the source of truth). The search index (FTS5 + vectors) is kept
-/// apart and can be rebuilt from it.
-pub trait NoteStore {
-    fn get(&self, id: &str) -> Result<Option<Note>>;
-    /// Insert or replace a note (by id).
-    fn put(&self, n: &Note) -> Result<()>;
-    fn list(&self, f: &ListFilter) -> Result<Vec<Note>>;
-    /// The revision chain through `id`, oldest first.
-    fn history(&self, id: &str) -> Result<Vec<Note>>;
-    fn delete(&self, id: &str) -> Result<bool>;
-}
-
 /// What the file system says about a note file: to tell cheaply whether it changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FileStamp {
@@ -292,31 +280,18 @@ impl FileStore {
     }
 }
 
-impl NoteStore for FileStore {
-    fn get(&self, id: &str) -> Result<Option<Note>> {
+impl FileStore {
+    /// A note by id or unique id prefix.
+    pub fn get(&self, id: &str) -> Result<Option<Note>> {
         match self.resolve(id)? {
             Some(full) => Ok(self.read(&full)?.map(|(n, _)| n)),
             None => Ok(None),
         }
     }
-    fn put(&self, n: &Note) -> Result<()> {
-        self.write(n).map(|_| ())
-    }
-    fn list(&self, f: &ListFilter) -> Result<Vec<Note>> {
-        let mut all = Vec::new();
-        for (id, _) in self.scan()? {
-            match self.read(&id) {
-                Ok(Some((n, _))) => all.push(n),
-                Ok(None) => {}
-                Err(e) => tracing::warn!("knowledge: skipping note file {id}: {e:#}"),
-            }
-        }
-        all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
-        let it = all.into_iter().filter(|n| f.status.is_none_or(|s| n.status == s) && f.tags.iter().all(|t| n.tags.contains(t))).skip(f.offset);
-        Ok(if f.limit > 0 { it.take(f.limit).collect() } else { it.collect() })
-    }
-    fn history(&self, id: &str) -> Result<Vec<Note>> {
-        let Some(mut cur) = NoteStore::get(self, id)? else { return Ok(vec![]) };
+
+    /// The revision chain through `id`, oldest first.
+    pub fn history(&self, id: &str) -> Result<Vec<Note>> {
+        let Some(mut cur) = self.get(id)? else { return Ok(vec![]) };
         let mut chain = vec![cur.clone()];
         while let Some(prev) = cur.supersedes.clone() {
             match self.read(&prev).ok().flatten() {
@@ -339,7 +314,9 @@ impl NoteStore for FileStore {
         }
         Ok(chain)
     }
-    fn delete(&self, id: &str) -> Result<bool> {
+
+    /// Remove a note file; `false` if there was none.
+    pub fn delete(&self, id: &str) -> Result<bool> {
         let path = self.path_of(id)?;
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(true),

@@ -236,7 +236,7 @@ impl ScopeDb {
     /// Index a note (new or changed on disk). The counters of an indexed note are kept;
     /// its vector is dropped when the text changed (the caller sets a new one).
     /// Returns `true` when the text changed or the note is new.
-    pub fn upsert(&self, n: &Note, stamp: FileStamp) -> Result<bool> {
+    pub(super) fn upsert(&self, n: &Note, stamp: FileStamp) -> Result<bool> {
         let c = self.conn();
         let tx = c.unchecked_transaction()?;
         let old: Option<(i64, String, String)> = tx
@@ -344,7 +344,7 @@ impl ScopeDb {
     }
 
     /// Drop a note from the index (its file is gone).
-    pub fn remove(&self, id: &str) -> Result<bool> {
+    pub(super) fn remove(&self, id: &str) -> Result<bool> {
         let c = self.conn();
         let tx = c.unchecked_transaction()?;
         let rowid: Option<i64> = tx.query_row("SELECT rowid FROM notes WHERE id = ?1", params![id], |r| r.get(0)).optional()?;
@@ -423,16 +423,6 @@ impl ScopeDb {
         for id in ids {
             c.execute("UPDATE notes SET recall_count = recall_count + 1, last_recalled_at = ?2 WHERE id = ?1", params![id, now])?;
         }
-        Ok(())
-    }
-
-    /// Carry the counters of an older revision over to its successor.
-    pub fn copy_counters(&self, from: &Note, to_id: &str) -> Result<()> {
-        let c = self.conn();
-        c.execute(
-            "UPDATE notes SET recall_count=?2, last_recalled_at=?3, used=?4, irrelevant=?5, last_used_at=?6 WHERE id=?1",
-            params![to_id, from.recall_count as i64, from.last_recalled_at.map(|t| t.to_rfc3339()), from.used as i64, from.irrelevant as i64, from.last_used_at.map(|t| t.to_rfc3339())],
-        )?;
         Ok(())
     }
 
@@ -615,10 +605,6 @@ impl ScopeDb {
     /// Unit vector of a note, if it has one for `model`.
     pub fn vector_of(&self, id: &str, model: &str) -> Result<Option<Vec<f32>>> {
         self.with_index(model, |ix| ix.entries.get(id).map(|e| e.v.clone()))
-    }
-
-    pub fn vector_len(&self, model: &str) -> usize {
-        self.with_index(model, |ix| ix.entries.len()).unwrap_or(0)
     }
 
     /// Vectors of `model` of the active notes: `(id, unit vector)`.
