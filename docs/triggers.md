@@ -43,7 +43,7 @@ entries are kept).
 |---|---|
 | `run` | `pipeline` (a pipeline of the project or the library), `arguments` (values may be templates), `worktree` (a worktree id; the run works there), `label` (template). |
 | `prime` | `message` (template). Delivered like any event (`ChatManager::deliver`): starts a Prime turn, steers into the running one, or queues. |
-| `worker` | `name` (an existing worker), `worktree`, `message` (template). Runs the worker as a **run of an embedded one-node pipeline** (see below). |
+| `worker` | `name` (an existing role), `worktree`, `message` (template). Runs the role's worker in that place as a **run of an embedded one-node pipeline** (see below). |
 
 ### Templates
 
@@ -105,12 +105,12 @@ worker triggers start a **run** of the pipeline
 name: worker-turn
 inputs: [{ name: message, type: string }]
 nodes:
-  turn: { agent: { worker: <name>, prompt: "{{ inputs.message }}" }, inputs: { message: pipeline.message } }
+  turn: { agent: { role: <name>, prompt: "{{ inputs.message }}" }, inputs: { message: pipeline.message } }
 ```
 
 in the given worktree (or the project workspace). So it shows in the runs list with logs and cost, resumes
 the worker's memory for that place, and waits for the worker's lock when it is busy (`Queued`). The prompt
-is the event header + message + the event data (`event.agent_text`). Requires an existing worker/worktree.
+is the event header + message + the event data (`event.agent_text`). Requires an existing role/worktree.
 
 ## Webhooks
 

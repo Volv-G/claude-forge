@@ -30,7 +30,7 @@ tags:
 author:
   kind: agent
   name: investigator
-  worker: investigator
+  worker: investigator   # the role that wrote it
 source:
   run_id: r1
   project: forge
@@ -147,7 +147,7 @@ changed between the commit and `HEAD`
 
 `remember(scope, title, body, tags?, refs?: {files, commit?}, update_id?)`
 
-* Only on the per-execution MCP endpoint of agent nodes whose worker has
+* Only on the per-execution MCP endpoint of agent nodes whose role has
   `kind: investigator`. Prime and every other agent get: "only the investigator
   records knowledge; ask it via the `investigate` pipeline".
 * Limits: title 200 chars, body 20 KB, 20 tags (tags: 40 chars, lowercase).
@@ -210,8 +210,8 @@ in `recall`/`get_note` results.
 ## Consolidation ("dreaming")
 
 The embedded pipeline **`consolidate`** (inputs `scope: project | global`
-(default project), `worker` (default `investigator`)) has one agent node run by
-the investigator worker over **one scope**. It is meant to run on a schedule.
+(default project), `worker`: the investigator role, default `investigator`) has one agent node run by
+the investigator role over **one scope**. It is meant to run on a schedule.
 Tools (investigator only; the deterministic part is code, the judgement is the
 agent's):
 
@@ -246,8 +246,8 @@ of them, `Reject` or a dismissal none (the proposals are kept in
 
 Running it:
 
-* **Now**: Prime's `consolidate_now(scope?, worker?)` starts the pipeline run
-  (like `start_run` with pipeline `consolidate`). It needs a worker of kind
+* **Now**: Prime's `consolidate_now(scope?, role?)` starts the pipeline run
+  (like `start_run` with pipeline `consolidate`). It needs a role of kind
   `investigator`.
 * **On a schedule**: create a trigger whose source is a *schedule* (for example
   nightly) and whose run target is the pipeline `consolidate` with inputs
@@ -256,14 +256,14 @@ Running it:
 
 ## Investigator role and the `investigate` pipeline
 
-A worker with `kind: investigator` (`define_worker(kind: "investigator")`,
-`PATCH /api/projects/{id}/workers/{name}` with `kind`) gets `remember`,
+A role with `kind: investigator` (`define_role(kind: "investigator")`,
+`PATCH /api/projects/{id}/roles/{name}` with `kind`) gets `remember`,
 `promote`, `update_note` and the consolidation tools besides the tools everyone
 has.
 
 The embedded library pipeline `investigate` (inputs `question`, `context?`) has
-one agent node using worker `investigator`; it fails with a clear message
-(suggesting `define_worker`) when the project has none. The agent checks
+one agent node using role `investigator`; it fails with a clear message
+(suggesting `define_role`) when the project has none. The agent checks
 `recall` first; fresh relevant notes answer the question (it cites note ids and
 does not re-investigate); otherwise it investigates (code, git log, logs, web),
 answers, and records each non-obvious reusable finding with `remember` (small,

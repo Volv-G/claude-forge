@@ -5,26 +5,26 @@ workspace to be a git repository.
 
 ## Model
 
-* A worktree is **owned by a worker** (typically a coder); a worker can own many.
-  Id: `<worker>/<name>` (name: lowercase letters, digits, `-`, `_`).
-* It lives at `<data>/projects/<project>/worktrees/<worker>/<name>` (or below the project's `worktrees_dir`, see "Storage location"; outside the
+* A worktree is **owned by a role** (typically a coder); a role can own many.
+  Id: `<role>/<name>` (name: lowercase letters, digits, `-`, `_`).
+* It lives at `<data>/projects/<project>/worktrees/<role>/<name>` (or below the project's `worktrees_dir`, see "Storage location"; outside the
   user's profile, so Claude Code's `acceptEdits` works there) on branch
-  `<worker>/<name>`, created from a **base** branch (default: the branch
+  `<role>/<name>`, created from a **base** branch (default: the branch
   checked out in the project workspace).
-* A worker that owns worktrees can't be deleted until they are removed.
-* Claude Code sessions are per directory, so a worker has **one memory per place
-  it works**: `instances[""]` = main workspace, `instances["<worktree id>"]` = a
-  worktree. Role, model and tools are shared; labels are per instance. Busy state and the "one
-  node at a time" lock are per (worker, worktree): the same worker can work in
-  two worktrees in parallel, never twice in the same one. Old `project.json`
-  files (`session_id`/`cwd`/`last_used_at` on the worker) migrate to instance `""`.
+* A role that owns worktrees can't be deleted until they are removed.
+* Claude Code sessions are per directory, so a role has **one worker per place
+  it works**, each with its own memory: `instances[""]` = main workspace, `instances["<worktree id>"]` = a
+  worktree. Instructions, model and tools are the role's and shared; labels are per worker. Busy state and the "one
+  node at a time" lock are per (role, worktree) worker: the same role's workers in
+  two worktrees run in parallel, a worker never twice in the same place. Old `project.json`
+  files (`session_id`/`cwd`/`last_used_at` on the role) migrate to the main workspace's worker (`""`).
 
 ## Storage location (`worktrees_dir`)
 
-By default new worktrees go to `<data>/projects/<project>/worktrees/<worker>/<name>`.
+By default new worktrees go to `<data>/projects/<project>/worktrees/<role>/<name>`.
 To keep them off the system drive set the project's `worktrees_dir` to an absolute
 folder (e.g. `D:\forge-worktrees`): new worktrees are then created at
-`<worktrees_dir>/<project>/<worker>/<name>`. Set it with `PATCH /api/projects/{id}`
+`<worktrees_dir>/<project>/<role>/<name>`. Set it with `PATCH /api/projects/{id}`
 (`{"worktrees_dir": "D:\forge-worktrees"}`; `""` clears it) or the MCP `update_project`
 tool (`worktrees_dir`). The folder is validated and created: it must be absolute (no
 `.`/`..`), not inside the project workspace, not be (or contain) the data folder, the
@@ -32,7 +32,7 @@ workspace or the user's profile root, and be writable by the service account.
 
 Changing it only affects **new** worktrees. Every worktree's path is recorded in
 `project.json` when it is created, and list, run (`FORGE_WORKTREE_PATH`), merge,
-remove, build-folder cleanup, housekeeping and worker instances all use that stored
+remove, build-folder cleanup, housekeeping and workers all use that stored
 path, never the current setting. So existing worktrees stay where they are (move them
 yourself with `git worktree move` + editing the record if you ever need to) and
 housekeeping works across the default location and the configured one. Forge never
@@ -41,18 +41,18 @@ deletes the `worktrees_dir` folder itself, only the worktree directories it crea
 ## Running in a worktree
 
 `start_run` (REST `worktree`, MCP `worktree`, "New run" page picker) makes the
-worktree the run's workspace: every node's default cwd is the worktree, worker
-nodes use their memory for it, and nodes get `FORGE_WORKTREE=<id>` and
+worktree the run's workspace: every node's default cwd is the worktree, role
+nodes use their worker's memory for it, and nodes get `FORGE_WORKTREE=<id>` and
 `FORGE_WORKTREE_PATH`. The project setting `worktree_env` (PATCH project) adds
 env vars to runs in any worktree, templated with `{{ worktree.id }}`,
-`{{ worktree.name }}`, `{{ worktree.worker }}`, `{{ worktree.slug }}` (id with `/`
+`{{ worktree.name }}`, `{{ worktree.worker }}` (the owning role), `{{ worktree.slug }}` (id with `/`
 replaced by `-`) and `{{ worktree.path }}`, e.g.
 
 ```json
 {"worktree_env": {"CARGO_TARGET_DIR": "C:\\Users\\me\\target-{{ worktree.slug }}"}}
 ```
 
-Agent nodes of a run in a worktree may use **any** worker (reviewers and testers
+Agent nodes of a run in a worktree may use **any** role (reviewers and testers
 work in the coder's worktree). Only the owner should edit there.
 Parallel work = the same pipeline started once per worktree.
 
@@ -84,9 +84,9 @@ removal) or removed/abandoned:
 
 ## Tools (MCP) and REST
 
-`create_worktree(worker, name, base?)`, `list_worktrees(worker?)`,
+`create_worktree(role, name, base?)`, `list_worktrees(role?)`,
 `merge_worktree(id, keep?)`, `remove_worktree(id, delete_branch?, force?)`
-(alias `abandon_worktree`), `reset_worker(name, worktree?)`, `start_run(..., worktree)`.
+(alias `abandon_worktree`), `reset_role(name, worktree?)`, `start_run(..., worktree)`.
 REST: see `docs/projects-api.md`.
 
 ## Merging and cleanup
@@ -113,7 +113,7 @@ REST: see `docs/projects-api.md`.
 * **housekeeping** (server start, and every `list_worktrees`): worktrees whose
   folder is gone are pruned (`git worktree prune`) and dropped with their
   sessions; branches already merged into their base are deleted; leftover
-  `<worker>/<name>` branches without a worktree that are fully merged into the
+  `<role>/<name>` branches without a worktree that are fully merged into the
   workspace branch are deleted; stale session entries for worktrees that no
   longer exist are dropped. **Unmerged work is never deleted automatically**,
   only reported.

@@ -22,7 +22,7 @@ Events: [events.md](events.md).
 | `state.json` | the shared JSON state (object, ≤ 1 MB) |
 
 `id` is a slug (`[a-z0-9_-]`, max 64). `targets` (default `["prime"]`) are the
-recipients its events may go to (`prime`, `worker:<name>`, `worker:<name>@<worktree>`).
+recipients its events may go to (`prime`, `worker:<role>`, `worker:<role>@<worktree>`).
 Page events are published on the project's event bus with source
 `{kind: page, id: <page id>}`; the bus delivers them to the targets (Prime now,
 workers through the trigger system). Source ≤ 256 KB.
@@ -128,7 +128,7 @@ So that people see something is happening, the page header (Forge's in-app heade
 and the standalone slim header) shows:
 
 * the **target agents' status**: `Prime · working` (animated dot), `idle`,
-  `queued (n)`; for worker targets the worker instance (busy / idle);
+  `queued (n)`; for worker targets the worker (busy / idle);
 * **event delivery**: each event sent from the page goes `sent` → `delivered`
   (`started a turn` / `steered in` / `queued` for the next turn) → `<agent> is
   working` → `done` / `failed`. A *queued* worker run stays `delivered` until it

@@ -1,6 +1,6 @@
 # Ask a human
 
-Any agent (a project's Prime, a pipeline agent node, a permanent worker) can ask the user a
+Any agent (a project's Prime, a pipeline agent node, a role's worker) can ask the user a
 question with the `ask_human` tool. The user sees a dialog, answers (or dismisses it with an
 explanation) and the answer goes back to the asking agent.
 

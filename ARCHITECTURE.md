@@ -14,7 +14,7 @@ forge-pipeline  <-  forge-engine  <-  forge-server  <-  forge-app  (the `forge` 
 | crate | role | no dependency on |
 |---|---|---|
 | `forge-pipeline` | Pure data and logic: pipeline/component specs (`spec.rs`), wire syntax (`wire.rs`), node resolution (`graph.rs`), static validation (`validate.rs`), `{{ }}` templates and expressions (`template.rs`, `expr.rs`), a UI-friendly graph view (`view.rs`). No I/O, no async. | everything else |
-| `forge-engine` | The runtime: runs and the scheduler, task/agent execution, the Claude Code runtime, projects/workers/worktrees, Prime and overseer chats, questions, events, triggers, pages, knowledge base, file persistence. No HTTP. | axum, the server |
+| `forge-engine` | The runtime: runs and the scheduler, task/agent execution, the Claude Code runtime, projects/roles/worktrees, Prime and overseer chats, questions, events, triggers, pages, knowledge base, file persistence. No HTTP. | axum, the server |
 | `forge-server` | HTTP API (axum) with SSE streams, auth, the MCP endpoints agents call back into, public page/webhook endpoints, self-deploy support. Thin: it validates, authorizes and calls into the engine. | the CLI |
 | `forge-app` | The `forge` CLI (clap): `serve`, `run`, `validate`, `user`, `deploy-stage`. Builds `EngineConfig` and `ServerOptions` from flags. `build.rs` embeds the git commit. | |
 | `ui/` | React + Vite single-page app (run observer built on React Flow, project chat, pages runtime). Built to `ui/dist`, which `forge serve` serves. Mock data in `ui/src/mock` for UI-only work. | |
@@ -39,7 +39,7 @@ Engine
  ├─ RunRegistry      live handles of all runs and controls on them (run_registry.rs)
  ├─ RunQuestions     asker/answer plumbing between runs and the question store (run_questions.rs)
  ├─ ExecSessions     per-execution MCP tokens + recorded end_turn (exec_sessions.rs)
- ├─ ProjectStore     projects, workers, worktrees (projects.rs, worktrees/)
+ ├─ ProjectStore     projects, roles (+ their workers), worktrees (projects.rs, worktrees/)
  ├─ QuestionStore    "ask a human" questions (questions.rs)
  ├─ Events           the event bus (events.rs)
  ├─ Knowledge        notes + search (knowledge/)
@@ -97,9 +97,9 @@ tests are in `engine/tests.rs`; end-to-end ones in
   reuse it. It waits for a `task_slots` permit.
 * **`run_agent`**: builds an `AgentRequest` (prompt, tools, permission mode,
   output JSON schema), waits for an `agent_slots` permit and drives the runtime.
-  For a **worker** node it additionally takes the worker's per-(worker, worktree)
-  lock (waiting if busy), merges the worker's stored role/model/tools as
-  defaults, resumes its stored session id and `cwd`, injects messages that arrived
+  For a node with a **role** it additionally takes the per-(role, worktree) worker's
+  lock (waiting if busy), merges the role's stored instructions/model/tools as
+  defaults, resumes the worker's stored session id and `cwd`, injects messages that arrived
   while it was away, and writes the new session id back afterwards. It registers a
   per-execution `forge-human` MCP server (`register_human_mcp`) so the agent has
   `ask_human`, `end_turn` and the knowledge tools, and enforces the turn-status
@@ -162,12 +162,19 @@ node, and delivery of answers to **non-blocking** askers as messages. Blocking
 askers hold an open tool call (`Pending`) that is completed by the answer.
 See [docs/ask-human.md](docs/ask-human.md).
 
-### Projects, workers and worktrees
+### Projects, roles, workers and worktrees
+
+Terminology: a **type** is a built-in template (`worker_types.rs`); a **role** is a
+named definition in a project (Rust: `Worker`, `project.json` `workers`); a **worker** is a
+role in one place, the main workspace or one worktree, with its own session, labels and
+busy state (Rust: `WorkerInstance`, `instances`). The code keeps the old names; the UI,
+the MCP tools, the REST routes (`/roles`, `/workers` as an alias) and the pipeline YAML
+(`role:`, `worker:` as an alias) use type/role/worker.
 
 `projects.rs` (`ProjectStore`): `project.json` per project (workspace, Prime info,
-workers with per-instance session memory, git identity, knowledge config, ...),
+roles whose workers (one per place) have their own session memory, git identity, knowledge config, ...),
 the project's own pipelines, change notifications. `worktrees.rs` creates git
-worktrees owned by workers (`<worker>/<name>` on its own branch), merges them
+worktrees owned by roles (`<role>/<name>` on its own branch), merges them
 (rebase + fast-forward) and removes them; `worktree_cleanup.rs` deletes
 per-worktree build folders; `git.rs` wraps the git CLI with timeouts. Everything
 there is blocking and called through `spawn_blocking`. See
@@ -188,7 +195,7 @@ tracks what happened to events sent to targets (`sent` -> `delivered` -> `workin
 schedules (cron / `every 15m`, driven by a timer task), webhooks (the public
 `POST /hooks/{project}/{trigger}` in `forge-server/triggers_api.rs`, secret
 and optional GitHub signature), and event reactions (a subscriber on the bus with
-filters). A fired trigger starts a run or messages Prime/a worker through
+filters). A fired trigger starts a run or messages Prime/a role's worker through
 `ChatManager::deliver` / `worker_runs::start_worker_run`, with a loop guard (`cause.depth`).
 See [docs/triggers.md](docs/triggers.md).
 
@@ -209,7 +216,7 @@ with a rebuildable per-scope SQLite index (`store.rs`: FTS5 + embeddings +
 counters), hybrid search with a local ONNX embedder (`embed.rs`),
 secret/size guard (`guard.rs`), freshness against git (`fresh.rs`) and scheduled
 consolidation through an embedded investigator pipeline (`consolidate.rs`,
-`*.yaml`). Two scopes: global and per project. Only *investigator* workers write.
+`*.yaml`). Two scopes: global and per project. Only *investigator* roles write.
 See [docs/knowledge.md](docs/knowledge.md).
 
 ### Auth, MCP and REST (`forge-server`)
@@ -258,7 +265,7 @@ Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
     work/<exec>/                  task working/output files
     questions.jsonl               questions asked in this run
   projects/<project-id>/
-    project.json                  workspace, Prime info, workers (+ instances), settings
+    project.json                  workspace, Prime info, roles (`workers`, each with its per-place `instances`), settings
     chat.jsonl                    Prime chat transcript
     mcp.json                      Prime's MCP config (carries its token)
     pipelines/*.yaml              the project's pipelines
@@ -268,7 +275,7 @@ Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
     pages/<page>/                 page.json, v<N>.tsx, state.json
     images/                       uploaded chat images
     knowledge/                    project notes (notes/<id>.md) + search index
-    worktrees/<worker>/<name>/    git worktrees (or under the project's worktrees_dir)
+    worktrees/<role>/<name>/    git worktrees (or under the project's worktrees_dir)
   overseer/                       overseer chat, state.json, questions.jsonl
   knowledge/                      global notes + index
   models/                         local embedding model (FORGE_KNOWLEDGE_MODEL_DIR)
@@ -311,7 +318,7 @@ sequenceDiagram
    `StartRunRequest`.
 2. `Engine::plan_run`: load the pipeline (project pipelines shadow the library),
    validate it (`forge-pipeline`), coerce arguments to the declared input types,
-   check that `worker:` nodes have a project, resolve the workspace (default,
+   check that `role:` nodes have a project, resolve the workspace (default,
    allowed `--workspace-root`, or a worktree id) and `worktree_env`.
 3. `Engine::launch`: create the root `Execution` and `Run`, `RunHandle::new`
    (persists the first snapshot), publish `GlobalEvent::Run`, register it in the
@@ -324,19 +331,19 @@ sequenceDiagram
    `run.cancelled` on the event bus (which can fire triggers) and sends Prime its
    `[forge]` outcome message.
 
-### An agent node with a worker
+### An agent node with a role
 
-1. `run_agent` sees `worker: coder`: `ensure_worker` (creates it from the node's
+1. `run_agent` sees `role: coder`: `ensure_worker` (creates the role from the node's
    defaults on first use), takes `worker_lock(project, coder, worktree)`.
-2. The worker's stored role/model/tools fill in what the node left unset; its
-   stored session id for this worktree instance becomes `--resume`; pending
+2. The role's stored instructions/model/tools fill in what the node left unset; the
+   stored session id of its worker in this worktree becomes `--resume`; pending
    messages are prepended to the prompt.
 3. `register_human_mcp` issues a token (`ExecSessions`) and writes an MCP config
    for `/mcp-human`; the agent session starts (after an `agent_slots` permit).
 4. The agent works in the workspace/worktree, may call `ask_human`, knowledge tools
    and finally `end_turn`; the turn rules re-prompt it in the same session if it
    stops early.
-5. The new session id and `last_used_at` are saved on the worker instance, the lock
+5. The new session id and `last_used_at` are saved on the worker, the lock
    is released, the structured output becomes the node's outputs, and the token is
    revoked.
 

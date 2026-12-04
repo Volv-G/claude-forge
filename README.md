@@ -6,8 +6,8 @@ Claude Forge is a self-hosted harness that runs [Claude Code](https://docs.anthr
 agents as **pipelines**: graphs of deterministic tasks and agent sessions, wired
 together port to port, with conditionals and loops. Each **project** has a lead
 agent, **Prime**, that you talk to in a chat; Prime designs, saves and runs
-pipelines, follows them and reports back. Projects also have **permanent workers**
-(agents that keep their memory across runs), an **overseer** that watches all
+pipelines, follows them and reports back. Projects also have **roles**
+(named agent definitions whose workers keep their memory across runs), an **overseer** that watches all
 projects, **git worktrees** for parallel work, **triggers** (schedules, webhooks,
 events), **interactive pages** that agents build for you, and a **knowledge base**
 of notes agents keep instead of re-investigating. Everything streams to a live
@@ -18,9 +18,9 @@ web UI.
 ## Features
 
 * **Pipelines as graphs**: `task`, `agent`, `if`, `any` and reusable `component` nodes; data flows only along typed wires; loops are cycles through an `any` node; retries and timeouts. The model follows [TangleML](https://github.com/TangleML/tangle), extended with agent nodes and loops. ([docs/graph-model.md](docs/graph-model.md))
-* **Prime per project**: a Claude Code session behind a chat, with an MCP toolset to manage pipelines, workers, runs and worktrees; messages sent while it works steer the running turn.
-* **Permanent workers**: `worker: coder` on an agent node resumes the same session on every activation, across loop rounds and runs.
-* **Worktrees**: workers own git worktrees (own branch) so work runs in parallel, then merge back. ([docs/worktrees.md](docs/worktrees.md))
+* **Prime per project**: a Claude Code session behind a chat, with an MCP toolset to manage pipelines, roles, runs and worktrees; messages sent while it works steer the running turn.
+* **Roles and workers**: `role: coder` on an agent node resumes the same session (the role's worker in that place) on every activation, across loop rounds and runs.
+* **Worktrees**: roles own git worktrees (own branch), each with its own worker, so work runs in parallel, then merges back. ([docs/worktrees.md](docs/worktrees.md))
 * **Ask a human**: any agent can ask you a question (choices, free text) and get the answer back. ([docs/ask-human.md](docs/ask-human.md))
 * **Overseer**: one agent that watches and steers every project. ([docs/overseer.md](docs/overseer.md))
 * **Triggers**: cron/interval schedules, signed webhooks and Forge events start runs or message agents. ([docs/triggers.md](docs/triggers.md), [docs/events.md](docs/events.md))
@@ -200,14 +200,17 @@ Forge runs commands and agents on the host. Treat access to it like shell access
 * **Pipelines.** YAML graphs; see below and [docs/graph-model.md](docs/graph-model.md).
   Library pipelines live in `--pipelines` directories (see [`examples/`](examples)),
   project pipelines under `<data-dir>/projects/<id>/pipelines/`.
-* **Workers.** An agent node with `worker: <name>` is a permanent project worker
-  with its own session memory (one per worktree). Nodes without `worker:` are
-  ephemeral.
+* **Types, roles, workers.** A **type** is a built-in template (`coder`, `reviewer`, ...).
+  A **role** is a named definition in a project (instructions, model, tools; typed or
+  custom). A **worker** is a role at work in one place, the main workspace or one
+  worktree, with its own session memory, labels and busy state: one role has several
+  workers in parallel. An agent node with `role: <name>` (alias `worker:`) runs as that
+  role's worker in the run's place. Nodes without `role:` are ephemeral.
 * **Turns.** Every agent turn ends with an `end_turn` status (`done`,
   `waiting_for_run`, `waiting_for_human`, `blocked`); Forge nudges agents that
   stop in the middle. [docs/turns.md](docs/turns.md).
 
-A minimal pipeline: build, then an agent reviews, with a permanent worker
+A minimal pipeline: build, then an agent reviews, with a role that keeps its memory
 (see [`examples/pipelines`](examples/pipelines) for more, including a
 loop that runs until tests pass):
 
@@ -221,7 +224,7 @@ nodes:
     inputs: { cmd: pipeline.build_command }
   review:
     agent:
-      worker: reviewer              # permanent: the session is resumed on every activation
+      role: reviewer                # permanent worker: the session is resumed on every activation
       permission_mode: plan
       allowed_tools: [Read, Glob, Grep]
       prompt: |
@@ -238,8 +241,8 @@ output_values:
 Rules in one breath: nodes have named inputs and outputs, data moves only along
 wires (`<node>.<output>`, `pipeline.<input>`), ordering comes only from wires,
 a node can run many times (activations), `{{ }}` templates see only the node's
-own `inputs`, and every cycle passes through an `any` node. `worker:` agent nodes
-need a project run (a `forge run` outside a project has no workers). The full
+own `inputs`, and every cycle passes through an `any` node. `role:` agent nodes
+need a project run (a `forge run` outside a project has no roles). The full
 spec, the node kinds, expressions and semantics are in
 [docs/graph-model.md](docs/graph-model.md).
 
@@ -264,7 +267,7 @@ Repository layout:
 ```
 crates/
   forge-pipeline/  specs, wires, {{ }} templates and expressions, graph validation
-  forge-engine/    scheduler, task/agent execution, Claude Code runtime, projects, workers,
+  forge-engine/    scheduler, task/agent execution, Claude Code runtime, projects, roles/workers,
                    worktrees, Prime/overseer chats, questions, events, triggers, pages,
                    knowledge base, persistence
   forge-server/    HTTP API + SSE, auth, MCP endpoints, pages, deploy support, serves the UI

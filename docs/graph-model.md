@@ -36,7 +36,7 @@ inputs:
 nodes:
   review:
     agent:
-      worker: reviewer
+      role: reviewer
       prompt: "Review the change for: {{ inputs.task }}"
     inputs:
       task: pipeline.task
@@ -55,7 +55,7 @@ nodes:
       - { name: primary, type: boolean }
   fix:
     agent:
-      worker: coder
+      role: coder
       prompt: "Address: {{ inputs.comments }}"
     inputs:
       enabled: approved.negative
@@ -85,7 +85,7 @@ All kinds share section 1 and 2 (`inputs`, `enabled`, `retries`,
 | kind | config | outputs |
 | --- | --- | --- |
 | `task` | `shell`/`script` or `command`, `cwd`, `env`, `stdin`, `allow_failure` | declared (files), `stdout`, `stderr`, `exit_code` |
-| `agent` | `prompt`, `worker`, `model`, `allowed_tools`, `permission_mode`, `cwd`, ... | declared (structured output), `result`, `session_id`, `cost_usd` |
+| `agent` | `prompt`, `role` (alias `worker`), `model`, `allowed_tools`, `permission_mode`, `cwd`, ... | declared (structured output), `result`, `session_id`, `cost_usd` |
 | `component` | `component: <name>` + `arguments` (wires or literals; `inputs:` is an alias) | the component's outputs |
 | `if` | a `task` body | declared, `negative`, plus the task builtins |
 | `any` | `any: { max_activations: N }` | `value`, `source`, `count`, `exhausted` |
@@ -123,7 +123,7 @@ pipeline.task -> work(any) -> code -+-> review -> approved?(if) -neg-> fix_revie
 1. **Activations.** A node can run many times; each run is an activation
    numbered from 1. Execution ids are `<node>#<n>` (e.g. `code#3`). Snapshots,
    events, logs, messages, cancel, pause, retries and timeouts work per
-   activation. Worker nodes resume their worker's session on every activation.
+   activation. Nodes with a `role` resume the session of that role's worker (in the run's place) on every activation.
    A skipped node also gets an execution (status `skipped`). Statuses:
    `pending`, `running`, `succeeded`, `failed`, `skipped`, `cancelled` and
    `superseded` (see 5.6).
@@ -214,7 +214,7 @@ steps inside loops). Declared outputs are read from files written to
 **Agent options:** `prompt`, `system_prompt` (appended), `model`, `effort`,
 `permission_mode`, `allowed_tools`, `disallowed_tools`, `cwd`, `resume`
 (continue a session; empty means a new one), `fork`, `max_turns`,
-`max_budget_usd`, `env`, `extra_args`, `worker`. Headless sessions deny anything
+`max_budget_usd`, `env`, `extra_args`, `role` (alias `worker`). Headless sessions deny anything
 that would need an interactive permission prompt, so grant what the agent needs
 with `permission_mode` / `allowed_tools`. Declared outputs come from structured
 output (`--json-schema`).

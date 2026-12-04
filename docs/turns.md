@@ -34,7 +34,7 @@ and extensible; the UI shows unknown values as plain text.
   (`turn`), and as `last_turn` on the project's `prime` info (overseer: its
   `state.json`). A turn in progress is stored as `running` at its start.
 * Worker executions: `agent.last_turn` of the execution, and `last_turn` of the
-  worker instance (`workers[].instances[id].last_turn`).
+  worker (`workers[].instances[id].last_turn` in `project.json`).
 * Exposed by: project detail (`prime.last_turn`), overseer project list/cards
   (`last_turn`), agent activity, MCP `list_projects` / `project_status`, and the chat
   stream (`agent_result.turn`, status `last_turn`).
@@ -65,7 +65,7 @@ interrupted at <time> by a server restart or crash and did not finish. Its last
 messages were: ... Check the state (git, runs, deploys) and continue where you left
 off, then call end_turn." That turn is stored with `recovery: true`; if it is
 interrupted again, it is only marked `interrupted` and flagged in the chat (no
-loop). Worker executions that were running get `interrupted` on their instance's
+loop). Worker executions that were running get `interrupted` on their worker's
 `last_turn` (their run is already marked failed).
 
 ## Prompts

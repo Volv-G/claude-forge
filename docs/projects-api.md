@@ -1,11 +1,17 @@
-# Projects, Prime and workers — API contract
+# Projects, Prime, roles and workers — API contract
 
 A **project** is a workspace directory run by one **Prime** agent (a Claude Code
 session the user chats with). Prime designs pipelines (graphs), runs them and
 reports back. Agent nodes can be **ephemeral** (fresh session per execution) or
-use a project **worker** (`agent.worker: <name>`): a permanent session that is
-resumed every time it is used, so e.g. a `coder` and a `reviewer` keep their
-memory across loop rounds and across runs.
+use a project **role** (`agent.role: <name>`, alias `agent.worker`): the role's worker in the
+run's place has a permanent session that is resumed every time it is used, so e.g. a `coder`
+and a `reviewer` keep their memory across loop rounds and across runs.
+
+Terminology: a **type** is a built-in template (`GET /api/worker-types`); a **role** is a named
+definition in a project (`Worker` below, `project.workers`); a **worker** is a role at work in
+one place, the main workspace or one worktree (`WorkerInstance` below, `instances`), with its
+own session, labels and busy state. The wire field names keep the older words. The REST routes
+are `/api/projects/{id}/roles...`; `/api/projects/{id}/workers...` stays as an alias of each.
 
 Prime talks to Forge through an MCP server (`/mcp/{project}`, loopback +
 per-project bearer token, not for browsers).
@@ -26,14 +32,14 @@ interface Worker {
   disallowed_tools: string[];
   instances: Record<string, WorkerInstance>;  // one memory per place: "" = main workspace, else a worktree id
   created_at: string;
-  busy: boolean;                // runtime only: running in some node (any instance)
+  busy: boolean;                // runtime only: running in some node (any worker)
 }
 
 interface WorkerInstance {      // (pre-worktree project.json files: the worker's session_id/cwd/last_used_at
   session_id?: string;          //  become instance "" when the project is loaded)
   cwd?: string;                 // fixed on first use (Claude Code sessions are per-directory)
   last_used_at?: string;
-  labels?: string[];            // short tags: what THIS instance is dedicated to (omitted when empty); roles have no labels
+  labels?: string[];            // short tags: what THIS worker is dedicated to (omitted when empty); roles have no labels
   busy?: boolean;               // runtime only
 }
 
@@ -125,7 +131,7 @@ these changes/additions to the body union:
   run; the UI renders a live run card (status from the chat stream's `run` events).
 * `{ kind: "question", id, asker, question, context?, options?, status: "answered" | "dismissed" | "cancelled", answer?, by?, run_id? }`
   — the record of a question an agent asked the user ([ask-human.md](ask-human.md)), appended when it
-  is resolved. `asker` is `prime` or `<run>/<exec>` (`(worker <name>)` for workers); `answer` is the
+  is resolved. `asker` is `prime` or `<run>/<exec>` (`(worker <name>)` for a role's workers); `answer` is the
   answer (or the dismissal's explanation); `by` the user who resolved it.
 * Prime's own turn produces the usual `agent_text`, `agent_thinking`,
   `tool_use` (`name` like `mcp__forge__start_run`), `tool_result`, and a final
@@ -165,19 +171,19 @@ POST   /api/projects/{id}/prime/session      body: a session transcript (.jsonl,
                                              or no body with ?session=<id> (a session the server can read)
                                              -> { ok, session_id }   (prime_role; 409 if busy/archived)
 GET    /api/projects/{id}/pipelines/{name}   -> PipelineDetail  (project-owned pipeline)
-POST   /api/projects/{id}/workers/{name}/reset[?worktree=<id>|main] -> Worker   (prime_role)
-          forgets the worker's memory: of one instance (a worktree id, or `main`) or, without the
-          parameter, of all of them. 409 if an affected instance is running.
+POST   /api/projects/{id}/roles/{name}/reset[?worktree=<id>|main] -> Worker   (prime_role)
+          forgets memory: of one worker (a worktree id, or `main`) or, without the
+          parameter, of all the role's workers. 409 if an affected worker is running.
 GET    /api/projects/{id}/worktrees          -> { worktrees: WorktreeInfo[] }   (viewer; also runs housekeeping)
 POST   /api/projects/{id}/worktrees {worker, name, base?, labels?: string[]} -> WorktreeInfo (201)  (prime_role)
           400 not a git repo / bad name / unknown base, 404 unknown worker, 409 exists
 POST   /api/projects/{id}/worktrees/{worker}/{name}/merge {keep?: bool} -> MergeReport   (prime_role)
           rebase the branch onto its base, fast-forward the base; then (unless keep) remove the folder,
-          the branch and the worker instances. 409 on rebase conflicts (aborted, nothing changed; the
+          the branch and the workers' sessions. 409 on rebase conflicts (aborted, nothing changed; the
           message lists the files), active runs, uncommitted changes, nothing to merge, or local edits
           in the workspace checkout of the base to files the merge touches.
 DELETE /api/projects/{id}/worktrees/{worker}/{name}[?force=true&delete_branch=false] -> Removed   (prime_role)
-          abandon: deletes folder, branch (default) and worker instances. 409 while runs are active, or
+          abandon: deletes folder, branch (default) and the workers' sessions. 409 while runs are active, or
           for uncommitted changes / commits not in the base (the message says how many) without force.
 GET    /api/projects/{id}  also returns `worktrees: WorktreeInfo[]`.
 PATCH  /api/projects/{id}  also accepts `worktree_env: {KEY: template}` (replaces the map; 400 for invalid
@@ -189,31 +195,33 @@ PATCH  /api/projects/{id}  also accepts `worktree_env: {KEY: template}` (replace
           Removed/MergeReport.removed then have `cleaned`, `freed_bytes`, `cleanup_errors`.
           Also `git_identity: {name, email}` (`{}` clears; 400 unless both non-empty, no newlines or
           angle brackets, email containing `@`); the MCP `update_project` tool takes the same field.
-PATCH  /api/projects/{id}/workers/{name} {labels: string[], worktree?: string} -> Worker      (prime_role; 404 unknown
-          worker or worktree, 400 invalid labels). Replaces the labels of one instance (`worktree`: a worktree id; omitted, "" or
-          "main" = the main workspace; the instance entry is created if it has no session yet) ([] clears them) and emits a "workers" project change.
+PATCH  /api/projects/{id}/roles/{name} {labels: string[], worktree?: string} -> Worker      (prime_role; 404 unknown
+          role or worktree, 400 invalid labels). Replaces the labels of one worker (`worktree`: a worktree id; omitted, "" or
+          "main" = the main workspace; the worker entry is created if it has no session yet) ([] clears them) and emits a "workers" project change.
           Labels are normalised: trimmed, empties dropped, duplicates removed case-insensitively (first
           spelling kept); at most 12, each 1-40 characters, no control characters.
 GET    /api/models -> {aliases, efforts, effort_support, auto, default_note}   (any signed-in user; for the pickers)
-PATCH  /api/projects/{id}/workers/{name} {labels?, kind?, worktree?, model?, effort?} -> Worker  (prime_role)
+PATCH  /api/projects/{id}/roles/{name} {labels?, kind?, worktree?, model?, effort?} -> Worker  (prime_role)
           model/effort: "" clears the override (inherit); model may be `auto`; a bad value or an unsupported pair is a 400.
-          Model resolution of a turn: node > worker > project models.type_defaults[type] > the type's > Claude Code's default;
+          Model resolution of a turn (`role` = the role's own setting): node > role > project models.type_defaults[type] > the type's > Claude Code's default;
           effort follows the same chain and is dropped (AgentInfo.effort_dropped) when the model doesn't support it.
           AgentInfo has effort, effort_dropped and model_source (node|worker|project_type_default|type|default|advisor).
 PATCH  /api/overseer {model?, effort?} -> {model, effort}   (prime_role; "" = default; `auto` refused; MCP `set_overseer_model`)
 GET    /api/worker-types -> WorkerType[]     (any signed-in user) {id, display_name, summary, role, model?, effort?, permission_mode?, allowed_tools, disallowed_tools, kind?}
-POST   /api/projects/{id}/workers {name, type, role?} -> Worker (201)  (prime_role; 400 bad name or unknown type, 409 exists)
-          adds a worker linked to a built-in type; `role` = extra instructions. GET /api/projects/{id} and
-          these responses add `resolved` to each worker. MCP `define_worker(name, type?, role?, kind?, model?, effort?, ...)`: `type`
+POST   /api/projects/{id}/roles {name, type, role?} -> Worker (201)  (prime_role; 400 bad name or unknown type, 409 exists)
+          adds a role linked to a built-in type; `role` = extra instructions. GET /api/projects/{id} and
+          these responses add `resolved` to each role. MCP `define_role(name, type?, role?, kind?, model?, effort?, ...)`: `type`
           omitted keeps the type, `""` detaches (role required); `kind` omitted = the type's kind (typed), kept
           (detach) or none (custom). Re-linking a custom investigator to a type without that kind clears the kind
           (the reply carries a `warning`).
-DELETE /api/projects/{id}/workers/{name}     -> {ok}                         (prime_role; 409 while it owns worktrees)
+DELETE /api/projects/{id}/roles/{name}       -> {ok}                         (prime_role; 409 while it owns worktrees)
 
-MCP (Prime): `create_worktree(worker, name, base?, labels?)` labels the new instance; `label_worker {name, labels, worktree?}`
-sets the labels of one instance (no `worktree` or `main` = the main workspace); `define_worker` rejects `labels`
-(roles have none); `list_workers` returns each instance's `labels` in `memory[]`, `list_worktrees` per worktree.
-Prime's context lists them under each worker: `- worktree `coder/triggers` [trigger system] (…)`.
+MCP (Prime): `create_worktree(role, name, base?, labels?)` labels the role's new worker there; `label_worker {role, labels, worktree?}`
+sets the labels of one worker (no `worktree` or `main` = the main workspace); `define_role` rejects `labels`
+(roles have none); `list_roles` returns each worker's `labels` in `roles[].workers[]`, `list_worktrees` per worktree.
+Renamed MCP tools keep working under their old names (`define_worker`, `list_workers`, `delete_worker`,
+`reset_worker`) and old parameter names (`worker` for `role`, `name` in `label_worker`) but are not listed
+(`mcp/aliases.rs`). Prime's context lists them under each role: `- worktree `coder/triggers` [trigger system] (…)`.
 
 Triggers (see [triggers.md](triggers.md)): viewer reads, `prime_role` changes and fires.
 
@@ -297,10 +305,10 @@ Resuming a session: the transcript is installed as
 changes.
 
 POST   /api/runs  gains optional `project` (project id): project pipelines resolve first,
-                  workspace defaults to the project's, `worker:` nodes work; and optional `worktree`
-                  (`<worker>/<name>` of that project; not together with `workspace`): the run's workspace
+                  workspace defaults to the project's, `role:` nodes work; and optional `worktree`
+                  (`<role>/<name>` of that project; not together with `workspace`): the run's workspace
                   becomes the worktree, nodes get FORGE_WORKTREE / FORGE_WORKTREE_PATH plus the project's
-                  `worktree_env`, worker nodes use their memory for that worktree. Run and RunSummary
+                  `worktree_env`, role nodes use their worker's memory for that worktree. Run and RunSummary
                   carry `worktree`.
 GET    /api/runs?project={id}                -> only that project's runs
 ```

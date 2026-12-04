@@ -4,9 +4,17 @@ Guidance for agents working on this repository. For the full overview read `ARCH
 
 ## What this is
 
-Claude Forge is a local orchestrator for coding agents. It runs agent workers (Claude Code and other runtimes) through
+Claude Forge is a local orchestrator for coding agents. It runs agents (Claude Code and other runtimes) through
 declarative pipelines (graphs of agent, command and control nodes) in git worktrees, keeps run state and events, lets agents
 ask the human questions, and serves a web UI plus an HTTP/MCP API. It ships as a single `forge` binary with the UI embedded.
+
+## Terminology
+
+Use these words in the UI, MCP tools, REST, YAML, docs and prompts: a **type** is a built-in template (coder, reviewer, ...);
+a **role** is a named definition in a project (instructions, model, tools; typed or custom); a **worker** is a role at work in one
+place (the main workspace or one worktree) with its own session memory, labels and busy state. One role has several workers in
+parallel. The Rust code keeps older names (`Worker` = role, `WorkerInstance`/`instances` = worker, `worker_type` = type);
+don't rename them, and never write "instance" in user- or agent-facing text.
 
 ## Crates (dependency direction: left is depended on by right)
 
@@ -40,7 +48,7 @@ Never make a lower crate depend on a higher one.
 - `run_registry.rs`: every run's live handle (state, events, persistence) and the controls on runs and executions.
 - `exec_sessions.rs`: per-execution MCP tokens and the `end_turn` call an agent recorded.
 - `run_questions.rs`: questions that runs, Prime and the overseer ask the human; answer delivery.
-- `worker_types.rs` + `worker_types/*.md`: built-in worker types and their role texts (coder, reviewer, ...).
+- `worker_types.rs` + `worker_types/*.md`: built-in types and their role texts (coder, reviewer, ...).
 - `prime_prompt.md`, `overseer_prompt.md`: system prompts for Prime and the overseer.
 - `process.rs`: spawning and killing child processes.
 - `runtime/`: agent runtimes (e.g. `claude_code.rs`).
@@ -70,6 +78,6 @@ Never make a lower crate depend on a higher one.
 - Windows is the primary platform. Kill process trees only through `process.rs` (job objects / `taskkill /PID <pid> /T /F`),
   never by image name.
 - Don't add dependencies lightly (Rust crates or npm packages); prefer the standard library and what is already used.
-- Keep role and prompt texts of built-in worker types project-agnostic: no paths, ports, accounts or tooling specific to one
+- Keep role and prompt texts of built-in types project-agnostic: no paths, ports, accounts or tooling specific to one
   project. Project-specific rules belong in the project's `worker_context` setting.
 - Keep changes focused; follow the existing style. Don't put machine-specific deployment details in this repository.
