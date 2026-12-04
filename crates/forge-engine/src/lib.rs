@@ -30,6 +30,7 @@ pub mod util;
 pub mod worker_types;
 #[cfg(test)]
 mod turn_tests;
+pub mod worker_runs;
 pub mod worktree_cleanup;
 pub mod worktrees;
 

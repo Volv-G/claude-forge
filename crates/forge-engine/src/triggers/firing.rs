@@ -157,9 +157,7 @@ impl Triggers {
             }
             TriggerTarget::Worker { name, worktree, message } => {
                 let text = event.agent_text(&render_string(message, &ctx)?);
-                let run = self
-                    .chat
-                    .start_worker_run(project, name, worktree.as_deref(), text, Some(format!("{} → {name}", t.name)), Some(cause), by)
+                let run = crate::worker_runs::start_worker_run(&self.engine, project, name, worktree.as_deref(), text, Some(format!("{} → {name}", t.name)), Some(cause), by, &self.chat.run_logger(project))
                     .map_err(|e| format!("{e:#}"))?;
                 self.running.lock().unwrap().entry(key).or_default().push(run.id.clone());
                 Ok(Outcome::new("started", Some(run.id), None))

@@ -470,7 +470,7 @@ impl Ctx {
     }
 
     /// `run_worker`: a one-node run of a worker with `prompt` (see
-    /// `ChatManager::start_worker_run_with_outputs`). A busy worker's run waits for it.
+    /// `worker_runs::start_worker_run_with_outputs`). A busy worker's run waits for it.
     fn run_worker(&self, a: &Value) -> ToolOut {
         let (worker, prompt) = (req_str(a, "worker")?.trim(), req_str(a, "prompt")?);
         if prompt.trim().is_empty() {
@@ -486,11 +486,19 @@ impl Ctx {
         };
         let busy = self.s.engine.projects().is_instance_busy(&self.project, worker, worktree.unwrap_or(""));
         let label = format!("worker {worker}: {}", prompt.trim().lines().next().unwrap_or("").chars().take(60).collect::<String>());
-        let run = self
-            .s
-            .chat
-            .start_worker_run_with_outputs(&self.project, worker, worktree, prompt.to_string(), Some(label), None, Some("Prime".into()), outputs, Some("prime"), true)
-            .map_err(|e| format!("{e:#}"))?;
+        let spec = forge_engine::worker_runs::WorkerRunSpec {
+            project: &self.project,
+            worker,
+            worktree,
+            prompt: prompt.to_string(),
+            label: Some(label),
+            cause: None,
+            created_by: Some("Prime".into()),
+            outputs,
+            origin: Some("prime"),
+            create_from_type: true,
+        };
+        let run = forge_engine::worker_runs::start_worker_run_with_outputs(&self.s.engine, spec, &self.s.chat.run_logger(&self.project)).map_err(|e| format!("{e:#}"))?;
         tracing::info!("Prime ({}) started worker run {} ({worker})", self.project, run.id);
         Ok(json!({
             "run_id": run.id,
