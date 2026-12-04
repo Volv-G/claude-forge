@@ -32,6 +32,26 @@ pub fn resolve_projects(env: Option<&str>, flag: Option<&str>) -> Result<Vec<Str
     Ok(list)
 }
 
+/// Write `json` to `out` (atomically) or print it.
+fn emit(json: &[u8], out: Option<PathBuf>) -> Result<()> {
+    match out {
+        Some(path) => {
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, json).with_context(|| format!("writing {}", tmp.display()))?;
+            std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
+        }
+        None => println!("{}", String::from_utf8_lossy(json)),
+    }
+    Ok(())
+}
+
+/// `forge insights findings`: run the detectors over a report written by `aggregate`.
+pub fn findings_command(report: &Path, out: Option<PathBuf>) -> Result<()> {
+    let text = std::fs::read_to_string(report).with_context(|| format!("reading {}", report.display()))?;
+    let report: forge_engine::insights::Report = serde_json::from_str(&text).with_context(|| format!("{} is not a usage report", report.display()))?;
+    emit(&serde_json::to_vec_pretty(&forge_engine::insights::findings(&report))?, out)
+}
+
 pub fn aggregate_command(data_dir: &Path, since: &str, out: Option<PathBuf>, projects: Option<String>, include_overseer: bool) -> Result<()> {
     let projects = resolve_projects(std::env::var(PROJECTS_ENV).ok().as_deref(), projects.as_deref())?;
     let window = parse_window(since).map_err(anyhow::Error::msg)?;
@@ -39,16 +59,7 @@ pub fn aggregate_command(data_dir: &Path, since: &str, out: Option<PathBuf>, pro
     let mut opts = Options::new(data_dir, projects, until - window, until);
     opts.include_overseer = include_overseer;
     let report = aggregate(&opts)?;
-    let json = serde_json::to_vec_pretty(&report)?;
-    match out {
-        Some(path) => {
-            let tmp = path.with_extension("tmp");
-            std::fs::write(&tmp, &json).with_context(|| format!("writing {}", tmp.display()))?;
-            std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
-        }
-        None => println!("{}", String::from_utf8_lossy(&json)),
-    }
-    Ok(())
+    emit(&serde_json::to_vec_pretty(&report)?, out)
 }
 
 #[cfg(test)]
@@ -66,5 +77,21 @@ mod tests {
         assert_eq!(resolve_projects(None, Some("x,y")).unwrap(), ["x", "y"]);
         assert!(resolve_projects(Some(",,"), None).is_err());
         assert!(resolve_projects(Some("../evil"), None).is_err());
+    }
+
+    #[test]
+    fn findings_reads_a_report_file() {
+        let dir = std::env::temp_dir().join(format!("forge-insights-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let until = Utc::now();
+        let report = forge_engine::insights::aggregate(&Options::new(&dir, vec!["demo".into()], until - chrono::Duration::days(7), until)).unwrap();
+        let (rp, fp) = (dir.join("report.json"), dir.join("findings.json"));
+        std::fs::write(&rp, serde_json::to_vec(&report).unwrap()).unwrap();
+        findings_command(&rp, Some(fp.clone())).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&fp).unwrap()).unwrap();
+        assert_eq!(v["findings"], serde_json::json!([]));
+        std::fs::write(&rp, "{}").unwrap();
+        assert!(findings_command(&rp, None).unwrap_err().to_string().contains("not a usage report"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

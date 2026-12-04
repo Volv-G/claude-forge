@@ -126,6 +126,15 @@ enum InsightsAction {
         #[arg(long)]
         include_overseer: bool,
     },
+    /// Run the detectors over a report written by `aggregate` and write the candidate findings (JSON).
+    Findings {
+        /// The usage report.
+        #[arg(long)]
+        report: PathBuf,
+        /// Write the findings here (default: print them).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -247,6 +256,7 @@ async fn main() -> Result<()> {
             let data_dir = data_dir.unwrap_or_else(|| home().join(".claude-forge"));
             match action {
                 InsightsAction::Aggregate { since, out, projects, include_overseer } => insights_cmd::aggregate_command(&data_dir, &since, out, projects, include_overseer),
+                InsightsAction::Findings { report, out } => insights_cmd::findings_command(&report, out),
             }
         }
         Command::User { action, data_dir } => user_command(action, data_dir.unwrap_or_else(|| home().join(".claude-forge"))),

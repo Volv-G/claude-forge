@@ -85,6 +85,8 @@ pub struct Metrics {
     pub tool_errors: u64,
     /// `end_turn` re-prompts.
     pub retries: u64,
+    /// Executions/turns that needed at least one re-prompt.
+    pub reprompted: u64,
     /// Turns that ended without `end_turn` after the retries.
     pub unfinished: u64,
     /// Turns started by restart recovery.
@@ -119,6 +121,7 @@ impl Metrics {
         }
         self.tool_errors += o.tool_errors;
         self.retries += o.retries;
+        self.reprompted += o.reprompted;
         self.unfinished += o.unfinished;
         self.recovery += o.recovery;
         self.repeated_reads += o.repeated_reads;
@@ -142,6 +145,9 @@ impl Metrics {
 pub struct Group {
     pub key: String,
     pub metrics: Metrics,
+    /// Up to three places to look (deep links like `#/runs/<run>?exec=<exec>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<String>,
 }
 
 /// The same items grouped by each dimension, biggest spender first (weeks in order).
@@ -158,6 +164,8 @@ pub struct Groups {
     pub by_model: Vec<Group>,
     /// Which level chose the model (`node`, `worker`, ...), for executions that recorded it.
     pub by_model_source: Vec<Group>,
+    /// `<pipeline>/<node>@<model>`: how a node fares on each model it ran on.
+    pub by_node_model: Vec<Group>,
     /// ISO week (`2026-W49`).
     pub by_week: Vec<Group>,
 }
@@ -188,6 +196,28 @@ pub struct LongOutput {
     pub total_bytes: u64,
     /// At least one result hit the 16 KB cap of the log (the real size is unknown).
     pub capped: bool,
+    /// Where it was first seen (a deep link target); both `None` in a chat.
+    pub run_id: Option<String>,
+    pub exec_id: Option<String>,
+}
+
+/// The size of the context a role (`<project>/<role>`) ran with.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextStat {
+    pub subject: String,
+    pub median: u64,
+    pub max: u64,
+    pub samples: u64,
+}
+
+/// A role and the places (workers) it has: the main workspace and its worktrees.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoleInfo {
+    /// `<project>/<role>`
+    pub role: String,
+    pub places: u64,
+    /// Labels over all its places.
+    pub labels: u64,
 }
 
 /// A node that ran more than once in some run (a loop).
@@ -248,6 +278,8 @@ pub struct Report {
     pub node_rounds: Vec<NodeRounds>,
     pub slow_tasks: Vec<SlowTask>,
     pub prompt_sizes: Vec<PromptSize>,
+    pub context_stats: Vec<ContextStat>,
+    pub roles: Vec<RoleInfo>,
 }
 
 /// One execution or chat turn with the dimensions it is grouped by.
@@ -260,13 +292,24 @@ struct Item {
     model: String,
     model_source: Option<String>,
     week: String,
+    /// A deep link to the execution (or the chat) it comes from.
+    link: String,
     metrics: Metrics,
+}
+
+impl Item {
+    /// Executions of pipeline nodes (not chat turns): the ones whose model is a per-node choice.
+    fn worker_kind_agent(&self) -> bool {
+        self.pipeline != "(chat)"
+    }
 }
 
 #[derive(Default)]
 struct ProjectInfo {
     /// role name -> (type, chars of its own instructions)
     workers: HashMap<String, (Option<String>, u64)>,
+    /// role name -> (places, labels)
+    places: HashMap<String, (u64, u64)>,
 }
 
 fn project_info(data_dir: &Path, id: &str) -> ProjectInfo {
@@ -277,6 +320,9 @@ fn project_info(data_dir: &Path, id: &str) -> ProjectInfo {
         let ty = w.get("type").and_then(Value::as_str).map(String::from);
         let role = w.get("role").and_then(Value::as_str).map(|r| r.chars().count() as u64).unwrap_or(0);
         info.workers.insert(name.clone(), (ty, role));
+        let inst = w.get("instances").and_then(Value::as_object);
+        let labels = inst.map(|i| i.values().map(|x| x.get("labels").and_then(Value::as_array).map_or(0, |l| l.len() as u64)).sum()).unwrap_or(0);
+        info.places.insert(name.clone(), (inst.map_or(0, |i| i.len() as u64), labels));
     }
     info
 }
@@ -360,7 +406,7 @@ impl Scan<'_> {
                 let size = content.len();
                 if size > LONG_OUTPUT_BYTES {
                     m.long_outputs += 1;
-                    let l = self.long.entry((p.name.clone(), p.command.clone())).or_insert_with(|| LongOutput { tool: p.name.clone(), command: p.command.clone(), count: 0, total_bytes: 0, capped: false });
+                    let l = self.long.entry((p.name.clone(), p.command.clone())).or_insert_with(|| LongOutput { tool: p.name.clone(), command: p.command.clone(), count: 0, total_bytes: 0, capped: false, run_id: self.run_id.clone(), exec_id: self.exec_id.clone() });
                     l.count += 1;
                     l.total_bytes += size as u64;
                     l.capped |= size >= 16_000;
@@ -428,13 +474,17 @@ fn median(v: &mut [u64]) -> u64 {
 }
 
 fn group(items: &[Item], key: impl Fn(&Item) -> Option<String>) -> Vec<Group> {
-    let mut map: IndexMap<String, Metrics> = IndexMap::new();
+    let mut map: IndexMap<String, (Metrics, Vec<String>)> = IndexMap::new();
     for it in items {
         if let Some(k) = key(it) {
-            map.entry(k).or_default().add(&it.metrics);
+            let e = map.entry(k).or_default();
+            e.0.add(&it.metrics);
+            if e.1.len() < 3 && !e.1.contains(&it.link) {
+                e.1.push(it.link.clone());
+            }
         }
     }
-    let mut out: Vec<Group> = map.into_iter().map(|(key, metrics)| Group { key, metrics }).collect();
+    let mut out: Vec<Group> = map.into_iter().map(|(key, (metrics, evidence))| Group { key, metrics, evidence }).collect();
     out.sort_by(|a, b| b.metrics.cost_usd.partial_cmp(&a.metrics.cost_usd).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.key.cmp(&b.key)));
     out
 }
@@ -529,6 +579,7 @@ pub fn aggregate(opts: &Options) -> anyhow::Result<Report> {
             model_source = a.model_source.and_then(|s| serde_json::to_value(s).ok()).and_then(|v| v.as_str().map(String::from));
             if let Some(t) = &a.last_turn {
                 m.retries = t.retries as u64;
+                m.reprompted = (t.retries > 0) as u64;
                 m.unfinished = (t.status == TurnState::Unfinished) as u64;
                 m.recovery = t.recovery as u64;
             }
@@ -581,7 +632,7 @@ pub fn aggregate(opts: &Options) -> anyhow::Result<Report> {
                 }
             }
         }
-        items.push(Item { project, pipeline: run.pipeline_name.clone(), node: e.node_id.clone(), worker, role, model, model_source, week: week_of(*started), metrics: m });
+        items.push(Item { project, pipeline: run.pipeline_name.clone(), node: e.node_id.clone(), worker, role, model, model_source, week: week_of(*started), link: format!("#/runs/{}?exec={}", run.id, e.id), metrics: m });
     }
 
     // 2. Prime chats (and the overseer's).
@@ -613,6 +664,7 @@ pub fn aggregate(opts: &Options) -> anyhow::Result<Report> {
         by_type: group(&items, |i| (!i.worker.is_empty()).then(|| i.role.clone())),
         by_model: group(&items, |i| (!i.model.is_empty()).then(|| i.model.clone())),
         by_model_source: group(&items, |i| i.model_source.clone().filter(|s| !s.is_empty())),
+        by_node_model: group(&items, |i| (!i.model.is_empty() && i.worker_kind_agent()).then(|| format!("{}/{}@{}", i.pipeline, i.node, i.model))),
         by_week: {
             let mut g = group(&items, |i| Some(i.week.clone()));
             g.sort_by(|a, b| a.key.cmp(&b.key));
@@ -651,6 +703,16 @@ pub fn aggregate(opts: &Options) -> anyhow::Result<Report> {
         .collect();
     prompt_sizes.sort_by(|a, b| b.first_message_avg.cmp(&a.first_message_avg).then_with(|| a.worker.cmp(&b.worker)));
 
+    let mut ctx: HashMap<String, Vec<u64>> = HashMap::new();
+    for it in &items {
+        if !it.worker.is_empty() && it.metrics.max_context > 0 {
+            ctx.entry(format!("{}/{}", it.project, it.worker)).or_default().push(it.metrics.max_context);
+        }
+    }
+    let mut context_stats: Vec<ContextStat> = ctx.into_iter().map(|(subject, mut v)| ContextStat { max: v.iter().copied().max().unwrap_or(0), samples: v.len() as u64, median: median(&mut v), subject }).collect();
+    context_stats.sort_by(|a, b| b.median.cmp(&a.median).then_with(|| a.subject.cmp(&b.subject)));
+    let mut roles: Vec<RoleInfo> = infos.iter().flat_map(|(p, i)| i.places.iter().map(move |(r, (places, labels))| RoleInfo { role: format!("{p}/{r}"), places: *places, labels: *labels })).collect();
+    roles.sort_by(|a, b| a.role.cmp(&b.role));
     let mut scope = opts.projects.clone();
     if opts.include_overseer {
         scope.push(OVERSEER_KEY.to_string());
@@ -670,6 +732,8 @@ pub fn aggregate(opts: &Options) -> anyhow::Result<Report> {
         node_rounds,
         slow_tasks,
         prompt_sizes,
+        context_stats,
+        roles,
     })
 }
 
@@ -686,12 +750,13 @@ fn finish_turn(m: &mut Metrics, start: &mut Option<DateTime<Utc>>, end: DateTime
     done.max_wall_ms = wall;
     if let Some(t) = status {
         done.retries = t.retries as u64;
+        done.reprompted = (t.retries > 0) as u64;
         done.unfinished = (t.status == TurnState::Unfinished) as u64;
         done.recovery = t.recovery as u64;
         done.succeeded = matches!(t.status, TurnState::Done | TurnState::WaitingForRun | TurnState::WaitingForHuman) as u64;
         done.failed = matches!(t.status, TurnState::Unfinished | TurnState::Interrupted | TurnState::Blocked) as u64;
     }
-    Some(Item { project: project.to_string(), pipeline: "(chat)".into(), node: who.to_string(), worker: who.to_string(), role: who.to_string(), model: model.to_string(), model_source: None, week: week_of(end), metrics: done })
+    Some(Item { project: project.to_string(), pipeline: "(chat)".into(), node: who.to_string(), worker: who.to_string(), role: who.to_string(), model: model.to_string(), model_source: None, week: week_of(end), link: if project == OVERSEER_KEY { "#/overseer".into() } else { format!("#/projects/{project}") }, metrics: done })
 }
 
 /// Scan a chat transcript into one item per turn; returns how many turns fell in the window.
