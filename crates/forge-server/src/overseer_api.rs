@@ -65,7 +65,7 @@ pub(crate) async fn stop_chat(State(s): State<AppState>, Extension(p): Extension
 
 pub(crate) async fn reset_chat(State(s): State<AppState>, Extension(p): Extension<Principal>) -> ApiResult<Json<Value>> {
     require(&s, &p, Need::Prime, "the overseer requires")?;
-    s.chat.reset(OVERSEER_ID, &p.username).map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    s.chat.reset(OVERSEER_ID, &p.username)?;
     Ok(Json(json!({"ok": true})))
 }
 

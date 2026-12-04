@@ -356,9 +356,7 @@ impl PageStream {
 // ---------------------------------------------------------------------------
 
 fn page_err(e: anyhow::Error) -> crate::ApiError {
-    let m = format!("{e:#}");
-    let status = if m.contains("not found") { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST };
-    err(status, m)
+    forge_engine::PageError::from(e).into()
 }
 
 fn require_project(s: &AppState, id: &str) -> ApiResult<()> {

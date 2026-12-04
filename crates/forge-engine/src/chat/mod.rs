@@ -16,6 +16,7 @@
 //! finishes Prime receives a `[forge]` message so it can report the outcome.
 
 use crate::engine::{Engine, GlobalEvent};
+use crate::error::ChatError;
 use crate::events::{DeliveryOutcome, ForgeEvent, Target};
 use crate::model::{AgentInfo, ChatImage, NoticeLevel, ExecKind, ExecStatus, Execution, LogBody, LogEntry, RunStatus, RunSummary};
 use crate::projects::{PrimeInfo, Project, ProjectStore};

@@ -3,7 +3,7 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use forge_engine::EngineError;
+use forge_engine::{ChatError, EngineError, PageError, ProjectError};
 use serde_json::json;
 
 pub(crate) enum ApiError {
@@ -44,6 +44,20 @@ pub(crate) fn not_found(id: &str) -> ApiError {
     EngineError::NotFound(format!("project `{id}` not found")).into()
 }
 
-pub(crate) fn internal(e: anyhow::Error) -> ApiError {
-    err(StatusCode::BAD_REQUEST, format!("{e:#}"))
+macro_rules! api_error_from {
+    ($($ty:ident),+) => {$(
+        impl From<$ty> for ApiError {
+            fn from(e: $ty) -> Self {
+                let (status, m) = match e {
+                    $ty::NotFound(m) => (StatusCode::NOT_FOUND, m),
+                    $ty::Invalid(m) => (StatusCode::BAD_REQUEST, m),
+                    $ty::Conflict(m) => (StatusCode::CONFLICT, m),
+                    $ty::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
+                };
+                err(status, m)
+            }
+        }
+    )+};
 }
+
+api_error_from!(ProjectError, PageError, ChatError);

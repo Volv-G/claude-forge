@@ -4,6 +4,7 @@
 //! Layout under `<data-dir>/projects/<id>/`: `project.json`, `pipelines/*.yaml`,
 //! `chat.jsonl` (see [`crate::chat`]) and `mcp.json` (Prime's MCP config).
 
+use crate::error::ProjectError;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
@@ -306,23 +307,6 @@ pub struct ProjectPatch {
     pub worker_context: Option<String>,
 }
 
-/// Why a project patch was refused. `message` is what the caller shows.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ProjectPatchError {
-    NotFound(String),
-    /// The project is busy (archiving needs it idle).
-    Conflict(String),
-    Invalid(String),
-}
-
-impl ProjectPatchError {
-    pub fn message(&self) -> &str {
-        match self {
-            ProjectPatchError::NotFound(m) | ProjectPatchError::Conflict(m) | ProjectPatchError::Invalid(m) => m,
-        }
-    }
-}
-
 /// Parse `{auto_recall?: bool, k?: 1..=10}`.
 pub fn knowledge_from_json(v: &serde_json::Value) -> std::result::Result<(Option<bool>, Option<usize>), String> {
     use serde_json::Value;
@@ -596,25 +580,25 @@ impl ProjectStore {
     /// already validated value (`Some(None)` clears it); the checks that need the engine (the
     /// worktree env, cleanup templates and folder, the archive guard) are
     /// [`crate::Engine::patch_project`]'s.
-    pub fn apply_patch(&self, id: &str, patch: ProjectPatch, worktrees_dir: Option<Option<String>>) -> std::result::Result<Project, ProjectPatchError> {
-        let current = self.get(id).ok_or_else(|| ProjectPatchError::NotFound(format!("project `{id}` not found")))?;
-        let invalid = ProjectPatchError::Invalid;
+    pub fn apply_patch(&self, id: &str, patch: ProjectPatch, worktrees_dir: Option<Option<String>>) -> std::result::Result<Project, ProjectError> {
+        let current = self.get(id).ok_or_else(|| ProjectError::NotFound(format!("project `{id}` not found")))?;
+        let invalid = ProjectError::Invalid;
         let git_identity = match &patch.git_identity {
             Some(v) => Some(GitIdentity::from_json(v).map_err(invalid)?),
             None => None,
         };
         let knowledge = match &patch.knowledge {
-            Some(v) => Some(knowledge_from_json(v).map_err(ProjectPatchError::Invalid)?),
+            Some(v) => Some(knowledge_from_json(v).map_err(ProjectError::Invalid)?),
             None => None,
         };
         let worker_context = match &patch.worker_context {
-            Some(c) => Some(normalize_worker_context(c).map_err(ProjectPatchError::Invalid)?),
+            Some(c) => Some(normalize_worker_context(c).map_err(ProjectError::Invalid)?),
             None => None,
         };
         let edit_change = patch.prime_can_edit.filter(|e| *e != current.prime.can_edit);
         let archive_change = patch.archived.filter(|a| *a != current.archived_at.is_some());
         if patch.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
-            return Err(ProjectPatchError::Invalid("name can't be empty".into()));
+            return Err(ProjectError::Invalid("name can't be empty".into()));
         }
         self.update(id, |proj| {
             if let Some(n) = patch.name {
@@ -656,7 +640,7 @@ impl ProjectStore {
                 }
             }
         })
-        .map_err(|e| ProjectPatchError::Invalid(format!("{e:#}")))
+        .map_err(|e| ProjectError::Invalid(format!("{e:#}")))
     }
 
     /// Apply `f` and persist. Returns the updated project.
@@ -910,17 +894,16 @@ impl ProjectStore {
 
     /// Forget one instance's session (`Some(worktree id or "")`) or all of them (`None`).
     /// Refused while an affected instance is running.
-    pub fn reset_worker(&self, project: &str, name: &str, instance: Option<&str>) -> Result<Worker> {
+    pub fn reset_worker(&self, project: &str, name: &str, instance: Option<&str>) -> std::result::Result<Worker, ProjectError> {
         // Busy check and reset are one step (see [try_update]).
         let (p, ()) = self.try_update(project, |p| {
             let w = p.workers.get_mut(name).with_context(|| format!("worker `{name}` not found"))?;
             let affected: Vec<String> = w.instances.keys().filter(|k| instance.is_none_or(|i| i == k.as_str())).cloned().collect();
             for k in &affected {
-                anyhow::ensure!(
-                    !self.is_instance_busy(project, name, k),
-                    "worker `{name}` is busy{}",
-                    if k.is_empty() { String::new() } else { format!(" in worktree `{k}`") }
-                );
+                if self.is_instance_busy(project, name, k) {
+                    let place = if k.is_empty() { String::new() } else { format!(" in worktree `{k}`") };
+                    return Err(ProjectError::Conflict(format!("worker `{name}` is busy{place}")).into());
+                }
             }
             // Labels describe the place, not the session: they survive a reset.
             for k in &affected {
@@ -932,6 +915,11 @@ impl ProjectStore {
                 }
             }
             Ok(())
+        })
+        // Anything but busy: the worker (or project) isn't there.
+        .map_err(|e| match e.downcast::<ProjectError>() {
+            Ok(typed) => typed,
+            Err(e) => ProjectError::NotFound(format!("{e:#}")),
         })?;
         Ok(p.workers[name].clone())
     }
@@ -1357,9 +1345,9 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().project, "demo");
         assert!(rx.try_recv().is_err(), "one notification");
         let bad = |patch: ProjectPatch| store.apply_patch("demo", patch, None).unwrap_err();
-        assert_eq!(bad(ProjectPatch { name: Some(" ".into()), ..Default::default() }), ProjectPatchError::Invalid("name can't be empty".into()));
+        assert_eq!(bad(ProjectPatch { name: Some(" ".into()), ..Default::default() }), ProjectError::Invalid("name can't be empty".into()));
         assert!(bad(ProjectPatch { knowledge: Some(serde_json::json!({"k": 99})), ..Default::default() }).message().contains("knowledge.k"));
-        assert!(matches!(store.apply_patch("nope", ProjectPatch::default(), None), Err(ProjectPatchError::NotFound(_))));
+        assert!(matches!(store.apply_patch("nope", ProjectPatch::default(), None), Err(ProjectError::NotFound(_))));
         assert_eq!(store.get("demo").unwrap().name, "Renamed", "a refused patch changes nothing");
         let _ = std::fs::remove_dir_all(&dir);
     }

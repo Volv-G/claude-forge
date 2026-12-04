@@ -237,6 +237,23 @@ impl ChatManager {
         Ok((entries.last().map(|e| e.seq).unwrap_or(0), entries))
     }
 
+    /// The images of a message: valid labels and files, matching media types, uploaded already.
+    pub fn validate_images(&self, project: &str, images: &[ChatImage]) -> Result<(), ChatError> {
+        self.check_images(project, images).map_err(ChatError::from)
+    }
+
+    fn check_images(&self, project: &str, images: &[ChatImage]) -> Result<()> {
+        let mut labels = HashSet::new();
+        for img in images {
+            anyhow::ensure!(valid_image_label(&img.label), "invalid image label `{}`", img.label);
+            anyhow::ensure!(labels.insert(img.label.clone()), "duplicate image label `{}`", img.label);
+            let media = valid_image_file(&img.file).with_context(|| format!("invalid image file `{}`", img.file))?;
+            anyhow::ensure!(media == img.media_type, "media type of `{}` doesn't match", img.file);
+            anyhow::ensure!(self.image_path(project, &img.file).is_file(), "image `{}` not found (upload it first)", img.file);
+        }
+        Ok(())
+    }
+
     /// A user message for Prime: starts a turn, or steers the running one.
     pub fn send_user(self: &Arc<Self>, project: &str, text: &str, author: &str, images: Vec<ChatImage>) -> Result<Delivery> {
         let text = text.trim();
@@ -246,14 +263,7 @@ impl ChatManager {
             "the project is archived; restore it to chat with Prime"
         );
         anyhow::ensure!(images.len() <= 20, "at most 20 images per message");
-        let mut labels = HashSet::new();
-        for img in &images {
-            anyhow::ensure!(valid_image_label(&img.label), "invalid image label `{}`", img.label);
-            anyhow::ensure!(labels.insert(img.label.clone()), "duplicate image label `{}`", img.label);
-            let media = valid_image_file(&img.file).with_context(|| format!("invalid image file `{}`", img.file))?;
-            anyhow::ensure!(media == img.media_type, "media type of `{}` doesn't match", img.file);
-            anyhow::ensure!(self.image_path(project, &img.file).is_file(), "image `{}` not found (upload it first)", img.file);
-        }
+        self.validate_images(project, &images)?;
         let chat = self.chat(project)?;
         // Read the files before taking the lock: a busy turn may take the message.
         let loaded = self.load_images(&chat, images.clone());
@@ -370,7 +380,11 @@ impl ChatManager {
     }
 
     /// Start a new Prime conversation (the transcript stays, Prime forgets it).
-    pub fn reset(&self, project: &str, actor: &str) -> Result<()> {
+    pub fn reset(&self, project: &str, actor: &str) -> Result<(), ChatError> {
+        self.reset_chat(project, actor).map_err(ChatError::from)
+    }
+
+    fn reset_chat(&self, project: &str, actor: &str) -> Result<()> {
         self.stop(project, actor)?;
         self.primes.update(project, |p| {
             p.session_id = None;
@@ -500,7 +514,11 @@ impl ChatManager {
 
     /// Make Prime's next conversation continue a fork of an imported Claude
     /// Code session (already installed where Claude Code finds it).
-    pub fn resume_from(&self, project: &str, session_id: &str, actor: &str) -> Result<()> {
+    pub fn resume_from(&self, project: &str, session_id: &str, actor: &str) -> Result<(), ChatError> {
+        self.resume_chat_from(project, session_id, actor).map_err(ChatError::from)
+    }
+
+    fn resume_chat_from(&self, project: &str, session_id: &str, actor: &str) -> Result<()> {
         anyhow::ensure!(!self.status(project).busy, "Prime is working; stop it first");
         let sid = session_id.to_string();
         self.primes.update(project, |p| {

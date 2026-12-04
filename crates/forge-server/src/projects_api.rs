@@ -2,7 +2,7 @@
 
 use crate::auth::{Principal, Role};
 use crate::support::{snapshot_stream, chat_images, require, ChatImageRef, Need};
-use crate::error::{internal, not_found};
+use crate::error::not_found;
 use crate::{err, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -161,7 +161,7 @@ pub(crate) async fn create_project(
     tracing::info!("{} created project {}", p.username, project.id);
     let project = match resumed {
         Some(sid) => {
-            s.chat.resume_from(&project.id, &sid, &p.username).map_err(internal)?;
+            s.chat.resume_from(&project.id, &sid, &p.username)?;
             s.engine.projects().get(&project.id).unwrap_or(project)
         }
         None => project,
@@ -226,16 +226,6 @@ pub(crate) struct ProjectPatchBody {
     worker_context: Option<String>,
 }
 
-/// The HTTP form of a refused project patch.
-fn patch_err(e: forge_engine::projects::ProjectPatchError) -> crate::ApiError {
-    use forge_engine::projects::ProjectPatchError as E;
-    match e {
-        E::NotFound(m) => err(StatusCode::NOT_FOUND, m),
-        E::Conflict(m) => err(StatusCode::CONFLICT, m),
-        E::Invalid(m) => err(StatusCode::BAD_REQUEST, m),
-    }
-}
-
 pub(crate) async fn update_project(
     State(s): State<AppState>,
     Extension(p): Extension<Principal>,
@@ -260,7 +250,7 @@ pub(crate) async fn update_project(
         knowledge: b.knowledge,
         worker_context: b.worker_context,
     };
-    let project = s.engine.patch_project(&id, patch, prime_busy).map_err(patch_err)?;
+    let project = s.engine.patch_project(&id, patch, prime_busy).map_err(crate::ApiError::from)?;
     if let Some(a) = archive_change {
         let text = if a { format!("Project archived by {}", p.username) } else { format!("Project restored by {}", p.username) };
         s.chat.notice(&id, text, "info", None);
@@ -291,7 +281,7 @@ pub(crate) async fn delete_project(
         return Err(err(StatusCode::CONFLICT, "Prime is working; stop it first"));
     }
     s.chat.close(&id);
-    s.engine.projects().delete(&id).map_err(internal)?;
+    s.engine.projects().delete(&id).map_err(|e| crate::ApiError::from(forge_engine::ProjectError::from(e)))?;
     tracing::info!("{} deleted project {id}", p.username);
     Ok(Json(json!({"ok": true})))
 }
@@ -323,13 +313,13 @@ pub(crate) async fn import_prime_session(
         // A session id (or, for admins, a server path) the server can read itself: no upload.
         let (file, expected) = resolve_session(&s, &p, resume)?;
         let ws = std::path::PathBuf::from(&project.workspace);
-        s.blocking(move || sessions::install_session_file(&ws, &file, expected.as_deref())).await?.map_err(internal)?
+        s.blocking(move || sessions::install_session_file(&ws, &file, expected.as_deref())).await?.map_err(|e| crate::ApiError::from(forge_engine::ProjectError::from(e)))?
     } else {
         // Borrow the received bytes as text: no second copy of a large transcript.
         let text = std::str::from_utf8(&body).map_err(|_| err(StatusCode::BAD_REQUEST, "the transcript is not valid UTF-8"))?;
-        sessions::install_session(std::path::Path::new(&project.workspace), text, None).map_err(internal)?
+        sessions::install_session(std::path::Path::new(&project.workspace), text, None).map_err(|e| crate::ApiError::from(forge_engine::ProjectError::from(e)))?
     };
-    s.chat.resume_from(&id, &sid, &p.username).map_err(internal)?;
+    s.chat.resume_from(&id, &sid, &p.username)?;
     tracing::info!("{} attached session {sid} to project {id}", p.username);
     Ok(Json(json!({"ok": true, "session_id": sid})))
 }
@@ -352,6 +342,11 @@ pub(crate) struct ResetQuery {
     worktree: Option<String>,
 }
 
+/// A blocking task that panicked or was cancelled (400, as before).
+fn join_err(e: tokio::task::JoinError) -> crate::ApiError {
+    forge_engine::ProjectError::Invalid(e.to_string()).into()
+}
+
 pub(crate) async fn reset_worker(
     State(s): State<AppState>,
     Extension(p): Extension<Principal>,
@@ -360,10 +355,7 @@ pub(crate) async fn reset_worker(
 ) -> ApiResult<Json<Value>> {
     require(&s, &p, Need::Prime, "projects and Prime require")?;
     let instance = q.worktree.as_deref().map(|w| if w == "main" { "" } else { w });
-    let w = s.engine.projects().reset_worker(&id, &name, instance).map_err(|e| {
-        let m = format!("{e:#}");
-        err(if m.contains("busy") { StatusCode::CONFLICT } else { StatusCode::NOT_FOUND }, m)
-    })?;
+    let w = s.engine.projects().reset_worker(&id, &name, instance).map_err(crate::ApiError::from)?;
     let what = match instance {
         None => String::new(),
         Some("") => " (main workspace)".to_string(),
@@ -485,7 +477,7 @@ pub(crate) async fn delete_worker(
 
 pub(crate) async fn list_worktrees(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let e = s.engine.clone();
-    let list = tokio::task::spawn_blocking(move || e.list_worktrees(&id, None)).await.map_err(|e| internal(e.into()))??;
+    let list = tokio::task::spawn_blocking(move || e.list_worktrees(&id, None)).await.map_err(join_err)??;
     Ok(Json(json!({"worktrees": list})))
 }
 
@@ -510,7 +502,7 @@ pub(crate) async fn create_worktree(
     let pid = id.clone();
     let info = tokio::task::spawn_blocking(move || e.create_worktree_labeled(&pid, &b.worker, &b.name, b.base.as_deref(), &b.labels))
         .await
-        .map_err(|e| internal(e.into()))??;
+        .map_err(join_err)??;
     s.chat.notice(&id, format!("{} created worktree `{}` (branch `{}` from `{}`)", p.username, info.id, info.branch, info.base), "info", None);
     Ok((StatusCode::CREATED, Json(serde_json::to_value(info).unwrap_or_default())))
 }
@@ -532,7 +524,7 @@ pub(crate) async fn merge_worktree(
     let keep = body.is_some_and(|b| b.0.keep);
     let e = s.engine.clone();
     let (pid, wid) = (id.clone(), format!("{worker}/{name}"));
-    let rep = tokio::task::spawn_blocking(move || e.merge_worktree(&pid, &wid, keep)).await.map_err(|e| internal(e.into()))??;
+    let rep = tokio::task::spawn_blocking(move || e.merge_worktree(&pid, &wid, keep)).await.map_err(join_err)??;
     s.chat.notice(
         &id,
         format!("{} merged worktree `{}` into `{}` ({} commit(s)){}", p.username, rep.id, rep.base, rep.commits, if rep.kept { "" } else { "; worktree and branch removed" }) + &note(rep.removed.cleanup_note()),
@@ -561,7 +553,7 @@ pub(crate) async fn remove_worktree(
     let (pid, wid) = (id.clone(), format!("{worker}/{name}"));
     let (delete_branch, force) = (q.delete_branch.unwrap_or(true), q.force.unwrap_or(false));
     let w2 = wid.clone();
-    let rem = tokio::task::spawn_blocking(move || e.remove_worktree(&pid, &w2, delete_branch, force)).await.map_err(|e| internal(e.into()))??;
+    let rem = tokio::task::spawn_blocking(move || e.remove_worktree(&pid, &w2, delete_branch, force)).await.map_err(join_err)??;
     s.chat.notice(&id, format!("{} removed worktree `{wid}`{}", p.username, note(rem.cleanup_note())), "info", None);
     Ok(Json(serde_json::to_value(rem).unwrap_or_default()))
 }
@@ -656,7 +648,7 @@ pub(crate) async fn stop_chat(State(s): State<AppState>, Extension(p): Extension
 
 pub(crate) async fn reset_chat(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     require(&s, &p, Need::Prime, "projects and Prime require")?;
-    s.chat.reset(&id, &p.username).map_err(internal)?;
+    s.chat.reset(&id, &p.username)?;
     Ok(Json(json!({"ok": true})))
 }
 

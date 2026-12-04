@@ -3,7 +3,8 @@
 use crate::events::{Actor, EventSource, EventSourceKind, Events, ForgeEvent};
 use crate::library::FileLibrary;
 use crate::worktrees::{Housekeeping, MergeReport, Removed, WorktreeInfo};
-use crate::projects::{Project, ProjectPatch, ProjectPatchError, ProjectStore, WorkerDefaults, Worktree};
+use crate::error::ProjectError;
+use crate::projects::{Project, ProjectPatch, ProjectStore, WorkerDefaults, Worktree};
 use crate::questions::{self, NewQuestion, Pending, Question, QuestionError, QuestionStore};
 use crate::model::*;
 use crate::process;
@@ -483,41 +484,41 @@ impl Engine {
 
     /// Archiving needs the project idle: no active runs and no Prime turn (`prime_busy`; the
     /// engine doesn't know the chats).
-    pub fn check_can_archive(&self, project: &str, prime_busy: bool) -> Result<(), ProjectPatchError> {
+    pub fn check_can_archive(&self, project: &str, prime_busy: bool) -> Result<(), ProjectError> {
         if !self.active_runs_of_project(project).is_empty() {
-            return Err(ProjectPatchError::Conflict("the project has active runs; wait for them or cancel them first".into()));
+            return Err(ProjectError::Conflict("the project has active runs; wait for them or cancel them first".into()));
         }
         if prime_busy {
-            return Err(ProjectPatchError::Conflict("Prime is working; stop it first".into()));
+            return Err(ProjectError::Conflict("Prime is working; stop it first".into()));
         }
         Ok(())
     }
 
     /// Archive or restore a project (archiving is refused while it is busy, see
     /// [`Self::check_can_archive`]).
-    pub fn archive_project(&self, project: &str, archive: bool, prime_busy: bool) -> Result<Project, ProjectPatchError> {
+    pub fn archive_project(&self, project: &str, archive: bool, prime_busy: bool) -> Result<Project, ProjectError> {
         if archive {
             self.check_can_archive(project, prime_busy)?;
         }
-        self.inner.projects.update(project, |p| p.archived_at = archive.then(chrono::Utc::now)).map_err(|e| ProjectPatchError::Invalid(format!("{e:#}")))
+        self.inner.projects.update(project, |p| p.archived_at = archive.then(chrono::Utc::now)).map_err(|e| ProjectError::Invalid(format!("{e:#}")))
     }
 
     /// Change a project's settings (see [`ProjectPatch`]) after checking them: the archive guard,
     /// the worktree env, the cleanup templates and the worktrees folder, then what
     /// [`ProjectStore::apply_patch`] checks. One update changes it all.
-    pub fn patch_project(&self, project: &str, patch: ProjectPatch, prime_busy: bool) -> Result<Project, ProjectPatchError> {
-        let current = self.inner.projects.get(project).ok_or_else(|| ProjectPatchError::NotFound(format!("project `{project}` not found")))?;
+    pub fn patch_project(&self, project: &str, patch: ProjectPatch, prime_busy: bool) -> Result<Project, ProjectError> {
+        let current = self.inner.projects.get(project).ok_or_else(|| ProjectError::NotFound(format!("project `{project}` not found")))?;
         if patch.archived == Some(true) && current.archived_at.is_none() {
             self.check_can_archive(project, prime_busy)?;
         }
         if let Some(env) = &patch.worktree_env {
-            crate::worktrees::validate_worktree_env(env).map_err(ProjectPatchError::Invalid)?;
+            crate::worktrees::validate_worktree_env(env).map_err(ProjectError::Invalid)?;
         }
         if let Some(list) = &patch.worktree_cleanup {
-            self.validate_worktree_cleanup(project, list).map_err(ProjectPatchError::Invalid)?;
+            self.validate_worktree_cleanup(project, list).map_err(ProjectError::Invalid)?;
         }
         let worktrees_dir = match &patch.worktrees_dir {
-            Some(d) => Some(self.validate_worktrees_dir(project, d).map_err(ProjectPatchError::Invalid)?),
+            Some(d) => Some(self.validate_worktrees_dir(project, d).map_err(ProjectError::Invalid)?),
             None => None,
         };
         self.inner.projects.apply_patch(project, patch, worktrees_dir)

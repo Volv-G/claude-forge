@@ -6,6 +6,7 @@
 use crate::events::{valid_event_type, Actor, ActorKind, Events, EventSource, EventSourceKind, ForgeEvent, Target};
 use crate::projects::{valid_name, ProjectStore};
 use crate::util::rate::RateLimiter;
+use crate::error::PageError;
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -109,7 +110,7 @@ impl Pages {
 
     pub fn get(&self, project: &str, page: &str) -> Result<PageInfo> {
         let dir = self.dir(project, page)?;
-        let text = std::fs::read_to_string(dir.join("page.json")).map_err(|_| anyhow::anyhow!("page `{page}` not found"))?;
+        let text = std::fs::read_to_string(dir.join("page.json")).map_err(|_| anyhow::Error::from(PageError::NotFound(format!("page `{page}` not found"))))?;
         serde_json::from_str(&text).with_context(|| format!("page `{page}` is corrupt"))
     }
 
@@ -140,7 +141,7 @@ impl Pages {
     pub fn versions(&self, project: &str, page: &str) -> Result<Vec<Value>> {
         let dir = self.dir(project, page)?;
         let mut v: Vec<(u32, Value)> = std::fs::read_dir(&dir)
-            .map_err(|_| anyhow::anyhow!("page `{page}` not found"))?
+            .map_err(|_| anyhow::Error::from(PageError::NotFound(format!("page `{page}` not found"))))?
             .flatten()
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().to_string();
@@ -155,7 +156,9 @@ impl Pages {
 
     pub fn state(&self, project: &str, page: &str) -> Result<Value> {
         let dir = self.dir(project, page)?;
-        ensure!(dir.join("page.json").is_file(), "page `{page}` not found");
+        if !dir.join("page.json").is_file() {
+            return Err(PageError::NotFound(format!("page `{page}` not found")).into());
+        }
         Ok(std::fs::read_to_string(dir.join("state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| json!({})))
     }
 
@@ -191,7 +194,9 @@ impl Pages {
     }
 
     pub fn create(&self, project: &str, id: &str, title: &str, source: &str, targets: Option<Vec<Target>>, created_by: &str) -> Result<PageInfo> {
-        ensure!(self.projects.exists(project), "project `{project}` not found");
+        if !self.projects.exists(project) {
+            return Err(PageError::NotFound(format!("project `{project}` not found")).into());
+        }
         let dir = self.dir(project, id)?;
         check_source(source)?;
         let title = title.trim();

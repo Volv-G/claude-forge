@@ -393,7 +393,7 @@ impl Ctx {
             Some(Value::String(w)) => Some(if w == "main" { "" } else { w.as_str() }),
             Some(_) => return Err("`worktree` must be a worktree id or \"main\"".into()),
         };
-        self.s.engine.projects().reset_worker(&self.project, name, instance).map_err(|e| format!("{e:#}"))?;
+        self.s.engine.projects().reset_worker(&self.project, name, instance).map_err(crate::support::ToolErr::from)?;
         self.s.chat.notice(&self.project, format!("Prime reset worker `{name}`"), "info", None);
         Ok(json!({"reset": name, "instance": instance.map(|i| if i.is_empty() { "main" } else { i })}))
     }

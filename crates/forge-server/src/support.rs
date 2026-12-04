@@ -126,3 +126,37 @@ where
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
+
+/// An error of an MCP tool call: converts to the error string of the RPC reply at the boundary
+/// (`ToolOut` is `Result<Value, String>`), from the engine's typed errors and from `anyhow`.
+pub(crate) struct ToolErr(String);
+
+impl From<ToolErr> for String {
+    fn from(e: ToolErr) -> String {
+        e.0
+    }
+}
+
+impl From<forge_engine::ProjectError> for ToolErr {
+    fn from(e: forge_engine::ProjectError) -> Self {
+        ToolErr(e.message().to_string())
+    }
+}
+
+impl From<forge_engine::PageError> for ToolErr {
+    fn from(e: forge_engine::PageError) -> Self {
+        ToolErr(e.message().to_string())
+    }
+}
+
+impl From<forge_engine::ChatError> for ToolErr {
+    fn from(e: forge_engine::ChatError) -> Self {
+        ToolErr(e.message().to_string())
+    }
+}
+
+impl From<anyhow::Error> for ToolErr {
+    fn from(e: anyhow::Error) -> Self {
+        ToolErr(format!("{e:#}"))
+    }
+}
