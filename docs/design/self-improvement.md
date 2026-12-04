@@ -483,6 +483,8 @@ B's manual configuration comes first, then A, then the optimizer. Every step end
 
 1. **An advisor for Prime and overseer turns.** v1 has none: `auto` is refused for their models, and their turns make no advisor call. That makes step B4 smaller. Prime turns are conversational, mostly need the strongest model, and are the least promising place for an advisor. Should a later version add one, for example in shadow mode only, once B6 has shown how the advisor does on worker turns? *Designer and design review both recommend leaving it out of v1.*
 
+2. **A hosted structured-output advisor (deferred).** TypeSafe's Jev (hosted only, no local weights; typed outputs with confidence scores, ~70-500 ms) would fit the `Advisor` interface as a third backend next to `ClaudeAdvisor` and `HttpAdvisor`. It sends task prompts to a third party, so it would be opt-in with its key in the server environment. Deferred by the owner; not part of B5.
+
 (Round 1's question 2, who approves proposals, is settled by the code. Every question endpoint requires the prime role (`questions_api.rs`), the same as the UI writes in section 5.4.)
 
 ## Changelog
