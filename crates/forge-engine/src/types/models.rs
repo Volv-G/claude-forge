@@ -51,7 +51,7 @@ pub fn normalize_model(v: &str, allow_auto: bool) -> Result<Option<String>, Stri
         return Ok(Some(v.to_string()));
     }
     if v == AUTO_MODEL {
-        return if allow_auto { Ok(Some(v.to_string())) } else { Err(format!("model `{AUTO_MODEL}` is not allowed here (only workers, type defaults and pipeline nodes can use it)")) };
+        return if allow_auto { Ok(Some(v.to_string())) } else { Err(format!("model `{AUTO_MODEL}` is not allowed here (only roles, type defaults and pipeline nodes can use it)")) };
     }
     Err(format!("unknown model `{v}` (allowed: {})", allowed_models()))
 }

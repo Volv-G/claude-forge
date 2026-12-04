@@ -330,7 +330,7 @@ pub fn apply_models_patch(cur: &crate::types::models::ModelSettings, v: &serde_j
     }
     let mut out = cur.clone();
     if let Some(td) = o.get("type_defaults") {
-        let td = td.as_object().ok_or("models.type_defaults must be an object {<worker type>: {model?, effort?}}")?;
+        let td = td.as_object().ok_or("models.type_defaults must be an object {<type>: {model?, effort?}}")?;
         for (ty, c) in td {
             if crate::worker_types::worker_type(ty).is_none() {
                 return Err(crate::worker_types::unknown_type_error(ty));
