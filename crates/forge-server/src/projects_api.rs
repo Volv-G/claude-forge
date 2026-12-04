@@ -1,6 +1,7 @@
 //! `/api/projects/...`: projects, their workers and pipelines, and the Prime chat.
 
 use crate::auth::{Principal, Role};
+use crate::support::{canonical_workspace, chat_images, require, ChatImageRef, Need};
 use crate::{err, ApiError, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -15,14 +16,7 @@ use serde_json::{json, Value};
 use std::convert::Infallible;
 use tokio::sync::broadcast::error::RecvError;
 
-fn require_prime_role(s: &AppState, p: &Principal) -> ApiResult<()> {
-    if p.role < s.opts.prime_role {
-        return Err(err(StatusCode::FORBIDDEN, format!("projects and Prime require the {} role", s.opts.prime_role)));
-    }
-    Ok(())
-}
-
-fn not_found(id: &str) -> ApiError {
+pub(crate) fn not_found(id: &str) -> ApiError {
     EngineError::NotFound(format!("project `{id}` not found")).into()
 }
 
@@ -160,7 +154,7 @@ pub(crate) async fn create_project(
     Extension(p): Extension<Principal>,
     Json(b): Json<NewProject>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     let ws = b.workspace.as_deref().map(str::trim).filter(|w| !w.is_empty());
     crate::check_workspace(&s.opts, &p, ws)?;
     let workspace = match ws {
@@ -170,11 +164,7 @@ pub(crate) async fn create_project(
     if !workspace.is_dir() {
         return Err(err(StatusCode::BAD_REQUEST, format!("workspace `{}` is not a directory", workspace.display())));
     }
-    let workspace = std::fs::canonicalize(&workspace).map(|c| {
-        let t = c.to_string_lossy().to_string();
-        std::path::PathBuf::from(t.strip_prefix(r"\\?\").unwrap_or(&t))
-    });
-    let workspace = workspace.map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let workspace = canonical_workspace(&workspace).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
     // Install the session before creating the project, so a bad one creates nothing.
     let resumed = match b.resume.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
         Some(r) => {
@@ -279,7 +269,7 @@ pub(crate) async fn update_project(
     Path(id): Path<String>,
     Json(b): Json<ProjectPatch>,
 ) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     let current = s.engine.projects().get(&id).ok_or_else(|| not_found(&id))?;
     let archive_change = b.archived.filter(|a| *a != current.archived_at.is_some());
     if archive_change == Some(true) {
@@ -410,7 +400,7 @@ pub(crate) async fn import_prime_session(
     Query(q): Query<ImportQuery>,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     let project = s.engine.projects().get(&id).ok_or_else(|| not_found(&id))?;
     if project.archived_at.is_some() {
         return Err(err(StatusCode::CONFLICT, "the project is archived"));
@@ -456,7 +446,7 @@ pub(crate) async fn reset_worker(
     Path((id, name)): Path<(String, String)>,
     Query(q): Query<ResetQuery>,
 ) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     let instance = q.worktree.as_deref().map(|w| if w == "main" { "" } else { w });
     let w = s.engine.projects().reset_worker(&id, &name, instance).map_err(|e| {
         let m = format!("{e:#}");
@@ -493,7 +483,7 @@ pub(crate) async fn create_worker(
     Path(id): Path<String>,
     Json(b): Json<NewWorker>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     let projects = s.engine.projects();
     let Some(pr) = projects.get(&id) else {
         return Err(not_found(&id));
@@ -537,7 +527,7 @@ pub(crate) async fn patch_worker(
     Path((id, name)): Path<(String, String)>,
     Json(b): Json<WorkerPatch>,
 ) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     let projects = s.engine.projects();
     let Some(pr) = projects.get(&id) else {
         return Err(err(StatusCode::NOT_FOUND, format!("project {id} not found")));
@@ -574,7 +564,7 @@ pub(crate) async fn delete_worker(
     Extension(p): Extension<Principal>,
     Path((id, name)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     s.engine.projects().remove_worker(&id, &name).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
     Ok(Json(json!({"ok": true})))
 }
@@ -603,7 +593,7 @@ pub(crate) async fn create_worktree(
     Path(id): Path<String>,
     Json(b): Json<NewWorktree>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     let e = s.engine.clone();
     let pid = id.clone();
     let info = tokio::task::spawn_blocking(move || e.create_worktree_labeled(&pid, &b.worker, &b.name, b.base.as_deref(), &b.labels))
@@ -626,7 +616,7 @@ pub(crate) async fn merge_worktree(
     Path((id, worker, name)): Path<(String, String, String)>,
     body: Option<Json<MergeBody>>,
 ) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     let keep = body.is_some_and(|b| b.0.keep);
     let e = s.engine.clone();
     let (pid, wid) = (id.clone(), format!("{worker}/{name}"));
@@ -654,7 +644,7 @@ pub(crate) async fn remove_worktree(
     Path((id, worker, name)): Path<(String, String, String)>,
     Query(q): Query<RemoveQuery>,
 ) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     let e = s.engine.clone();
     let (pid, wid) = (id.clone(), format!("{worker}/{name}"));
     let (delete_branch, force) = (q.delete_branch.unwrap_or(true), q.force.unwrap_or(false));
@@ -669,12 +659,6 @@ pub(crate) async fn remove_worktree(
 pub(crate) async fn get_chat(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let (seq, entries) = s.chat.entries(&id).map_err(|_| not_found(&id))?;
     Ok(Json(json!({"seq": seq, "entries": entries, "status": s.chat.status(&id)})))
-}
-
-#[derive(Deserialize)]
-pub(crate) struct ChatImageRef {
-    pub(crate) label: String,
-    pub(crate) file: String,
 }
 
 #[derive(Deserialize)]
@@ -696,7 +680,7 @@ pub(crate) async fn upload_chat_image(
     Path(id): Path<String>,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     let project = s.engine.projects().get(&id).ok_or_else(|| not_found(&id))?;
     if project.archived_at.is_some() {
         return Err(err(StatusCode::CONFLICT, "the project is archived"));
@@ -737,15 +721,11 @@ pub(crate) async fn post_chat(
     Path(id): Path<String>,
     Json(b): Json<ChatBody>,
 ) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     if s.engine.projects().get(&id).is_none() {
         return Err(not_found(&id));
     }
-    let mut images = Vec::new();
-    for i in b.images {
-        let media = forge_engine::chat::valid_image_file(&i.file).ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("invalid image file `{}`", i.file)))?;
-        images.push(forge_engine::ChatImage { label: i.label, file: i.file, media_type: media.to_string() });
-    }
+    let images = chat_images(b.images)?;
     let delivery = s.chat.send_user(&id, &b.text, &p.username, images).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
     use forge_engine::chat::Delivery;
     Ok(Json(json!({
@@ -756,13 +736,13 @@ pub(crate) async fn post_chat(
 }
 
 pub(crate) async fn stop_chat(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     s.chat.stop(&id, &p.username).map_err(|_| not_found(&id))?;
     Ok(Json(json!({"ok": true})))
 }
 
 pub(crate) async fn reset_chat(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     s.chat.reset(&id, &p.username).map_err(internal)?;
     Ok(Json(json!({"ok": true})))
 }
@@ -776,7 +756,7 @@ pub(crate) struct CompactBody {
 
 /// `POST /projects/{id}/chat/compact`: compact Prime's Claude Code session (UI only; Prime has no tool for it).
 pub(crate) async fn compact_chat(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>, body: axum::body::Bytes) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
     if s.engine.projects().get(&id).is_none() {
         return Err(not_found(&id));
     }
@@ -799,7 +779,7 @@ struct ChatSse {
 fn chat_snapshot(s: &AppState, id: &str, with_questions: bool) -> Option<(Event, tokio::sync::broadcast::Receiver<ChatEvent>)> {
     let (seq, entries, status, rx) = s.chat.subscribe(id).ok()?;
     let runs = project_runs(s, id);
-    let questions = if with_questions { recent_questions(s.engine.question_views(id, None)) } else { Vec::new() };
+    let questions = if with_questions { crate::questions_api::recent_questions(s.engine.question_views(id, None)) } else { Vec::new() };
     let data = json!({"seq": seq, "entries": entries, "status": status, "runs": runs, "questions": questions});
     Some((Event::default().event("snapshot").data(data.to_string()), rx))
 }
@@ -836,96 +816,6 @@ pub(crate) async fn chat_events(
 // Questions agents ask the user (see docs/ask-human.md)
 // ---------------------------------------------------------------------------
 
-use forge_engine::questions::{Answer, QuestionError, Reply};
-
-/// Resolved questions shown besides the open ones.
-const RECENT_QUESTIONS: usize = 50;
-
-fn question_error(e: QuestionError) -> ApiError {
-    match e {
-        QuestionError::NotFound(m) => err(StatusCode::NOT_FOUND, m),
-        QuestionError::Closed(m) => err(StatusCode::CONFLICT, m),
-        QuestionError::Invalid(m) => err(StatusCode::BAD_REQUEST, m),
-    }
-}
-
-/// Open questions and the most recent resolved ones, oldest first.
-pub(crate) fn recent_questions(views: Vec<forge_engine::engine::QuestionView>) -> Vec<forge_engine::engine::QuestionView> {
-    use forge_engine::questions::QuestionStatus;
-    let closed = views.iter().filter(|v| v.question.status != QuestionStatus::Open).count();
-    let mut skip = closed.saturating_sub(RECENT_QUESTIONS);
-    views
-        .into_iter()
-        .filter(|v| {
-            if v.question.status == QuestionStatus::Open {
-                return true;
-            }
-            if skip > 0 {
-                skip -= 1;
-                return false;
-            }
-            true
-        })
-        .collect()
-}
-
-#[derive(Deserialize)]
-pub(crate) struct AnswerBody {
-    #[serde(default)]
-    pub choices: Vec<String>,
-    #[serde(default)]
-    pub text: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct DismissBody {
-    #[serde(default)]
-    pub explanation: String,
-}
-
-pub(crate) fn answer_in(s: &AppState, scope: &str, qid: &str, b: AnswerBody, by: &str) -> ApiResult<Json<Value>> {
-    let q = s.engine.questions().resolve(scope, qid, Reply::Answer(Answer { choices: b.choices, text: b.text }), by).map_err(question_error)?;
-    Ok(Json(json!({"ok": true, "question": q})))
-}
-
-pub(crate) fn dismiss_in(s: &AppState, scope: &str, qid: &str, b: DismissBody, by: &str) -> ApiResult<Json<Value>> {
-    let q = s.engine.questions().resolve(scope, qid, Reply::Dismiss(b.explanation), by).map_err(question_error)?;
-    Ok(Json(json!({"ok": true, "question": q})))
-}
-
-pub(crate) async fn list_questions(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
-    if s.engine.projects().get(&id).is_none() {
-        return Err(not_found(&id));
-    }
-    Ok(Json(json!({"questions": recent_questions(s.engine.question_views(&id, None))})))
-}
-
-pub(crate) async fn answer_question(
-    State(s): State<AppState>,
-    Extension(p): Extension<Principal>,
-    Path((id, qid)): Path<(String, String)>,
-    Json(b): Json<AnswerBody>,
-) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
-    if s.engine.projects().get(&id).is_none() {
-        return Err(not_found(&id));
-    }
-    answer_in(&s, &id, &qid, b, &p.username)
-}
-
-pub(crate) async fn dismiss_question(
-    State(s): State<AppState>,
-    Extension(p): Extension<Principal>,
-    Path((id, qid)): Path<(String, String)>,
-    Json(b): Json<DismissBody>,
-) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
-    if s.engine.projects().get(&id).is_none() {
-        return Err(not_found(&id));
-    }
-    dismiss_in(&s, &id, &qid, b, &p.username)
-}
 
 // ---------------------------------------------------------------------------
 // Events (see docs/events.md)

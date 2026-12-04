@@ -6,6 +6,7 @@
 //! token, which Forge writes into Prime's MCP config. Every tool is scoped to
 //! the project in the URL.
 
+use crate::support::{bearer_token, opt_str, req_str, strict_string_list, tool};
 use crate::{pages_api, AppState};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -28,11 +29,7 @@ pub(crate) async fn mcp_post(State(s): State<AppState>, Path(project): Path<Stri
     if crate::auth::came_through_proxy(&headers) {
         return (StatusCode::FORBIDDEN, "the MCP endpoint is only available locally").into_response();
     }
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("");
+    let token = bearer_token(&headers);
     if s.engine.projects().get(&project).is_none() || !s.chat.verify_token(&project, token) {
         return (StatusCode::UNAUTHORIZED, "invalid MCP token").into_response();
     }
@@ -146,7 +143,7 @@ impl Ctx {
             "end_turn" => end_turn_prime(&self.s, &self.project, a),
             "cancel_question" => cancel_question(&self.s, Asking::Prime(&self.project), req_str(a, "qid")?),
             "set_status" => self.set_status(a),
-            "list_sessions" => crate::overseer_api::list_sessions_call(&self.s, a).await,
+            "list_sessions" => crate::sessions_api::list_sessions_call(&self.s, a).await,
             "list_events" => self.list_events(a),
             "emit_event" => self.emit_event(a),
             "fire_trigger" => crate::triggers_api::mcp_fire(&self.s, &self.project, a).await,
@@ -861,7 +858,7 @@ pub(crate) async fn mcp_human_post(State(s): State<AppState>, headers: HeaderMap
     if crate::auth::came_through_proxy(&headers) {
         return (StatusCode::FORBIDDEN, "the MCP endpoint is only available locally").into_response();
     }
-    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    let token = bearer_token(&headers);
     let Some((run_id, exec_id)) = s.engine.resolve_exec_token(token) else {
         return (StatusCode::UNAUTHORIZED, "invalid MCP token").into_response();
     };
@@ -970,20 +967,6 @@ fn instance_id(w: Option<&str>) -> String {
     }
 }
 
-/// An array of strings, or an error (no silent dropping of bad items).
-fn strict_string_list(v: &Value) -> Result<Vec<String>, String> {
-    let arr = v.as_array().ok_or("labels must be an array of strings ([] clears them)")?;
-    arr.iter().map(|x| x.as_str().map(String::from).ok_or_else(|| format!("labels must all be strings, got {x}"))).collect()
-}
-
-pub(crate) fn req_str<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
-    a.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| format!("missing `{k}`"))
-}
-
-pub(crate) fn opt_str<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
-    a.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty())
-}
-
 fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
@@ -1057,14 +1040,6 @@ fn log_line(b: &LogBody) -> Option<String> {
             structured_output.as_ref().map(|s| format!(" output={}", clip(&s.to_string(), 1500))).unwrap_or_default()
         ),
         LogBody::AgentThinking { .. } | LogBody::AgentInit { .. } | LogBody::Notice { .. } | LogBody::RunStarted { .. } | LogBody::Question { .. } => return None,
-    })
-}
-
-pub(crate) fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
-    json!({
-        "name": name,
-        "description": description,
-        "inputSchema": {"type": "object", "properties": properties, "required": required},
     })
 }
 
@@ -1218,7 +1193,7 @@ pub(crate) fn tool_list(self_deploy: bool) -> Vec<Value> {
         json!({"text": {"type": "string", "description": "e.g. `Fixing flaky login tests; waiting for CI`"}}),
         &["text"],
     ));
-    tools.push(crate::overseer_api::list_sessions_def());
+    tools.push(crate::sessions_api::list_sessions_def());
     tools.extend(event_tool_defs());
     tools.extend(crate::knowledge_api::tool_defs(false));
     tools.push(tool(

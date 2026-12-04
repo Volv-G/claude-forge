@@ -21,6 +21,9 @@ mod mcp;
 mod overseer_api;
 mod pages_api;
 mod projects_api;
+mod questions_api;
+mod sessions_api;
+mod support;
 mod triggers_api;
 
 use auth::{Auth, Identify, LoginError, Principal, Role, CSRF_HEADER};
@@ -200,11 +203,11 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         .route("/runs/{id}/executions/cancel", post(cancel_execution))
         .route("/runs/{id}/executions/message", post(send_message))
         .route("/runs/{id}/logs", get(get_logs))
-        .route("/runs/{id}/questions", get(run_questions))
-        .route("/runs/{id}/questions/{qid}/answer", post(run_answer_question))
-        .route("/runs/{id}/questions/{qid}/dismiss", post(run_dismiss_question))
+        .route("/runs/{id}/questions", get(questions_api::run_questions))
+        .route("/runs/{id}/questions/{qid}/answer", post(questions_api::run_answer_question))
+        .route("/runs/{id}/questions/{qid}/dismiss", post(questions_api::run_dismiss_question))
         .route("/activity", get(pa::activity))
-        .route("/sessions", get(oa::list_sessions_api))
+        .route("/sessions", get(sessions_api::list_sessions_api))
         .route("/projects", get(pa::list_projects).post(pa::create_project))
         .route("/projects/{id}", get(pa::get_project).patch(pa::update_project).delete(pa::delete_project))
         .route("/projects/{id}/pipelines/{name}", get(pa::get_project_pipeline))
@@ -229,8 +232,8 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         .route("/overseer/chat/compact", post(oa::compact_chat))
         .route("/overseer/chat/images", post(oa::upload_image).layer(axum::extract::DefaultBodyLimit::max(forge_engine::chat::MAX_IMAGE_BYTES + 64 * 1024)))
         .route("/overseer/chat/images/{file}", get(oa::get_image))
-        .route("/overseer/questions/{qid}/answer", post(oa::answer_question))
-        .route("/overseer/questions/{qid}/dismiss", post(oa::dismiss_question))
+        .route("/overseer/questions/{qid}/answer", post(questions_api::overseer_answer_question))
+        .route("/overseer/questions/{qid}/dismiss", post(questions_api::overseer_dismiss_question))
         .route("/projects/{id}/events", get(pa::list_events))
         .route("/projects/{id}/pages", get(pages_api::list_pages).post(pages_api::create_page))
         .route("/projects/{id}/pages/{page}", get(pages_api::get_page).delete(pages_api::delete_page).patch(pages_api::rename_page))
@@ -258,9 +261,9 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         )
         .route("/projects/{id}/chat/images/{file}", get(pa::get_chat_image))
         .route("/projects/{id}/chat/stop", post(pa::stop_chat))
-        .route("/projects/{id}/questions", get(pa::list_questions))
-        .route("/projects/{id}/questions/{qid}/answer", post(pa::answer_question))
-        .route("/projects/{id}/questions/{qid}/dismiss", post(pa::dismiss_question))
+        .route("/projects/{id}/questions", get(questions_api::project_questions))
+        .route("/projects/{id}/questions/{qid}/answer", post(questions_api::project_answer_question))
+        .route("/projects/{id}/questions/{qid}/dismiss", post(questions_api::project_dismiss_question))
         .route("/projects/{id}/chat/reset", post(pa::reset_chat))
         .route("/projects/{id}/chat/compact", post(pa::compact_chat))
         .route(
@@ -628,8 +631,7 @@ async fn list_runs(State(s): State<AppState>, Query(q): Query<RunsQuery>) -> Jso
 
 fn normalize(p: &FsPath) -> PathBuf {
     let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let s = c.to_string_lossy().to_string();
-    PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s).to_ascii_lowercase())
+    PathBuf::from(support::strip_verbatim(c).to_string_lossy().to_ascii_lowercase())
 }
 
 /// Non-admins may only pick a workspace under one of the configured roots.
@@ -725,44 +727,6 @@ struct LogQuery {
 async fn get_logs(State(s): State<AppState>, Path(id): Path<String>, Query(q): Query<LogQuery>) -> ApiResult<Json<Value>> {
     let entries = s.engine.read_log(&id, &q.execution_id)?;
     Ok(Json(json!({"entries": entries})))
-}
-
-/// Read with the prime role, like `GET /projects/{id}/questions` (a project's questions include those of its runs); the path guard alone would let viewers read them.
-async fn run_questions(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    if p.role < s.opts.prime_role {
-        return Err(err(StatusCode::FORBIDDEN, format!("run questions require the {} role", s.opts.prime_role)));
-    }
-    let scope = s.engine.run_question_scope(&id)?;
-    Ok(Json(json!({"questions": projects_api::recent_questions(s.engine.question_views(&scope, Some(&id)))})))
-}
-
-async fn run_answer_question(
-    State(s): State<AppState>,
-    Extension(p): Extension<Principal>,
-    Path((id, qid)): Path<(String, String)>,
-    Json(b): Json<projects_api::AnswerBody>,
-) -> ApiResult<Json<Value>> {
-    let scope = run_question_scope_of(&s, &id, &qid)?;
-    projects_api::answer_in(&s, &scope, &qid, b, &p.username)
-}
-
-async fn run_dismiss_question(
-    State(s): State<AppState>,
-    Extension(p): Extension<Principal>,
-    Path((id, qid)): Path<(String, String)>,
-    Json(b): Json<projects_api::DismissBody>,
-) -> ApiResult<Json<Value>> {
-    let scope = run_question_scope_of(&s, &id, &qid)?;
-    projects_api::dismiss_in(&s, &scope, &qid, b, &p.username)
-}
-
-/// The scope of a question of this run (the question must belong to the run).
-fn run_question_scope_of(s: &AppState, run_id: &str, qid: &str) -> Result<String, ApiError> {
-    let scope = s.engine.run_question_scope(run_id)?;
-    match s.engine.questions().get(&scope, qid) {
-        Some(q) if q.run_id.as_deref() == Some(run_id) => Ok(scope),
-        _ => Err(err(StatusCode::NOT_FOUND, format!("run `{run_id}` has no question `{qid}`"))),
-    }
 }
 
 struct SseState {

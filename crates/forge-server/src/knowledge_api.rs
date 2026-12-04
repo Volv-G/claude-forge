@@ -6,7 +6,8 @@
 //! * REST: `/api/knowledge/status`, `/api/projects/{id}/knowledge…`, `/api/knowledge/global…`.
 
 use crate::auth::Principal;
-use crate::mcp::{tool, ToolOut};
+use crate::mcp::ToolOut;
+use crate::support::{req_str, require, str_list, tool, Need};
 use crate::{err, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -118,22 +119,6 @@ pub(crate) fn tool_defs(writer: bool) -> Vec<Value> {
         ]);
     }
     tools
-}
-
-fn req_str<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
-    a.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| format!("missing `{k}`"))
-}
-
-fn str_list(a: &Value, k: &str) -> Result<Vec<String>, String> {
-    match a.get(k) {
-        None | Some(Value::Null) => Ok(vec![]),
-        Some(v) => v
-            .as_array()
-            .ok_or_else(|| format!("`{k}` must be an array of strings"))?
-            .iter()
-            .map(|x| x.as_str().map(String::from).ok_or_else(|| format!("`{k}` must all be strings")))
-            .collect(),
-    }
 }
 
 fn refs_of(a: &Value) -> Result<Option<Refs>, String> {
@@ -351,13 +336,6 @@ async fn finish_write(s: &AppState, run_id: &str, exec_id: &str, project: &str, 
 // REST
 // ---------------------------------------------------------------------------
 
-fn need_prime(s: &AppState, p: &Principal) -> ApiResult<()> {
-    if p.role < s.opts.prime_role {
-        return Err(err(StatusCode::FORBIDDEN, format!("changing the knowledge base requires the {} role", s.opts.prime_role)));
-    }
-    Ok(())
-}
-
 fn bad(e: anyhow::Error) -> crate::ApiError {
     err(StatusCode::BAD_REQUEST, format!("{e:#}"))
 }
@@ -461,7 +439,7 @@ pub(crate) struct PatchBody {
 }
 
 async fn patch_in(s: &AppState, p: &Principal, scope: Scope, project: String, nid: String, b: PatchBody) -> ApiResult<Json<Value>> {
-    need_prime(s, p)?;
+    require(s, p, Need::Prime, "changing the knowledge base requires")?;
     let status = match b.status.as_deref() {
         None => None,
         Some(v) => Some(Status::parse(v).ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("unknown status `{v}`")))?),
@@ -496,7 +474,7 @@ pub(crate) async fn patch_global_note(State(s): State<AppState>, Extension(p): E
 }
 
 async fn delete_in(s: &AppState, p: &Principal, scope: Scope, project: String, nid: String) -> ApiResult<Json<Value>> {
-    need_prime(s, p)?;
+    require(s, p, Need::Prime, "changing the knowledge base requires")?;
     let gone = s.engine.knowledge().run(move |k| k.delete(scope, &project, &nid)).await.map_err(bad)?;
     if gone {
         Ok(Json(json!({"ok": true})))
@@ -515,7 +493,7 @@ pub(crate) async fn delete_global_note(State(s): State<AppState>, Extension(p): 
 
 /// A user's promotion is the approval: the global note is active at once.
 pub(crate) async fn promote_note(State(s): State<AppState>, Extension(p): Extension<Principal>, Path((id, nid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
-    need_prime(&s, &p)?;
+    require(&s, &p, Need::Prime, "changing the knowledge base requires")?;
     let user = p.username.clone();
     let out = s
         .engine

@@ -3,8 +3,9 @@
 //! bearer token, like Prime's).
 
 use crate::auth::Principal;
-use crate::mcp::{self, tool, ToolOut};
-use crate::projects_api::{self as pa, AnswerBody, DismissBody};
+use crate::mcp::{self, ToolOut};
+use crate::support::{bearer_token, canonical_workspace, chat_images, opt_str, req_str, require, tool, Need};
+use crate::projects_api::{self as pa};
 use crate::{err, ApiResult, AppState};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -21,13 +22,6 @@ use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use std::convert::Infallible;
 use tokio::sync::broadcast::error::RecvError;
-
-fn require_admin(s: &AppState, p: &Principal) -> ApiResult<()> {
-    if p.role < s.opts.prime_role {
-        return Err(err(StatusCode::FORBIDDEN, format!("the overseer requires the {} role", s.opts.prime_role)));
-    }
-    Ok(())
-}
 
 /// Open questions the user has to act on: all projects (except those the overseer still decides on) and the overseer's own.
 fn user_questions(s: &AppState) -> Vec<QuestionView> {
@@ -49,43 +43,39 @@ fn snapshot_json(s: &AppState) -> ApiResult<Value> {
 }
 
 pub(crate) async fn get_overseer(State(s): State<AppState>, Extension(p): Extension<Principal>) -> ApiResult<Json<Value>> {
-    require_admin(&s, &p)?;
+    require(&s, &p, Need::Prime, "the overseer requires")?;
     Ok(Json(snapshot_json(&s)?))
 }
 
 pub(crate) async fn post_chat(State(s): State<AppState>, Extension(p): Extension<Principal>, Json(b): Json<pa::ChatBody>) -> ApiResult<Json<Value>> {
-    require_admin(&s, &p)?;
-    let mut images = Vec::new();
-    for i in b.images {
-        let media = forge_engine::chat::valid_image_file(&i.file).ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("invalid image file `{}`", i.file)))?;
-        images.push(forge_engine::ChatImage { label: i.label, file: i.file, media_type: media.to_string() });
-    }
+    require(&s, &p, Need::Prime, "the overseer requires")?;
+    let images = chat_images(b.images)?;
     let delivery = s.chat.send_user(OVERSEER_ID, &b.text, &p.username, images).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
     Ok(Json(json!({"ok": true, "queued": delivery == Delivery::Queued, "steered": delivery == Delivery::Steered})))
 }
 
 pub(crate) async fn stop_chat(State(s): State<AppState>, Extension(p): Extension<Principal>) -> ApiResult<Json<Value>> {
-    require_admin(&s, &p)?;
+    require(&s, &p, Need::Prime, "the overseer requires")?;
     s.chat.stop(OVERSEER_ID, &p.username).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({"ok": true})))
 }
 
 pub(crate) async fn reset_chat(State(s): State<AppState>, Extension(p): Extension<Principal>) -> ApiResult<Json<Value>> {
-    require_admin(&s, &p)?;
+    require(&s, &p, Need::Prime, "the overseer requires")?;
     s.chat.reset(OVERSEER_ID, &p.username).map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
     Ok(Json(json!({"ok": true})))
 }
 
 /// `POST /overseer/chat/compact` (admin): compact the overseer's session.
 pub(crate) async fn compact_chat(State(s): State<AppState>, Extension(p): Extension<Principal>, body: Bytes) -> ApiResult<Json<Value>> {
-    require_admin(&s, &p)?;
+    require(&s, &p, Need::Prime, "the overseer requires")?;
     let instructions = pa::parse_compact_body(&body)?;
     s.chat.compact(OVERSEER_ID, instructions.as_deref(), &p.username).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
     Ok(Json(json!({"ok": true})))
 }
 
 pub(crate) async fn upload_image(State(s): State<AppState>, Extension(p): Extension<Principal>, body: Bytes) -> ApiResult<Json<Value>> {
-    require_admin(&s, &p)?;
+    require(&s, &p, Need::Prime, "the overseer requires")?;
     if body.len() > forge_engine::chat::MAX_IMAGE_BYTES {
         return Err(err(StatusCode::PAYLOAD_TOO_LARGE, format!("the image is larger than {} MB", forge_engine::chat::MAX_IMAGE_BYTES / (1024 * 1024))));
     }
@@ -95,7 +85,7 @@ pub(crate) async fn upload_image(State(s): State<AppState>, Extension(p): Extens
 }
 
 pub(crate) async fn get_image(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(file): Path<String>) -> ApiResult<Response> {
-    require_admin(&s, &p)?;
+    require(&s, &p, Need::Prime, "the overseer requires")?;
     let media = forge_engine::chat::valid_image_file(&file).ok_or_else(|| err(StatusCode::NOT_FOUND, "image not found"))?;
     let bytes = std::fs::read(s.chat.image_path(OVERSEER_ID, &file)).map_err(|_| err(StatusCode::NOT_FOUND, "image not found"))?;
     Ok((
@@ -106,24 +96,14 @@ pub(crate) async fn get_image(State(s): State<AppState>, Extension(p): Extension
         .into_response())
 }
 
-pub(crate) async fn answer_question(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(qid): Path<String>, Json(b): Json<AnswerBody>) -> ApiResult<Json<Value>> {
-    require_admin(&s, &p)?;
-    pa::answer_in(&s, OVERSEER_SCOPE, &qid, b, &p.username)
-}
-
-pub(crate) async fn dismiss_question(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(qid): Path<String>, Json(b): Json<DismissBody>) -> ApiResult<Json<Value>> {
-    require_admin(&s, &p)?;
-    pa::dismiss_in(&s, OVERSEER_SCOPE, &qid, b, &p.username)
-}
-
 pub(crate) async fn pause_project(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    require_admin(&s, &p)?;
+    require(&s, &p, Need::Prime, "the overseer requires")?;
     s.overseer.set_paused(&id, true, false, &p.username).map_err(|e| err(StatusCode::NOT_FOUND, format!("{e:#}")))?;
     Ok(Json(json!({"ok": true})))
 }
 
 pub(crate) async fn resume_project(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    require_admin(&s, &p)?;
+    require(&s, &p, Need::Prime, "the overseer requires")?;
     s.overseer.set_paused(&id, false, false, &p.username).map_err(|e| err(StatusCode::NOT_FOUND, format!("{e:#}")))?;
     Ok(Json(json!({"ok": true})))
 }
@@ -142,7 +122,7 @@ fn ev(name: &str, data: Value) -> Event {
 
 /// Live stream of the overseer page: the overseer chat's events plus the changed project cards and questions.
 pub(crate) async fn events(State(s): State<AppState>, Extension(p): Extension<Principal>) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    require_admin(&s, &p)?;
+    require(&s, &p, Need::Prime, "the overseer requires")?;
     let (_, _, _, chat_rx) = s.chat.subscribe(OVERSEER_ID).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let hub_rx = s.overseer.subscribe();
     let first = ev("snapshot", snapshot_json(&s)?);
@@ -210,7 +190,7 @@ pub(crate) async fn mcp_post(State(s): State<AppState>, headers: HeaderMap, body
     if crate::auth::came_through_proxy(&headers) {
         return (StatusCode::FORBIDDEN, "the MCP endpoint is only available locally").into_response();
     }
-    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    let token = bearer_token(&headers);
     if !s.chat.verify_token(OVERSEER_ID, token) {
         return (StatusCode::UNAUTHORIZED, "invalid MCP token").into_response();
     }
@@ -279,7 +259,7 @@ pub(crate) fn tool_defs() -> Vec<Value> {
             json!({"id": st("project id"), "message": st("the task / message for Prime, with the context it needs"), "images": {"type": "array", "items": {"type": "string"}, "description": "image files from this chat (the user's uploads), attached as [image-1], [image-2]…"}}),
             &["id", "message"],
         ),
-        list_sessions_def(),
+        crate::sessions_api::list_sessions_def(),
         tool("stop_prime", "Stop a project's current Prime turn (queued messages are dropped).", json!({"id": st("project id")}), &["id"]),
         tool("reset_prime", "Start a new conversation for a project's Prime (it forgets the old one; the transcript stays).", json!({"id": st("project id")}), &["id"]),
         tool(
@@ -333,7 +313,7 @@ pub(crate) fn tool_defs() -> Vec<Value> {
 }
 
 fn project_of(a: &Value, key: &str) -> Result<String, String> {
-    mcp::req_str(a, key).map(String::from)
+    req_str(a, key).map(String::from)
 }
 
 fn exists(s: &AppState, id: &str) -> Result<forge_engine::projects::Project, String> {
@@ -349,7 +329,7 @@ fn str_list(a: &Value, k: &str) -> Result<Vec<String>, String> {
 
 pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
     match name {
-        "list_sessions" => list_sessions_call(s, a).await,
+        "list_sessions" => crate::sessions_api::list_sessions_call(s, a).await,
         "list_projects" => {
             let all = a.get("include_archived").and_then(Value::as_bool).unwrap_or(false);
             let cards: Vec<Value> = s.overseer.cards().into_iter().filter(|c| all || c["archived"] != json!(true)).collect();
@@ -362,7 +342,7 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
         }
         "send_to_project" => {
             let id = project_of(a, "id")?;
-            let d = s.overseer.send_to_project(&id, mcp::req_str(a, "message")?, &str_list(a, "images")?).map_err(|e| format!("{e:#}"))?;
+            let d = s.overseer.send_to_project(&id, req_str(a, "message")?, &str_list(a, "images")?).map_err(|e| format!("{e:#}"))?;
             Ok(json!({"sent": true, "delivery": match d { Delivery::Started => "Prime was idle: a turn started", Delivery::Steered => "steered into Prime's running turn", Delivery::Queued => "queued for Prime's next turn" }}))
         }
         "stop_prime" => {
@@ -398,7 +378,7 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
         }
         "attach_session" => {
             let id = project_of(a, "id")?;
-            let sid = mcp::req_str(a, "session_id")?.trim().to_string();
+            let sid = req_str(a, "session_id")?.trim().to_string();
             let p = exists(s, &id)?;
             if p.archived_at.is_some() {
                 return Err("the project is archived".into());
@@ -423,7 +403,7 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
         }
         "cancel_run" => {
             let project = project_of(a, "project")?;
-            let run_id = mcp::req_str(a, "run_id")?;
+            let run_id = req_str(a, "run_id")?;
             let run = s.engine.get_run(run_id).map_err(|e| e.to_string())?;
             if run.project_id.as_deref() != Some(project.as_str()) {
                 return Err(format!("run `{run_id}` does not belong to project `{project}`"));
@@ -432,19 +412,16 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
             Ok(json!({"run_id": run_id, "status": r.status}))
         }
         "create_project" => {
-            let name = mcp::req_str(a, "name")?;
-            let workspace = match mcp::opt_str(a, "workspace") {
+            let name = req_str(a, "name")?;
+            let workspace = match opt_str(a, "workspace") {
                 Some(w) => std::path::PathBuf::from(w),
                 None => s.engine.config().default_workspace.clone(),
             };
             if !workspace.is_dir() {
                 return Err(format!("workspace `{}` is not a directory", workspace.display()));
             }
-            let workspace = std::fs::canonicalize(&workspace).map(|c| {
-                let t = c.to_string_lossy().to_string();
-                std::path::PathBuf::from(t.strip_prefix(r"\\?\").unwrap_or(&t))
-            }).map_err(|e| e.to_string())?;
-            let resumed = match mcp::opt_str(a, "resume_session") {
+            let workspace = canonical_workspace(&workspace).map_err(|e| e.to_string())?;
+            let resumed = match opt_str(a, "resume_session") {
                 Some(r) => {
                     if !forge_engine::sessions::is_session_id(r) {
                         return Err("resume_session must be a Claude Code session id (a UUID)".into());
@@ -454,7 +431,7 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
                 }
                 None => None,
             };
-            let p = s.engine.projects().create(name, mcp::opt_str(a, "description").map(String::from), &workspace, Some("overseer".into())).map_err(|e| format!("{e:#}"))?;
+            let p = s.engine.projects().create(name, opt_str(a, "description").map(String::from), &workspace, Some("overseer".into())).map_err(|e| format!("{e:#}"))?;
             if let Some(sid) = resumed {
                 s.chat.resume_from(&p.id, &sid, "overseer").map_err(|e| format!("{e:#}"))?;
             }
@@ -478,7 +455,7 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
         }
         "recall" => {
             let mut notes = Vec::new();
-            let only = mcp::opt_str(a, "project").map(String::from);
+            let only = opt_str(a, "project").map(String::from);
             if let Some(p) = &only {
                 exists(s, p)?;
             }
@@ -508,15 +485,15 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
             Ok(json!({"count": qs.len(), "questions": qs}))
         }
         "answer_question" => {
-            let q = s.overseer.answer_question(&project_of(a, "project")?, mcp::req_str(a, "qid")?, str_list(a, "choices")?, mcp::opt_str(a, "text").map(String::from)).map_err(|e| format!("{e:#}"))?;
+            let q = s.overseer.answer_question(&project_of(a, "project")?, req_str(a, "qid")?, str_list(a, "choices")?, opt_str(a, "text").map(String::from)).map_err(|e| format!("{e:#}"))?;
             Ok(json!({"answered": q.id, "answer": q.answer.map(|x| x.display())}))
         }
         "escalate_question" => {
-            let q = s.overseer.escalate_question(&project_of(a, "project")?, mcp::req_str(a, "qid")?, a.get("note").and_then(Value::as_str).unwrap_or("")).map_err(|e| format!("{e:#}"))?;
+            let q = s.overseer.escalate_question(&project_of(a, "project")?, req_str(a, "qid")?, a.get("note").and_then(Value::as_str).unwrap_or("")).map_err(|e| format!("{e:#}"))?;
             Ok(json!({"escalated": q.id, "message": "the user will see it now"}))
         }
         "ask_human" => mcp::ask_human(s, mcp::Asking::Overseer, a).await,
-        "cancel_question" => mcp::cancel_question(s, mcp::Asking::Overseer, mcp::req_str(a, "qid")?),
+        "cancel_question" => mcp::cancel_question(s, mcp::Asking::Overseer, req_str(a, "qid")?),
         "end_turn" => mcp::end_turn_prime(s, forge_engine::chat::OVERSEER_ID, a),
         other => Err(format!("unknown tool `{other}`")),
     }
@@ -525,45 +502,3 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
 #[cfg(test)]
 #[path = "overseer_tests.rs"]
 mod tests;
-
-// ---- session discovery (shared by the overseer's and Prime's MCP endpoints and REST) ----
-
-pub(crate) fn list_sessions_def() -> Value {
-    let st = |d: &str| json!({"type": "string", "description": d});
-    tool(
-        "list_sessions",
-        "Find existing Claude Code sessions the server can read (its own account's ~/.claude/projects and the configured --sessions-dir folders), newest first. Each hit has session_id, workspace (the real cwd), title, first_user_message, last_modified, size_bytes, message_count and store. Pass a session_id to create_project(resume_session) or attach_session to restore it.",
-        json!({
-            "query": st("case-insensitive text to find in the workspace, title, first message or folder name"),
-            "workspace": st("only sessions whose workspace starts with this path (case-insensitive; forward or back slashes both fine)"),
-            "limit": {"type": "integer", "description": "max results (default 20, max 200)"},
-        }),
-        &[],
-    )
-}
-
-pub(crate) async fn run_list_sessions(s: &AppState, query: Option<String>, workspace: Option<String>, limit: Option<u64>) -> Result<forge_engine::sessions::SessionList, String> {
-    let dirs = s.opts.session_dirs.clone();
-    let limit = limit.unwrap_or(20).clamp(1, 200) as usize;
-    tokio::task::spawn_blocking(move || forge_engine::sessions::list_sessions(&dirs, query.as_deref(), workspace.as_deref(), limit))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-pub(crate) async fn list_sessions_call(s: &AppState, a: &Value) -> ToolOut {
-    let out = run_list_sessions(s, mcp::opt_str(a, "query").map(String::from), mcp::opt_str(a, "workspace").map(String::from), a.get("limit").and_then(Value::as_u64)).await?;
-    serde_json::to_value(out).map_err(|e| e.to_string())
-}
-
-#[derive(serde::Deserialize)]
-pub(crate) struct SessionsQuery {
-    q: Option<String>,
-    workspace: Option<String>,
-    limit: Option<u64>,
-}
-
-pub(crate) async fn list_sessions_api(State(s): State<AppState>, Extension(p): Extension<Principal>, axum::extract::Query(q): axum::extract::Query<SessionsQuery>) -> ApiResult<Json<Value>> {
-    require_admin(&s, &p)?;
-    let out = run_list_sessions(&s, q.q, q.workspace, q.limit).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(serde_json::to_value(out).unwrap_or(Value::Null)))
-}

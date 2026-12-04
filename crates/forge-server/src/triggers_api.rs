@@ -2,6 +2,7 @@
 //! public webhook endpoint `POST /hooks/{project}/{trigger}`.
 
 use crate::auth::Principal;
+use crate::support::{require, Need};
 use crate::{err, ApiError, ApiResult, AppState};
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -19,13 +20,6 @@ pub(crate) fn trigger_err(e: TriggerError) -> ApiError {
         TriggerError::Invalid(m) => err(StatusCode::BAD_REQUEST, m),
         TriggerError::Conflict(m) => err(StatusCode::CONFLICT, m),
     }
-}
-
-fn require_prime_role(s: &AppState, p: &Principal) -> ApiResult<()> {
-    if p.role < s.opts.prime_role {
-        return Err(err(StatusCode::FORBIDDEN, format!("changing and firing triggers requires the {} role", s.opts.prime_role)));
-    }
-    Ok(())
 }
 
 fn project_exists(s: &AppState, id: &str) -> ApiResult<()> {
@@ -49,19 +43,19 @@ pub(crate) async fn get(State(s): State<AppState>, Path((id, tid)): Path<(String
 
 /// Create: the response carries the webhook secret in full, this once.
 pub(crate) async fn create(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>, Json(body): Json<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "changing and firing triggers requires")?;
     let t = s.triggers.create(&id, body, &p.username).map_err(trigger_err)?;
     Ok((StatusCode::CREATED, Json(json!({"trigger": s.triggers.view(&id, &t, true)}))))
 }
 
 pub(crate) async fn update(State(s): State<AppState>, Extension(p): Extension<Principal>, Path((id, tid)): Path<(String, String)>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "changing and firing triggers requires")?;
     let t = s.triggers.update(&id, &tid, body).map_err(trigger_err)?;
     Ok(Json(json!({"trigger": s.triggers.view(&id, &t, false)})))
 }
 
 pub(crate) async fn delete(State(s): State<AppState>, Extension(p): Extension<Principal>, Path((id, tid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "changing and firing triggers requires")?;
     s.triggers.delete(&id, &tid).map_err(trigger_err)?;
     Ok(Json(json!({"deleted": tid})))
 }
@@ -74,7 +68,7 @@ pub(crate) struct FireBody {
 }
 
 pub(crate) async fn fire(State(s): State<AppState>, Extension(p): Extension<Principal>, Path((id, tid)): Path<(String, String)>, body: Option<Json<FireBody>>) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "changing and firing triggers requires")?;
     let payload = body.map(|b| b.0.payload).unwrap_or(Value::Null);
     // A firing can wait on a worktree lock for minutes: not on an async worker.
     let triggers = s.triggers.clone();
@@ -87,7 +81,7 @@ pub(crate) async fn fire(State(s): State<AppState>, Extension(p): Extension<Prin
 }
 
 pub(crate) async fn regenerate_secret(State(s): State<AppState>, Extension(p): Extension<Principal>, Path((id, tid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
-    require_prime_role(&s, &p)?;
+    require(&s, &p, Need::Prime, "changing and firing triggers requires")?;
     let t = s.triggers.regenerate_secret(&id, &tid).map_err(trigger_err)?;
     Ok(Json(json!({"trigger": s.triggers.view(&id, &t, true)})))
 }
