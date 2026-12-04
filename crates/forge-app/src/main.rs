@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 mod commit;
+mod deploy_stage;
 
 /// The git commit this binary was built from (build.rs).
 const COMMIT: &str = env!("FORGE_COMMIT");
@@ -245,7 +246,7 @@ async fn main() -> Result<()> {
         }
         Command::DeployStage { src, exe, staging, project } => {
             let commit = commit::compute(&src);
-            let m = forge_server::deploy::stage(&src, &exe, &staging, &commit, &project)?;
+            let m = deploy_stage::stage(&src, &exe, &staging, &commit, &project)?;
             println!("staged {} ({} files) in {}", m.commit, m.files.len(), staging.display());
             Ok(())
         }

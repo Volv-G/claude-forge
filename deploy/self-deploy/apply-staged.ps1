@@ -108,7 +108,7 @@ function Remove-Folder([string]$dir) {
 }
 
 # Validate a manifest path; return it normalised (backslashes). Mirrors
-# forge_server::deploy::validate_path in the Rust code.
+# forge_app::deploy_stage::validate_path in the Rust code.
 function Test-ManifestPath([string]$p) {
     $n = $p.Replace("/", "\")
     if ([string]::IsNullOrEmpty($n) -or $n.StartsWith("\") -or $n.Contains(":")) { throw "absolute or drive path not allowed: '$p'" }
