@@ -66,10 +66,10 @@ fn add_list_order_remove_persist() {
     e.pins.update(&s, &a.id, PinPatch { position: Some(99), ..Default::default() }).unwrap();
     assert_eq!(ids(&e), vec![b.id.clone(), c.id.clone(), a.id.clone()]);
     assert!(e.root.join("data/projects").join(&e.project).join("pins.json").is_file());
-    let gone = e.pins.remove(&s, &b.id, None).unwrap();
+    let gone = e.pins.remove(&s, &b.id, user(), None).unwrap();
     assert_eq!(gone.id, b.id);
     assert_eq!(ids(&e), vec![c.id.clone(), a.id.clone()]);
-    assert!(matches!(e.pins.remove(&s, &b.id, None), Err(PinError::NotFound(_))));
+    assert!(matches!(e.pins.remove(&s, &b.id, user(), None), Err(PinError::NotFound(_))));
     assert!(matches!(e.pins.get(&s, "pin_nope"), Err(PinError::NotFound(_))));
     // A fresh service on the same files sees the same list.
     let again = Pins::new(e.projects.clone(), e.events.clone(), e.root.join("data"));
@@ -146,7 +146,7 @@ fn archived_and_unknown_projects() {
     e.projects.update(&e.project, |p| p.archived_at = Some(Utc::now())).unwrap();
     assert_eq!(e.pins.list(&s).unwrap().len(), 1);
     assert!(matches!(e.pins.add(&s, run("r2"), user(), None, &always), Err(PinError::Conflict(_))));
-    assert!(matches!(e.pins.remove(&s, "x", None), Err(PinError::Conflict(_))));
+    assert!(matches!(e.pins.remove(&s, "x", user(), None), Err(PinError::Conflict(_))));
 }
 
 #[test]
@@ -169,7 +169,7 @@ fn overseer_scope_has_its_own_file_and_no_events() {
     assert_eq!(e.pins.list(&Scope::Overseer).unwrap(), vec![p.clone()]);
     assert!(e.pins.list(&Scope::Project(e.project.clone())).unwrap().is_empty());
     assert!(e.events.recent(&e.project, 10, &EventFilter::default()).is_empty());
-    e.pins.remove(&Scope::Overseer, &p.id, None).unwrap();
+    e.pins.remove(&Scope::Overseer, &p.id, user(), None).unwrap();
 }
 
 #[test]
@@ -196,9 +196,10 @@ fn events_added_and_removed_with_cause() {
     e.pins.add(&s, NewPin { target: Some(p.target.clone()), ..Default::default() }, user(), None, &always).unwrap();
     e.pins.update(&s, &p.id, PinPatch { title: Some("t".into()), ..Default::default() }).unwrap();
     assert!(rx.try_recv().is_err());
-    e.pins.remove(&s, &p.id, Some(cause.clone())).unwrap();
+    e.pins.remove(&s, &p.id, user(), Some(cause.clone())).unwrap();
     let ev = rx.try_recv().unwrap();
     assert_eq!(ev.r#type, "pin.removed");
+    assert_eq!(ev.actor, Some(user()));
     assert_eq!(ev.data, json!({"pin_id": p.id, "kind": "github", "title": "t"}));
     assert_eq!(ev.cause, Some(cause));
 }

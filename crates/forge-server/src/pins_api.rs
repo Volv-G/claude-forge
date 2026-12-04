@@ -124,9 +124,9 @@ async fn patch_in(s: AppState, scope: Scope, id: String, raw: Value) -> ApiResul
     Ok(Json(view))
 }
 
-async fn delete_in(s: AppState, scope: Scope, id: String) -> ApiResult<Json<Value>> {
+async fn delete_in(s: AppState, p: Principal, scope: Scope, id: String) -> ApiResult<Json<Value>> {
     let engine = s.engine.clone();
-    s.blocking(move || engine.pins().remove(&scope, &id, None)).await?.map_err(pin_err)?;
+    s.blocking(move || engine.pins().remove(&scope, &id, Actor::new(ActorKind::User, p.username), None)).await?.map_err(pin_err)?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -150,9 +150,9 @@ async fn patch(State(s): State<AppState>, Path((id, pin)): Path<(String, String)
     patch_in(s, scope, pin, raw).await
 }
 
-async fn delete(State(s): State<AppState>, Path((id, pin)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+async fn delete(State(s): State<AppState>, Extension(p): Extension<Principal>, Path((id, pin)): Path<(String, String)>) -> ApiResult<Json<Value>> {
     let scope = project_scope(&s, &id)?;
-    delete_in(s, scope, pin).await
+    delete_in(s, p, scope, pin).await
 }
 
 async fn o_list(State(s): State<AppState>, Extension(p): Extension<Principal>, Query(q): Query<ListQuery>) -> ApiResult<Json<Value>> {
@@ -177,7 +177,7 @@ async fn o_patch(State(s): State<AppState>, Extension(p): Extension<Principal>, 
 
 async fn o_delete(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(pin): Path<String>) -> ApiResult<Json<Value>> {
     let scope = overseer_scope(&s, &p)?;
-    delete_in(s, scope, pin).await
+    delete_in(s, p, scope, pin).await
 }
 
 pub(crate) fn routes() -> Router<AppState> {

@@ -234,6 +234,11 @@ impl Engine {
         self.inner.registry.exec_identity(run_id, exec_id)
     }
 
+    /// Name, status and worker of an execution, without cloning the run (for pins).
+    pub fn exec_facts(&self, run_id: &str, exec_id: &str) -> Result<crate::run_registry::ExecFacts, EngineError> {
+        self.inner.registry.exec_facts(run_id, exec_id)
+    }
+
     /// Add (or replace) an agent runtime, e.g. a fake one in tests.
     pub fn register_runtime(&self, name: &str, runtime: Arc<dyn AgentRuntime>) {
         self.inner.runtimes.write().unwrap().insert(name.to_string(), runtime);

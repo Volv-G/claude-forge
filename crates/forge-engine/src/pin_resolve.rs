@@ -198,12 +198,12 @@ impl PinResolver {
                 None => false,
             },
             PinTarget::Execution { run_id, exec_id } | PinTarget::LogEntry { run_id, exec_id, .. } => {
-                let exec = if runs.contains_key(run_id) { self.engine.get_run(run_id).ok().and_then(|r| r.executions.get(exec_id).cloned()) } else { None };
+                let exec = self.engine.exec_facts(run_id, exec_id).ok();
                 match exec {
                     Some(e) => {
                         out.insert("node".into(), json!(e.name));
                         out.insert("status".into(), json!(e.status));
-                        out.insert("worker".into(), json!(e.agent.as_ref().and_then(|a| a.worker.clone())));
+                        out.insert("worker".into(), json!(e.worker));
                         match target {
                             PinTarget::LogEntry { seq, ts, .. } if detail => match self.engine.read_log(run_id, exec_id).ok().and_then(|l| l.into_iter().find(|x| x.seq == *seq)) {
                                 Some(entry) if ts.is_none_or(|t| t == entry.ts) => {

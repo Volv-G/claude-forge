@@ -4,7 +4,6 @@
 //! [`parse`]; live facts about a target (does it exist, its status) come from the resolver
 //! (`pin_resolve`), which needs the chats and the run registry.
 
-
 use crate::events::{Actor, EventSource, EventSourceKind, Events, ForgeEvent, TriggerCause};
 use crate::projects::{normalize_labels, ProjectStore};
 use chrono::{DateTime, Utc};
@@ -392,10 +391,10 @@ impl Pins {
         }
     }
 
-    fn event_for(&self, scope: &Scope, ty: &str, pin: &Pin, data: Value, cause: Option<TriggerCause>) {
+    fn event_for(&self, scope: &Scope, ty: &str, pin: &Pin, actor: Actor, data: Value, cause: Option<TriggerCause>) {
         // The overseer's scope has no project to attach an event to.
         let Scope::Project(project) = scope else { return };
-        let ev = ForgeEvent::new(project, EventSource::new(EventSourceKind::Pin, Some(pin.id.clone())), ty, data).with_actor(pin.pinned_by.clone()).with_cause(cause);
+        let ev = ForgeEvent::new(project, EventSource::new(EventSourceKind::Pin, Some(pin.id.clone())), ty, data).with_actor(actor).with_cause(cause);
         self.events.emit(ev);
     }
 
@@ -468,6 +467,7 @@ impl Pins {
             scope,
             "pin.added",
             &pin,
+            pin.pinned_by.clone(),
             json!({"pin_id": pin.id, "kind": pin.target.kind(), "title": pin.title, "href": pin.target.href(), "labels": pin.labels, "note": note_clip, "target": pin.target}),
             cause,
         );
@@ -518,8 +518,8 @@ impl Pins {
         Ok(out)
     }
 
-    /// Unpin; the event carries the pin's `pinned_by` as actor.
-    pub fn remove(&self, scope: &Scope, id: &str, cause: Option<TriggerCause>) -> Result<Pin, PinError> {
+    /// Unpin; the event carries `by`, who removed it, as actor.
+    pub fn remove(&self, scope: &Scope, id: &str, by: Actor, cause: Option<TriggerCause>) -> Result<Pin, PinError> {
         self.check_scope(scope, true)?;
         let lock = self.lock(scope);
         let _g = lock.lock().unwrap();
@@ -529,7 +529,7 @@ impl Pins {
         self.save(scope, &pins)?;
         self.changed(scope);
         drop(_g);
-        self.event_for(scope, "pin.removed", &pin, json!({"pin_id": pin.id, "kind": pin.target.kind(), "title": pin.title}), cause);
+        self.event_for(scope, "pin.removed", &pin, by, json!({"pin_id": pin.id, "kind": pin.target.kind(), "title": pin.title}), cause);
         Ok(pin)
     }
 }

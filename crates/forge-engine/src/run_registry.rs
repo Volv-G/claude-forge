@@ -12,6 +12,14 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+/// What a pin shows of an execution (see [`RunRegistry::exec_facts`]).
+#[derive(Debug, Clone)]
+pub struct ExecFacts {
+    pub name: String,
+    pub status: crate::model::ExecStatus,
+    pub worker: Option<String>,
+}
+
 /// Who an agent execution is (see [`RunRegistry::exec_identity`]).
 #[derive(Debug, Clone)]
 pub struct ExecIdentity {
@@ -352,6 +360,15 @@ impl RunRegistry {
     pub fn read_log(&self, run_id: &str, exec_id: &str) -> Result<Vec<LogEntry>, EngineError> {
         self.handle(run_id)?;
         Ok(self.store.read_log(run_id, exec_id))
+    }
+
+    /// The facts of one execution that a pin shows (node name, status, worker), without cloning
+    /// the run. `NotFound` if the run or execution is unknown.
+    pub fn exec_facts(&self, run_id: &str, exec_id: &str) -> Result<ExecFacts, EngineError> {
+        let h = self.handle(run_id)?;
+        let st = h.state.lock().unwrap();
+        let e = st.executions.get(exec_id).ok_or_else(|| EngineError::NotFound(format!("execution `{exec_id}` not found")))?;
+        Ok(ExecFacts { name: e.name.clone(), status: e.status, worker: e.agent.as_ref().and_then(|a| a.worker.clone()) })
     }
 
     /// Who an execution of a run is: its project, worker (if it runs as one) and

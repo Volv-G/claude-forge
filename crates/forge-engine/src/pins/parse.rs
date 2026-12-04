@@ -7,7 +7,6 @@
 
 use super::{Caller, PinError, PinTarget, Scope, MAX_URL_CHARS, OVERSEER_CHAT};
 
-
 /// What a ref parses to. `chat:last` and `chat:last-user` name the newest entry of a chat, which
 /// only the resolver can find.
 #[derive(Debug, Clone, PartialEq)]
