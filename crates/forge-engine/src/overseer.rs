@@ -478,9 +478,7 @@ mod tests {
         assert_eq!(clip("short", 10), "short");
         let run: RunSummary = serde_json::from_value(serde_json::json!({
             "id": "r1", "pipeline_name": "dev-loop", "label": "Fix it", "status": "failed", "paused": false,
-            "created_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T00:02:05Z", "error": "
-boom
-more",
+            "created_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T00:02:05Z", "error": "\nboom\nmore",
             "workspace": "", "counts": {}, "cost_usd": 0.0
         }))
         .unwrap();

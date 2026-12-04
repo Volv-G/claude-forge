@@ -2482,10 +2482,7 @@ mod tests {
         assert_eq!(truncate("abc", 3), "abc");
         assert_eq!(truncate("héllo", 2), "h…");
         assert_eq!(truncate("héllo wörld", 3), "hé…");
-        assert_eq!(first_line("
-
-  boom: bad
-second", 6), "boom: …");
+        assert_eq!(first_line("\n\n  boom: bad\nsecond", 6), "boom: …");
         assert_eq!(fmt_duration(-4), "0s");
         assert_eq!(fmt_duration(59), "59s");
         assert_eq!(fmt_duration(60), "1m00s");
@@ -2505,15 +2502,12 @@ second", 6), "boom: …");
         }
 
         let exec = |v: serde_json::Value| -> Execution { serde_json::from_value(v).unwrap() };
-        let failed = exec(json!({"id": "build#2", "node_id": "build", "name": "build", "kind": "task", "status": "failed", "error": "
-cargo failed
-more"}));
+        let failed = exec(json!({"id": "build#2", "node_id": "build", "name": "build", "kind": "task", "status": "failed", "error": "\ncargo failed\nmore"}));
         assert_eq!(progress_line(&failed), "build #2 failed — cargo failed");
         let ok_task = exec(json!({"id": "build#1", "node_id": "build", "name": "build", "kind": "task", "status": "succeeded", "task": {"command_line": "x", "exit_code": 0}}));
         assert_eq!(progress_line(&ok_task), "build succeeded — exit 0");
         let agent = exec(json!({"id": "review#1", "node_id": "review", "name": "review", "kind": "agent", "status": "succeeded",
-            "outputs": {"result": "x", "session_id": "s", "cost_usd": 1, "approved": false, "comments": "fine
-second"}}));
+            "outputs": {"result": "x", "session_id": "s", "cost_usd": 1, "approved": false, "comments": "fine\nsecond"}}));
         assert_eq!(progress_line(&agent), "review succeeded — approved: false, comments: \"fine\"");
         let bare = exec(json!({"id": "gate", "node_id": "gate", "name": "gate", "kind": "if", "status": "succeeded"}));
         assert_eq!(progress_line(&bare), "gate succeeded");

@@ -49,6 +49,48 @@ fn is_test_file(name: &str) -> bool {
     name == "tests.rs" || name.starts_with("tests_") || name.ends_with("_tests.rs") || name == "test_support.rs" || name == "tests"
 }
 
+/// The `crate::<module>` references of a source file, leaving out the item after each
+/// `#[cfg(test)]` (an inline test module or a single test-only item).
+fn scan(text: &str, refs: &mut BTreeSet<String>) {
+    let mut skip_until: Option<String> = None; // the closing line of the skipped item
+    let mut after_attr: Option<usize> = None; // indent of a `#[cfg(test)]` whose item starts on the next line
+    for line in text.lines() {
+        if let Some(close) = &skip_until {
+            if line.trim_end() == close {
+                skip_until = None;
+            }
+            continue;
+        }
+        let t = line.trim_start();
+        let indent = line.len() - t.len();
+        if t.starts_with("#[cfg(test)]") {
+            after_attr = Some(indent);
+            continue;
+        }
+        if let Some(indent) = after_attr {
+            if t.starts_with("#[") {
+                continue; // more attributes of the same item
+            }
+            after_attr = None;
+            if !t.trim_end().ends_with(';') && !(t.trim_end().ends_with('}') && t.contains('{')) {
+                skip_until = Some(format!("{}}}", " ".repeat(indent)));
+            }
+            continue;
+        }
+        if t.starts_with("//") {
+            continue;
+        }
+        let mut rest = line;
+        while let Some(i) = rest.find("crate::") {
+            rest = &rest[i + "crate::".len()..];
+            let module: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if module.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+                refs.insert(module);
+            }
+        }
+    }
+}
+
 fn collect(dir: &Path, top: &str, out: &mut BTreeMap<String, BTreeSet<String>>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -59,25 +101,7 @@ fn collect(dir: &Path, top: &str, out: &mut BTreeMap<String, BTreeSet<String>>) 
         if path.is_dir() {
             collect(&path, top, out);
         } else if name.ends_with(".rs") {
-            let text = std::fs::read_to_string(&path).unwrap();
-            let refs = out.entry(top.to_string()).or_default();
-            for line in text.lines() {
-                let t = line.trim_start();
-                if t.starts_with("#[cfg(test)]") {
-                    break; // the inline test module at the end of the file
-                }
-                if t.starts_with("//") {
-                    continue;
-                }
-                let mut rest = line;
-                while let Some(i) = rest.find("crate::") {
-                    rest = &rest[i + "crate::".len()..];
-                    let module: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-                    if module.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
-                        refs.insert(module);
-                    }
-                }
-            }
+            scan(&std::fs::read_to_string(&path).unwrap(), out.entry(top.to_string()).or_default());
         }
     }
 }
@@ -95,25 +119,7 @@ fn edges() -> BTreeMap<String, BTreeSet<String>> {
                 continue;
             }
             // A single file is a module of its own.
-            let text = std::fs::read_to_string(&path).unwrap();
-            let refs = out.entry(top.to_string()).or_default();
-            for line in text.lines() {
-                let t = line.trim_start();
-                if t.starts_with("#[cfg(test)]") {
-                    break;
-                }
-                if t.starts_with("//") {
-                    continue;
-                }
-                let mut rest = line;
-                while let Some(i) = rest.find("crate::") {
-                    rest = &rest[i + "crate::".len()..];
-                    let module: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-                    if module.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
-                        refs.insert(module);
-                    }
-                }
-            }
+            scan(&std::fs::read_to_string(&path).unwrap(), out.entry(top.to_string()).or_default());
         }
     }
     for (m, refs) in out.iter_mut() {
@@ -150,4 +156,30 @@ fn the_scan_sees_the_known_edges() {
     assert!(edges["engine"].contains("projects"));
     assert!(edges["projects"].contains("types"));
     assert!(edges["chat"].contains("engine"));
+}
+
+#[test]
+fn only_the_item_after_cfg_test_is_skipped() {
+    let src = [
+        "use crate::a;",
+        "#[cfg(test)]",
+        "mod tests {",
+        "    use crate::hidden;",
+        "}",
+        "use crate::b;",
+        "#[cfg(test)]",
+        "use crate::hidden2;",
+        "fn x() { crate::c::f(); }",
+        "#[cfg(test)]",
+        "#[allow(dead_code)]",
+        "fn helper() {",
+        "    crate::hidden3::f();",
+        "}",
+        "use crate::d;",
+    ]
+    .join("
+");
+    let mut refs = BTreeSet::new();
+    scan(&src, &mut refs);
+    assert_eq!(refs.into_iter().collect::<Vec<_>>(), ["a", "b", "c", "d"]);
 }
