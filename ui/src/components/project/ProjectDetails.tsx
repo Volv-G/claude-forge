@@ -1,5 +1,6 @@
 import { Icon } from "../Icon";
 import { PagesSection } from "../PagesSection";
+import { PinsSection } from "../PinsSection";
 import { useAuth } from "../../state/auth";
 import { fmtCost, fmtRelative } from "../../util/format";
 import { navigate } from "../../util/nav";
@@ -81,6 +82,8 @@ export function ProjectDetails({
           )}
         </div>
       </div>
+
+      <PinsSection scope={{ project: p.id }} canManage={canManage && !p.archived_at} version={detail} />
 
       <PagesSection projectId={p.id} canManage={canManage} />
 

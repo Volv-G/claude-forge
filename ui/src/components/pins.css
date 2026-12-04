@@ -1,0 +1,63 @@
+/* Pinned resources: the project panel section (docs/design/pins.md). */
+.pin-fold {
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.pin-row {
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+.pin-row:hover {
+  background: var(--bg-hover);
+}
+.pin-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pin-glyph {
+  flex: none;
+  width: 18px;
+  text-align: center;
+}
+.pin-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+}
+a.pin-title:hover {
+  text-decoration: underline;
+}
+.pin-missing .pin-title,
+.pin-missing .pin-glyph {
+  opacity: 0.5;
+}
+.pin-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-left: 26px;
+  min-width: 0;
+}
+.pin-note {
+  overflow-wrap: anywhere;
+}
+.pin-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0;
+}
+.pin-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+}

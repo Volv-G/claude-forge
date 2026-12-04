@@ -1,0 +1,149 @@
+/** Pure helpers of the pins UI: detecting what a pasted ref is, labels, links and row text (docs/design/pins.md). */
+import type { PinKind, PinView } from "../api/types";
+
+export interface DetectedRef {
+  kind: PinKind;
+  /** What the user sees before saving ("GitHub pull request", "run"). */
+  label: string;
+}
+
+const GITHUB = /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s#?]+)(\/[^\s?#]*)?/i;
+
+/** Guess what a pasted ref will become (the server decides for real; this is the preview). */
+export function detectPinRef(text: string): DetectedRef | null {
+  const t = text.trim();
+  if (!t) return null;
+  if (/^https?:\/\//i.test(t)) {
+    const frag = t.split("#")[1] ?? "";
+    if (/^\/(projects|runs)\//.test(frag) || frag === "/overseer" || frag.startsWith("/overseer?")) return detectForgeRoute(frag);
+    const gh = GITHUB.exec(t);
+    if (!gh) return { kind: "url", label: "link" };
+    const rest = (gh[3] ?? "").split("/").filter(Boolean);
+    const [a, b] = rest;
+    const entity =
+      a === "issues" && /^\d+$/.test(b ?? "")
+        ? "GitHub issue"
+        : a === "pull" && rest[2] === "commits" && rest[3]
+          ? "GitHub commit"
+          : a === "pull" && /^\d+$/.test(b ?? "")
+            ? "GitHub pull request"
+            : a === "commit"
+              ? "GitHub commit"
+              : a === "discussions" && /^\d+$/.test(b ?? "")
+                ? "GitHub discussion"
+                : a === "blob"
+                  ? "GitHub file"
+                  : a === "tree"
+                    ? "GitHub folder"
+                    : a === "releases" && b === "tag"
+                      ? "GitHub release"
+                      : "GitHub repository";
+    return { kind: "github", label: entity };
+  }
+  if (t.startsWith("#/")) return detectForgeRoute(t.slice(1));
+  if (/^run:\S+$/.test(t)) return { kind: "run", label: "run" };
+  if (/^exec:\S+\/\S+$/.test(t)) return { kind: "execution", label: "execution" };
+  if (/^log:\S+\/\S+#\d+$/.test(t)) return { kind: "log_entry", label: "log entry" };
+  return null;
+}
+
+function detectForgeRoute(route: string): DetectedRef | null {
+  const [path, query = ""] = route.split("?");
+  const q = new URLSearchParams(query);
+  if (/^\/projects\/[^/]+$/.test(path) && q.has("msg")) return { kind: "chat_message", label: "chat message" };
+  if (path === "/overseer" && q.has("msg")) return { kind: "chat_message", label: "overseer chat message" };
+  const run = /^\/runs\/[^/]+$/.test(path);
+  if (run && q.has("exec") && q.has("msg")) return { kind: "log_entry", label: "log entry" };
+  if (run && q.has("exec")) return { kind: "execution", label: "execution" };
+  if (run) return { kind: "run", label: "run" };
+  return null;
+}
+
+/** "a, b ,, c" -> ["a", "b", "c"]. */
+export function parseLabels(text: string): string[] {
+  return text
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** Only hash routes and http(s) URLs become links (a pin never renders `javascript:`). */
+export function safeHref(href: string): string | null {
+  return href.startsWith("#/") || /^https?:\/\//i.test(href) ? href : null;
+}
+
+export const isExternal = (href: string) => /^https?:\/\//i.test(href);
+
+/** The link to copy: external ones as they are, internal ones below the current page's URL. */
+export function absoluteLink(href: string, base: { origin: string; pathname: string }): string {
+  return isExternal(href) ? href : `${base.origin}${base.pathname}${href}`;
+}
+
+export interface Chip {
+  text: string;
+  /** `st-*` class suffix (or "muted"). */
+  tone: string;
+}
+
+/** The state chip of a row: GitHub state, run/execution status, or "missing". */
+export function pinChip(p: PinView): Chip | null {
+  if (p.missing) return { text: "missing", tone: "muted" };
+  const t = p.target;
+  if (t.kind === "github") {
+    const s = p.meta?.state;
+    return s ? { text: s, tone: s === "open" ? "running" : s === "merged" ? "succeeded" : "muted" } : null;
+  }
+  if ((t.kind === "run" || t.kind === "execution") && p.resolved.status) return { text: p.resolved.status, tone: p.resolved.status };
+  return null;
+}
+
+/** The kind of a pin in words, with the facts that tell similar pins apart. */
+export function pinKindText(p: PinView): string {
+  const t = p.target;
+  const r = p.resolved;
+  switch (t.kind) {
+    case "github":
+      return `${t.entity === "pr" ? "PR" : t.entity} · ${t.owner}/${t.repo}`;
+    case "url":
+      try {
+        return new URL(t.url).hostname;
+      } catch {
+        return "link";
+      }
+    case "chat_message":
+      return r.author ? `message by ${r.author}` : "message";
+    case "run":
+      return r.pipeline ? `run · ${r.pipeline}${r.label ? ` / ${r.label}` : ""}` : "run";
+    case "execution":
+      return r.node ? `execution · ${r.node}${r.worker ? ` · ${r.worker}` : ""}` : "execution";
+    case "log_entry":
+      return r.node ? `log entry · ${r.node}${r.worker ? ` · ${r.worker}` : ""}` : "log entry";
+  }
+}
+
+/** A glyph for the kind. */
+export function pinGlyph(kind: PinKind): string {
+  return { chat_message: "💬", github: "⎇", url: "🔗", run: "▶", execution: "▣", log_entry: "≡" }[kind];
+}
+
+/** Move `id` one place up (-1) or down (+1) in display order: its new position, or null at the end. */
+export function movedPosition(ids: string[], id: string, delta: -1 | 1): number | null {
+  const i = ids.indexOf(id);
+  const j = i + delta;
+  return i < 0 || j < 0 || j >= ids.length ? null : j;
+}
+
+/** The labels used by pins, most common first (for the filter). */
+export function labelCounts(pins: PinView[]): [string, number][] {
+  const m = new Map<string, number>();
+  for (const p of pins) for (const l of p.labels) m.set(l, (m.get(l) ?? 0) + 1);
+  return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+
+/** Pins that carry `label` (all when null). */
+export function filterByLabel(pins: PinView[], label: string | null): PinView[] {
+  return label ? pins.filter((p) => p.labels.includes(label)) : pins;
+}
+
+/** How many pins before the label filter shows. */
+export const FILTER_FROM = 8;

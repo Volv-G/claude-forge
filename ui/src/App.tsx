@@ -103,7 +103,7 @@ function Shell() {
         page = <OverseerPage />;
         break;
       case "projects":
-        page = <ProjectsPage projectId={route.projectId} focusPages={route.focusPages} />;
+        page = <ProjectsPage projectId={route.projectId} focusPages={route.focusPages || route.focusPins} />;
         break;
     }
   }

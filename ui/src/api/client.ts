@@ -1,6 +1,8 @@
 import type { Activity } from "../util/activity";
 import type {
   AgentActivity,
+  PinScope,
+  PinView,
   ChatEvent,
   ChatSnapshot,
   ChatStatus,
@@ -107,6 +109,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T;
 }
 
+/** The REST path of a scope's pins. */
+const pinsPath = (scope: PinScope) => (scope === "overseer" ? "api/overseer/pins" : `api/projects/${enc(scope.project)}/pins`);
+
 const enc = encodeURIComponent;
 
 export const api = {
@@ -167,6 +172,18 @@ export const api = {
   importPrimeSessionById: (id: string, sessionId: string) =>
     request<{ ok: boolean; session_id: string }>("POST", `api/projects/${enc(id)}/prime/session?session=${enc(sessionId)}`),
   deleteProject: (id: string) => request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}`),
+  pins: (scope: PinScope, q?: { label?: string; kind?: string }) => {
+    const qs = new URLSearchParams();
+    if (q?.label) qs.set("label", q.label);
+    if (q?.kind) qs.set("kind", q.kind);
+    return request<{ pins: PinView[] }>("GET", `${pinsPath(scope)}${qs.size ? `?${qs}` : ""}`);
+  },
+  /** Pin by ref (a URL, a Forge link, `run:<id>` ...). `created` is false when it was pinned already. */
+  pin: async (scope: PinScope, body: { ref: string; title?: string; note?: string; labels?: string[]; position?: number }) =>
+    request<PinView>("POST", pinsPath(scope), body),
+  updatePin: (scope: PinScope, id: string, body: { title?: string; note?: string; labels?: string[]; position?: number }) =>
+    request<PinView>("PATCH", `${pinsPath(scope)}/${enc(id)}`, body),
+  unpin: (scope: PinScope, id: string) => request<{ ok: boolean }>("DELETE", `${pinsPath(scope)}/${enc(id)}`),
   pages: (id: string) => request<{ pages: PageSummary[] }>("GET", `api/projects/${enc(id)}/pages`),
   page: (id: string, page: string) => request<PageDetail>("GET", `api/projects/${enc(id)}/pages/${enc(page)}`),
   pageVersion: (id: string, page: string, v: number) =>

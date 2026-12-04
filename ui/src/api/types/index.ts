@@ -4,6 +4,7 @@ export * from "./chat";
 export * from "./knowledge";
 export * from "./overseer";
 export * from "./pages";
+export * from "./pins";
 export * from "./projects";
 export * from "./questions";
 export * from "./runs";

@@ -1,4 +1,5 @@
 import { SurfaceHeader } from "../components/ui/SurfaceHeader";
+import { PinsSection } from "../components/PinsSection";
 import { Icon } from "../components/Icon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { OVERSEER_ID, api } from "../api/client";
@@ -202,6 +203,7 @@ export function OverseerPage() {
           }
         />
         {error && <div className="callout error">{error}</div>}
+        <PinsSection scope="overseer" canManage={allowed} />
         <div className="ov-cards">
           {state.loaded && state.cards.length === 0 && (
             <div className="chat-empty center">

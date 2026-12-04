@@ -12,7 +12,7 @@ export type Route =
   | { kind: "runs" }
   | { kind: "agent"; projectId: string; name: string; instance: string | null }
   | { kind: "overseer" }
-  | { kind: "projects"; projectId: string | null; focusPages: boolean };
+  | { kind: "projects"; projectId: string | null; focusPages: boolean; focusPins: boolean };
 
 export interface ParsedRoute {
   route: Route;
@@ -29,6 +29,11 @@ export function projectHref(projectId: string): string {
 
 export function runHref(runId: string): string {
   return `#/runs/${encodeURIComponent(runId)}`;
+}
+
+/** The project panel scrolled to its pins. */
+export function pinsHref(projectId: string): string {
+  return `${projectHref(projectId)}?section=pins`;
 }
 
 export function pageHref(projectId: string, pageId: string): string {
@@ -70,5 +75,5 @@ export function parseRoute(hash: string): ParsedRoute {
   if (am) return done({ kind: "agent", projectId: dec(am[1]), name: dec(am[2]), instance: params.get("instance") });
   if (section === "overseer") return done({ kind: "overseer" });
   const pm = path.match(/^\/projects\/([^/]+)$/);
-  return done({ kind: "projects", projectId: pm ? dec(pm[1]) : null, focusPages: params.get("section") === "pages" });
+  return done({ kind: "projects", projectId: pm ? dec(pm[1]) : null, focusPages: params.get("section") === "pages", focusPins: params.get("section") === "pins" });
 }
