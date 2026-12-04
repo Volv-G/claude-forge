@@ -28,7 +28,7 @@ engine is testable without HTTP (see `crates/forge-engine/tests/`) and the CLI
 
 ### Engine and the run registry
 
-`Engine` (`forge-engine/src/engine.rs`) is a cheap `Clone` handle around a shared
+`Engine` (`forge-engine/src/engine/mod.rs`; its parts are `sched.rs`, `drive.rs`, `task.rs`, `agent.rs`, `agent_mcp.rs`, `approval.rs`) is a cheap `Clone` handle around a shared
 `Inner`. It owns the services below and exposes the control/observe API the server
 and CLI use.
 
@@ -39,7 +39,7 @@ Engine
  ├─ RunRegistry      live handles of all runs and controls on them (run_registry.rs)
  ├─ RunQuestions     asker/answer plumbing between runs and the question store (run_questions.rs)
  ├─ ExecSessions     per-execution MCP tokens + recorded end_turn (exec_sessions.rs)
- ├─ ProjectStore     projects, workers, worktrees (projects.rs, worktrees.rs)
+ ├─ ProjectStore     projects, workers, worktrees (projects.rs, worktrees/)
  ├─ QuestionStore    "ask a human" questions (questions.rs)
  ├─ Events           the event bus (events.rs)
  ├─ Knowledge        notes + search (knowledge/)
@@ -64,7 +64,7 @@ Engine
 
 ### The scheduler (`Sched`) and `drive_run`
 
-`drive_run` (engine.rs) is one tokio task per run. It builds a `Sched` from the
+`drive_run` (`engine/drive.rs`) is one tokio task per run. It builds a `Sched` from the
 spec and loops:
 
 1. `Sched::plan` decides for every node, in a canonical topological order, whether
@@ -83,7 +83,7 @@ spec and loops:
    or running; pausing only stops new starts.
 
 Semantics: [docs/graph-model.md](docs/graph-model.md). The scheduler's unit
-tests are at the bottom of `engine.rs`; end-to-end ones in
+tests are in `engine/tests.rs`; end-to-end ones in
 `forge-engine/tests/pipelines.rs`.
 
 ### `exec_node`, `run_task`, `run_agent`
@@ -128,12 +128,12 @@ registered through `Engine::register_runtime`; tests use fake runtimes.
 
 ### ChatManager, Prime and the overseer
 
-`chat.rs` (`ChatManager`) runs the **project chats**. One `ProjectChat` per
+`chat/` (`ChatManager` in `manager.rs`) runs the **project chats**. Its files: `delivery.rs` (`route`, event and worker delivery), `steer.rs`, `recovery.rs` (`end_turn`, interrupted turns), `watchers.rs`, `sink.rs`, `images.rs`, `prime_store.rs`, `progress.rs`; `ChatKind` (Prime or overseer) in `mod.rs`. Worker runs outside a pipeline are started by `worker_runs.rs` (engine side); `text.rs` holds the small text helpers. One `ProjectChat` per
 project (plus one for the overseer, id `_overseer`) holds the transcript
 (`<project>/chat.jsonl`), a pending-message queue and turn state.
 
 * A user message or Forge notification enters through `send_user` /
-  `notify_prime` / `deliver`. `route_user` decides: **steer** (write it into the live
+  `notify_prime` / `deliver`. `route` decides: **steer** (write it into the live
   session) if a turn is running, else queue.
 * `turn_loop` drains the queue into a prompt and calls `run_turn` ->
   `run_attempt`: a `claude -p` invocation resuming Prime's session with Prime's
@@ -142,7 +142,7 @@ project (plus one for the overseer, id `_overseer`) holds the transcript
 * `watch_runs` follows runs Prime started (node completions become notices; the
   final status becomes a `[forge]` message); `watch_events` and `watch_projects`
   feed event deliveries and project changes in.
-* `turn.rs` implements **turn status and keep-going enforcement**: a turn that
+* `turn.rs` implements **turn status and keep-going enforcement** (the attempt loop shared by chats and workers is `turn/driver.rs`): a turn that
   ends without `end_turn` is re-prompted (max 2 retries), then marked
   `unfinished`; turns running at shutdown are marked `interrupted` and re-prompted
   once at startup (`recover_interrupted`). See [docs/turns.md](docs/turns.md).
@@ -184,12 +184,12 @@ tracks what happened to events sent to targets (`sent` -> `delivered` -> `workin
 
 ### Triggers
 
-`triggers.rs`: per-project `triggers.json` plus per-trigger history. Three kinds:
+`triggers/` (`model.rs`, `store.rs`, `matching.rs`, `schedule.rs`, `firing.rs`, `loops.rs`, `webhook_auth.rs`): per-project `triggers.json` plus per-trigger history. Three kinds:
 schedules (cron / `every 15m`, driven by a timer task), webhooks (the public
 `POST /hooks/{project}/{trigger}` in `forge-server/triggers_api.rs`, secret
 and optional GitHub signature), and event reactions (a subscriber on the bus with
 filters). A fired trigger starts a run or messages Prime/a worker through
-`ChatManager::deliver` / `start_worker_run`, with a loop guard (`cause.depth`).
+`ChatManager::deliver` / `worker_runs::start_worker_run`, with a loop guard (`cause.depth`).
 See [docs/triggers.md](docs/triggers.md).
 
 ### Pages
@@ -219,15 +219,29 @@ See [docs/knowledge.md](docs/knowledge.md).
   roles (`auth.rs`: users in `users.json`, PBKDF2, sessions in `sessions.json`,
   `viewer < operator < admin`, CSRF header, login lockout, "came through a proxy"
   detection).
-* MCP (Streamable HTTP, JSON responses): `/mcp/{project}` for Prime (`mcp.rs`),
+* MCP (Streamable HTTP, JSON responses): `/mcp/{project}` for Prime (`mcp/`: `prime.rs`, `human.rs`, `rpc.rs`, `toolset.rs`, ...),
   `/mcp/overseer` (`overseer_api.rs`), `/mcp-human` for pipeline agents and
   workers (per-execution token). All **loopback only** and bearer-token
   protected; tools are scoped to the caller's project/execution. Tool
   implementations call straight into `Engine`/`ChatManager`.
-* Handlers by area: `projects_api.rs`, `overseer_api.rs`, `pages_api.rs`,
-  `triggers_api.rs`, `knowledge_api.rs`. API reference:
+* Handlers by area: `*_api.rs` (`projects_api.rs`, `runs_api.rs`, `sessions_api.rs`, `users_api.rs`, `questions_api.rs`,
+  `overseer_api.rs`, `pages_api.rs`, `triggers_api.rs`, `knowledge_api.rs`); errors map through `error.rs`
+  (engine `ProjectError`/`PageError`/`ChatError` -> `ApiError`). API reference:
   [docs/projects-api.md](docs/projects-api.md).
 * `deploy.rs`: the server-side half of self-deploy (see §4).
+
+### The module layering inside `forge-engine`
+
+Leaves: `types/`, `error.rs`, `util/`, `text.rs`, `git.rs`, `process.rs`. Then the stores
+(`projects`, `questions`, `store`, `pages`, `deliveries`, `events`), `knowledge/` (imports only types, util, git, projects,
+questions), the `engine/`, and on top `chat/`, `overseer`, `triggers/` and `worker_runs`, which may import the engine
+and not the other way round. `crates/forge-engine/tests/layering.rs` guards this.
+
+### The UI layout
+
+`ui/src/api/types/` (types by domain, `index.ts` re-exports), `ui/src/components/{ui,project,chat}/` (generic widgets,
+the project panel parts, the chat panel: `ChatPanel`, `Transcript`, `Composer`), `ui/src/util/` (pure helpers such as
+`chatReducer.ts`), `ui/src/state/`, `ui/src/pages/`.
 
 ## 3. Data on disk
 

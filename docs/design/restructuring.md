@@ -1,6 +1,17 @@
 # Restructuring plan: Claude Forge repo
 
-Status: plan, ready to execute. Sources: the `codebase-map` page (x-monolith, x-engine-rs, f-runobs, x-cycles, x-mcp, x-ui, x-tests, x-serverlib, p-eng-1 and the six `au-*-plan` restructuring plans). Every claim was checked against `main` at 078af8a on 2026-12-03, and the in-flight list re-checked at 27c5484 after a restart.
+Status: **executed** (all steps A1-C10; the UI steps C8 and C9 were done and merged separately). Deviations from the text below, as noted while executing:
+
+- **B17/B18:** `questions.rs` itself had no dedupe sets; the unbounded ones (chat `notified`, overseer `reported`) are bounded by `util::seen::SeenSet` (last 20,000 ids) instead.
+- **B19/C10:** the layering table also forbids the upper layer (`chat`, `overseer`, `triggers`, `worker_runs`) to the stores and the engine; the scan skips only the item after each `#[cfg(test)]`.
+- **C1:** overseer's `clip` and its run-duration format stay separate from chat's `truncate`/`fmt_duration` (unifying them would change output); `Asker::label()` is the overseer's wording, the chat transcript keeps its own `log_asker`.
+- **C3:** two extra files, `chat/project_chat.rs` and `chat/watchers.rs`.
+- **C4:** no overseer notice hook: the moved functions emit no overseer notices (the overseer coalesces them from engine events); started runs are shown in the chat through the `run_logger` callback.
+- **C5:** the shared driver is `turn/driver.rs` (`TurnHost` with `attempt`/`reprompt`); a cancelled worker turn is recorded `Interrupted`, a cancelled chat turn stays `Unfinished`, as before.
+- **C6:** the typed enums keep an `Other(String)` variant (open sets); `Question.status` was already an enum; the triage policy moved into the overseer's gate (`TriageGate`).
+- **C7:** statuses are unchanged (`route_policy.rs`). To keep them, `send_user`/`compact` still map every error to 409, `stop` to 500 and a panicked blocking task to 400; these look like bugs and are left for a separate fix. `ProjectPatchError` became `ProjectError`; `ChatManager::validate_images` is a method of the chat manager (it was inline in `send_user`).
+
+Original status: plan, ready to execute. Sources: the `codebase-map` page (x-monolith, x-engine-rs, f-runobs, x-cycles, x-mcp, x-ui, x-tests, x-serverlib, p-eng-1 and the six `au-*-plan` restructuring plans). Every claim was checked against `main` at 078af8a on 2026-12-03, and the in-flight list re-checked at 27c5484 after a restart.
 
 Each step below is one task for a coder in a code → review → test loop.
 

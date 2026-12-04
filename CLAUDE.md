@@ -16,7 +16,8 @@ ask the human questions, and serves a web UI plus an HTTP/MCP API. It ships as a
 - `crates/forge-engine`: runs, runtimes, worktrees, stores, questions, knowledge, triggers, overseer, Prime chat.
 - `crates/forge-server`: HTTP API, auth, MCP endpoints, pages, deploy; wraps the engine.
 - `crates/forge-app`: the `forge` binary (`main.rs`): wiring, CLI, serving.
-- `ui/`: React + Vite front end (`ui/src`, tests in `ui/tests`).
+- `ui/`: React + Vite front end (`ui/src`, tests in `ui/tests`): `api/types/` (by domain), `components/{ui,project,chat}/`, `util/`,
+  `state/`, `pages/`.
 
 Never make a lower crate depend on a higher one.
 
@@ -33,6 +34,9 @@ Never make a lower crate depend on a higher one.
   `knowledge` imports only `types`, `util`, `git`, `projects`, `questions`; `engine` doesn't import `chat`, `overseer` or `triggers`.
 - `chat/`: Prime and overseer chats: `manager.rs` (`ChatManager`), `delivery.rs` (`route`, event/worker delivery), `steer.rs`,
   `recovery.rs` (`end_turn`, interrupted turns), `watchers.rs`, `sink.rs`, `images.rs`, `prime_store.rs`, `progress.rs`; `ChatKind` in `mod.rs`.
+- `worker_runs.rs`: worker turns outside a pipeline (a run of a one-node pipeline); engine side, used by triggers, event
+  delivery and Prime's `run_worker`. `text.rs`: small text helpers. `turn.rs` + `turn/driver.rs`: turn status and the attempt
+  loop shared by chats and workers.
 - `run_registry.rs`: every run's live handle (state, events, persistence) and the controls on runs and executions.
 - `exec_sessions.rs`: per-execution MCP tokens and the `end_turn` call an agent recorded.
 - `run_questions.rs`: questions that runs, Prime and the overseer ask the human; answer delivery.
@@ -40,6 +44,8 @@ Never make a lower crate depend on a higher one.
 - `prime_prompt.md`, `overseer_prompt.md`: system prompts for Prime and the overseer.
 - `process.rs`: spawning and killing child processes.
 - `runtime/`: agent runtimes (e.g. `claude_code.rs`).
+- `crates/forge-server/src`: `*_api.rs` handlers by area, `mcp/` (Prime, overseer-adjacent and human endpoints), `error.rs`
+  (typed engine errors -> HTTP), `support.rs` (shared helpers, `ToolErr`).
 - Repo-root `docs/*.md` (outside that directory): design docs per subsystem (turns, events, worktrees, triggers, pages,
   knowledge, ...); `docs/design/` for larger designs. `ARCHITECTURE.md` at the root is the full overview.
 
