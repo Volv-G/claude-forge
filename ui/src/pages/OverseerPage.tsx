@@ -1,3 +1,5 @@
+import { SurfaceHeader } from "../components/ui/SurfaceHeader";
+import { Icon } from "../components/Icon";
 import { useMemo, useRef, useState } from "react";
 import { OVERSEER_ID, api } from "../api/client";
 import type { OverseerCard } from "../api/types";
@@ -164,15 +166,20 @@ export function OverseerPage() {
       </div>
       <PanelResizer page={page} width={panelWidth} onCommit={commitWidth} />
       <div className="projects-panel ov-panel">
-        <div className="pp-head">
-          <span className="pp-title">Projects</span>
-          {waiting > 0 && <span className="tag tag-warn" title="Questions waiting for you">{waiting} question{waiting === 1 ? "" : "s"}</span>}
-          <div className="spacer" />
-          <ViewSwitch view={view} onChange={setView} labels={["Chat", "Projects"]} />
-          <button className="btn small primary" onClick={() => setCreating(true)}>
-            + New project
-          </button>
-        </div>
+        <SurfaceHeader
+          className="pp-head"
+          icon={<Icon name="runs" size={22} />}
+          title="Projects"
+          badges={waiting > 0 && <span className="tag tag-warn" title="Questions waiting for you">{waiting} question{waiting === 1 ? "" : "s"}</span>}
+          actions={
+            <>
+              <ViewSwitch view={view} onChange={setView} labels={["Chat", "Projects"]} />
+              <button className="btn small primary" onClick={() => setCreating(true)}>
+                + New project
+              </button>
+            </>
+          }
+        />
         {error && <div className="callout error">{error}</div>}
         <div className="ov-cards">
           {state.loaded && state.cards.length === 0 && (

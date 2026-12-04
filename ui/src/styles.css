@@ -561,23 +561,6 @@ textarea {
   flex-direction: column;
   height: 100%;
 }
-.run-header {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-2);
-  flex: none;
-  flex-wrap: wrap;
-}
-.run-crumb-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
-}
 .crumb {
   display: flex;
   align-items: center;
@@ -623,16 +606,6 @@ textarea {
     flex-shrink: 0;
     max-width: 45vw;
   }
-}
-.run-title {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-.run-name {
-  font-weight: 600;
-  font-size: 15px;
 }
 .run-stat {
   color: var(--text-2);
@@ -1418,4 +1391,109 @@ textarea {
 }
 .pdetail-h .ficon {
   margin-right: 2px;
+}
+
+/* ------------------------------------------------------------ surface header (components/ui/SurfaceHeader) */
+.surface-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  box-sizing: border-box;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--text);
+  flex: none;
+  min-width: 0;
+}
+.sh-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.sh-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.sh-link {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--link, var(--accent));
+  text-decoration: none;
+}
+.sh-link.muted {
+  color: var(--muted);
+}
+.sh-sep {
+  color: var(--text-2);
+  flex: none;
+}
+.sh-main {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.sh-titleline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sh-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-sub {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--text-2);
+  max-width: 64ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-badges,
+.sh-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.sh-badges {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.sh-actions {
+  margin-left: auto;
+}
+@media (max-width: 767px) {
+  .surface-head {
+    gap: 8px;
+    padding: 6px 10px;
+    min-height: 48px;
+    flex-wrap: nowrap;
+  }
+  .surface-head > .spacer {
+    display: none;
+  }
+  .sh-crumbs .sh-link {
+    max-width: 30vw;
+  }
 }

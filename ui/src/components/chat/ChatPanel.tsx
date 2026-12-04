@@ -1,3 +1,4 @@
+import { SurfaceHeader } from "../ui/SurfaceHeader";
 import { Icon } from "../Icon";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { OVERSEER_ID, api } from "../../api/client";
@@ -77,35 +78,39 @@ export function ChatPanel({ target, chat, switcher }: { target: ChatTarget; chat
   const costTitle = isOverseer ? `Cost of ${who} (all turns)` : projectCostTitle(pc, fmtCost);
   return (
     <div className="chat">
-      <div className="chat-head">
-        <span className="chat-title">
-          {isOverseer ? (
-            <>
-              <Icon name="overseer" size={24} /> <span className="chat-title-name">Overseer</span>
-            </>
-          ) : (
+      <SurfaceHeader
+        className="chat-head"
+        icon={<Icon name={isOverseer ? "overseer" : "prime"} size={22} />}
+        title={isOverseer ? "Overseer" : target.name}
+        subtitle={
+          isOverseer ? undefined : (
             <span className={`chat-status ${target.statusLine ? "" : "muted"}`} title={target.statusLine || "No status set yet (Prime sets it with set_status)"}>
               {target.statusLine || "No status"}
             </span>
-          )}
-        </span>
-        {archived && <span className="tag">archived</span>}
-        {!status?.busy && <TurnChip turn={status?.last_turn} projectId={isOverseer ? undefined : target.id} />}
-        {target.paused && <span className="tag st-paused" title="Paused: no new Prime turns or runs; messages queue">paused</span>}
-        <span className={`conn ${chat.connected ? "on" : "off"}`} title={chat.connected ? "Live" : "Disconnected — retrying"}>
-          ●
-        </span>
-        {cost && (
-          <span className="muted small desk-only" title={costTitle}>
-            {cost}
-          </span>
-        )}
-        {ctx && (
-          <span className={`muted small desk-only ${ctx.hint ? "ctx-hint" : ""}`} title={`Approximate size of ${who}'s context (input of its last model call)${ctx.hint ? ": large, consider compacting" : ""}`}>
-            {ctx.text}
-          </span>
-        )}
-        <div className="spacer" />
+          )
+        }
+        badges={
+          <>
+            {archived && <span className="tag">archived</span>}
+            {!status?.busy && <TurnChip turn={status?.last_turn} projectId={isOverseer ? undefined : target.id} />}
+            {target.paused && <span className="tag st-paused" title="Paused: no new Prime turns or runs; messages queue">paused</span>}
+            <span className={`conn ${chat.connected ? "on" : "off"}`} title={chat.connected ? "Live" : "Disconnected — retrying"}>
+              ●
+            </span>
+            {cost && (
+              <span className="muted small desk-only" title={costTitle}>
+                {cost}
+              </span>
+            )}
+            {ctx && (
+              <span className={`muted small desk-only ${ctx.hint ? "ctx-hint" : ""}`} title={`Approximate size of ${who}'s context (input of its last model call)${ctx.hint ? ": large, consider compacting" : ""}`}>
+                {ctx.text}
+              </span>
+            )}
+          </>
+        }
+        actions={
+          <>
         {canChat && status?.busy && (
           <button className="btn danger small chat-stop" aria-label="Stop" onClick={() => act(() => api.stopChat(target.id))}>
             ■<span className="desk-only"> Stop</span>
@@ -164,7 +169,9 @@ export function ChatPanel({ target, chat, switcher }: { target: ChatTarget; chat
             </div>
           )}
         </div>
-      </div>
+          </>
+        }
+      />
       {actionErr && <div className="callout error chat-callout">{actionErr}</div>}
       {status?.last_error && !status.busy && <div className="callout error chat-callout">{status.last_error}</div>}
 

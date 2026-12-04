@@ -4,7 +4,9 @@ import { ROOT_EXECUTION_ID, type Execution, type Run } from "../api/types";
 import { RunGraph } from "../components/RunGraph";
 import { ExecutionPanel } from "../components/ExecutionPanel";
 import { StatusPill } from "../components/common";
-import { RunCrumb } from "../components/RunCrumb";
+import { SurfaceHeader } from "../components/ui/SurfaceHeader";
+import { backCrumb, projectCrumbs } from "../util/crumbs";
+import { useProjectName } from "../state/projectNames";
 import { nodeExecutions } from "../graph/values";
 import { useRunStream } from "../state/runState";
 import { useRunQuestions } from "../state/runQuestions";
@@ -12,7 +14,6 @@ import { useAction } from "../state/useAction";
 import { QuestionDialog } from "../components/QuestionDialog";
 import { useAuth } from "../state/auth";
 import { elapsed, fmtCost, useNow } from "../util/format";
-import { navigate } from "../util/nav";
 import { nodeOfExec } from "../util/runNode";
 import { NodeInspector } from "../graph/PipelineGraphView";
 
@@ -39,6 +40,7 @@ export function RunView({
   const { state, loadLogs } = useRunStream(runId);
   const canControl = useAuth().can("operator");
   const run = state.run;
+  const projName = useProjectName(run?.project_id);
   const questions = useRunQuestions(runId, run);
   const { run: runAction } = useAction(alertError);
   const act = (fn: () => Promise<unknown>, confirmText?: string) => runAction(fn, { confirmText, clearError: false });
@@ -83,62 +85,59 @@ export function RunView({
 
   return (
     <div className="runview">
-      <div className="run-header">
-        {run.project_id ? (
-          <div className="run-crumb-row">
-            <RunCrumb projectId={run.project_id} last={run.label || run.pipeline_name} />
+      <SurfaceHeader
+        className="run-header"
+        crumbs={
+          run.project_id
+            ? projectCrumbs(run.project_id, projName?.name, projName?.deleted, { label: "Runs", href: "#/runs" })
+            : backCrumb("Runs", "#/runs")
+        }
+        title={run.label || run.pipeline_name}
+        badges={
+          <>
+            {run.label && <span className="muted">{run.pipeline_name}</span>}
+            <span className="mono muted small">{run.id}</span>
+            {run.created_by && <span className="muted small">by {run.created_by}</span>}
             {run.worktree && (
               <span className="tag tag-worktree" title={`Runs in worktree ${run.worktree}`}>
                 ⎇ {run.worktree}
               </span>
             )}
-          </div>
-        ) : (
-          <button className="btn ghost" onClick={() => navigate("#/runs")}>
-            ← Runs
-          </button>
-        )}
-        <div className="run-title">
-          <span className="run-name">{run.label || run.pipeline_name}</span>
-          {run.label && <span className="muted">{run.pipeline_name}</span>}
-          <span className="mono muted small">{run.id}</span>
-          {run.created_by && <span className="muted small">by {run.created_by}</span>}
-          {run.worktree && !run.project_id && (
-            <span className="tag tag-worktree" title={`Runs in worktree ${run.worktree}`}>
-              ⎇ {run.worktree}
+            <StatusPill status={run.status} paused={run.paused} />
+            <span className="run-stat" title="Elapsed">
+              ⏱ {elapsed(run.created_at, run.ended_at, now)}
             </span>
-          )}
-        </div>
-        <StatusPill status={run.status} paused={run.paused} />
-        <span className="run-stat" title="Elapsed">
-          ⏱ {elapsed(run.created_at, run.ended_at, now)}
-        </span>
-        <span className="run-stat" title="Agent cost">
-          {fmtCost(totalCost(run))}
-        </span>
-        <span className="run-stat mono small" title="Workspace">
-          {run.workspace}
-        </span>
-        <span className={`conn ${state.connected ? "on" : "off"}`} title={state.connected ? "Live" : "Disconnected — retrying"}>
-          ●
-        </span>
-        <div className="spacer" />
-        {running &&
-          (run.paused ? (
-            <button className="btn" onClick={() => act(() => api.resumeRun(run.id))}>
-              ▶ Resume
-            </button>
-          ) : (
-            <button className="btn" onClick={() => act(() => api.pauseRun(run.id))} title="Running nodes finish; no new nodes start">
-              ❚❚ Pause
-            </button>
-          ))}
-        {running && (
-          <button className="btn danger" onClick={() => act(() => api.cancelRun(run.id), "Cancel this run? Running nodes are killed.")}>
-            ✕ Cancel run
-          </button>
-        )}
-      </div>
+            <span className="run-stat" title="Agent cost">
+              {fmtCost(totalCost(run))}
+            </span>
+            <span className="run-stat mono small" title="Workspace">
+              {run.workspace}
+            </span>
+            <span className={`conn ${state.connected ? "on" : "off"}`} title={state.connected ? "Live" : "Disconnected — retrying"}>
+              ●
+            </span>
+          </>
+        }
+        actions={
+          <>
+            {running &&
+              (run.paused ? (
+                <button className="btn" onClick={() => act(() => api.resumeRun(run.id))}>
+                  ▶ Resume
+                </button>
+              ) : (
+                <button className="btn" onClick={() => act(() => api.pauseRun(run.id))} title="Running nodes finish; no new nodes start">
+                  ❚❚ Pause
+                </button>
+              ))}
+            {running && (
+              <button className="btn danger" onClick={() => act(() => api.cancelRun(run.id), "Cancel this run? Running nodes are killed.")}>
+                ✕ Cancel run
+              </button>
+            )}
+          </>
+        }
+      />
       {run.error && <div className="callout error run-error">{run.error}</div>}
 
       <QuestionDialog questions={questions} base={{ run: run.id }} canAnswer={canControl} />

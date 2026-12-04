@@ -1,3 +1,5 @@
+import { SurfaceHeader } from "../ui/SurfaceHeader";
+import { Icon } from "../Icon";
 import { useState } from "react";
 import { fmtRelative } from "../../util/format";
 import type { ProjectSummary } from "../../api/types";
@@ -44,16 +46,21 @@ export function ProjectList({
   );
   return (
     <>
-        <div className="pp-head">
-          <span className="pp-title">Projects</span>
-          <div className="spacer" />
-          {switcher}
-          {onNew && (
-            <button className="btn small primary" onClick={onNew}>
-              + New
-            </button>
-          )}
-        </div>
+        <SurfaceHeader
+          className="pp-head"
+          icon={<Icon name="runs" size={22} />}
+          title="Projects"
+          actions={
+            <>
+              {switcher}
+              {onNew && (
+                <button className="btn small primary" onClick={onNew}>
+                  + New
+                </button>
+              )}
+            </>
+          }
+        />
         {loadError && <div className="callout error">{loadError}</div>}
         <div className="pp-list">
           {projects === null && !loadError && <div className="muted small pad">Loading…</div>}

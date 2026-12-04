@@ -1,20 +1,6 @@
 .agent-page {
   max-width: 980px;
 }
-.agent-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 10px;
-  margin: 10px 0 12px;
-}
-.agent-title {
-  font-size: 22px;
-  font-weight: 700;
-}
-.agent-head-cost {
-  margin-left: auto;
-}
 .agent-role {
   white-space: pre-wrap;
   color: var(--text-2);
@@ -160,10 +146,6 @@ a.agent-recent-row:hover {
   .agent-page {
     padding: 10px 10px 24px;
   }
-  .agent-title {
-    font-size: 19px;
-  }
-  .agent-head-cost,
   .agent-instance-totals,
   .agent-recent-meta {
     margin-left: 0;

@@ -179,15 +179,6 @@
 }
 
 /* ---- projects panel ---- */
-.pp-head {
-  display: flex;
-  align-items: center;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-}
-.pp-title {
-  font-weight: 600;
-}
 .pp-list {
   display: flex;
   flex-direction: column;
@@ -422,20 +413,6 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-}
-.chat-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-2);
-  flex: none;
-}
-.chat-title {
-  font-weight: 600;
-  font-size: 14px;
-  min-width: 0;
 }
 .chat-status {
   display: block;

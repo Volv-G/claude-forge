@@ -1,3 +1,5 @@
+import { SurfaceHeader } from "./ui/SurfaceHeader";
+import { projectCrumbs } from "../util/crumbs";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, subscribePage } from "../api/client";
 import { type ForgeEvent, type PageDetail } from "../api/types";
@@ -217,36 +219,30 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
 
   return (
     <div className="page-view">
-      <div className="pv-head">
-        <nav className="crumb" aria-label="Breadcrumb">
-          <a className="crumb-project" href={`#/projects/${encodeURIComponent(projectId)}`} title={project?.name}>
-            {project?.name ?? projectId}
-          </a>
-          <span className="crumb-sep">›</span>
-          <a className="crumb-mid" href={`#/projects/${encodeURIComponent(projectId)}?section=pages`}>
-            Pages
-          </a>
-          <span className="crumb-sep">›</span>
-          <span className="crumb-last" title={page.title}>
-            {page.title}
-          </span>
-        </nav>
-        <span className="tag">v{page.current_version}</span>
-        <div className="spacer" />
-        <PageActivity activity={activity} />
-        {canManage && (
-          <RowMenu
-            label={`Actions for ${page.title}`}
-            items={[
-              { key: "rename", text: "Rename…", onSelect: () => setRenaming(true) },
-              { key: "delete", text: "Delete…", danger: true, onSelect: () => void remove() },
-            ]}
-          />
-        )}
-        <button className="btn small" onClick={toggleSide} aria-expanded={drawer}>
-          {drawer ? "Hide details" : "Details"}
-        </button>
-      </div>
+      <SurfaceHeader
+        className="pv-head"
+        crumbs={projectCrumbs(projectId, project?.name, false, { label: "Pages", href: `#/projects/${encodeURIComponent(projectId)}?section=pages` })}
+        title={page.title}
+        titleTip={page.title}
+        badges={<span className="tag">v{page.current_version}</span>}
+        actions={
+          <>
+            <PageActivity activity={activity} />
+            {canManage && (
+              <RowMenu
+                label={`Actions for ${page.title}`}
+                items={[
+                  { key: "rename", text: "Rename…", onSelect: () => setRenaming(true) },
+                  { key: "delete", text: "Delete…", danger: true, onSelect: () => void remove() },
+                ]}
+              />
+            )}
+            <button className="btn small" onClick={toggleSide} aria-expanded={drawer}>
+              {drawer ? "Hide details" : "Details"}
+            </button>
+          </>
+        }
+      />
       {error && <div className="callout error small">{error}</div>}
       {renaming && (
         <RenamePageModal

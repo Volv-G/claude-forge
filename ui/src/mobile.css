@@ -253,33 +253,6 @@
     display: none;
   }
 
-  .chat-head,
-  .pp-head {
-    gap: 8px;
-    padding: 6px 10px;
-    min-height: 48px;
-    flex-wrap: nowrap;
-  }
-  .chat-title,
-  .pp-title {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .chat-head > .spacer,
-  .pp-head > .spacer {
-    display: none;
-  }
-  .chat-head > *,
-  .pp-head > * {
-    flex-shrink: 0;
-  }
-  .chat-head > .chat-title,
-  .pp-head > .pp-title {
-    flex-shrink: 1;
-  }
   .chat-head .tag {
     display: none;
   }
@@ -437,15 +410,9 @@
   .page {
     padding: 12px 10px;
   }
-  .run-header {
-    gap: 6px 10px;
-    padding: 6px 10px;
-  }
-  .run-title,
   .run-stat {
     min-width: 0;
   }
-  .run-name,
   .run-stat {
     overflow: hidden;
     text-overflow: ellipsis;

@@ -11,6 +11,8 @@ import { useChatStream } from "../state/chatState";
 import { useRunStream } from "../state/runState";
 import { PRIME_AGENT, entriesSince, execHref, instanceAnchor, instanceLabel, itemHref, sortInstances, tailEntries } from "../util/agents";
 import { elapsed, fmtCost, fmtRelative, fmtShortTime, fmtTime, useNow } from "../util/format";
+import { SurfaceHeader } from "./ui/SurfaceHeader";
+import { projectCrumbs } from "../util/crumbs";
 import { Section, StatusPill } from "./common";
 import { LogView } from "./LogView";
 import { useProjectName } from "../state/projectNames";
@@ -236,29 +238,33 @@ export function AgentView({ projectId, name, focusInstance }: { projectId: strin
   }, [data, focusKey]);
 
   return (
+    <>
+      <SurfaceHeader
+        crumbs={projectCrumbs(projectId, project?.name, project?.deleted)}
+        icon={prime ? <Icon name="prime" size={22} /> : <WorkerIcon name={name} type={workerType} size={22} />}
+        title={title}
+        titleTip={prime ? "Prime" : `Agent ${name}`}
+        badges={
+          data && (
+            <>
+              {anyBusy && <span className="tag st-running">working</span>}
+              {data.model && <span className="muted small">{data.model}</span>}
+            </>
+          )
+        }
+        actions={
+          data && (
+            <span className="muted small" title="All executions of this agent">
+              total {fmtCost(data.total_cost_usd)}
+            </span>
+          )
+        }
+      />
     <div className="page agent-page">
-      <nav className="crumb" aria-label="Breadcrumb">
-        <a className="crumb-project" href={`#/projects/${encodeURIComponent(projectId)}`}>
-          ‹ {project?.name ?? projectId}
-        </a>
-        <span className="crumb-sep">›</span>
-        <span className="crumb-last">{prime ? "Prime" : `Agent ${name}`}</span>
-      </nav>
       {error && <div className="callout error">{error}</div>}
       {!data && !error && <div className="muted pad">Loading…</div>}
       {data && (
         <>
-          <header className="agent-head">
-            <span className="agent-title">
-              {prime ? <Icon name="prime" size={28} /> : <WorkerIcon name={name} type={workerType} size={28} />}{" "}
-              {title}
-            </span>
-            {anyBusy && <span className="tag st-running">working</span>}
-            {data.model && <span className="muted small">{data.model}</span>}
-            <span className="agent-head-cost muted small" title="All executions of this agent">
-              total {fmtCost(data.total_cost_usd)}
-            </span>
-          </header>
           {data.role && (
             <Section title="Role" defaultOpen={false}>
               <div className="agent-role">{data.role}</div>
@@ -287,5 +293,6 @@ export function AgentView({ projectId, name, focusInstance }: { projectId: strin
         </>
       )}
     </div>
+    </>
   );
 }

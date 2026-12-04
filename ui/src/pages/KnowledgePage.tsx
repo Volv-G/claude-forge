@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { KnowledgeHit, KnowledgeNote, KnowledgeStatus } from "../api/types";
+import { SurfaceHeader } from "../components/ui/SurfaceHeader";
+import { Icon } from "../components/Icon";
+import { backCrumb } from "../util/crumbs";
 import { Markdown } from "../components/Markdown";
 import { useAuth } from "../state/auth";
 import { fmtRelative } from "../util/format";
@@ -60,22 +63,24 @@ export function KnowledgePage({ projectId }: { projectId: string | null }) {
   const counts = global ? status?.global : status?.projects.find((p) => p.project === projectId)?.counts;
 
   return (
-    <div className="page kb">
-      <div className="page-head">
-        <a className="crumb" href={back}>
-          ← {projectId ?? "Projects"}
-        </a>
-        <h1>{global ? "Global knowledge" : "Knowledge"}</h1>
-      </div>
-      <div className="muted small kb-model">
-        {modelLine(status)}
-        {counts && (
+    <>
+      <SurfaceHeader
+        crumbs={backCrumb(projectId ?? "Projects", back)}
+        icon={<Icon name="knowledge" size={20} />}
+        title={global ? "Global knowledge" : "Knowledge"}
+        subtitle={
           <>
-            {" · "}
-            {counts.active} active{counts.pending_approval ? `, ${counts.pending_approval} pending approval` : ""}
+            {modelLine(status)}
+            {counts && (
+              <>
+                {" · "}
+                {counts.active} active{counts.pending_approval ? `, ${counts.pending_approval} pending approval` : ""}
+              </>
+            )}
           </>
-        )}
-      </div>
+        }
+      />
+    <div className="page kb">
 
       <div className="kb-filters">
         <input className="kb-search" type="search" placeholder="Search notes (words, identifiers, questions)…" value={f.q} onChange={(e) => set({ q: e.target.value })} autoFocus />
@@ -141,6 +146,7 @@ export function KnowledgePage({ projectId }: { projectId: string | null }) {
         />
       )}
     </div>
+    </>
   );
 }
 
