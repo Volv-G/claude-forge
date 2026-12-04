@@ -3,21 +3,21 @@ import type { ActivityItem, InstanceActivity, LogEntry, Worker } from "../api/ty
 /** Route name of Prime's agent view (a worker name can't contain `@`). */
 export const PRIME_AGENT = "@prime";
 
-/** Link to an agent's activity view; `instance` (`""`/`main` = main workspace, else a worktree id) focuses one instance. */
+/** Link to an agent's activity view; `instance` (`""`/`main` = main workspace, else a worktree id) focuses one worker. */
 export function agentHref(projectId: string, name: string, instance?: string): string {
   const base = `#/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(name)}`;
   return instance === undefined ? base : `${base}?instance=${encodeURIComponent(instance === "" ? "main" : instance)}`;
 }
 
-/** Anchor id of an instance section in the agent view (`main` for the main workspace). */
+/** Anchor id of a worker section in the agent view (`main` for the main workspace). */
 export function instanceAnchor(worktree: string): string {
   return `instance-${(worktree === "" ? "main" : worktree).replace(/[^A-Za-z0-9_-]/g, "_")}`;
 }
 
 /**
- * The instances ("workers" to the user) of a role: the main workspace, every place it has a session in and every
- * worktree it owns. This is the same rule as the server's agent view (`Engine::worker_activity`: main, instances with a
- * session, owned worktrees; it also adds instances seen only in run history, which the client cannot know). `""` = main workspace, else a worktree id; main first.
+ * The workers of a role (the wire calls them "instances"): the main workspace, every place it has a session in and every
+ * worktree it owns. This is the same rule as the server's agent view (`Engine::worker_activity`: main, workers with a
+ * session, owned worktrees; it also adds workers seen only in run history, which the client cannot know). `""` = main workspace, else a worktree id; main first.
  */
 export function workerInstanceKeys(w: Pick<Worker, "name" | "instances">, worktrees: Array<{ id: string; worker: string }>): string[] {
   const keys = ["", ...Object.keys(w.instances ?? {}), ...worktrees.filter((t) => t.worker === w.name).map((t) => t.id)];
@@ -25,7 +25,7 @@ export function workerInstanceKeys(w: Pick<Worker, "name" | "instances">, worktr
   return [...uniq.filter((k) => k === ""), ...uniq.filter((k) => k !== "").sort()];
 }
 
-/** "coder"'s head text: "3 workers" or "3 workers · 2 working" (a busy role with no busy instance counts as 1). */
+/** "coder"'s head text: "3 workers" or "3 workers · 2 working" (a busy role with no busy worker counts as 1). */
 export function workersSummary(w: Pick<Worker, "instances" | "busy">, keys: string[]): string {
   const busy = keys.filter((k) => w.instances?.[k]?.busy).length || (w.busy ? 1 : 0);
   return busy > 0 ? `${workersText(keys.length)} · ${busy} working` : workersText(keys.length);
@@ -45,7 +45,7 @@ export function instanceLabel(worktree: string): string {
   return worktree === "" ? "main workspace" : worktree;
 }
 
-/** Busy instances first; then the most recently active; then main before worktrees, by name. */
+/** Busy workers first; then the most recently active; then main before worktrees, by name. */
 export function sortInstances(list: InstanceActivity[]): InstanceActivity[] {
   const last = (i: InstanceActivity) => i.current?.started_at ?? i.recent[0]?.started_at ?? i.last_used_at ?? "";
   return [...list].sort((a, b) => Number(b.busy) - Number(a.busy) || last(b).localeCompare(last(a)) || a.worktree.localeCompare(b.worktree));
@@ -86,12 +86,12 @@ export function itemHref(item: ActivityItem): string | null {
   return item.run_id ? execHref(item.run_id, item.exec_id) : null;
 }
 
-/** Labels of one instance of a worker (`""` = main workspace, else a worktree id). */
+/** Labels of one worker (a role in one place) (`""` = main workspace, else a worktree id). */
 export function instanceLabels(w: Pick<Worker, "instances">, instance: string): string[] {
   return w.instances?.[instance]?.labels ?? [];
 }
 
-/** Every label used by any instance of the given workers: unique case-insensitively (first spelling), sorted. */
+/** Every label used by any worker of the given roles: unique case-insensitively (first spelling), sorted. */
 export function allInstanceLabels(workers: Array<Pick<Worker, "instances">>): string[] {
   const seen = new Map<string, string>();
   for (const w of workers) {
@@ -102,7 +102,7 @@ export function allInstanceLabels(workers: Array<Pick<Worker, "instances">>): st
   return [...seen.values()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
 }
 
-/** Does any instance of the worker carry the label (case-insensitive)? */
+/** Does any worker of the role carry the label (case-insensitive)? */
 export function workerHasLabel(w: Pick<Worker, "instances">, label: string): boolean {
   const l = label.toLowerCase();
   return Object.values(w.instances ?? {}).some((i) => (i.labels ?? []).some((x) => x.toLowerCase() === l));
@@ -113,7 +113,7 @@ export function filterWorkers<T extends Pick<Worker, "instances">>(workers: T[],
   return label ? workers.filter((w) => workerHasLabel(w, label)) : workers;
 }
 
-/** The filter, or null if no instance carries it any more. */
+/** The filter, or null if no worker carries it any more. */
 export function activeFilter(labels: string[], filter: string | null): string | null {
   return filter && labels.some((l) => l.toLowerCase() === filter.toLowerCase()) ? filter : null;
 }

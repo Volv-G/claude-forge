@@ -57,7 +57,7 @@ export function LabelEditor({ initial, onSave, onCancel }: { initial: string[]; 
   );
 }
 
-/** Chips of one instance (full width, wrapping) plus the editor when `editing`. Renders nothing when empty. */
+/** Chips of one worker (full width, wrapping) plus the editor when `editing`. Renders nothing when empty. */
 export function InstanceLabels({
   labels,
   editing,

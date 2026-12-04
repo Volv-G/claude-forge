@@ -131,14 +131,15 @@ function buildNode(id: string, shape: NodeShape, title: string, inputs: PPort[],
 function nodeSub(n: GraphNode, view: GraphView): { text?: string; muted?: boolean } {
   if (n.kind === "any") return { text: `max ${n.max_activations ?? "?"} activations` };
   if (n.kind === "agent") {
-    const c = n.config as { worker?: string; model?: string };
+    const c0 = n.config as { role?: string; worker?: string; model?: string };
+    const c = { role: c0.role ?? c0.worker, model: c0.model };
     let worker: string | undefined;
     let muted = false;
-    if (c.worker) {
-      const m = /^\s*\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}\s*$/.exec(c.worker);
-      if (!m) worker = c.worker;
+    if (c.role) {
+      const m = /^\s*\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}\s*$/.exec(c.role);
+      if (!m) worker = c.role;
       else {
-        // A templated worker: resolve it when its input is a literal or a pipeline input with a default.
+        // A templated role: resolve it when its input is a literal or a pipeline input with a default.
         const port = n.inputs.find((p) => p.name === m[1]);
         const pin = port?.from ? /^pipeline\.([A-Za-z0-9_-]+)$/.exec(port.from) : null;
         if (port?.literal !== undefined && typeof port.literal === "string") worker = port.literal;
@@ -147,7 +148,7 @@ function nodeSub(n: GraphNode, view: GraphView): { text?: string; muted?: boolea
           if (typeof def === "string") worker = `${def} (pipeline.${pin[1]})`;
         }
         if (!worker) {
-          worker = c.worker;
+          worker = c.role;
           muted = true;
         }
       }

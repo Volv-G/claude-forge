@@ -183,7 +183,7 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
   if (p.includes("/chat/")) return out({ ok: true });
   if (p.includes("/pipelines/") && p.startsWith("/api/projects/"))
     return out({ name: "code-review-test", file: "projects/demo/pipelines/code-review-test.yaml", spec: {}, yaml: CODE_REVIEW_YAML, diagnostics: [] });
-  if (p.includes("/workers/")) return out(method === "DELETE" ? { ok: true } : projectDetail.project.workers.coder);
+  if ((p.includes("/roles/") || p.includes("/workers/"))) return out(method === "DELETE" ? { ok: true } : projectDetail.project.workers.coder);
   if (p.startsWith("/api/projects/")) return out(projectDetail);
   if (p === "/api/runs" && method === "GET") return out([summary()]);
   if (p === "/api/runs" && method === "POST") return out(run);

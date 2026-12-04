@@ -166,19 +166,19 @@ export const api = {
   projectPipeline: (id: string, name: string) =>
     request<PipelineDetail>("GET", `api/projects/${enc(id)}/pipelines/${enc(name)}`),
   workerTypes: () => request<WorkerType[]>("GET", "api/worker-types"),
-  /** Add a worker linked to a built-in type; `role` = extra instructions. */
+  /** Add a role linked to a built-in type; `role` = extra instructions. */
   addWorker: (id: string, body: { name: string; type: string; role?: string }) =>
-    request<Worker>("POST", `api/projects/${enc(id)}/workers`, body),
-  /** `worktree`: a worktree id or "main" to reset one memory; omitted resets all of them. */
+    request<Worker>("POST", `api/projects/${enc(id)}/roles`, body),
+  /** `worktree`: a worktree id or "main" to reset that place's worker; omitted resets all of the role's workers. */
   resetWorker: (id: string, name: string, worktree?: string) =>
-    request<Worker>("POST", `api/projects/${enc(id)}/workers/${enc(name)}/reset${worktree === undefined ? "" : `?worktree=${enc(worktree)}`}`),
-  /** `worktree`: one instance (a worktree id, "main" or ""); omitted lists all of them. */
+    request<Worker>("POST", `api/projects/${enc(id)}/roles/${enc(name)}/reset${worktree === undefined ? "" : `?worktree=${enc(worktree)}`}`),
+  /** `worktree`: one worker (a worktree id, "main" or ""); omitted lists all of them. */
   workerActivity: (id: string, name: string, worktree?: string, limit?: number) => {
     const q = new URLSearchParams();
     if (worktree !== undefined) q.set("worktree", worktree);
     if (limit) q.set("limit", String(limit));
     const qs = q.toString();
-    return request<AgentActivity>("GET", `api/projects/${enc(id)}/workers/${enc(name)}/activity${qs ? `?${qs}` : ""}`);
+    return request<AgentActivity>("GET", `api/projects/${enc(id)}/roles/${enc(name)}/activity${qs ? `?${qs}` : ""}`);
   },
   primeActivity: (id: string, limit?: number) =>
     request<AgentActivity>("GET", `api/projects/${enc(id)}/prime/activity${limit ? `?limit=${limit}` : ""}`),
@@ -191,11 +191,11 @@ export const api = {
   /** Abandon: delete the directory, branch and worker memories. `force` discards uncommitted/unmerged work. */
   removeWorktree: (id: string, worktree: string, force = false) =>
     request<Record<string, unknown>>("DELETE", `api/projects/${enc(id)}/worktrees/${worktree.split("/").map(enc).join("/")}${force ? "?force=true" : ""}`),
-  /** Labels of one instance of a worker: a worktree id, or omitted/"main" for the main workspace. */
+  /** Labels of one worker (a role in one place): a worktree id, or omitted/"main" for the main workspace. */
   setInstanceLabels: (id: string, name: string, labels: string[], worktree?: string) =>
-    request<Worker>("PATCH", `api/projects/${enc(id)}/workers/${enc(name)}`, worktree ? { labels, worktree } : { labels }),
+    request<Worker>("PATCH", `api/projects/${enc(id)}/roles/${enc(name)}`, worktree ? { labels, worktree } : { labels }),
   deleteWorker: (id: string, name: string) =>
-    request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}/workers/${enc(name)}`),
+    request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}/roles/${enc(name)}`),
   triggers: (id: string) => request<{ triggers: Trigger[] }>("GET", `api/projects/${enc(id)}/triggers`),
   /** The response carries a webhook's secret in full (this once). */
   createTrigger: (id: string, t: TriggerInput) => request<{ trigger: Trigger }>("POST", `api/projects/${enc(id)}/triggers`, t),

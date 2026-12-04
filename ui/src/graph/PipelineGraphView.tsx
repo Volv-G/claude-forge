@@ -70,7 +70,7 @@ export function NodeInspector({ node, view, id }: { node?: GraphNode; view: Grap
       </div>
       {node.description && <div className="muted">{node.description}</div>}
       {node.component && <div className="insp-row"><span className="k">component</span><span>{node.component}</span></div>}
-      {typeof cfg.worker === "string" && <div><span className="tag tag-worker">worker: {cfg.worker}</span></div>}
+      {typeof (cfg.role ?? cfg.worker) === "string" && <div><span className="tag tag-worker">role: {String(cfg.role ?? cfg.worker)}</span></div>}
       {node.kind === "if" && <div className="muted">First output is the primary (condition); <b style={{ color: "#e0823d" }}>negative</b> carries true when it is falsy.</div>}
       {node.kind === "any" && <div className="muted">Fires on every fresh input; max {node.max_activations} activations. Outputs value, source, count, exhausted.</div>}
       {short.length > 0 && (

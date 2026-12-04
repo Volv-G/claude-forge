@@ -95,7 +95,7 @@ function WorkerRow({
 }) {
   const [err, setErr] = useState<string | null>(null);
   const { run } = useAction(setErr);
-  // Which instance's labels are being edited: "" = main workspace, a worktree id, or null.
+  // Which worker's labels are being edited: "" = main workspace, a worktree id, or null.
   const [editing, setEditing] = useState<string | null>(null);
   const [showRole, setShowRole] = useState(false);
   // What the worker actually runs with: the type's role + project rules + its extras.
@@ -108,7 +108,7 @@ function WorkerRow({
   const mainLabels = instanceLabels(w, "");
   const keys = workerInstanceKeys(w, worktrees);
   const known = new Set(worktrees.map((t) => t.id));
-  // Instances with a session whose worktree is gone: still a worker, shown as a plain row.
+  // Workers with a session whose worktree is gone: still a worker, shown as a plain row.
   const orphans = keys.filter((k) => k !== "" && !known.has(k));
   const saveLabels = (worktree: string) => async (labels: string[]) => {
     await api.setInstanceLabels(projectId, w.name, labels, worktree || undefined);
@@ -133,7 +133,7 @@ function WorkerRow({
             {w.name}
             <span className="link-chev" aria-hidden="true"> ›</span>
           </a>
-          <span className="muted small" title="Instances of this role: the main workspace and each worktree">
+          <span className="muted small" title="Workers of this role: the main workspace and each worktree">
             {workersSummary(w, keys)}
           </span>
           {badge && (
@@ -186,14 +186,14 @@ function WorkerRow({
       <WorkerMemory projectId={projectId} w={w} canManage={canManage} onChanged={onChanged} />
       {(
         <>
-          <div className="worktree-row small instance-link" {...rowLink(agentHref(projectId, w.name, ""), `${w.name}: main workspace activity`)} title="Open the activity of this instance">
-            <span className="mono" title="The worker's instance in the project workspace">
+          <div className="worktree-row small instance-link" {...rowLink(agentHref(projectId, w.name, ""), `${w.name}: main workspace activity`)} title="Open the activity of this worker">
+            <span className="mono" title="The role's worker in the project workspace">
               ⌂ main workspace
             </span>
             {w.instances?.[""]?.busy && <span className="st-running">◐ working</span>}
             <div className="spacer" />
             {canManage && editing !== "" && (
-              <button className="link small" onClick={() => setEditing("")} title="Edit the labels of this instance">
+              <button className="link small" onClick={() => setEditing("")} title="Edit the labels of this worker">
                 edit labels
               </button>
             )}
@@ -203,7 +203,7 @@ function WorkerRow({
         </>
       )}
       {orphans.map((k) => (
-        <div key={k} className="worktree-row small instance-link" {...rowLink(agentHref(projectId, w.name, k), `${w.name}: ${k} activity`)} title="Open the activity of this instance">
+        <div key={k} className="worktree-row small instance-link" {...rowLink(agentHref(projectId, w.name, k), `${w.name}: ${k} activity`)} title="Open the activity of this worker">
           <span className="mono">⎇ {k.split("/").slice(1).join("/") || k}</span>
           <span className="muted tiny">worktree gone</span>
           {w.instances?.[k]?.busy && <span className="st-running">◐ working</span>}
@@ -339,7 +339,7 @@ function WorktreeRow({
       {canManage && (
         <>
           {!editing && (
-            <button className="link small" onClick={onEdit} title="Edit the labels of this instance (what it is dedicated to)">
+            <button className="link small" onClick={onEdit} title="Edit the labels of this worker (what it is dedicated to)">
               edit labels
             </button>
           )}
@@ -358,7 +358,7 @@ function WorktreeRow({
   );
 }
 
-/** The label editor of one instance: whether it is open and what its buttons do. */
+/** The label editor of one worker: whether it is open and what its buttons do. */
 interface LabelEdit {
   editing: boolean;
   onEdit: () => void;

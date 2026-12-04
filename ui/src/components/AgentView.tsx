@@ -130,7 +130,7 @@ function InstanceCard({
   prime: boolean;
   now: number;
   primeEntries?: ReturnType<typeof entriesSince>;
-  /** Save this instance's labels (workers only; absent = read-only). */
+  /** Save this worker's labels (roles only; absent = read-only). */
   onEditLabels?: (labels: string[]) => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
@@ -145,7 +145,7 @@ function InstanceCard({
         <span className="muted small agent-instance-totals">
           {inst.totals.executions} {prime ? "turns" : "executions"} · today {fmtCost(inst.totals.cost_today_usd)} · all time {fmtCost(inst.totals.cost_total_usd)}
         {onEditLabels && !editing && (
-          <button className="link small" onClick={() => setEditing(true)} title="Edit the labels of this instance (what it is dedicated to)">
+          <button className="link small" onClick={() => setEditing(true)} title="Edit the labels of this worker (what it is dedicated to)">
             edit labels
           </button>
         )}

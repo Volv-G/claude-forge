@@ -36,7 +36,7 @@ export interface Worker {
   /** One memory (session) per place the worker works: "" = main workspace, else a worktree id. */
   instances: Record<string, WorkerInstance>;
   created_at: string;
-  /** Running somewhere (any instance). */
+  /** Running somewhere (any worker). */
   busy: boolean;
   /** Role marker: `investigator` records knowledge. */
   kind?: string;
@@ -47,7 +47,7 @@ export interface WorkerInstance {
   session_id?: string;
   cwd?: string;
   last_used_at?: string;
-  /** Short tags saying what this instance is dedicated to (roles have no labels). */
+  /** Short tags saying what this worker is dedicated to (roles have no labels). */
   labels?: string[];
   busy?: boolean;
 }
@@ -66,7 +66,7 @@ export interface WorktreeInfo {
   behind?: number;
   dirty?: number;
   active_runs: string[];
-  /** Labels of the worker's instance in this worktree. */
+  /** Labels of the role's worker in this worktree. */
   labels?: string[];
 }
 
@@ -92,7 +92,7 @@ export interface ActivityItem {
 export interface InstanceActivity {
   /** Worktree id; "" is the main workspace. */
   worktree: string;
-  /** What this instance is dedicated to. */
+  /** What this worker is dedicated to. */
   labels?: string[];
   session_id: string | null;
   busy: boolean;
