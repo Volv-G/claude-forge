@@ -5,6 +5,7 @@
 //! shown in a chat passes `on_started`, called with the run and its label right after it started.
 
 use crate::engine::Engine;
+use crate::deliveries::DeliveryHow;
 use crate::events::{DeliveryOutcome, ForgeEvent, Target};
 use crate::model::Run;
 use crate::runtime::AgentMessage;
@@ -28,7 +29,7 @@ pub struct WorkerRunSpec<'a> {
     /// Declared structured outputs (the node's outputs, also the run's outputs).
     pub outputs: Vec<forge_pipeline::OutputSpec>,
     /// Origin for the run list (default: `trigger` / `event`).
-    pub origin: Option<&'a str>,
+    pub origin: Option<crate::model::RunOrigin>,
     /// Accept a worker that doesn't exist yet when it is named like a built-in worker type:
     /// the node creates it from the type (any other unknown name is refused).
     pub create_from_type: bool,
@@ -41,7 +42,7 @@ pub fn deliver_to_worker(engine: &Engine, project: &str, worker: &str, worktree:
     let busy = engine.projects().is_instance_busy(project, worker, worktree.unwrap_or(""));
     let run = start_worker_run(engine, project, worker, worktree, from.agent_text(&message.text), None, from.cause.clone(), None, on_started)?;
     let target = Target::Worker { name: worker.into(), worktree: worktree.map(String::from) };
-    engine.events().deliveries().delivered(project, &from.id, &target, if busy { "queued" } else { "started" }, !busy, Some(run.id));
+    engine.events().deliveries().delivered(project, &from.id, &target, if busy { DeliveryHow::Queued } else { DeliveryHow::Started }, !busy, Some(run.id));
     Ok(if busy { DeliveryOutcome::Queued } else { DeliveryOutcome::Started })
 }
 
@@ -106,7 +107,7 @@ pub fn start_worker_run_with_outputs(engine: &Engine, spec: WorkerRunSpec, on_st
             project: Some(project.to_string()),
             worktree: worktree.map(String::from),
             created_by,
-            origin: Some(origin.unwrap_or(if cause.is_some() { "trigger" } else { "event" }).into()),
+            origin: Some(origin.unwrap_or(if cause.is_some() { crate::model::RunOrigin::Trigger } else { crate::model::RunOrigin::Event })),
             trigger: cause,
             ..Default::default()
         })

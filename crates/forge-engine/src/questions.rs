@@ -35,10 +35,24 @@ pub const MAX_OPTION_CHARS: usize = 500;
 
 /// Scope of the overseer's own questions (<data>/overseer/questions.jsonl).
 pub const OVERSEER_SCOPE: &str = "_overseer";
-/// Question::triage while the overseer decides (hidden from the user).
-pub const TRIAGE_OVERSEER: &str = "overseer";
-/// Question::triage once the overseer passed it on to the user.
-pub const TRIAGE_ESCALATED: &str = "escalated";
+crate::util::wire::string_enum! {
+    /// Where a question is in the overseer's triage.
+    pub enum Triage {
+        /// The overseer decides (hidden from the user).
+        Overseer = "overseer",
+        /// The overseer passed it on to the user.
+        Escalated = "escalated",
+    }
+}
+
+crate::util::wire::string_enum! {
+    /// What kind of agent asks.
+    pub enum AskerKind {
+        Prime = "prime",
+        /// A pipeline agent node, possibly a worker.
+        Agent = "agent",
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,8 +65,7 @@ pub enum QuestionStatus {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Asker {
-    /// `prime` or `agent` (a pipeline agent node, possibly a worker).
-    pub kind: String,
+    pub kind: AskerKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,10 +79,10 @@ pub struct Asker {
 
 impl Asker {
     pub fn prime() -> Self {
-        Asker { kind: "prime".into(), run_id: None, exec_id: None, worker: None, instance: None }
+        Asker { kind: AskerKind::Prime, run_id: None, exec_id: None, worker: None, instance: None }
     }
     pub fn is_prime(&self) -> bool {
-        self.kind == "prime"
+        self.kind == AskerKind::Prime
     }
 
     /// How the overseer's lines and tools name the asker.
@@ -142,7 +155,7 @@ pub struct Question {
     pub direct: bool,
     /// "overseer" (the overseer decides first; hidden from the user) or "escalated" (passed on to the user).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub triage: Option<String>,
+    pub triage: Option<Triage>,
     /// The overseer's note when it escalated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escalation_note: Option<String>,
@@ -151,7 +164,7 @@ pub struct Question {
 impl Question {
     /// Waiting for the overseer's decision (not shown to the user yet).
     pub fn with_overseer(&self) -> bool {
-        self.status == QuestionStatus::Open && self.triage.as_deref() == Some(TRIAGE_OVERSEER)
+        self.status == QuestionStatus::Open && self.triage == Some(Triage::Overseer)
     }
 
     pub fn scope(&self) -> String {
@@ -280,10 +293,14 @@ pub fn validate_answer(q: &Question, a: &Answer) -> Result<Answer, QuestionError
 
 pub type Observer = Arc<dyn Fn(&Question) + Send + Sync>;
 
+/// Decides whether a new question of a project goes to the overseer first (the overseer's
+/// policy: which questions it takes, and whether it is able to right now).
+pub type TriageGate = Arc<dyn Fn(&str, &NewQuestion) -> bool + Send + Sync>;
+
 /// Runs INSIDE the store's lock, before a change becomes visible to anyone who
 /// reads the store, with the number of open blocking questions the asking
 /// execution has after the change. It must not call back into the store.
-pub type PreHook = Arc<dyn Fn(&Question, usize) + Send + Sync>;
+type PreHook = Arc<dyn Fn(&Question, usize) + Send + Sync>;
 
 /// What one scope holds, behind its own lock.
 #[derive(Default)]
@@ -309,7 +326,7 @@ pub struct QuestionStore {
     observers: Mutex<Vec<Observer>>,
     pre_hooks: Mutex<Vec<PreHook>>,
     /// Is the overseer able to triage right now? (unset: nothing is triaged)
-    triage_gate: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
+    triage_gate: Mutex<Option<TriageGate>>,
     overseer_dir: PathBuf,
 }
 
@@ -374,17 +391,14 @@ impl QuestionStore {
     }
 
     /// Route project questions to the overseer first while gate says it can take them.
-    pub fn set_triage_gate(&self, gate: Arc<dyn Fn() -> bool + Send + Sync>) {
+    pub fn set_triage_gate(&self, gate: TriageGate) {
         *self.triage_gate.lock().unwrap() = Some(gate);
     }
 
     fn triage_now(&self, project: Option<&str>, n: &NewQuestion) -> bool {
         let Some(project) = project else { return false };
-        if n.direct || project == OVERSEER_SCOPE || n.options.iter().any(|o| o.trim_start().to_ascii_lowercase().starts_with("done")) {
-            return false;
-        }
         let gate = self.triage_gate.lock().unwrap().clone();
-        gate.is_some_and(|g| g())
+        gate.is_some_and(|g| g(project, n))
     }
 
     pub fn add_observer(&self, o: Observer) {
@@ -533,7 +547,7 @@ impl QuestionStore {
                 answer: None,
                 explanation: None,
                 direct: n.direct,
-                triage: triage.then(|| TRIAGE_OVERSEER.to_string()),
+                triage: triage.then_some(Triage::Overseer),
                 escalation_note: None,
             };
             let rx = n.wait.then(|| {
@@ -605,10 +619,10 @@ impl QuestionStore {
             if q.status != QuestionStatus::Open {
                 return Err(QuestionError::Closed(format!("question `{id}` is already {}", status_word(q.status))));
             }
-            if q.triage.as_deref() != Some(TRIAGE_OVERSEER) {
+            if q.triage != Some(Triage::Overseer) {
                 return Err(invalid(format!("question `{id}` is not waiting for the overseer")));
             }
-            q.triage = Some(TRIAGE_ESCALATED.to_string());
+            q.triage = Some(Triage::Escalated);
             q.escalation_note = Some(note.trim().to_string()).filter(|n| !n.is_empty());
             let q = q.clone();
             self.queue(state, &q);
@@ -683,7 +697,7 @@ mod tests {
     }
 
     fn agent(run: &str, exec: &str) -> Asker {
-        Asker { kind: "agent".into(), run_id: Some(run.into()), exec_id: Some(exec.into()), worker: None, instance: None }
+        Asker { kind: AskerKind::Agent, run_id: Some(run.into()), exec_id: Some(exec.into()), worker: None, instance: None }
     }
 
     #[test]

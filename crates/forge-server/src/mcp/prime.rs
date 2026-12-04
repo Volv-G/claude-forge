@@ -495,7 +495,7 @@ impl Ctx {
             cause: None,
             created_by: Some("Prime".into()),
             outputs,
-            origin: Some("prime"),
+            origin: Some(forge_engine::RunOrigin::Prime),
             create_from_type: true,
         };
         let run = forge_engine::worker_runs::start_worker_run_with_outputs(&self.s.engine, spec, &self.s.chat.run_logger(&self.project)).map_err(|e| format!("{e:#}"))?;
@@ -723,7 +723,7 @@ mod prime_tools_tests {
         let run = c.s.engine.get_run(out["run_id"].as_str().unwrap()).unwrap();
         assert_eq!(out["worker"], "scout");
         assert_eq!(run.project_id.as_deref(), Some("demo"));
-        assert_eq!(run.origin.as_deref(), Some("prime"));
+        assert_eq!(run.origin, Some(forge_engine::RunOrigin::Prime));
         let node = &run.spec.body.nodes["turn"];
         assert_eq!(node.agent.as_ref().unwrap().worker.as_deref(), Some("scout"));
         // The prompt travels as an input (never parsed as a template) and the outputs are declared.

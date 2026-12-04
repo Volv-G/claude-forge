@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::RunOrigin;
 
 impl ChatManager {
     /// Follow the event bus: show every event on the project's chat stream and
@@ -88,7 +89,7 @@ impl ChatManager {
                 }
                 let Ok(chat) = self.chat(&pid) else { return };
                 let _ = chat.events.send(ChatEvent::Run { run: summary.clone() });
-                if summary.status != RunStatus::Running && summary.origin.as_deref() == Some("prime") && self.first_report(summary.id.clone()) {
+                if summary.status != RunStatus::Running && summary.origin == Some(RunOrigin::Prime) && self.first_report(summary.id.clone()) {
                     self.report_run_finished(&pid, &summary);
                 }
             }
@@ -101,7 +102,7 @@ impl ChatManager {
                         self.notify_overseer(format!("[forge] Worker `{worker}` of project `{pid}` (run `{run_id}`) ended a turn without end_turn after {} reminders (status unfinished).", t.retries));
                     }
                 }
-                if origin.as_deref() != Some("prime") {
+                if origin != Some(RunOrigin::Prime) {
                     return;
                 }
                 let e = &execution;

@@ -6,6 +6,28 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+crate::util::wire::string_enum! {
+    /// The level of a chat notice.
+    pub enum NoticeLevel {
+        Info = "info",
+        Success = "success",
+        Warning = "warning",
+        Error = "error",
+    }
+}
+
+crate::util::wire::string_enum! {
+    /// Who started a run.
+    pub enum RunOrigin {
+        /// The UI, the API or the CLI.
+        User = "user",
+        /// A project's Prime agent.
+        Prime = "prime",
+        Trigger = "trigger",
+        Event = "event",
+    }
+}
+
 pub const ROOT_EXECUTION_ID: &str = "root";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,9 +238,9 @@ pub struct Run {
     /// Project the run belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
-    /// Who started it: `user` (UI/API/CLI) or `prime` (a project's Prime agent).
+    /// Who started it: `user` (UI/API/CLI) or `prime` (a project's Prime agent), ...
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<String>,
+    pub origin: Option<RunOrigin>,
     /// Worktree (`<worker>/<name>`) the run works in; its path is the run's workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
@@ -258,7 +280,7 @@ pub struct RunSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<String>,
+    pub origin: Option<RunOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
     pub status: RunStatus,
@@ -360,8 +382,7 @@ pub enum LogBody {
     /// Forge's own progress/status line (project chats).
     Notice {
         text: String,
-        /// `info`, `success`, `warning` or `error`.
-        level: String,
+        level: NoticeLevel,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_id: Option<String>,
         /// Reports a Forge message that was steered into Prime's running turn (delivered mid-turn).

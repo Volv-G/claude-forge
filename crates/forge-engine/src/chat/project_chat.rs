@@ -90,12 +90,12 @@ impl ProjectChat {
         entry
     }
 
-    pub(super) fn notice(&self, text: impl Into<String>, level: &str, run_id: Option<String>) {
+    pub(super) fn notice(&self, text: impl Into<String>, level: impl Into<NoticeLevel>, run_id: Option<String>) {
         self.append(LogBody::Notice { text: text.into(), level: level.into(), run_id, steer: false });
     }
 
     /// A notice about a Forge message that went into Prime's running turn.
     pub(super) fn steered_notice(&self, text: impl Into<String>) {
-        self.append(LogBody::Notice { text: text.into(), level: "info".into(), run_id: None, steer: true });
+        self.append(LogBody::Notice { text: text.into(), level: NoticeLevel::Info, run_id: None, steer: true });
     }
 }

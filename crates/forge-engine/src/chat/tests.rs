@@ -564,7 +564,7 @@ async fn worker_target_starts_a_worker_turn_run() {
     assert_eq!(runs.len(), 1);
     let run = engine.get_run(&runs[0].id).unwrap();
     assert_eq!(run.project_id.as_deref(), Some(id.as_str()));
-    assert_eq!(run.origin.as_deref(), Some("trigger"));
+    assert_eq!(run.origin, Some(crate::model::RunOrigin::Trigger));
     assert_eq!(run.trigger, ev.cause);
     let prompt = run.arguments["message"].as_str().unwrap();
     assert!(prompt.starts_with("[event page.click from page/home") && prompt.contains("please look {{ x }}"), "{prompt}");

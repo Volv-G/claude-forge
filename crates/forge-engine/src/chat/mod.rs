@@ -17,7 +17,7 @@
 
 use crate::engine::{Engine, GlobalEvent};
 use crate::events::{DeliveryOutcome, ForgeEvent, Target};
-use crate::model::{AgentInfo, ChatImage, ExecKind, ExecStatus, Execution, LogBody, LogEntry, RunStatus, RunSummary};
+use crate::model::{AgentInfo, ChatImage, NoticeLevel, ExecKind, ExecStatus, Execution, LogBody, LogEntry, RunStatus, RunSummary};
 use crate::projects::{PrimeInfo, Project, ProjectStore};
 use crate::turn::{self, TurnCtx, TurnState, TurnStatus, Verdict};
 use crate::runtime::{CostFold, AgentError, AgentIo, AgentMessage, AgentRequest, AgentSink, PromptImage};

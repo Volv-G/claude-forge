@@ -7,3 +7,4 @@ pub mod paths;
 pub mod rate;
 pub mod secrets;
 pub mod seen;
+pub mod wire;

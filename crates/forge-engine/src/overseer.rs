@@ -8,7 +8,7 @@ use crate::chat::{ChatManager, Delivery, TurnEnd, OVERSEER_ID};
 use crate::engine::GlobalEvent;
 use crate::model::{ChatImage, LogBody, RunStatus, RunSummary};
 use crate::text::clip;
-use crate::questions::{Answer, Question, QuestionStatus, Reply, OVERSEER_SCOPE, TRIAGE_ESCALATED, TRIAGE_OVERSEER};
+use crate::questions::{Answer, NewQuestion, Question, QuestionStatus, Reply, Triage, OVERSEER_SCOPE};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use serde_json::{json, Value};
@@ -45,6 +45,12 @@ pub struct Overseer {
     changes: broadcast::Sender<OverseerChange>,
 }
 
+/// Which new questions of a project the overseer takes first: not the ones that must reach the
+/// user directly, not its own, and not "done?" confirmations.
+fn triage_policy(project: &str, n: &NewQuestion) -> bool {
+    !(n.direct || project == OVERSEER_SCOPE || n.options.iter().any(|o| o.trim_start().to_ascii_lowercase().starts_with("done")))
+}
+
 impl Overseer {
     /// Start following the engine. Needs a Tokio runtime.
     pub fn new(chat: Arc<ChatManager>) -> Arc<Self> {
@@ -66,7 +72,7 @@ impl Overseer {
         let weak = Arc::downgrade(&o);
         engine.questions().set_triage_gate(Arc::new({
             let w = weak.clone();
-            move || w.upgrade().is_some_and(|o| o.available())
+            move |project: &str, n: &NewQuestion| triage_policy(project, n) && w.upgrade().is_some_and(|o| o.available())
         }));
         engine.questions().add_observer(Arc::new({
             let w = weak.clone();
@@ -283,9 +289,9 @@ impl Overseer {
         let q = self.chat.engine().questions().get(project, qid).with_context(|| format!("question `{qid}` not found in project `{project}`"))?;
         anyhow::ensure!(q.status == QuestionStatus::Open, "question {qid} is already {}", crate::questions::status_word(q.status));
         anyhow::ensure!(!q.direct, "question {qid} is for the user directly; you can't answer it");
-        match q.triage.as_deref() {
-            Some(TRIAGE_OVERSEER) => Ok(q),
-            Some(TRIAGE_ESCALATED) => anyhow::bail!("question {qid} was already escalated to the user"),
+        match &q.triage {
+            Some(Triage::Overseer) => Ok(q),
+            Some(Triage::Escalated) => anyhow::bail!("question {qid} was already escalated to the user"),
             _ => anyhow::bail!("question {qid} is not waiting for the overseer (it was put to the user)"),
         }
     }
@@ -318,7 +324,7 @@ impl Overseer {
                     "user (asked by you)"
                 } else if q.with_overseer() {
                     "overseer (you: answer_question or escalate_question)"
-                } else if q.triage.as_deref() == Some(TRIAGE_ESCALATED) {
+                } else if q.triage == Some(Triage::Escalated) {
                     "user (escalated)"
                 } else {
                     "user"
@@ -405,7 +411,7 @@ impl Overseer {
             "prime": {"state": state, "busy": st.busy, "queued": st.queued, "model": p.prime.model, "can_edit": p.prime.can_edit, "last_error": st.last_error, "last_turn": st.last_turn},
             "active_runs": mine.iter().filter(|r| r.status == RunStatus::Running).count(),
             "open_questions": qs.iter().filter(|q| !q.with_overseer()).count(),
-            "escalated_questions": qs.iter().filter(|q| q.triage.as_deref() == Some(TRIAGE_ESCALATED)).count(),
+            "escalated_questions": qs.iter().filter(|q| q.triage == Some(Triage::Escalated)).count(),
             "triage_questions": qs.iter().filter(|q| q.with_overseer()).count(),
             "workers": p.workers.len(),
             "last_activity": self.chat.last_entry_at(id).into_iter().chain(last_run).max(),
@@ -614,7 +620,7 @@ mod tests {
         e.chat.hold_for_test(OVERSEER_ID);
         let qs = e.engine.questions();
         let (q1, _) = e.engine.ask_human_prime(&e.project, &nq(false, &["a", "b"], false)).unwrap();
-        assert_eq!(q1.triage.as_deref(), Some(TRIAGE_OVERSEER));
+        assert_eq!(q1.triage, Some(Triage::Overseer));
         assert!(q1.with_overseer());
         let routed = notices(&e, "[project demo] question Q1 needs triage");
         assert_eq!(routed.len(), 1, "the overseer is told at once");
@@ -673,12 +679,12 @@ mod tests {
         let (_, _, _, mut rx) = e.chat.subscribe(&e.project).unwrap();
         let (q, _) = e.engine.ask_human_prime(&e.project, &nq(false, &["a", "b"], false)).unwrap();
         let q = e.o.escalate_question(&e.project, &q.id, "pricing decision, I'd pick a").unwrap();
-        assert_eq!((q.triage.as_deref(), q.escalation_note.as_deref()), (Some(TRIAGE_ESCALATED), Some("pricing decision, I'd pick a")));
+        assert_eq!((q.triage.clone(), q.escalation_note.as_deref()), (Some(Triage::Escalated), Some("pricing decision, I'd pick a")));
         assert!(!q.with_overseer(), "now visible to the user");
         let mut seen = false;
         while let Ok(ev) = rx.try_recv() {
             if let crate::chat::ChatEvent::Question { question } = ev {
-                seen |= question.triage.as_deref() == Some(TRIAGE_ESCALATED) && question.escalation_note.is_some();
+                seen |= question.triage == Some(Triage::Escalated) && question.escalation_note.is_some();
             }
         }
         assert!(seen, "the project's chat stream carries the escalated question");
@@ -698,7 +704,7 @@ mod tests {
         let (q1, _) = e.engine.ask_human_prime(&e.project, &nq(false, &["a"], false)).unwrap();
         e.o.on_turn_end(TurnEnd { project: OVERSEER_ID.into(), from_overseer: false, reply: String::new(), ok: false });
         let q1 = e.engine.questions().get(&e.project, &q1.id).unwrap();
-        assert_eq!(q1.triage.as_deref(), Some(TRIAGE_ESCALATED));
+        assert_eq!(q1.triage, Some(Triage::Escalated));
         assert!(q1.escalation_note.unwrap().contains("unavailable"));
         let _ = std::fs::remove_dir_all(&e.root);
 
@@ -708,7 +714,7 @@ mod tests {
         let (q, _) = e.engine.ask_human_prime(&e.project, &nq(false, &["a"], false)).unwrap();
         let mut esc = false;
         for _ in 0..600 {
-            esc = e.engine.questions().get(&e.project, &q.id).unwrap().triage.as_deref() == Some(TRIAGE_ESCALATED);
+            esc = e.engine.questions().get(&e.project, &q.id).unwrap().triage == Some(Triage::Escalated);
             if esc {
                 break;
             }

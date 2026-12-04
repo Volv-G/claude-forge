@@ -108,7 +108,7 @@ pub struct StartRunRequest {
     pub created_by: Option<String>,
     /// `user` (default) or `prime`. Set by the server, never from the body.
     #[serde(skip)]
-    pub origin: Option<String>,
+    pub origin: Option<RunOrigin>,
     /// The trigger starting this run. Set by the trigger system, never from the body.
     #[serde(skip)]
     pub trigger: Option<crate::events::TriggerCause>,
@@ -667,7 +667,7 @@ impl Engine {
             workspace,
             label: req.label.clone().filter(|l| !l.trim().is_empty()),
             created_by: req.created_by.clone(),
-            origin: req.origin.clone().unwrap_or_else(|| "user".into()),
+            origin: req.origin.clone().unwrap_or(RunOrigin::User),
             trigger: req.trigger.clone(),
         })
     }
@@ -782,7 +782,7 @@ pub struct RunPlan {
     workspace: PathBuf,
     label: Option<String>,
     created_by: Option<String>,
-    origin: String,
+    origin: RunOrigin,
     trigger: Option<crate::events::TriggerCause>,
 }
 

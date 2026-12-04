@@ -314,7 +314,7 @@ async fn overlap_skip_queue_parallel() {
     let r = e.engine.get_run(&first.run_id.unwrap()).unwrap();
     assert_eq!(r.trigger, Some(TriggerCause { trigger: skip.id.clone(), depth: 1 }));
     assert_eq!(r.created_by.as_deref(), Some("trigger:s"));
-    assert_eq!(r.origin.as_deref(), Some("trigger"));
+    assert_eq!(r.origin, Some(crate::model::RunOrigin::Trigger));
 }
 
 #[tokio::test]

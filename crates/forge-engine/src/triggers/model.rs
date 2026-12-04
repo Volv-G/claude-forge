@@ -83,11 +83,23 @@ pub enum TriggerTarget {
     },
 }
 
+crate::util::wire::string_enum! {
+    /// What a firing came to.
+    pub enum OutcomeStatus {
+        Started = "started",
+        Delivered = "delivered",
+        /// Held until the running run ends.
+        Queued = "queued",
+        Skipped = "skipped",
+        Failed = "failed",
+    }
+}
+
 /// What a firing did. `status`: `started` (run id), `delivered`, `queued`
 /// (held until the running run ends), `skipped` (reason), `failed` (reason).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Outcome {
-    pub status: String,
+    pub status: OutcomeStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

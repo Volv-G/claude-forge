@@ -31,7 +31,7 @@ mod store;
 mod template;
 mod webhook_auth;
 
-pub use model::{Overlap, Caps, Filter, Source, TriggerTarget, Outcome, Trigger, HistoryEntry, TriggerError};
+pub use model::{Overlap, Caps, Filter, Source, TriggerTarget, Outcome, OutcomeStatus, Trigger, HistoryEntry, TriggerError};
 pub use schedule::{Cadence, parse_every, parse_cron, local_tz, parse_tz, Schedule};
 pub use template::{validate_template, render_value, render_string, render_json};
 pub use matching::{event_matches};

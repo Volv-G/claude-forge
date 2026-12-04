@@ -336,7 +336,7 @@ impl ChatManager {
         self.deliver_to_prime(&chat, text);
     }
 
-    pub fn notice(&self, project: &str, text: impl Into<String>, level: &str, run_id: Option<String>) {
+    pub fn notice(&self, project: &str, text: impl Into<String>, level: impl Into<NoticeLevel>, run_id: Option<String>) {
         if let Ok(chat) = self.chat(project) {
             chat.notice(text, level, run_id);
         }

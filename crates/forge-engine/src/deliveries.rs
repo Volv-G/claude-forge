@@ -37,6 +37,15 @@ impl DeliveryStatus {
     }
 }
 
+crate::util::wire::string_enum! {
+    /// How a target took an event.
+    pub enum DeliveryHow {
+        Started = "started",
+        Steered = "steered",
+        Queued = "queued",
+    }
+}
+
 /// One event delivery to one target. This is exactly what the public page stream shows.
 #[derive(Debug, Clone, Serialize)]
 pub struct DeliveryRec {
@@ -45,8 +54,8 @@ pub struct DeliveryRec {
     pub ty: String,
     pub target: String,
     pub status: DeliveryStatus,
-    /// `started`, `steered` or `queued` once delivered.
-    pub how: Option<String>,
+    /// Once delivered.
+    pub how: Option<DeliveryHow>,
     pub sent: DateTime<Utc>,
     pub updated: DateTime<Utc>,
     #[serde(skip)]
@@ -137,13 +146,13 @@ impl Deliveries {
 
     /// The target took the event: `how` is `started`, `steered` or `queued`;
     /// `working` when its turn is running now. `run` is the worker run that carries it.
-    pub fn delivered(&self, project: &str, event: &str, target: &Target, how: &str, working: bool, run: Option<String>) {
+    pub fn delivered(&self, project: &str, event: &str, target: &Target, how: DeliveryHow, working: bool, run: Option<String>) {
         let label = target.label();
         self.update(project, |r| {
             if r.id != event || r.target != label {
                 return false;
             }
-            r.how = Some(how.into());
+            r.how = Some(how.clone());
             if run.is_some() {
                 r.run = run.clone();
             }
@@ -175,7 +184,7 @@ impl Deliveries {
         self.update(project, |r| {
             if r.id == event && r.target == label && r.status == DeliveryStatus::Working {
                 r.status = DeliveryStatus::Delivered;
-                r.how = Some("queued".into());
+                r.how = Some(DeliveryHow::Queued);
                 true
             } else {
                 false
@@ -212,9 +221,9 @@ mod tests {
         let mut rx = d.subscribe();
         d.sent("p", "home", "e1", "page.click", &[Target::Prime]);
         assert_eq!(st(&d, "e1"), vec![("prime".into(), DeliveryStatus::Sent)]);
-        d.delivered("p", "e1", &Target::Prime, "started", true, None);
+        d.delivered("p", "e1", &Target::Prime, DeliveryHow::Started, true, None);
         assert_eq!(st(&d, "e1")[0].1, DeliveryStatus::Working);
-        assert_eq!(d.recent("p", "home")[0].how.as_deref(), Some("started"));
+        assert_eq!(d.recent("p", "home")[0].how, Some(DeliveryHow::Started));
         d.prime_turn_ended("p", true);
         assert_eq!(st(&d, "e1")[0].1, DeliveryStatus::Done);
         assert_eq!(rx.try_recv().unwrap().rec.status, DeliveryStatus::Sent);
@@ -226,7 +235,7 @@ mod tests {
     fn queued_waits_for_the_next_turn_and_failure_sticks() {
         let d = Deliveries::new();
         d.sent("p", "home", "e1", "page.ask", &[Target::Prime]);
-        d.delivered("p", "e1", &Target::Prime, "queued", false, None);
+        d.delivered("p", "e1", &Target::Prime, DeliveryHow::Queued, false, None);
         assert_eq!(st(&d, "e1")[0].1, DeliveryStatus::Delivered);
         d.prime_turn_ended("p", true); // the running turn ends: the queued one is not part of it
         assert_eq!(st(&d, "e1")[0].1, DeliveryStatus::Delivered);
@@ -244,7 +253,7 @@ mod tests {
         let w = Target::Worker { name: "coder".into(), worktree: None };
         d.sent("p", "home", "e1", "page.go", &[Target::Prime, w.clone()]);
         d.failed("p", "e1", &Target::Prime);
-        d.delivered("p", "e1", &w, "started", true, Some("run-1".into()));
+        d.delivered("p", "e1", &w, DeliveryHow::Started, true, Some("run-1".into()));
         d.run_ended("run-1", true);
         assert_eq!(st(&d, "e1"), vec![("prime".into(), DeliveryStatus::Failed), ("worker:coder".into(), DeliveryStatus::Done)]);
     }
@@ -258,7 +267,7 @@ mod tests {
         let all = d.recent("p", "home");
         assert_eq!(all.len(), KEEP_PER_PAGE);
         assert_eq!(all.last().unwrap().id, "e29");
-        d.delivered("p", "e29", &Target::Prime, "steered", true, Some("secret-run".into()));
+        d.delivered("p", "e29", &Target::Prime, DeliveryHow::Steered, true, Some("secret-run".into()));
         let v = serde_json::to_value(d.recent("p", "home").last().unwrap()).unwrap();
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort();

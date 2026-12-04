@@ -25,7 +25,7 @@ pub struct ExecIdentity {
 #[derive(Debug, Clone)]
 pub enum GlobalEvent {
     Run(RunSummary),
-    Execution { run_id: String, project_id: Option<String>, origin: Option<String>, execution: Box<Execution> },
+    Execution { run_id: String, project_id: Option<String>, origin: Option<RunOrigin>, execution: Box<Execution> },
 }
 
 pub(crate) struct ExecControl {
@@ -135,7 +135,7 @@ impl RunPersist {
 pub struct RunHandle {
     pub id: String,
     pub(crate) project_id: Option<String>,
-    pub(crate) origin: Option<String>,
+    pub(crate) origin: Option<RunOrigin>,
     pub(crate) global: broadcast::Sender<GlobalEvent>,
     pub(crate) state: Mutex<Run>,
     pub(crate) seq: AtomicU64,

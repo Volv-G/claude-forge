@@ -1,4 +1,5 @@
 use super::*;
+use crate::deliveries::DeliveryHow;
 
 pub(super) enum Pending {
     User { text: String, author: String, images: Vec<ChatImage> },
@@ -82,9 +83,9 @@ impl ChatManager {
             // Under the state lock, so a turn can't take the queue between delivery and tracking.
             if let Some(ev) = event {
                 let how = match outcome {
-                    DeliveryOutcome::Started => "started",
-                    DeliveryOutcome::Steered => "steered",
-                    _ => "queued",
+                    DeliveryOutcome::Started => DeliveryHow::Started,
+                    DeliveryOutcome::Steered => DeliveryHow::Steered,
+                    _ => DeliveryHow::Queued,
                 };
                 self.engine.events().deliveries().delivered(&ev.project, &ev.id, &Target::Prime, how, outcome != DeliveryOutcome::Queued, None);
             }
