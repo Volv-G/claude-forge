@@ -7,7 +7,7 @@
 use crate::types::knowledge::KIND_INVESTIGATOR;
 
 mod resolve;
-pub use resolve::{project_json, resolve, summary_line, types_json, worker_json, ResolvedWorker};
+pub use resolve::{model_of, project_json, resolve, summary_line, types_json, worker_json, ResolvedWorker};
 
 pub struct WorkerType {
     /// `coder`; also the default worker name.
@@ -17,6 +17,8 @@ pub struct WorkerType {
     pub summary: &'static str,
     pub role: &'static str,
     pub model: Option<&'static str>,
+    /// Shipped effort (`None` for every built-in type: Claude Code's default).
+    pub effort: Option<&'static str>,
     pub permission_mode: Option<&'static str>,
     pub allowed_tools: &'static [&'static str],
     pub disallowed_tools: &'static [&'static str],
@@ -33,6 +35,7 @@ pub static WORKER_TYPES: &[WorkerType] = &[
         summary: "implements tasks and addresses review/test feedback",
         role: include_str!("worker_types/coder.md"),
         model: Some("sonnet"),
+        effort: None,
         permission_mode: Some("acceptEdits"),
         allowed_tools: &["Read", "Edit", "Write", "Glob", "Grep", "Bash"],
         disallowed_tools: &[],
@@ -44,6 +47,7 @@ pub static WORKER_TYPES: &[WorkerType] = &[
         summary: "reviews uncommitted changes against the task, read-only",
         role: include_str!("worker_types/reviewer.md"),
         model: Some("sonnet"),
+        effort: None,
         permission_mode: None,
         allowed_tools: READ_ONLY_TOOLS,
         disallowed_tools: NO_WRITE,
@@ -55,6 +59,7 @@ pub static WORKER_TYPES: &[WorkerType] = &[
         summary: "finds things out and records them in the knowledge base (the only kind that writes it)",
         role: include_str!("worker_types/investigator.md"),
         model: Some("sonnet"),
+        effort: None,
         permission_mode: None,
         allowed_tools: &["Read", "Glob", "Grep", "Bash", "WebSearch", "WebFetch"],
         disallowed_tools: NO_WRITE,
@@ -66,6 +71,7 @@ pub static WORKER_TYPES: &[WorkerType] = &[
         summary: "writes design documents (and interactive pages when asked)",
         role: include_str!("worker_types/designer.md"),
         model: Some("opus"),
+        effort: None,
         permission_mode: Some("acceptEdits"),
         allowed_tools: &[
             "Read",
@@ -91,6 +97,7 @@ pub static WORKER_TYPES: &[WorkerType] = &[
         summary: "reviews designs against the request and the code, read-only",
         role: include_str!("worker_types/design-reviewer.md"),
         model: Some("opus"),
+        effort: None,
         permission_mode: None,
         allowed_tools: READ_ONLY_TOOLS,
         disallowed_tools: NO_WRITE,
@@ -102,6 +109,7 @@ pub static WORKER_TYPES: &[WorkerType] = &[
         summary: "audits one area in depth and reports findings, read-only (one worker per area)",
         role: include_str!("worker_types/auditor.md"),
         model: Some("opus"),
+        effort: None,
         permission_mode: None,
         allowed_tools: READ_ONLY_TOOLS,
         disallowed_tools: NO_WRITE,

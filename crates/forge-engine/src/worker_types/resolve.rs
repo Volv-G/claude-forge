@@ -3,6 +3,7 @@
 
 use super::{worker_type, WORKER_TYPES};
 use crate::projects::{Project, Worker};
+use crate::types::models::{ModelResolution, ModelSource, AUTO_MODEL};
 use serde::Serialize;
 
 /// A worker's effective definition: template plus the worker's overrides plus the
@@ -11,9 +12,44 @@ use serde::Serialize;
 pub struct ResolvedWorker {
     pub role: String,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub permission_mode: Option<String>,
     pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
+}
+
+/// The model and effort of a turn of `w`, and where the model came from. Each field takes the first of
+/// node > worker > project default for the worker's type > the type's shipped value > none (Claude
+/// Code's default). `auto` (the advisor, not built yet) resolves to the middle entry of the project's
+/// `models.allowed`. An effort the resolved model doesn't support is dropped (`effort_dropped`).
+pub fn model_of(w: &Worker, p: &Project, node_model: Option<&str>, node_effort: Option<&str>) -> ModelResolution {
+    let t = w.worker_type.as_deref().and_then(worker_type);
+    let pd = w.worker_type.as_deref().and_then(|id| p.models.type_defaults.get(id));
+    let some = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let pick = |levels: [(Option<String>, ModelSource); 4]| levels.into_iter().find_map(|(v, s)| v.map(|v| (v, s)));
+    let model = pick([
+        (some(node_model), ModelSource::Node),
+        (w.model.clone(), ModelSource::Worker),
+        (pd.and_then(|c| c.model.clone()), ModelSource::ProjectTypeDefault),
+        (t.and_then(|t| t.model).map(str::to_string), ModelSource::Type),
+    ]);
+    let effort = pick([
+        (some(node_effort), ModelSource::Node),
+        (w.effort.clone(), ModelSource::Worker),
+        (pd.and_then(|c| c.effort.clone()), ModelSource::ProjectTypeDefault),
+        (t.and_then(|t| t.effort).map(str::to_string), ModelSource::Type),
+    ])
+    .map(|(e, _)| e);
+    let (mut model, source) = match model {
+        Some((m, s)) => (Some(m), s),
+        None => (None, ModelSource::Default),
+    };
+    if model.as_deref() == Some(AUTO_MODEL) {
+        let a = &p.models.allowed;
+        model = a.get(a.len() / 2).cloned();
+    }
+    let dropped = matches!((&model, &effort), (Some(m), Some(e)) if !crate::types::models::effort_supported(m, e));
+    ModelResolution { model, effort: if dropped { None } else { effort }, source, effort_dropped: dropped }
 }
 
 fn strs(v: &[&str]) -> Vec<String> {
@@ -42,9 +78,11 @@ pub fn resolve(w: &Worker, p: &Project) -> ResolvedWorker {
         parts.push(if t.is_some() { format!("## Your assignment\n{own}") } else { own.to_string() });
     }
     let or_tpl = |own: &Option<String>, tpl: Option<&'static str>| own.clone().or(tpl.map(str::to_string));
+    let m = model_of(w, p, None, None);
     ResolvedWorker {
         role: parts.join("\n\n"),
-        model: or_tpl(&w.model, t.and_then(|t| t.model)),
+        model: m.model,
+        effort: m.effort,
         permission_mode: or_tpl(&w.permission_mode, t.and_then(|t| t.permission_mode)),
         allowed_tools: if w.allowed_tools.is_empty() { t.map(|t| strs(t.allowed_tools)).unwrap_or_default() } else { w.allowed_tools.clone() },
         disallowed_tools: if w.disallowed_tools.is_empty() { t.map(|t| strs(t.disallowed_tools)).unwrap_or_default() } else { w.disallowed_tools.clone() },
@@ -80,7 +118,7 @@ pub fn types_json() -> serde_json::Value {
         .map(|t| {
             serde_json::json!({
                 "id": t.id, "display_name": t.display_name, "summary": t.summary, "role": t.role,
-                "model": t.model, "permission_mode": t.permission_mode,
+                "model": t.model, "effort": t.effort, "permission_mode": t.permission_mode,
                 "allowed_tools": t.allowed_tools, "disallowed_tools": t.disallowed_tools, "kind": t.kind,
             })
         })
@@ -122,6 +160,7 @@ mod tests {
         w.role = def.role;
         w.worker_type = def.worker_type;
         w.model = def.model;
+        w.effort = def.effort;
         w.permission_mode = def.permission_mode;
         w.allowed_tools = def.allowed_tools;
         w.disallowed_tools = def.disallowed_tools;
@@ -155,6 +194,62 @@ mod tests {
         assert_eq!(r.allowed_tools, vec!["Read"]);
         assert!(r.disallowed_tools.is_empty());
         assert!(r.role.ends_with("## Your assignment\nextra"));
+    }
+
+    fn resolved(w: &Worker, p: &Project, nm: Option<&str>, ne: Option<&str>) -> ModelResolution {
+        model_of(w, p, nm, ne)
+    }
+
+    #[test]
+    fn model_precedence_and_source() {
+        use crate::types::models::{ModelChoice, ModelSource as S};
+        let mut p = project(None);
+        let mut w = worker(&p, crate::projects::WorkerDefaults { worker_type: Some("coder".into()), ..Default::default() });
+        // type
+        let r = resolved(&w, &p, None, None);
+        assert_eq!((r.model.as_deref(), r.effort.as_deref(), r.source), (Some("sonnet"), None, S::Type));
+        // project default for the type beats the type
+        p.models.type_defaults.insert("coder".into(), ModelChoice { model: Some("opus".into()), effort: Some("high".into()) });
+        let r = resolved(&w, &p, None, None);
+        assert_eq!((r.model.as_deref(), r.effort.as_deref(), r.source), (Some("opus"), Some("high"), S::ProjectTypeDefault));
+        // other types are unaffected
+        let rv = worker(&p, crate::projects::WorkerDefaults { worker_type: Some("reviewer".into()), ..Default::default() });
+        assert_eq!(resolved(&rv, &p, None, None).source, S::Type);
+        // worker beats the project default; effort follows its own chain
+        w.model = Some("sonnet".into());
+        let r = resolved(&w, &p, None, None);
+        assert_eq!((r.model.as_deref(), r.effort.as_deref(), r.source), (Some("sonnet"), Some("high"), S::Worker));
+        w.effort = Some("low".into());
+        assert_eq!(resolved(&w, &p, None, None).effort.as_deref(), Some("low"));
+        // node beats all
+        let r = resolved(&w, &p, Some("opus"), Some("max"));
+        assert_eq!((r.model.as_deref(), r.effort.as_deref(), r.source), (Some("opus"), Some("max"), S::Node));
+        // custom worker without anything: Claude Code's default
+        let c = worker(&p, crate::projects::WorkerDefaults { role: "r".into(), ..Default::default() });
+        let r = resolved(&c, &p, None, None);
+        assert_eq!((r.model, r.effort, r.source), (None, None, S::Default));
+    }
+
+    #[test]
+    fn effort_is_dropped_when_the_model_does_not_support_it() {
+        let mut p = project(None);
+        let mut w = worker(&p, crate::projects::WorkerDefaults { worker_type: Some("coder".into()), ..Default::default() });
+        w.effort = Some("high".into());
+        w.model = Some("haiku".into());
+        let r = resolved(&w, &p, None, None);
+        assert_eq!((r.model.as_deref(), r.effort, r.effort_dropped), (Some("haiku"), None, true));
+        // a project default of haiku plus the worker's own effort: dropped at resolution
+        w.model = None;
+        p.models.type_defaults.insert("coder".into(), crate::types::models::ModelChoice { model: Some("haiku".into()), effort: None });
+        assert!(resolved(&w, &p, None, None).effort_dropped);
+        // no model resolved (Claude's default): the effort stays
+        let mut c = worker(&p, crate::projects::WorkerDefaults { role: "r".into(), ..Default::default() });
+        c.effort = Some("max".into());
+        let r = resolved(&c, &p, None, None);
+        assert_eq!((r.effort.as_deref(), r.effort_dropped), (Some("max"), false));
+        // auto resolves to the middle allowed model
+        c.model = Some("auto".into());
+        assert_eq!(resolved(&c, &p, None, None).model.as_deref(), Some("sonnet"));
     }
 
     #[test]

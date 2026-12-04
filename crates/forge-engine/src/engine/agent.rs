@@ -39,6 +39,8 @@ pub(super) struct WorkerLease {
     instance: String,
     /// Whether the node resumes the worker's stored session (which may no longer exist).
     pub(super) resumed: bool,
+    /// The model and effort this node runs with and where they came from.
+    pub(super) models: crate::types::models::ModelResolution,
     /// What to store when the lease ends: the session id and the cumulative cost of the session.
     session: Option<String>,
     cost: Option<f64>,
@@ -66,6 +68,7 @@ impl WorkerLease {
                 worker_type: None,
                 role: a.system_prompt.clone().unwrap_or_default(),
                 model: a.model.clone(),
+                effort: a.effort.clone(),
                 permission_mode: a.permission_mode.clone(),
                 allowed_tools: a.allowed_tools.clone(),
                 disallowed_tools: a.disallowed_tools.clone(),
@@ -101,7 +104,12 @@ impl WorkerLease {
         if !resolved.role.trim().is_empty() {
             req.system_prompt = Some(worker_system_prompt(&resolved.role, req.system_prompt.take()));
         }
-        req.model = req.model.take().or(resolved.model);
+        let models = match projects.get(&project) {
+            Some(p) => crate::worker_types::model_of(&w, &p, req.model.as_deref(), req.effort.as_deref()),
+            None => return Err(Outcome::failed(Value::Null, format!("project `{project}` was removed"))),
+        };
+        req.model = models.model.clone();
+        req.effort = models.effort.clone();
         req.permission_mode = req.permission_mode.take().or(resolved.permission_mode);
         if req.allowed_tools.is_empty() {
             req.allowed_tools = resolved.allowed_tools;
@@ -137,7 +145,7 @@ impl WorkerLease {
         }
         req.session_name = Some(format!("forge worker {project}/{name}"));
         projects.set_worker_busy(&project, &name, &instance, true);
-        Ok(WorkerLease { projects, project, name, instance, resumed, session: None, cost: None, lock: Some(guard) })
+        Ok(WorkerLease { projects, project, name, instance, resumed, models, session: None, cost: None, lock: Some(guard) })
     }
 
     /// Store the last turn of this execution on the worker's instance.
@@ -461,7 +469,14 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
         return Outcome::cancelled();
     }
 
+    let models = lease.as_ref().map(|l| l.models.clone()).unwrap_or_else(|| {
+        let source = if req.model.is_some() { crate::types::models::ModelSource::Node } else { crate::types::models::ModelSource::Default };
+        crate::types::models::ModelResolution { model: req.model.clone(), effort: req.effort.clone(), source, effort_dropped: false }
+    });
     sink.update_agent(|info| {
+        info.effort = models.effort.clone();
+        info.effort_dropped = models.effort_dropped;
+        info.model_source = Some(models.source);
         info.runtime = runtime_name.clone();
         info.num_turns = 0;
         info.cost_usd = 0.0;

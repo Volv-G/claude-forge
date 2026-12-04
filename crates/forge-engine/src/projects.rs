@@ -31,6 +31,9 @@ pub struct Worker {
     pub worker_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Effort level (`--effort`); a typed worker inherits it from the project default and the type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     #[serde(default)]
@@ -93,6 +96,7 @@ impl Worker {
             kind: None,
             worker_type: None,
             model: None,
+            effort: None,
             permission_mode: None,
             allowed_tools: vec![],
             disallowed_tools: vec![],
@@ -152,6 +156,8 @@ pub struct PrimeInfo {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// An imported Claude Code session Prime's next conversation forks from
     /// (`--resume <id> --fork-session`); cleared once Prime has its own session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,7 +187,7 @@ fn default_can_edit() -> bool {
 
 impl Default for PrimeInfo {
     fn default() -> Self {
-        PrimeInfo { session_id: None, model: None, fork_from: None, resumed_from: None, can_edit: true, session_cost_usd: 0.0, last_turn: None }
+        PrimeInfo { session_id: None, model: None, effort: None, fork_from: None, resumed_from: None, can_edit: true, session_cost_usd: 0.0, last_turn: None }
     }
 }
 
@@ -240,6 +246,9 @@ pub struct Project {
     /// or passwords here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_context: Option<String>,
+    /// Model settings: per-type defaults and the optimizer's mode (docs/design/self-improvement.md).
+    #[serde(default, skip_serializing_if = "crate::types::models::ModelSettings::is_default")]
+    pub models: crate::types::models::ModelSettings,
 }
 
 pub const MAX_WORKER_CONTEXT_CHARS: usize = 4000;
@@ -291,6 +300,8 @@ pub struct ProjectPatch {
     pub description: Option<String>,
     /// Model for Prime; empty = default.
     pub prime_model: Option<String>,
+    /// Effort for Prime; empty = default.
+    pub prime_effort: Option<String>,
     pub prime_can_edit: Option<bool>,
     /// Archive or restore.
     pub archived: Option<bool>,
@@ -305,6 +316,77 @@ pub struct ProjectPatch {
     /// `{auto_recall?, k?}`.
     pub knowledge: Option<serde_json::Value>,
     pub worker_context: Option<String>,
+    /// `{type_defaults?: {<type>: {model?, effort?} | null}, selection?, allowed?}`: `type_defaults` entries
+    /// are merged (`null` or `{}` removes one), `allowed` replaces the list.
+    pub models: Option<serde_json::Value>,
+}
+
+/// Apply a `models` patch (see [ProjectPatch::models]) to `cur`, validating everything.
+pub fn apply_models_patch(cur: &crate::types::models::ModelSettings, v: &serde_json::Value) -> std::result::Result<crate::types::models::ModelSettings, String> {
+    use crate::types::models::*;
+    let o = v.as_object().ok_or("models must be an object {type_defaults?, selection?, allowed?}")?;
+    if let Some(k) = o.keys().find(|k| !["type_defaults", "selection", "allowed"].contains(&k.as_str())) {
+        return Err(format!("models: unknown field `{k}`"));
+    }
+    let mut out = cur.clone();
+    if let Some(td) = o.get("type_defaults") {
+        let td = td.as_object().ok_or("models.type_defaults must be an object {<worker type>: {model?, effort?}}")?;
+        for (ty, c) in td {
+            if crate::worker_types::worker_type(ty).is_none() {
+                return Err(crate::worker_types::unknown_type_error(ty));
+            }
+            if c.is_null() {
+                out.type_defaults.shift_remove(ty);
+                continue;
+            }
+            let c = c.as_object().ok_or_else(|| format!("models.type_defaults.{ty} must be an object {{model?, effort?}}"))?;
+            if let Some(k) = c.keys().find(|k| *k != "model" && *k != "effort") {
+                return Err(format!("models.type_defaults.{ty}: unknown field `{k}`"));
+            }
+            let field = |name: &str| -> std::result::Result<Option<&str>, String> {
+                match c.get(name) {
+                    None | Some(serde_json::Value::Null) => Ok(None),
+                    Some(serde_json::Value::String(s)) => Ok(Some(s.as_str())),
+                    Some(_) => Err(format!("models.type_defaults.{ty}.{name} must be a string")),
+                }
+            };
+            let model = match field("model")? {
+                Some(m) => normalize_model(m, ty != crate::types::knowledge::KIND_INVESTIGATOR).map_err(|e| format!("models.type_defaults.{ty}: {e}"))?,
+                None => None,
+            };
+            let effort = match field("effort")? {
+                Some(e) => normalize_effort(e).map_err(|e| format!("models.type_defaults.{ty}: {e}"))?,
+                None => None,
+            };
+            // The pair is checked against the effective model (the type's shipped one when none is set).
+            let eff_model = model.clone().or_else(|| crate::worker_types::worker_type(ty).and_then(|t| t.model).map(str::to_string));
+            check_pair(eff_model.as_deref(), effort.as_deref()).map_err(|e| format!("models.type_defaults.{ty}: {e}"))?;
+            if model.is_none() && effort.is_none() {
+                out.type_defaults.shift_remove(ty);
+            } else {
+                out.type_defaults.insert(ty.clone(), ModelChoice { model, effort });
+            }
+        }
+    }
+    if let Some(s) = o.get("selection") {
+        out.selection = SelectionMode::parse(s.as_str().ok_or("models.selection must be a string (off, advise, auto)")?)?;
+    }
+    if let Some(a) = o.get("allowed") {
+        let arr = a.as_array().ok_or("models.allowed must be a list of models")?;
+        let mut list = Vec::new();
+        for m in arr {
+            let m = m.as_str().ok_or("models.allowed must be a list of strings")?;
+            let m = normalize_model(m, false).map_err(|e| format!("models.allowed: {e}"))?.ok_or("models.allowed: empty model")?;
+            if !list.contains(&m) {
+                list.push(m);
+            }
+        }
+        if list.is_empty() {
+            return Err("models.allowed must not be empty".into());
+        }
+        out.allowed = list;
+    }
+    Ok(out)
 }
 
 /// Parse `{auto_recall?: bool, k?: 1..=10}`.
@@ -382,6 +464,7 @@ pub struct WorkerDefaults {
     /// `None` = not given (keep the current type), `Some("")` = detach, `Some(id)` = link to a built-in type.
     pub worker_type: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub permission_mode: Option<String>,
     pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
@@ -564,6 +647,7 @@ impl ProjectStore {
             git_identity: None,
             knowledge: Default::default(),
             worker_context: None,
+            models: Default::default(),
         };
         self.save(&p)?;
         projects.insert(id, p.clone());
@@ -595,6 +679,23 @@ impl ProjectStore {
             Some(c) => Some(normalize_worker_context(c).map_err(ProjectError::Invalid)?),
             None => None,
         };
+        let models = match &patch.models {
+            Some(v) => Some(apply_models_patch(&current.models, v).map_err(invalid)?),
+            None => None,
+        };
+        let prime_model = match &patch.prime_model {
+            Some(m) => Some(crate::types::models::normalize_model(m, false).map_err(invalid)?),
+            None => None,
+        };
+        let prime_effort = match &patch.prime_effort {
+            Some(e) => Some(crate::types::models::normalize_effort(e).map_err(invalid)?),
+            None => None,
+        };
+        {
+            let m = prime_model.clone().unwrap_or_else(|| current.prime.model.clone());
+            let e = prime_effort.clone().unwrap_or_else(|| current.prime.effort.clone());
+            crate::types::models::check_pair(m.as_deref(), e.as_deref()).map_err(invalid)?;
+        }
         let edit_change = patch.prime_can_edit.filter(|e| *e != current.prime.can_edit);
         let archive_change = patch.archived.filter(|a| *a != current.archived_at.is_some());
         if patch.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
@@ -607,8 +708,14 @@ impl ProjectStore {
             if let Some(d) = patch.description {
                 proj.description = Some(d).filter(|d| !d.trim().is_empty());
             }
-            if let Some(m) = patch.prime_model {
-                proj.prime.model = Some(m).filter(|m| !m.trim().is_empty());
+            if let Some(m) = prime_model {
+                proj.prime.model = m;
+            }
+            if let Some(e) = prime_effort {
+                proj.prime.effort = e;
+            }
+            if let Some(m) = models {
+                proj.models = m;
             }
             if let Some(e) = edit_change {
                 proj.prime.can_edit = e;
@@ -754,6 +861,7 @@ impl ProjectStore {
                 kind,
                 worker_type: wtype,
                 model: defaults.model,
+                effort: defaults.effort,
                 permission_mode: defaults.permission_mode,
                 allowed_tools: defaults.allowed_tools,
                 disallowed_tools: defaults.disallowed_tools,
@@ -786,6 +894,7 @@ impl ProjectStore {
             w.worker_type = new_type;
             w.role = def.role;
             w.model = def.model;
+            w.effort = def.effort;
             w.permission_mode = def.permission_mode;
             w.allowed_tools = def.allowed_tools;
             w.disallowed_tools = def.disallowed_tools;

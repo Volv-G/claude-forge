@@ -249,6 +249,8 @@ pub(crate) async fn update_project(
         git_identity: b.git_identity,
         knowledge: b.knowledge,
         worker_context: b.worker_context,
+        prime_effort: None,
+        models: None,
     };
     let project = s.engine.patch_project(&id, patch, prime_busy).map_err(crate::ApiError::from)?;
     if let Some(a) = archive_change {

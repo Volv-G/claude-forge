@@ -5,4 +5,5 @@
 pub mod cleanup;
 pub mod events;
 pub mod knowledge;
+pub mod models;
 pub mod turn;

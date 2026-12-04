@@ -208,6 +208,7 @@ impl Ctx {
             kind,
             worker_type: wtype,
             model: opt_str(a, "model").map(String::from),
+            effort: None,
             permission_mode: opt_str(a, "permission_mode").map(String::from),
             allowed_tools: list("allowed_tools"),
             disallowed_tools: list("disallowed_tools"),

@@ -290,6 +290,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                     a.session_id = req.resume.clone();
                 }
                 a.model = req.model.clone().or(a.model.take());
+                a.effort = req.effort.clone();
                 a.permission_mode = req.permission_mode.clone();
             });
 

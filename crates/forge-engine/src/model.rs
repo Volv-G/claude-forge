@@ -121,6 +121,15 @@ pub struct AgentInfo {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Effort the turn ran with (`--effort`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// An effort was configured but dropped: the model doesn't support it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effort_dropped: bool,
+    /// Which level chose the model (node, worker, project default, type, default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_source: Option<crate::types::models::ModelSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -805,6 +805,7 @@ impl ChatManager {
                 images: images.clone(),
                 system_prompt: Some(system_prompt.clone()),
                 model: prime.model.clone(),
+                effort: prime.effort.clone(),
                 allowed_tools,
                 permission_mode,
                 cwd: cwd.clone(),
