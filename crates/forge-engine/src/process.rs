@@ -1,7 +1,26 @@
 //! Child-process helpers shared by tasks and agent runtimes.
 
 use std::path::{Path, PathBuf};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
+
+/// Windows process creation flag: no console window.
+#[cfg(windows)]
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Read a stream line by line (lossy UTF-8) until it ends, calling `on_line` with each line as
+/// read, line break included. What to log, keep or cap is the caller's business.
+pub async fn pump_lines<R: AsyncRead + Unpin>(reader: R, mut on_line: impl FnMut(String)) {
+    let mut reader = BufReader::new(reader);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => on_line(String::from_utf8_lossy(&buf).to_string()),
+        }
+    }
+}
 
 /// Create a command that won't pop up a console window on Windows and that
 /// lives in its own process group on Unix (so the whole tree can be killed).
@@ -10,7 +29,6 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd.kill_on_drop(true);
     #[cfg(windows)]
     {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     #[cfg(unix)]
@@ -74,7 +92,6 @@ impl KillGroup {
 pub fn spawn(cmd: &mut Command) -> std::io::Result<(tokio::process::Child, KillGroup)> {
     #[cfg(windows)]
     {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const CREATE_SUSPENDED: u32 = 0x0000_0004;
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
         let child = cmd.spawn()?;
@@ -296,4 +313,20 @@ pub fn display_command_line(argv: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pump_lines_hands_over_each_line_as_read() {
+        let data: &[u8] = b"one\r\ntwo\n\xff bad utf8\nlast without newline";
+        let mut lines = Vec::new();
+        pump_lines(data, |l| lines.push(l)).await;
+        assert_eq!(lines, vec!["one\r\n", "two\n", "\u{fffd} bad utf8\n", "last without newline"]);
+        let mut none = Vec::new();
+        pump_lines(&b""[..], |l| none.push(l)).await;
+        assert!(none.is_empty());
+    }
 }

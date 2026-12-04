@@ -573,7 +573,7 @@ impl Sched {
         e.depends_on = n.upstream.clone();
         e.max_attempts = n.rn.retries + 1;
         if let NodeImpl::Agent(a) = &n.rn.imp {
-            e.agent = Some(AgentInfo { runtime: a.runtime.clone().unwrap_or_else(|| "claude-code".into()), ..Default::default() });
+            e.agent = Some(AgentInfo { runtime: a.runtime.clone().unwrap_or_else(|| crate::runtime::DEFAULT_RUNTIME.into()), ..Default::default() });
         }
         e
     }

@@ -51,7 +51,7 @@ pub(super) fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentReq
         "url": format!("{base}/mcp-human"),
         "headers": {"Authorization": format!("Bearer {token}")},
     }}});
-    let path = ctx.store.run_dir(&ctx.run.id).join("mcp").join(format!("{}.json", crate::store::exec_file_token(exec_id)));
+    let path = ctx.store.mcp_config_path(&ctx.run.id, exec_id);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).ok()?;
     }

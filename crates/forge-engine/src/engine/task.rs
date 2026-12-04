@@ -7,23 +7,15 @@ pub(super) const MAX_CAPTURE: usize = 1 << 20;
 /// Read a stream line by line (lossy UTF-8), logging each line and keeping up
 /// to `MAX_CAPTURE` bytes.
 pub(super) async fn pump<R: AsyncRead + Unpin>(reader: R, sink: ExecSink, stderr: bool) -> String {
-    let mut reader = BufReader::new(reader);
-    let mut buf = Vec::new();
     let mut captured = String::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                let text = String::from_utf8_lossy(&buf).to_string();
-                if captured.len() < MAX_CAPTURE {
-                    captured.push_str(&text);
-                }
-                let line = text.trim_end_matches(['\r', '\n']).to_string();
-                sink.log(if stderr { LogBody::Stderr { text: line } } else { LogBody::Stdout { text: line } });
-            }
+    crate::process::pump_lines(reader, |text| {
+        if captured.len() < MAX_CAPTURE {
+            captured.push_str(&text);
         }
-    }
+        let line = text.trim_end_matches(['\r', '\n']).to_string();
+        sink.log(if stderr { LogBody::Stderr { text: line } } else { LogBody::Stdout { text: line } });
+    })
+    .await;
     captured
 }
 

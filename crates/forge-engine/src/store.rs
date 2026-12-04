@@ -49,6 +49,11 @@ impl Store {
         self.run_dir(run_id).join("work").join(exec_file_token(exec_id))
     }
 
+    /// The MCP config file of an agent execution (see `register_human_mcp`).
+    pub fn mcp_config_path(&self, run_id: &str, exec_id: &str) -> PathBuf {
+        self.run_dir(run_id).join("mcp").join(format!("{}.json", exec_file_token(exec_id)))
+    }
+
     pub fn save_run(&self, run: &Run) -> Result<()> {
         let dir = self.run_dir(&run.id);
         fs::create_dir_all(&dir)?;

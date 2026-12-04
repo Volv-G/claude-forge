@@ -74,7 +74,7 @@ impl AgentSink for ExecSink {
         ExecSink::raw(self, line)
     }
     fn update_agent_with(&self, f: &mut dyn FnMut(&mut AgentInfo)) {
-        self.run.update_exec(&self.exec_id, |e| f(e.agent.get_or_insert_with(AgentInfo::default)));
+        ExecSink::update_agent(self, f);
     }
 }
 

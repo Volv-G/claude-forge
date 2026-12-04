@@ -45,7 +45,7 @@ pub fn run_env(dir: &Path, args: &[&str], timeout: Duration, envs: &[(String, St
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.creation_flags(crate::process::CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().context("could not run `git` (is it installed and on PATH?)")?;
     let mut out = child.stdout.take().unwrap();

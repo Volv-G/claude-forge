@@ -387,7 +387,7 @@ fn map_result(result: Result<crate::runtime::AgentResult, AgentError>, attempts_
 
 pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[OutputSpec], scope: Value, cancel: CancellationToken) -> Outcome {
     let sink = ctx.sink(exec_id);
-    let runtime_name = a.runtime.clone().unwrap_or_else(|| "claude-code".into());
+    let runtime_name = a.runtime.clone().unwrap_or_else(|| crate::runtime::DEFAULT_RUNTIME.into());
     let Some(runtime) = ctx.runtimes.read().unwrap().get(&runtime_name).cloned() else {
         return Outcome::failed(Value::Null, format!("agent runtime `{runtime_name}` is not available (is the Claude Code CLI installed?)"));
     };

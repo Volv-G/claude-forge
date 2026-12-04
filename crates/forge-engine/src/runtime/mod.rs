@@ -118,6 +118,9 @@ pub struct AgentIo {
     pub cancel: CancellationToken,
 }
 
+/// The agent runtime nodes use unless they name another.
+pub const DEFAULT_RUNTIME: &str = "claude-code";
+
 pub trait AgentRuntime: Send + Sync {
     fn name(&self) -> &'static str;
     /// Short description for diagnostics (e.g. the binary in use).

@@ -229,7 +229,7 @@ fn tool_result_text(content: &Value) -> String {
 
 impl AgentRuntime for ClaudeCodeRuntime {
     fn name(&self) -> &'static str {
-        "claude-code"
+        super::DEFAULT_RUNTIME
     }
 
     fn describe(&self) -> String {
@@ -301,28 +301,18 @@ impl AgentRuntime for ClaudeCodeRuntime {
             let stderr_task = {
                 let tail = stderr_tail.clone();
                 let sink = sink.clone();
-                tokio::spawn(async move {
-                    let mut reader = BufReader::new(stderr);
-                    let mut buf = Vec::new();
-                    loop {
-                        buf.clear();
-                        match reader.read_until(b'\n', &mut buf).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {
-                                let line = String::from_utf8_lossy(&buf).trim_end().to_string();
-                                if line.is_empty() {
-                                    continue;
-                                }
-                                sink.log(LogBody::Stderr { text: line.clone() });
-                                let mut t = tail.lock().unwrap();
-                                t.push_back(line);
-                                if t.len() > 20 {
-                                    t.pop_front();
-                                }
-                            }
-                        }
+                tokio::spawn(crate::process::pump_lines(stderr, move |text| {
+                    let line = text.trim_end().to_string();
+                    if line.is_empty() {
+                        return;
                     }
-                })
+                    sink.log(LogBody::Stderr { text: line.clone() });
+                    let mut t = tail.lock().unwrap();
+                    t.push_back(line);
+                    if t.len() > 20 {
+                        t.pop_front();
+                    }
+                }))
             };
 
             if let Some(w) = stdin.as_mut() {

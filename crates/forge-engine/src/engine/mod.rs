@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc, Semaphore};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -170,7 +170,7 @@ impl Engine {
         match ClaudeCodeRuntime::detect(config.claude_bin.clone()) {
             Some(bin) => {
                 tracing::info!("claude-code runtime: {}", bin.display());
-                runtimes.insert("claude-code".into(), Arc::new(ClaudeCodeRuntime::new(bin, config.strip_api_key)));
+                runtimes.insert(crate::runtime::DEFAULT_RUNTIME.into(), Arc::new(ClaudeCodeRuntime::new(bin, config.strip_api_key)));
             }
             None => tracing::warn!("Claude Code binary not found; agent nodes will fail (set --claude-bin or FORGE_CLAUDE_BIN)"),
         }
@@ -453,7 +453,7 @@ impl Engine {
     }
 
     pub fn agent_runtime_description(&self) -> Option<String> {
-        self.inner.runtimes.read().unwrap().get("claude-code").map(|r| r.describe())
+        self.inner.runtimes.read().unwrap().get(crate::runtime::DEFAULT_RUNTIME).map(|r| r.describe())
     }
 
     pub fn validate_text(&self, text: &str) -> ValidationResult {
