@@ -7,6 +7,18 @@
 //! project's runs) and `<data_dir>/runs/<run>/questions.jsonl` for runs without a
 //! project. Observers are told about every change (after the store's lock is
 //! released) so the chat, the run graph and message delivery can react.
+//!
+//! Locking: every scope (a project, a run without a project, the overseer) has its own state
+//! lock, so questions of different scopes never wait for each other. The registry of scopes
+//! is locked only to find or create a scope. A change updates the scope's state and queues
+//! its line for the file under the state lock; the lines are written after it is released,
+//! in queue order, under the scope's write lock. The pre-hooks run inside the state lock
+//! (they must not call back into the store); observers run after the file is written, outside
+//! every lock.
+//!
+//! Lock order: `scopes` (briefly) -> a scope's `write` -> its `state`. The state lock is never
+//! held while taking the write lock, and `pre_hooks`/`observers`/`triage_gate` are only held to
+//! copy what they hold.
 
 use crate::projects::ProjectStore;
 use chrono::{DateTime, Utc};
@@ -261,16 +273,27 @@ pub type Observer = Arc<dyn Fn(&Question) + Send + Sync>;
 /// execution has after the change. It must not call back into the store.
 pub type PreHook = Arc<dyn Fn(&Question, usize) + Send + Sync>;
 
+/// What one scope holds, behind its own lock.
 #[derive(Default)]
-struct Inner {
-    loaded: HashMap<String, Vec<Question>>,
-    waiters: HashMap<(String, String), oneshot::Sender<Question>>,
+struct ScopeState {
+    /// The scope's questions, oldest first; `None` until first used (or after `forget`).
+    loaded: Option<Vec<Question>>,
+    waiters: HashMap<String, oneshot::Sender<Question>>,
+    /// Lines (file, JSON) changed since the last write, in the order of the changes.
+    outbox: Vec<(PathBuf, String)>,
+}
+
+#[derive(Default)]
+struct ScopeSlot {
+    state: Mutex<ScopeState>,
+    /// Held while the outbox is written, so lines reach the file in order.
+    write: Mutex<()>,
 }
 
 pub struct QuestionStore {
     projects: Arc<ProjectStore>,
     runs_dir: PathBuf,
-    inner: Mutex<Inner>,
+    scopes: Mutex<HashMap<String, Arc<ScopeSlot>>>,
     observers: Mutex<Vec<Observer>>,
     pre_hooks: Mutex<Vec<PreHook>>,
     /// Is the overseer able to triage right now? (unset: nothing is triaged)
@@ -335,7 +358,7 @@ impl Drop for Pending {
 
 impl QuestionStore {
     pub fn new(projects: Arc<ProjectStore>, data_dir: &std::path::Path) -> Arc<Self> {
-        Arc::new(QuestionStore { projects, runs_dir: data_dir.join("runs"), inner: Mutex::new(Inner::default()), observers: Mutex::new(vec![]), pre_hooks: Mutex::new(vec![]), triage_gate: Mutex::new(None), overseer_dir: data_dir.join("overseer") })
+        Arc::new(QuestionStore { projects, runs_dir: data_dir.join("runs"), scopes: Mutex::new(HashMap::new()), observers: Mutex::new(vec![]), pre_hooks: Mutex::new(vec![]), triage_gate: Mutex::new(None), overseer_dir: data_dir.join("overseer") })
     }
 
     /// Route project questions to the overseer first while gate says it can take them.
@@ -409,33 +432,47 @@ impl QuestionStore {
         out
     }
 
-    fn persist(&self, q: &Question) {
-        let path = self.path(&q.scope());
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            Ok(mut f) => {
-                if let Ok(line) = serde_json::to_string(q) {
-                    let _ = writeln!(f, "{line}");
-                }
-            }
-            Err(e) => tracing::warn!("questions: cannot write {}: {e}", path.display()),
+    /// Queue the line of a change for the scope's file (see [`Self::flush`]).
+    fn queue(&self, state: &mut ScopeState, q: &Question) {
+        if let Ok(line) = serde_json::to_string(q) {
+            state.outbox.push((self.path(&q.scope()), line));
         }
     }
 
-    fn with_scope<T>(&self, scope: &str, f: impl FnOnce(&mut Inner, &str) -> T) -> T {
-        let mut inner = self.inner.lock().unwrap();
-        if !inner.loaded.contains_key(scope) {
-            let loaded = self.load(scope);
-            inner.loaded.insert(scope.to_string(), loaded);
+    fn slot(&self, scope: &str) -> Arc<ScopeSlot> {
+        self.scopes.lock().unwrap().entry(scope.to_string()).or_default().clone()
+    }
+
+    /// Write the queued lines of a scope, in order, outside the state lock.
+    fn flush(&self, scope: &str) {
+        let slot = self.slot(scope);
+        let _write = slot.write.lock().unwrap();
+        let lines = std::mem::take(&mut slot.state.lock().unwrap().outbox);
+        for (path, line) in lines {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                Ok(mut f) => {
+                    let _ = writeln!(f, "{line}");
+                }
+                Err(e) => tracing::warn!("questions: cannot write {}: {e}", path.display()),
+            }
         }
-        f(&mut inner, scope)
+    }
+
+    fn with_scope<T>(&self, scope: &str, f: impl FnOnce(&mut ScopeState, &str) -> T) -> T {
+        let slot = self.slot(scope);
+        let mut state = slot.state.lock().unwrap();
+        if state.loaded.is_none() {
+            state.loaded = Some(self.load(scope));
+        }
+        f(&mut state, scope)
     }
 
     /// All questions of a scope, oldest first.
     pub fn list(&self, scope: &str) -> Vec<Question> {
-        self.with_scope(scope, |i, s| i.loaded.get(s).cloned().unwrap_or_default())
+        self.with_scope(scope, |st, _| st.loaded.clone().unwrap_or_default())
     }
 
     pub fn get(&self, scope: &str, id: &str) -> Option<Question> {
@@ -449,7 +486,9 @@ impl QuestionStore {
 
     /// Forget a deleted project's questions (the files go with its folder).
     pub fn forget(&self, scope: &str) {
-        self.inner.lock().unwrap().loaded.remove(scope);
+        if let Some(slot) = self.scopes.lock().unwrap().get(scope).cloned() {
+            slot.state.lock().unwrap().loaded = None;
+        }
     }
 
     /// Record a new open question. A blocking one returns a [`Pending`] to wait on.
@@ -458,8 +497,8 @@ impl QuestionStore {
         let run_id = if asker.is_prime() { None } else { run_id };
         let scope = scope_key(project.as_deref(), run_id.as_deref());
         let triage = self.triage_now(project.as_deref(), &n);
-        let (q, rx) = self.with_scope(&scope, |inner, s| {
-            let next = inner.loaded.get(s).map(|l| l.iter().filter_map(|q| q.id.strip_prefix('Q').and_then(|n| n.parse::<u64>().ok())).max().unwrap_or(0)).unwrap_or(0) + 1;
+        let (q, rx) = self.with_scope(&scope, |state, _| {
+            let next = state.loaded.as_ref().map(|l| l.iter().filter_map(|q| q.id.strip_prefix('Q').and_then(|n| n.parse::<u64>().ok())).max().unwrap_or(0)).unwrap_or(0) + 1;
             let q = Question {
                 id: format!("Q{next}"),
                 project,
@@ -483,23 +522,24 @@ impl QuestionStore {
             };
             let rx = n.wait.then(|| {
                 let (tx, rx) = oneshot::channel();
-                inner.waiters.insert((s.to_string(), q.id.clone()), tx);
+                state.waiters.insert(q.id.clone(), tx);
                 rx
             });
-            let list = inner.loaded.get_mut(s).unwrap();
+            let list = state.loaded.as_mut().unwrap();
             list.push(q.clone());
             self.pre_notify(&q, list);
-            self.persist(&q);
+            self.queue(state, &q);
             (q, rx)
         });
+        self.flush(&scope);
         self.notify(&q);
         let pending = rx.map(|rx| Pending { rx, store: self.clone(), scope: q.scope(), id: q.id.clone(), done: false });
         Ok((q, pending))
     }
 
     fn close(&self, scope: &str, id: &str, apply: impl FnOnce(&mut Question) -> Result<(), QuestionError>) -> Result<Question, QuestionError> {
-        let q = self.with_scope(scope, |inner, s| {
-            let list = inner.loaded.get_mut(s).unwrap();
+        let q = self.with_scope(scope, |state, _| {
+            let list = state.loaded.as_mut().unwrap();
             let q = list.iter_mut().find(|q| q.id == id).ok_or_else(|| QuestionError::NotFound(format!("question `{id}` not found")))?;
             if q.status != QuestionStatus::Open {
                 return Err(QuestionError::Closed(format!("question `{id}` is already {}", status_word(q.status))));
@@ -507,13 +547,14 @@ impl QuestionStore {
             apply(q)?;
             q.resolved_at = Some(Utc::now());
             let q = q.clone();
-            self.pre_notify(&q, inner.loaded.get(s).unwrap());
-            self.persist(&q);
-            if let Some(tx) = inner.waiters.remove(&(s.to_string(), id.to_string())) {
+            self.pre_notify(&q, state.loaded.as_ref().unwrap());
+            self.queue(state, &q);
+            if let Some(tx) = state.waiters.remove(id) {
                 let _ = tx.send(q.clone());
             }
             Ok(q)
         })?;
+        self.flush(scope);
         self.notify(&q);
         Ok(q)
     }
@@ -542,8 +583,8 @@ impl QuestionStore {
 
     /// The overseer passes a question it is deciding on to the user, with a note.
     pub fn escalate(&self, scope: &str, id: &str, note: &str) -> Result<Question, QuestionError> {
-        let q = self.with_scope(scope, |inner, s| {
-            let list = inner.loaded.get_mut(s).unwrap();
+        let q = self.with_scope(scope, |state, _| {
+            let list = state.loaded.as_mut().unwrap();
             let q = list.iter_mut().find(|q| q.id == id).ok_or_else(|| QuestionError::NotFound(format!("question `{id}` not found")))?;
             if q.status != QuestionStatus::Open {
                 return Err(QuestionError::Closed(format!("question `{id}` is already {}", status_word(q.status))));
@@ -554,9 +595,10 @@ impl QuestionStore {
             q.triage = Some(TRIAGE_ESCALATED.to_string());
             q.escalation_note = Some(note.trim().to_string()).filter(|n| !n.is_empty());
             let q = q.clone();
-            self.persist(&q);
+            self.queue(state, &q);
             Ok(q)
         })?;
+        self.flush(scope);
         self.notify(&q);
         Ok(q)
     }

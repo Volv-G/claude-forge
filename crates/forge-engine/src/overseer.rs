@@ -38,7 +38,7 @@ pub struct Overseer {
     triage_timeout: Duration,
     buf: Mutex<HashMap<String, Vec<String>>>,
     timers: Mutex<HashSet<String>>,
-    reported: Mutex<HashSet<String>>,
+    reported: Mutex<crate::util::seen::SeenSet>,
     /// Changes the overseer made itself (not echoed back to it): `<project>:paused`.
     quiet: Mutex<HashSet<String>>,
     changes: broadcast::Sender<OverseerChange>,
@@ -65,7 +65,7 @@ impl Overseer {
             triage_timeout,
             buf: Mutex::new(HashMap::new()),
             timers: Mutex::new(HashSet::new()),
-            reported: Mutex::new(HashSet::new()),
+            reported: Mutex::new(Default::default()),
             quiet: Mutex::new(HashSet::new()),
             changes: broadcast::channel(512).0,
         });

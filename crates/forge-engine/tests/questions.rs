@@ -66,3 +66,39 @@ async fn answer_for_a_gone_worker_is_queued_in_its_memory() {
     assert_eq!(engine.projects().get(&p.id).unwrap().workers["coder"].instances[""].pending_messages.len(), 2);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn scopes_do_not_share_ids_and_concurrent_asks_get_distinct_ids() {
+    let root = std::env::temp_dir().join(format!("forge-q-scopes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let engine = Engine::new(EngineConfig {
+        data_dir: root.join("data"),
+        pipeline_dirs: vec![],
+        component_dirs: vec![],
+        claude_bin: None,
+        max_parallel_agents: 1,
+        max_parallel_tasks: 1,
+        strip_api_key: true,
+        default_workspace: root.clone(),
+    })
+    .unwrap();
+    let p = engine.projects().create("Demo", None, &root, None).unwrap();
+    let n = NewQuestion { question: "Which?".into(), allow_free_text: true, wait: false, ..Default::default() };
+    let asker = Asker { kind: "agent".into(), run_id: None, exec_id: None, worker: None, instance: None };
+
+    let mut threads = Vec::new();
+    for _ in 0..4 {
+        let (store, pid, n, asker) = (engine.questions().clone(), p.id.clone(), n.clone(), asker.clone());
+        threads.push(std::thread::spawn(move || (0..10).map(|_| store.ask(Some(pid.clone()), None, asker.clone(), &n).unwrap().0.id).collect::<Vec<_>>()));
+    }
+    let mut ids: Vec<String> = threads.into_iter().flat_map(|t| t.join().unwrap()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 40, "every ask got its own id");
+
+    // Another scope numbers on its own.
+    let (other, _) = engine.questions().ask(None, Some("run-x".into()), asker, &n).unwrap();
+    assert_eq!(other.id, "Q1");
+    assert_eq!(engine.questions().list(&p.id).len(), 40);
+}

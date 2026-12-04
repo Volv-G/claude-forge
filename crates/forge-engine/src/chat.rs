@@ -428,7 +428,7 @@ pub struct ChatManager {
     /// Ids of chats whose status changed (the overseer page follows all of them).
     status_tx: broadcast::Sender<String>,
     /// Runs / executions already reported (so repeated updates don't repeat notices).
-    notified: Mutex<HashSet<String>>,
+    notified: Mutex<crate::util::seen::SeenSet>,
 }
 
 impl ChatManager {
@@ -442,7 +442,7 @@ impl ChatManager {
             primes: PrimeStore::open(engine.projects().clone(), &engine.config().data_dir),
             turn_hook: RwLock::new(None),
             status_tx: broadcast::channel(256).0,
-            notified: Mutex::new(HashSet::new()),
+            notified: Mutex::new(Default::default()),
         });
         let weak = Arc::downgrade(&mgr);
         mgr.engine.questions().add_observer(Arc::new(move |q| {
