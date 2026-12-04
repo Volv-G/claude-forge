@@ -15,13 +15,16 @@ pub struct Env {
     pub busy_checkouts: BTreeMap<String, String>,
     /// Unmerged backlog-created worktrees (all backlogs of the project) at the moment.
     pub worktrees_open: usize,
+    /// Ids of the project's existing worktrees: an item whose worktree exists (a retry) adopts it
+    /// and neither needs room under `max_worktrees` nor adds to it.
+    pub worktrees_existing: BTreeSet<String>,
     /// Cost of the backlog so far; compared with `budget_usd`.
     pub spent: f64,
 }
 
 impl Default for Env {
     fn default() -> Env {
-        Env { free_agent_slots: usize::MAX, busy_checkouts: BTreeMap::new(), worktrees_open: 0, spent: 0.0 }
+        Env { free_agent_slots: usize::MAX, busy_checkouts: BTreeMap::new(), worktrees_open: 0, worktrees_existing: BTreeSet::new(), spent: 0.0 }
     }
 }
 
@@ -152,7 +155,7 @@ pub fn plan(b: &Backlog, env: &Env) -> Vec<Effect> {
             blocked(format!("checkout busy ({holder})"), &mut effects);
             continue;
         }
-        let new_worktree = matches!(item.place, Place::NewWorktree { .. });
+        let new_worktree = matches!(item.place, Place::NewWorktree { .. }) && !env.worktrees_existing.contains(&checkout);
         if new_worktree && worktrees >= b.settings.max_worktrees as usize {
             blocked("worktree limit".into(), &mut effects);
             continue;

@@ -23,11 +23,35 @@ impl Drop for Fx {
 const PIPELINES: &[(&str, &str)] = &[
     ("ok", "name: ok\noutputs:\n  - {name: summary, type: string}\nnodes:\n  t:\n    task: {shell: bash, script: 'printf done > \"$FORGE_OUTPUT_SUMMARY\"'}\n    outputs: [{name: summary, type: string}]\noutput_values: {summary: t.summary}\n"),
     ("slow", "name: slow\nnodes:\n  t:\n    task: {shell: bash, script: 'sleep 1; echo ok'}\n"),
+    ("commit", "name: commit
+inputs:
+  - {name: file, type: string, default: work.txt}
+nodes:
+  t:
+    task: {shell: bash, script: 'echo hi > \"{{ inputs.file }}\"; git add -A; git -c user.name=T -c user.email=t@e.com commit -qm \"add {{ inputs.file }}\"'}
+    inputs: {file: pipeline.file}
+"),
+    ("needs-a", "name: needs-a
+nodes:
+  t:
+    task: {shell: bash, script: 'test -f a.txt'}
+"),
     ("bad", "name: bad\nnodes:\n  t:\n    task: {shell: bash, script: 'exit 3'}\n"),
     ("exhausted", "name: exhausted\nnodes:\n  t:\n    task: {shell: bash, script: 'printf false > \"$FORGE_OUTPUT_DONE\"'}\n    outputs: [{name: done, type: boolean}]\noutput_values: {done: t.done}\n"),
 ];
 
 fn fixture(tag: &str) -> Fx {
+    fixture_in(tag, false)
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().expect("git");
+    assert!(o.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// With `git`: the workspace is a git repo (branch `main`, one commit) and the project has worker `coder`.
+fn fixture_in(tag: &str, with_git: bool) -> Fx {
     let root = std::env::temp_dir().join(format!("forge-backlog-{tag}-{}-{}", std::process::id(), rand::random::<u16>()));
     let pipelines = root.join("pipelines");
     std::fs::create_dir_all(&pipelines).unwrap();
@@ -47,7 +71,20 @@ fn fixture(tag: &str) -> Fx {
         default_workspace: ws.clone(),
     })
     .unwrap();
+    if with_git {
+        git(&ws, &["init", "-q", "-b", "main"]);
+        git(&ws, &["config", "user.name", "Test"]);
+        git(&ws, &["config", "user.email", "test@example.com"]);
+        git(&ws, &["config", "core.autocrlf", "false"]);
+        std::fs::write(ws.join("base.txt"), "base
+").unwrap();
+        git(&ws, &["add", "-A"]);
+        git(&ws, &["commit", "-q", "-m", "first"]);
+    }
     engine.projects().create("Demo", None, &ws, None).unwrap();
+    if with_git {
+        engine.projects().define_worker("demo", crate::projects::WorkerDefaults { role: "r".into(), ..Default::default() }, "coder").unwrap();
+    }
     let mgr = BacklogManager::new(engine.clone());
     Fx { engine, mgr, root }
 }
@@ -490,4 +527,164 @@ async fn stopping_cancels_running_items_and_resuming_starts_a_new_driver() {
     fx.mgr.mutate("demo", "main", Op::Stop, None, "me").await.unwrap();
     fx.mgr.mutate("demo", "main", Op::Delete, None, "me").await.unwrap();
     assert!(fx.mgr.get("demo", "main").is_none() && fx.mgr.list("demo").is_empty());
+}
+
+// -- step 4: worktrees and merge -----------------------------------------------------------
+
+fn wt_item(id: &str, pipeline: &str, file: &str, deps: &[&str], merge: MergePolicy) -> ItemInput {
+    let mut i = pipeline_item(id, pipeline, deps);
+    if !file.is_empty() {
+        i.arguments.insert("file".into(), file.into());
+    }
+    i.place = Place::NewWorktree { worker: "coder".into(), name: None };
+    i.merge = Some(merge);
+    i
+}
+
+/// Run the driver until `done` holds, finishing the runs it started along the way.
+async fn drive(fx: &Fx, d: &mut Driver, done: impl Fn(&Driver) -> bool) {
+    for _ in 0..200 {
+        d.reconcile();
+        d.settle();
+        if done(d) {
+            return;
+        }
+        for i in d.b.items.values() {
+            if i.status == ItemStatus::Running {
+                if let Some(r) = i.last_attempt().and_then(|a| a.run_id.clone()) {
+                    for _ in 0..200 {
+                        if fx.engine.run_status(&r).is_some_and(|s| s.is_terminal()) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+            }
+        }
+    }
+    panic!("not done: {:?}", d.b.items.values().map(|i| (&i.id, i.status, &i.blocked_by)).collect::<Vec<_>>());
+}
+
+fn worktree_ids(fx: &Fx) -> Vec<String> {
+    fx.engine.list_worktrees("demo", None).unwrap().into_iter().map(|w| w.id).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_success_merges_and_dependents_branch_from_the_merged_base() {
+    let fx = fixture_in("merge", true);
+    let mut d = driver(&fx, "main", vec![wt_item("a", "commit", "a.txt", &[], MergePolicy::OnSuccess), wt_item("b", "needs-a", "", &["a"], MergePolicy::Never)]);
+    d.settle();
+    // The worktree is created with the default name and the backlog's label.
+    let wt = fx.engine.list_worktrees("demo", None).unwrap();
+    assert_eq!(wt.iter().map(|w| (w.id.as_str(), w.labels.clone())).collect::<Vec<_>>(), vec![("coder/main-a", vec!["backlog/main".to_string()])]);
+    assert_eq!(d.b.items["a"].worktree.as_deref(), Some("coder/main-a"));
+    drive(&fx, &mut d, |d| d.b.items["b"].status == ItemStatus::Succeeded).await;
+    // a was merged into main (and its worktree removed) before b started, so b saw a.txt.
+    assert_eq!(status(&d, "a"), ItemStatus::Succeeded);
+    assert!(Path::new(&fx.engine.get_run(d.b.items["b"].attempts[0].run_id.as_deref().unwrap()).unwrap().workspace).join("a.txt").is_file());
+    assert_eq!(git(&fx.root.join("ws"), &["log", "--format=%s", "-3"]), "add a.txt\nfirst");
+    assert_eq!(worktree_ids(&fx), vec!["coder/main-b"], "a's worktree is gone, b's stays (merge: never)");
+    assert!(d.b.ledger.iter().any(|l| l.item == "a" && l.status == Some(ItemStatus::Succeeded)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ask_waits_for_the_decision_and_dependents_wait_with_it() {
+    let fx = fixture_in("ask", true);
+    // The default merge policy is Ask.
+    let mut a = wt_item("a", "commit", "a.txt", &[], MergePolicy::Ask);
+    a.merge = None;
+    let mut d = driver(&fx, "main", vec![a, wt_item("b", "needs-a", "", &["a"], MergePolicy::Never), wt_item("c", "commit", "c.txt", &[], MergePolicy::Ask)]);
+    drive(&fx, &mut d, |d| d.b.items["a"].status == ItemStatus::WaitingForHuman && d.b.items["c"].status == ItemStatus::WaitingForHuman).await;
+    assert_eq!(status(&d, "b"), ItemStatus::Blocked, "a dependent waits for the merge");
+    assert!(d.b.ledger.is_empty(), "nothing is final yet");
+    // Merge: a lands in main and b can run.
+    d.mutate(Op::Merge("a".into()), None, "u").unwrap();
+    assert_eq!(status(&d, "a"), ItemStatus::Succeeded);
+    drive(&fx, &mut d, |d| d.b.items["b"].status == ItemStatus::Succeeded).await;
+    // Keep: accepted without merging, the worktree stays.
+    d.mutate(Op::Keep("c".into()), None, "u").unwrap();
+    assert_eq!(status(&d, "c"), ItemStatus::Succeeded);
+    assert!(worktree_ids(&fx).contains(&"coder/main-c".to_string()));
+    assert!(!fx.root.join("ws").join("c.txt").exists());
+    // Only waiting items with a worktree can be merged or kept.
+    conflict(d.mutate(Op::Merge("a".into()), None, "u"));
+    conflict(d.mutate(Op::Keep("b".into()), None, "u"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_merge_is_a_merge_conflict_that_can_be_retried() {
+    let fx = fixture_in("conflict", true);
+    let ws = fx.root.join("ws");
+    let mut d = driver(&fx, "main", vec![wt_item("a", "commit", "base.txt", &[], MergePolicy::OnSuccess)]);
+    // The base is checked out with a change to a tracked file: the merge refuses.
+    std::fs::write(ws.join("base.txt"), "dirty\n").unwrap();
+    drive(&fx, &mut d, |d| d.b.items["a"].status == ItemStatus::MergeConflict).await;
+    let why = d.b.items["a"].blocked_by.clone().unwrap();
+    assert!(!why.is_empty());
+    assert!(worktree_ids(&fx).contains(&"coder/main-a".to_string()), "the worktree is kept");
+    git(&ws, &["checkout", "--", "base.txt"]);
+    d.mutate(Op::Merge("a".into()), None, "u").unwrap();
+    assert_eq!((status(&d, "a"), d.b.items["a"].blocked_by.clone()), (ItemStatus::Succeeded, None));
+    assert_eq!(std::fs::read_to_string(ws.join("base.txt")).unwrap().trim(), "hi");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_worktrees_with_the_backlog_label_are_adopted() {
+    let fx = fixture_in("adopt", true);
+    // Someone else's worktree with the name the item would get.
+    fx.engine.create_worktree("demo", "coder", "main-a", None).unwrap();
+    let mut d = driver(&fx, "main", vec![wt_item("a", "commit", "a.txt", &[], MergePolicy::Never)]);
+    d.settle();
+    assert_eq!(status(&d, "a"), ItemStatus::Failed);
+    let err = d.b.items["a"].attempts[0].error.clone().unwrap();
+    assert!(err.contains("coder/main-a") && err.contains("isn't this backlog's") && err.contains("worktree:"), "{err}");
+    // Naming it explicitly is fine.
+    let mut other = pipeline_item("b", "commit", &[]);
+    other.place = Place::Worktree { id: "coder/main-a".into() };
+    other.merge = Some(MergePolicy::Never);
+    d.add_items(vec![other], None, "t").unwrap();
+    drive(&fx, &mut d, |d| d.b.items["b"].status == ItemStatus::Succeeded).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_adopts_its_own_worktree() {
+    let fx = fixture_in("retry-wt", true);
+    let mut item = wt_item("a", "bad", "", &[], MergePolicy::Never);
+    item.max_attempts = Some(2);
+    let mut d = driver(&fx, "main", vec![item]);
+    drive(&fx, &mut d, |d| d.b.items["a"].status == ItemStatus::Failed).await;
+    let a = &d.b.items["a"];
+    assert_eq!(a.attempts.len(), 2);
+    assert!(a.attempts.iter().all(|t| t.run_id.is_some()), "the second attempt adopted the worktree: {:?}", a.attempts);
+    assert_eq!(worktree_ids(&fx), vec!["coder/main-a"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn max_worktrees_holds_back_new_ones_until_room() {
+    let fx = fixture_in("limit", true);
+    let mut d = driver(&fx, "main", vec![wt_item("a", "commit", "a.txt", &[], MergePolicy::Never), wt_item("b", "commit", "b.txt", &[], MergePolicy::Never)]);
+    d.b.settings.max_worktrees = 1;
+    drive(&fx, &mut d, |d| d.b.items["a"].status == ItemStatus::Succeeded).await;
+    d.settle();
+    assert_eq!((status(&d, "b"), d.b.items["b"].blocked_by.as_deref()), (ItemStatus::Blocked, Some("worktree limit")));
+    // Removing the worktree makes room.
+    fx.engine.remove_worktree("demo", "coder/main-a", true, true).unwrap();
+    drive(&fx, &mut d, |d| d.b.items["b"].status == ItemStatus::Succeeded).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merging_item_is_rechecked_after_a_restart() {
+    let fx = fixture_in("remerge", true);
+    let mut d = driver(&fx, "main", vec![wt_item("a", "commit", "a.txt", &[], MergePolicy::Never), wt_item("b", "commit", "b.txt", &[], MergePolicy::Never)]);
+    d.b.settings.max_concurrency = 1;
+    drive(&fx, &mut d, |d| d.b.items["a"].status == ItemStatus::Succeeded && d.b.items["b"].status == ItemStatus::Succeeded).await;
+    // Crash in the middle of the merge of `a`: the merge happened, the item still says Merging.
+    fx.engine.merge_worktree("demo", "coder/main-a", false).unwrap();
+    d.b.items["a"].status = ItemStatus::Merging;
+    // ... and `b`: the merge didn't happen yet.
+    d.b.items["b"].status = ItemStatus::Merging;
+    d.reconcile();
+    assert_eq!((status(&d, "a"), status(&d, "b")), (ItemStatus::Succeeded, ItemStatus::Succeeded));
+    assert!(worktree_ids(&fx).is_empty());
+    assert!(fx.root.join("ws").join("a.txt").is_file() && fx.root.join("ws").join("b.txt").is_file());
 }

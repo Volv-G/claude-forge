@@ -23,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 const RECONCILE_EVERY: Duration = Duration::from_secs(60);
 /// A bound on plan/apply rounds per message (a planner bug must not spin forever).
 const MAX_ROUNDS: usize = 1000;
+/// Worktrees created by a backlog carry the label `backlog/<id>` on the worker instance.
+const BACKLOG_LABEL: &str = "backlog/";
 
 /// How an attempt ended.
 pub(super) struct Ended {
@@ -126,7 +128,8 @@ impl Driver {
             let mut occupancy = shared.occupancy.lock().unwrap();
             for _ in 0..MAX_ROUNDS {
                 let busy_checkouts = occupancy.iter().filter(|((p, b), _)| *p == key.0 && *b != key.1).flat_map(|(_, m)| m.clone()).collect();
-                let env = Env { free_agent_slots: usize::MAX, busy_checkouts, worktrees_open: 0, spent: self.b.spent() };
+                let (worktrees_open, worktrees_existing) = self.worktree_facts();
+                let env = Env { free_agent_slots: usize::MAX, busy_checkouts, worktrees_open, worktrees_existing, spent: self.b.spent() };
                 let effects = sched::plan(&self.b, &env);
                 let mut any = false;
                 for e in effects {
@@ -143,6 +146,18 @@ impl Driver {
             }
         }
         self.persist();
+    }
+
+    /// `(unmerged backlog-created worktrees, ids of all worktrees)` of the project; only looked up
+    /// while an item that needs a new worktree is waiting.
+    fn worktree_facts(&self) -> (usize, BTreeSet<String>) {
+        let waiting = self.b.items.values().any(|i| matches!(i.status, ItemStatus::Queued | ItemStatus::Blocked) && matches!(i.place, Place::NewWorktree { .. }));
+        if !waiting {
+            return (0, BTreeSet::new());
+        }
+        let infos = self.engine().worktree_infos(&self.b.project, None).unwrap_or_default();
+        let open = infos.iter().filter(|w| w.labels.iter().any(|l| l.starts_with(BACKLOG_LABEL))).count();
+        (open, infos.into_iter().map(|w| w.id).collect())
     }
 
     fn own_checkouts(&self) -> BTreeMap<String, String> {
@@ -236,7 +251,7 @@ impl Driver {
 
     fn start_item(&mut self, id: &str) -> bool {
         let Some(item) = self.b.items.get(id).filter(|i| matches!(i.status, ItemStatus::Queued | ItemStatus::Blocked)).cloned() else { return false };
-        let launched = self.launch(&item);
+        let (worktree, launched) = self.launch(&item);
         let now = Utc::now();
         let n = item.attempts.len() as u32 + 1;
         let Some(i) = self.b.items.get_mut(id) else { return false };
@@ -244,8 +259,9 @@ impl Driver {
         let run_id = launched.as_ref().ok().map(|r| r.id.clone());
         i.attempts.push(Attempt { n, run_id: run_id.clone(), started_at: now, ended_at: None, status: AttemptStatus::Running, error: None, cost_usd: 0.0 });
         i.status = ItemStatus::Running;
-        if let Place::Worktree { id } = &i.place {
-            i.worktree = Some(id.clone());
+        // Kept even when the run didn't start: the worktree exists and belongs to the item.
+        if worktree.is_some() {
+            i.worktree = worktree;
         }
         self.touch(id);
         match launched {
@@ -263,12 +279,37 @@ impl Driver {
         true
     }
 
-    fn launch(&self, item: &Item) -> Result<Run, String> {
-        let worktree = match &item.place {
-            Place::Main => None,
-            Place::Worktree { id } => Some(id.clone()),
-            Place::NewWorktree { .. } => return Err("places of kind `new_worktree` are not supported yet".into()),
+    /// The worktree an item works in (created or adopted for `new_worktree`).
+    fn prepare_place(&self, item: &Item) -> Result<Option<String>, String> {
+        match &item.place {
+            Place::Main => Ok(None),
+            Place::Worktree { id } => Ok(Some(id.clone())),
+            Place::NewWorktree { worker, name } => {
+                let name = name.clone().unwrap_or_else(|| sched::default_worktree_name(&self.b.id, &item.id));
+                let id = format!("{worker}/{name}");
+                let label = format!("{BACKLOG_LABEL}{}", self.b.id);
+                let existing = self.engine().worktree_infos(&self.b.project, Some(worker)).map_err(|e| e.to_string())?.into_iter().find(|w| w.id == id);
+                match existing {
+                    // A retry or a restart: the worktree is kept across attempts.
+                    Some(w) if w.labels.contains(&label) => Ok(Some(id)),
+                    Some(_) => Err(format!("worktree `{id}` exists and isn't this backlog's; give the item another name or use `place: {{worktree: {id}}}`")),
+                    None => self.engine().create_worktree_labeled(&self.b.project, worker, &name, self.b.settings.base.as_deref(), &[label]).map(|w| Some(w.id)).map_err(|e| e.to_string()),
+                }
+            }
+        }
+    }
+
+    /// Start the item's run. Returns the worktree it works in (even when the run didn't start)
+    /// and the run.
+    fn launch(&self, item: &Item) -> (Option<String>, Result<Run, String>) {
+        let worktree = match self.prepare_place(item) {
+            Ok(w) => w,
+            Err(e) => return (None, Err(e)),
         };
+        (worktree.clone(), self.start_work(item, worktree))
+    }
+
+    fn start_work(&self, item: &Item, worktree: Option<String>) -> Result<Run, String> {
         let label = format!("{}/{}", self.b.id, item.id);
         let created_by = format!("backlog:{} ({})", self.b.id, item.created_by);
         match &item.work {
@@ -343,6 +384,10 @@ impl Driver {
         for r in runs {
             self.on_run(&r);
         }
+        let merging: Vec<String> = self.b.items.values().filter(|i| i.status == ItemStatus::Merging).map(|i| i.id.clone()).collect();
+        for id in merging {
+            self.resume_merge(&id);
+        }
         // An item left running without a live attempt (a crash between the two writes) would block forever.
         let stuck: Vec<String> = self.b.items.values().filter(|i| i.status == ItemStatus::Running && i.last_attempt().is_none_or(|a| a.status != AttemptStatus::Running)).map(|i| i.id.clone()).collect();
         for id in stuck {
@@ -375,6 +420,7 @@ impl Driver {
 
     /// Record how the current attempt ended and move the item on: success, cancel, retry or failure.
     fn end_attempt(&mut self, id: &str, ended: Ended) {
+        let default_merge = self.b.settings.merge;
         let Some(i) = self.b.items.get_mut(id) else { return };
         let was_interrupted = i.attempts.len() >= 2 && i.attempts[i.attempts.len() - 2].status == AttemptStatus::Interrupted;
         // A second interruption in a row counts as a failure.
@@ -388,8 +434,22 @@ impl Driver {
             AttemptStatus::Succeeded => {
                 i.outputs = ended.outputs;
                 i.summary = Some(summarize(&i.outputs));
-                i.status = ItemStatus::Succeeded;
-                ("item.succeeded", Some(ItemStatus::Succeeded))
+                // With a worktree the merge policy decides; the item counts as done (for its
+                // dependents and the ledger) only once its work is merged or kept.
+                match (i.worktree.is_some(), i.merge.unwrap_or(default_merge)) {
+                    (false, _) | (true, MergePolicy::Never) => {
+                        i.status = ItemStatus::Succeeded;
+                        ("item.succeeded", Some(ItemStatus::Succeeded))
+                    }
+                    (true, MergePolicy::OnSuccess) => {
+                        i.status = ItemStatus::Merging;
+                        ("item.merging", None)
+                    }
+                    (true, MergePolicy::Ask) => {
+                        i.status = ItemStatus::WaitingForHuman;
+                        ("item.waiting", None)
+                    }
+                }
             }
             AttemptStatus::Cancelled => {
                 i.status = ItemStatus::Cancelled;
@@ -416,6 +476,87 @@ impl Driver {
         }
         self.record("system", outcome.0, Some(id), &format!("attempt {n}: {error}"));
         self.touch(id);
+        if self.b.items.get(id).is_some_and(|i| i.status == ItemStatus::Merging) {
+            self.do_merge(id);
+        }
+    }
+
+    // -- merging ----------------------------------------------------------------------------
+
+    /// Merge the item's worktree into its base (rebase + fast-forward, removing the worktree).
+    /// The item ends `Succeeded`, or `MergeConflict` with the reason when the merge is refused.
+    fn do_merge(&mut self, id: &str) {
+        let Some(wt) = self.b.items.get(id).and_then(|i| i.worktree.clone()) else { return };
+        if let Some(i) = self.b.items.get_mut(id) {
+            i.status = ItemStatus::Merging;
+        }
+        // Written before the merge, so a crash in the middle leaves a `Merging` item to re-check.
+        self.touch(id);
+        self.persist();
+        match self.engine().merge_worktree(&self.b.project, &wt, false) {
+            Ok(report) => {
+                self.record("system", "item.merged", Some(id), &format!("{} commit(s) of {} into {}", report.commits, report.branch, report.base));
+                self.finish_success(id);
+            }
+            Err(e) => self.merge_failed(id, &e.to_string()),
+        }
+    }
+
+    fn merge_failed(&mut self, id: &str, error: &str) {
+        if let Some(i) = self.b.items.get_mut(id) {
+            i.status = ItemStatus::MergeConflict;
+            i.blocked_by = Some(clip(error, MAX_SUMMARY_BYTES));
+        }
+        self.record("system", "item.merge_failed", Some(id), error);
+        self.touch(id);
+    }
+
+    /// The item's work is done and its worktree merged (or kept): it counts as succeeded.
+    fn finish_success(&mut self, id: &str) {
+        let Some(i) = self.b.items.get_mut(id) else { return };
+        i.status = ItemStatus::Succeeded;
+        i.blocked_by = None;
+        i.question = None;
+        let entry = LedgerEntry { item: id.into(), title: i.title.clone(), status: Some(ItemStatus::Succeeded), summary: i.summary.clone().unwrap_or_default(), at: Utc::now(), note: false };
+        self.b.push_ledger(entry);
+        self.touch(id);
+    }
+
+    /// After a restart: a `Merging` item whose worktree is gone was merged; otherwise merge again.
+    fn resume_merge(&mut self, id: &str) {
+        let Some(wt) = self.b.items.get(id).and_then(|i| i.worktree.clone()) else { return };
+        let present = self.engine().worktree_infos(&self.b.project, None).map(|l| l.iter().any(|w| w.id == wt));
+        match present {
+            Ok(false) => {
+                self.record("system", "item.merged", Some(id), "the worktree is gone: merged before the restart");
+                self.finish_success(id);
+            }
+            _ => self.do_merge(id),
+        }
+    }
+
+    /// Merge the worktree of an item waiting for the merge decision (or whose merge conflicted).
+    fn merge_item(&mut self, id: &str, actor: &str) -> Result<Vec<String>, BacklogError> {
+        self.check_merge_state(id)?;
+        self.record(actor, "merge", Some(id), "");
+        self.do_merge(id);
+        Ok(vec![id.to_string()])
+    }
+
+    /// Accept the item without merging: the worktree stays for the user.
+    fn keep_item(&mut self, id: &str, actor: &str) -> Result<Vec<String>, BacklogError> {
+        self.check_merge_state(id)?;
+        self.record(actor, "keep", Some(id), "");
+        self.finish_success(id);
+        Ok(vec![id.to_string()])
+    }
+
+    fn check_merge_state(&self, id: &str) -> Result<(), BacklogError> {
+        let it = self.item(id)?;
+        if !matches!(it.status, ItemStatus::WaitingForHuman | ItemStatus::MergeConflict) || it.worktree.is_none() {
+            return Err(Conflict(format!("item `{id}` is {}; only an item with a worktree that waits for the merge decision can be merged or kept", status_word(it.status))));
+        }
+        Ok(())
     }
 
     // -- commands ---------------------------------------------------------------------------
@@ -510,6 +651,8 @@ impl Driver {
             Op::Cancel(item) => self.cancel_item(&item, actor)?,
             Op::Retry(item) => self.retry_or_skip(&item, true, actor)?,
             Op::Skip(item) => self.retry_or_skip(&item, false, actor)?,
+            Op::Merge(item) => self.merge_item(&item, actor)?,
+            Op::Keep(item) => self.keep_item(&item, actor)?,
             Op::Remove { item, force } => self.remove_item(&item, force, actor)?,
             Op::Pause => {
                 self.set_state(BacklogState::Paused, "paused", actor)?;

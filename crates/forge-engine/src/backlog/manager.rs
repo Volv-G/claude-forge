@@ -80,6 +80,10 @@ pub enum Op {
     Cancel(String),
     Retry(String),
     Skip(String),
+    /// Merge the worktree of an item that waits for the merge decision (or whose merge conflicted).
+    Merge(String),
+    /// Accept such an item without merging; the worktree stays.
+    Keep(String),
     Remove { item: String, force: bool },
     Pause,
     Resume,

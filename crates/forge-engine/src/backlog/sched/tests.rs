@@ -257,3 +257,14 @@ fn the_ledger_keeps_the_newest_in_full() {
     assert!(b.ledger[4].summary.is_empty());
     assert_eq!(b.ledger[5].summary.len(), MAX_SUMMARY_BYTES);
 }
+
+#[test]
+fn an_existing_worktree_is_adopted_without_room() {
+    let mut b = backlog(&[("a", Queued, &[])]);
+    b.items["a"].place = Place::NewWorktree { worker: "coder".into(), name: None };
+    b.settings.max_worktrees = 1;
+    let mut env = Env { worktrees_open: 1, ..Env::default() };
+    assert_eq!(plan(&b, &env), vec![block("a", "worktree limit")]);
+    env.worktrees_existing.insert("coder/main-a".into());
+    assert_eq!(plan(&b, &env), vec![start("a")]);
+}
