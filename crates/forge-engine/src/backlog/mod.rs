@@ -13,7 +13,7 @@ pub mod store;
 mod driver;
 mod manager;
 
-pub use manager::{AddOutcome, BacklogEvent, BacklogManager, BacklogSummary, ItemInput};
+pub use manager::{BacklogEvent, BacklogManager, BacklogPatch, BacklogSummary, DepsPatch, ItemInput, ItemPatch, Op, Outcome};
 pub use model::*;
 
 /// Why a backlog operation was refused.

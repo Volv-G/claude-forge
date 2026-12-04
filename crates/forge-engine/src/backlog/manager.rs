@@ -1,4 +1,4 @@
-//! [`BacklogManager`]: owns one driver task per backlog and the commands that reach it.
+//! [`BacklogManager`]: owns one driver task per live backlog and the commands that reach it.
 
 use super::driver::Driver;
 use super::model::*;
@@ -34,9 +34,64 @@ pub struct ItemInput {
     pub max_attempts: Option<u32>,
 }
 
+/// Changes to the dependencies of an item: `set` replaces them, then `add` and `remove` apply.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DepsPatch {
+    pub set: Option<Vec<Dep>>,
+    pub add: Vec<Dep>,
+    pub remove: Vec<String>,
+}
+
+/// Fields of an item to change; absent fields stay. An empty `lane` or `success_when` clears it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemPatch {
+    pub title: Option<String>,
+    pub priority: Option<i32>,
+    pub position: Option<u32>,
+    pub lane: Option<String>,
+    pub on_failure: Option<FailurePolicy>,
+    pub merge: Option<MergePolicy>,
+    pub success_when: Option<String>,
+    pub max_attempts: Option<u32>,
+    /// Not while the item runs.
+    pub work: Option<Work>,
+    pub place: Option<Place>,
+    pub deps: Option<DepsPatch>,
+}
+
+/// Changes to the backlog itself. `settings` is a partial object merged over the current ones.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BacklogPatch {
+    pub title: Option<String>,
+    pub brief: Option<String>,
+    pub settings: Option<Value>,
+}
+
+/// A mutation of a backlog (docs/design/backlog.md, 5.2).
+#[derive(Debug, Clone)]
+pub enum Op {
+    Add(Vec<ItemInput>),
+    Edit { item: String, patch: ItemPatch },
+    /// The queued items in their new order.
+    Reorder(Vec<String>),
+    Cancel(String),
+    Retry(String),
+    Skip(String),
+    Remove { item: String, force: bool },
+    Pause,
+    Resume,
+    Stop,
+    Update(BacklogPatch),
+    /// Only a stopped or finished backlog with nothing running.
+    Delete,
+}
+
 /// The result of a mutation: the new revision and the items it touched.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct AddOutcome {
+pub struct Outcome {
     pub rev: u64,
     pub items: Vec<String>,
 }
@@ -61,8 +116,15 @@ pub struct BacklogSummary {
     pub rev: u64,
 }
 
+pub(super) struct Mutation {
+    pub op: Op,
+    pub expected_rev: Option<u64>,
+    pub actor: String,
+    pub reply: oneshot::Sender<Result<Outcome, BacklogError>>,
+}
+
 pub(super) enum Command {
-    Add { items: Vec<ItemInput>, expected_rev: Option<u64>, actor: String, reply: oneshot::Sender<Result<AddOutcome, BacklogError>> },
+    Mutate(Mutation),
 }
 
 pub(super) struct DriverHandle {
@@ -106,11 +168,13 @@ impl BacklogManager {
     }
 
     fn spawn(&self, b: Backlog) {
-        let key = (b.project.clone(), b.id.clone());
+        self.spawn_driver(Driver::new(self.shared.clone(), b));
+    }
+
+    fn spawn_driver(&self, driver: Driver) {
+        let key = (driver.b.project.clone(), driver.b.id.clone());
         let (tx, rx) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
-        // The driver subscribes to run events inside `new`, before it starts anything.
-        let driver = Driver::new(self.shared.clone(), b);
         let handle = DriverHandle { tx, view: driver.view(), events: driver.events(), cancel: cancel.clone() };
         self.shared.drivers.lock().unwrap().insert(key, handle);
         tokio::spawn(driver.run(rx, cancel));
@@ -161,12 +225,41 @@ impl BacklogManager {
         Ok(b)
     }
 
-    /// Append items; they are picked up by the driver right away.
-    pub async fn add_items(&self, project: &str, backlog: &str, items: Vec<ItemInput>, expected_rev: Option<u64>, actor: &str) -> Result<AddOutcome, BacklogError> {
-        let tx = self.handle(project, backlog, |h| h.tx.clone())?;
+    /// Apply a mutation. `expected_rev` makes it fail with a conflict when the backlog changed.
+    pub async fn mutate(&self, project: &str, backlog: &str, op: Op, expected_rev: Option<u64>, actor: &str) -> Result<Outcome, BacklogError> {
+        let tx = self.shared.drivers.lock().unwrap().get(&(project.to_string(), backlog.to_string())).map(|h| h.tx.clone());
+        let Some(tx) = tx else {
+            // No driver: unknown, or stopped. Resuming a stopped backlog starts its driver again.
+            let stored = self.shared.store.load(project, backlog).map_err(|_| BacklogError::NotFound(format!("backlog `{backlog}` not found in project `{project}`")))?;
+            return match op {
+                Op::Resume if stored.state == BacklogState::Stopped => self.resume_stopped(stored, expected_rev, actor),
+                Op::Delete if stored.state == BacklogState::Stopped => {
+                    self.shared.store.delete(project, backlog);
+                    Ok(Outcome { rev: stored.rev, items: vec![] })
+                }
+                _ => Err(BacklogError::Conflict("the backlog is stopped; resume it first".into())),
+            };
+        };
         let (reply, rx) = oneshot::channel();
-        tx.send(Command::Add { items, expected_rev, actor: actor.into(), reply }).map_err(|_| BacklogError::Conflict("the backlog is stopped".into()))?;
+        tx.send(Command::Mutate(Mutation { op, expected_rev, actor: actor.into(), reply })).map_err(|_| BacklogError::Conflict("the backlog is stopped".into()))?;
         rx.await.map_err(|_| BacklogError::Conflict("the backlog is stopped".into()))?
+    }
+
+    fn resume_stopped(&self, stored: Backlog, expected_rev: Option<u64>, actor: &str) -> Result<Outcome, BacklogError> {
+        if expected_rev.is_some_and(|r| r != stored.rev) {
+            return Err(BacklogError::Conflict(format!("the backlog changed (rev {}, expected {})", stored.rev, expected_rev.unwrap_or(0))));
+        }
+        let mut d = Driver::new(self.shared.clone(), stored);
+        d.resume_stopped(actor);
+        d.settle();
+        let out = Outcome { rev: d.b.rev, items: vec![] };
+        self.spawn_driver(d);
+        Ok(out)
+    }
+
+    /// Append items; they are picked up by the driver right away.
+    pub async fn add_items(&self, project: &str, backlog: &str, items: Vec<ItemInput>, expected_rev: Option<u64>, actor: &str) -> Result<Outcome, BacklogError> {
+        self.mutate(project, backlog, Op::Add(items), expected_rev, actor).await
     }
 
     fn handle<T>(&self, project: &str, backlog: &str, f: impl FnOnce(&DriverHandle) -> T) -> Result<T, BacklogError> {
@@ -174,18 +267,18 @@ impl BacklogManager {
         drivers.get(&(project.to_string(), backlog.to_string())).map(f).ok_or_else(|| BacklogError::NotFound(format!("backlog `{backlog}` not found in project `{project}`")))
     }
 
-    /// The current state of a backlog.
+    /// The current state of a backlog (a stopped one is read from disk).
     pub fn get(&self, project: &str, backlog: &str) -> Option<Backlog> {
-        self.handle(project, backlog, |h| h.view.read().unwrap().clone()).ok()
+        self.handle(project, backlog, |h| h.view.read().unwrap().clone()).ok().or_else(|| self.shared.store.load(project, backlog).ok())
     }
 
     pub fn list(&self, project: &str) -> Vec<BacklogSummary> {
-        let drivers = self.shared.drivers.lock().unwrap();
-        let mut out: Vec<BacklogSummary> = drivers
+        self.shared
+            .store
+            .ids(project)
             .iter()
-            .filter(|((p, _), _)| p == project)
-            .map(|(_, h)| {
-                let b = h.view.read().unwrap();
+            .filter_map(|id| self.get(project, id))
+            .map(|b| {
                 let mut counts: BTreeMap<String, usize> = BTreeMap::new();
                 for i in b.items.values() {
                     let key = serde_json::to_value(i.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
@@ -193,9 +286,7 @@ impl BacklogManager {
                 }
                 BacklogSummary { id: b.id.clone(), title: b.title.clone(), state: b.derived_state(), counts, cost_usd: b.spent(), rev: b.rev }
             })
-            .collect();
-        out.sort_by(|a, b| a.id.cmp(&b.id));
-        out
+            .collect()
     }
 
     /// Change notifications of a backlog.

@@ -4,7 +4,7 @@
 //! message it plans against its state, applies the effects and plans again until nothing
 //! changes, then persists. The methods are synchronous, so tests drive them step by step.
 
-use super::manager::{AddOutcome, BacklogEvent, Command, ItemInput, Shared};
+use super::manager::{BacklogEvent, BacklogPatch, Command, ItemInput, ItemPatch, Op, Outcome, Shared};
 use super::model::*;
 use super::sched::{self, Effect, Env};
 use crate::engine::Engine;
@@ -74,10 +74,23 @@ impl Driver {
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 cmd = commands.recv() => match cmd {
-                    Some(Command::Add { items, expected_rev, actor, reply }) => {
-                        let r = self.add_items(items, expected_rev, &actor);
-                        self.settle();
-                        let _ = reply.send(r.map(|items| AddOutcome { rev: self.b.rev, items }));
+                    Some(Command::Mutate(m)) => {
+                        let r = self.mutate(m.op, m.expected_rev, &m.actor);
+                        let exit = matches!(&r, Ok(a) if a.exit);
+                        if matches!(&r, Ok(a) if a.deleted) {
+                            self.shared.store.delete(&self.b.project, &self.b.id);
+                        } else {
+                            self.settle();
+                        }
+                        if exit {
+                            // Gone from the manager before the caller hears back, so a resume
+                            // sent right after finds no driver and starts a new one.
+                            self.shared.drivers.lock().unwrap().remove(&(self.b.project.clone(), self.b.id.clone()));
+                        }
+                        let _ = m.reply.send(r.map(|a| Outcome { rev: self.b.rev, items: a.items }));
+                        if exit {
+                            break;
+                        }
                     }
                     None => break,
                 },
@@ -484,6 +497,284 @@ impl Driver {
         Ok(ids)
     }
 
+    /// Apply one mutation (the rules of docs/design/backlog.md, 5.2). The caller settles afterwards.
+    pub(super) fn mutate(&mut self, op: Op, expected_rev: Option<u64>, actor: &str) -> Result<Applied, BacklogError> {
+        if expected_rev.is_some_and(|r| r != self.b.rev) {
+            return Err(Conflict(format!("the backlog changed (rev {}, expected {})", self.b.rev, expected_rev.unwrap_or(0))));
+        }
+        let mut applied = Applied::default();
+        applied.items = match op {
+            Op::Add(inputs) => self.add_items(inputs, None, actor)?,
+            Op::Edit { item, patch } => self.edit_item(&item, patch, actor)?,
+            Op::Reorder(order) => self.reorder(&order, actor)?,
+            Op::Cancel(item) => self.cancel_item(&item, actor)?,
+            Op::Retry(item) => self.retry_or_skip(&item, true, actor)?,
+            Op::Skip(item) => self.retry_or_skip(&item, false, actor)?,
+            Op::Remove { item, force } => self.remove_item(&item, force, actor)?,
+            Op::Pause => {
+                self.set_state(BacklogState::Paused, "paused", actor)?;
+                vec![]
+            }
+            Op::Resume => {
+                self.set_state(BacklogState::Active, "resumed", actor)?;
+                vec![]
+            }
+            Op::Stop => {
+                let stopped = self.stop(actor);
+                applied.exit = true;
+                stopped
+            }
+            Op::Update(patch) => {
+                self.update(patch, actor)?;
+                vec![]
+            }
+            Op::Delete => {
+                if self.b.items.values().any(|i| i.status.occupies_checkout()) {
+                    return Err(Conflict("items are still running; stop the backlog first".into()));
+                }
+                if self.b.state != BacklogState::Stopped && !self.b.is_drained() {
+                    return Err(Conflict("the backlog still has unfinished items; stop it first".into()));
+                }
+                (applied.exit, applied.deleted) = (true, true);
+                vec![]
+            }
+        };
+        Ok(applied)
+    }
+
+    /// A stopped backlog that is being resumed: active again, the driver has just been created.
+    pub(super) fn resume_stopped(&mut self, actor: &str) {
+        self.b.state = BacklogState::Active;
+        self.record(actor, "resumed", None, "");
+    }
+
+    fn item(&self, id: &str) -> Result<&Item, BacklogError> {
+        self.b.items.get(id).ok_or_else(|| NotFound(format!("item `{id}` not found")))
+    }
+
+    fn set_state(&mut self, to: BacklogState, op: &str, actor: &str) -> Result<(), BacklogError> {
+        if self.b.state == BacklogState::Stopped {
+            return Err(Conflict("the backlog is stopped; resume it first".into()));
+        }
+        if self.b.state != to {
+            self.b.state = to;
+            self.record(actor, op, None, "");
+        }
+        Ok(())
+    }
+
+    /// Cancel every running item and stop: the driver exits after this.
+    fn stop(&mut self, actor: &str) -> Vec<String> {
+        let running: Vec<(String, String)> = self.b.items.values().filter(|i| i.status == ItemStatus::Running).filter_map(|i| i.last_attempt().and_then(|a| a.run_id.clone()).map(|r| (i.id.clone(), r))).collect();
+        let mut ids = Vec::new();
+        for (id, run) in running {
+            let _ = self.engine().cancel_run(&run, &format!("backlog:{} ({actor})", self.b.id));
+            // This driver won't be around to see the run end.
+            self.end_attempt(&id, Ended { status: AttemptStatus::Cancelled, error: Some("the backlog was stopped".into()), cost_usd: 0.0, outputs: Value::Null });
+            ids.push(id);
+        }
+        self.b.state = BacklogState::Stopped;
+        self.record(actor, "stopped", None, "");
+        ids
+    }
+
+    fn update(&mut self, p: BacklogPatch, actor: &str) -> Result<(), BacklogError> {
+        let mut next = self.b.clone();
+        if let Some(t) = p.title {
+            if t.trim().is_empty() {
+                return Err(Invalid("the title is empty".into()));
+            }
+            next.title = t.trim().to_string();
+        }
+        if let Some(brief) = p.brief {
+            if brief.len() > MAX_BRIEF_BYTES {
+                return Err(Invalid(format!("the brief is longer than {MAX_BRIEF_BYTES} bytes")));
+            }
+            next.brief = brief;
+        }
+        if let Some(patch) = p.settings {
+            next.settings = merge_settings(&next.settings, &patch).map_err(Invalid)?;
+        }
+        if next.title != self.b.title || next.brief != self.b.brief || next.settings != self.b.settings {
+            (self.b.title, self.b.brief, self.b.settings) = (next.title, next.brief, next.settings);
+            self.record(actor, "update", None, "");
+        }
+        Ok(())
+    }
+
+    fn edit_item(&mut self, id: &str, p: ItemPatch, actor: &str) -> Result<Vec<String>, BacklogError> {
+        let old = self.item(id)?.clone();
+        let mut it = old.clone();
+        if (p.work.is_some() || p.place.is_some()) && matches!(old.status, ItemStatus::Running | ItemStatus::Merging) {
+            return Err(Conflict(format!("item `{id}` is {}; cancel it first to change its work or place", if old.status == ItemStatus::Running { "running" } else { "merging" })));
+        }
+        if let Some(t) = p.title {
+            if t.trim().is_empty() {
+                return Err(Invalid("the title is empty".into()));
+            }
+            it.title = t.trim().to_string();
+        }
+        if let Some(v) = p.priority {
+            it.priority = v;
+        }
+        if let Some(v) = p.position {
+            it.position = v;
+        }
+        if let Some(l) = p.lane {
+            it.lane = Some(l.trim().to_string()).filter(|l| !l.is_empty());
+        }
+        if p.on_failure.is_some() {
+            it.on_failure = p.on_failure;
+        }
+        if p.merge.is_some() {
+            it.merge = p.merge;
+        }
+        if let Some(expr) = p.success_when {
+            it.success_when = Some(expr.trim().to_string()).filter(|e| !e.is_empty());
+            if let Some(e) = &it.success_when {
+                forge_pipeline::expr::Expr::parse(e).map_err(|e| Invalid(format!("invalid success_when: {e}")))?;
+            }
+        }
+        if let Some(n) = p.max_attempts {
+            it.max_attempts = n.max(1);
+        }
+        if let Some(w) = p.work {
+            match &w {
+                Work::Pipeline { name, .. } if name.trim().is_empty() => return Err(Invalid("the pipeline name is empty".into())),
+                Work::Worker { worker, prompt, .. } if !crate::projects::valid_name(worker) || prompt.trim().is_empty() => return Err(Invalid("a worker item needs a valid worker name and a prompt".into())),
+                _ => {}
+            }
+            // The default `success_when` follows the pipeline, an explicit one stays.
+            if old.success_when.is_none() || old.success_when.as_deref() == Some("outputs.done") {
+                it.success_when = self.default_success_when(&w);
+            }
+            it.work = w;
+        }
+        if let Some(place) = p.place {
+            it.place = place;
+        }
+        if let Some(d) = p.deps {
+            if let Some(set) = d.set {
+                it.deps = set;
+            }
+            for dep in d.add {
+                match it.deps.iter_mut().find(|x| x.item == dep.item) {
+                    Some(existing) => *existing = dep,
+                    None => it.deps.push(dep),
+                }
+            }
+            it.deps.retain(|x| !d.remove.contains(&x.item));
+        }
+        if it == old {
+            return Ok(vec![]);
+        }
+        if it.deps != old.deps {
+            let mut all = self.b.clone();
+            all.items.insert(id.to_string(), it.clone());
+            sched::check_backlog_deps(&all).map_err(Invalid)?;
+        }
+        self.b.items.insert(id.to_string(), it);
+        self.record(actor, "edit", Some(id), "");
+        self.touch(id);
+        Ok(vec![id.to_string()])
+    }
+
+    fn reorder(&mut self, order: &[String], actor: &str) -> Result<Vec<String>, BacklogError> {
+        let mut seen = BTreeSet::new();
+        for id in order {
+            let it = self.item(id)?;
+            if !matches!(it.status, ItemStatus::Queued | ItemStatus::Blocked) {
+                return Err(Conflict(format!("item `{id}` has started; only queued items can be reordered")));
+            }
+            if !seen.insert(id.as_str()) {
+                return Err(Invalid(format!("item `{id}` is listed twice")));
+            }
+        }
+        // The listed items take over the positions they hold now, in the new order.
+        let mut slots: Vec<u32> = order.iter().map(|id| self.b.items[id].position).collect();
+        slots.sort_unstable();
+        let mut moved = Vec::new();
+        for (id, pos) in order.iter().zip(slots) {
+            let it = self.b.items.get_mut(id).expect("checked");
+            if it.position != pos {
+                it.position = pos;
+                moved.push(id.clone());
+            }
+        }
+        for id in &moved {
+            self.touch(id);
+        }
+        if !moved.is_empty() {
+            self.record(actor, "reorder", None, &order.join(", "));
+        }
+        Ok(moved)
+    }
+
+    fn cancel_item(&mut self, id: &str, actor: &str) -> Result<Vec<String>, BacklogError> {
+        let it = self.item(id)?;
+        match it.status {
+            s if s.is_terminal() => return Err(Conflict(format!("item `{id}` is already {}", status_word(s)))),
+            ItemStatus::Merging => return Err(Conflict(format!("item `{id}` is being merged"))),
+            ItemStatus::Running => {
+                // The item becomes `Cancelled` when its run ends.
+                if let Some(run) = it.last_attempt().and_then(|a| a.run_id.clone()) {
+                    let by = format!("backlog:{} ({actor})", self.b.id);
+                    if self.engine().cancel_run(&run, &by).map(|s| s.status.is_terminal()).unwrap_or(true) {
+                        self.on_run(&run);
+                    }
+                }
+            }
+            _ => {
+                let (title, i) = (it.title.clone(), self.b.items.get_mut(id).expect("checked"));
+                (i.status, i.blocked_by, i.question) = (ItemStatus::Cancelled, None, None);
+                self.b.push_ledger(LedgerEntry { item: id.into(), title, status: Some(ItemStatus::Cancelled), summary: "cancelled before it ran".into(), at: Utc::now(), note: false });
+            }
+        }
+        self.record(actor, "cancel", Some(id), "");
+        self.touch(id);
+        Ok(vec![id.to_string()])
+    }
+
+    fn retry_or_skip(&mut self, id: &str, retry: bool, actor: &str) -> Result<Vec<String>, BacklogError> {
+        let it = self.item(id)?;
+        let verb = if retry { "retry" } else { "skip" };
+        if !matches!(it.status, ItemStatus::Failed | ItemStatus::Cancelled | ItemStatus::WaitingForHuman | ItemStatus::MergeConflict) {
+            return Err(Conflict(format!("item `{id}` is {}; only failed, cancelled or waiting items can be {verb}ed", status_word(it.status))));
+        }
+        let (title, i) = (it.title.clone(), self.b.items.get_mut(id).expect("checked"));
+        (i.blocked_by, i.question) = (None, None);
+        if retry {
+            i.status = ItemStatus::Queued;
+        } else {
+            i.status = ItemStatus::Skipped;
+            self.b.push_ledger(LedgerEntry { item: id.into(), title, status: Some(ItemStatus::Skipped), summary: "skipped by the user".into(), at: Utc::now(), note: false });
+        }
+        self.record(actor, verb, Some(id), "");
+        self.touch(id);
+        Ok(vec![id.to_string()])
+    }
+
+    fn remove_item(&mut self, id: &str, force: bool, actor: &str) -> Result<Vec<String>, BacklogError> {
+        let it = self.item(id)?;
+        if matches!(it.status, ItemStatus::Running | ItemStatus::Merging) {
+            return Err(Conflict(format!("item `{id}` is {}; cancel it first", status_word(it.status))));
+        }
+        let dependents: Vec<String> = self.b.items.values().filter(|i| i.deps.iter().any(|d| d.item == id)).map(|i| i.id.clone()).collect();
+        if !dependents.is_empty() && !force {
+            return Err(Conflict(format!("items depend on `{id}`: {} (use force to drop those dependencies)", dependents.join(", "))));
+        }
+        self.b.items.shift_remove(id);
+        for d in &dependents {
+            if let Some(i) = self.b.items.get_mut(d) {
+                i.deps.retain(|x| x.item != id);
+            }
+            self.touch(d);
+        }
+        self.record(actor, "remove", Some(id), &dependents.join(", "));
+        self.touch(id);
+        Ok(std::iter::once(id.to_string()).chain(dependents).collect())
+    }
+
     fn work_of(&self, id: &str, input: &ItemInput) -> Result<Work, super::BacklogError> {
         use super::BacklogError::Invalid;
         match (input.pipeline.as_deref().map(str::trim).filter(|s| !s.is_empty()), input.worker.as_deref().map(str::trim).filter(|s| !s.is_empty())) {
@@ -549,4 +840,40 @@ impl Driver {
         self.end_attempt(id, ended);
         self.persist();
     }
+}
+
+/// What a mutation did besides changing items.
+#[derive(Debug, Default)]
+pub(super) struct Applied {
+    pub items: Vec<String>,
+    /// The driver stops (stop, delete).
+    pub exit: bool,
+    pub deleted: bool,
+}
+
+use super::BacklogError::{self, Conflict, Invalid, NotFound};
+
+fn status_word(s: ItemStatus) -> String {
+    serde_json::to_value(s).ok().and_then(|v| v.as_str().map(|s| s.replace('_', " "))).unwrap_or_default()
+}
+
+/// The settings with the keys of `patch` replaced (`lanes` as a whole).
+fn merge_settings(cur: &BacklogSettings, patch: &Value) -> Result<BacklogSettings, String> {
+    let Some(p) = patch.as_object() else { return Err("settings must be an object".into()) };
+    let mut v = serde_json::to_value(cur).map_err(|e| e.to_string())?;
+    let o = v.as_object_mut().expect("settings are an object");
+    for (k, val) in p {
+        if !o.contains_key(k) {
+            return Err(format!("unknown setting `{k}`"));
+        }
+        o.insert(k.clone(), val.clone());
+    }
+    let s: BacklogSettings = serde_json::from_value(v).map_err(|e| format!("invalid settings: {e}"))?;
+    if s.max_concurrency == 0 || s.max_worktrees == 0 {
+        return Err("max_concurrency and max_worktrees must be at least 1".into());
+    }
+    if s.budget_usd.is_some_and(|b| b < 0.0) {
+        return Err("budget_usd can't be negative".into());
+    }
+    Ok(s)
 }

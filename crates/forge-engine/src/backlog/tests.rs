@@ -281,3 +281,213 @@ async fn adding_validates_the_batch() {
     let ids = d.add_items(vec![t1.clone(), t1], None, "t").unwrap();
     assert_eq!(ids, vec!["fix-the-api", "fix-the-api-2"]);
 }
+
+// -- step 3: mutations ---------------------------------------------------------------------
+
+fn patch() -> ItemPatch {
+    ItemPatch::default()
+}
+
+fn edit(d: &mut Driver, item: &str, p: ItemPatch) -> Result<Vec<String>, BacklogError> {
+    d.mutate(Op::Edit { item: item.into(), patch: p }, None, "u").map(|a| a.items)
+}
+
+fn conflict(r: Result<impl std::fmt::Debug, BacklogError>) -> String {
+    match r {
+        Err(BacklogError::Conflict(m)) => m,
+        other => panic!("expected a conflict, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn editing_while_running_changes_only_what_the_rules_allow() {
+    let fx = fixture("edit-running");
+    let mut d = driver(&fx, "main", vec![pipeline_item("a", "slow", &[]), pipeline_item("b", "ok", &[])]);
+    d.settle();
+    assert_eq!(status(&d, "a"), ItemStatus::Running);
+    // Policy-like fields apply to future starts; the running item keeps its run.
+    let run = d.b.items["a"].attempts[0].run_id.clone();
+    let p = ItemPatch { priority: Some(5), lane: Some("x".into()), max_attempts: Some(3), title: Some("A!".into()), ..patch() };
+    assert_eq!(edit(&mut d, "a", p).unwrap(), vec!["a"]);
+    assert_eq!((status(&d, "a"), d.b.items["a"].attempts[0].run_id.clone(), d.b.items["a"].max_attempts), (ItemStatus::Running, run, 3));
+    // Work and place need a cancel first.
+    let m = conflict(edit(&mut d, "a", ItemPatch { work: Some(Work::Pipeline { name: "ok".into(), arguments: Default::default() }), ..patch() }));
+    assert!(m.contains("cancel it first"), "{m}");
+    conflict(edit(&mut d, "a", ItemPatch { place: Some(Place::Main), ..patch() }));
+    // A new dependency of a running item doesn't stop it.
+    edit(&mut d, "a", ItemPatch { deps: Some(crate::backlog::DepsPatch { add: vec![Dep::wait("b")], ..Default::default() }), ..patch() }).unwrap();
+    assert_eq!(status(&d, "a"), ItemStatus::Running);
+    // An unchanged edit touches nothing.
+    d.settle();
+    let rev = d.b.rev;
+    assert!(edit(&mut d, "b", ItemPatch { priority: Some(0), ..patch() }).unwrap().is_empty());
+    d.settle();
+    assert_eq!(d.b.rev, rev);
+    // A queued item's work can change; the default success_when follows the pipeline.
+    d.mutate(Op::Cancel("a".into()), None, "u").unwrap();
+    run_over(&fx, &d, "a").await;
+    d.reconcile();
+    edit(&mut d, "a", ItemPatch { work: Some(Work::Pipeline { name: "exhausted".into(), arguments: Default::default() }), ..patch() }).unwrap();
+    assert_eq!(d.b.items["a"].success_when.as_deref(), Some("outputs.done"));
+    let err = edit(&mut d, "zz", patch()).unwrap_err();
+    assert!(matches!(err, BacklogError::NotFound(_)));
+    let bad = edit(&mut d, "b", ItemPatch { success_when: Some("1 +".into()), ..patch() }).unwrap_err();
+    assert!(matches!(bad, BacklogError::Invalid(_)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dependency_edits_refuse_cycles_and_replan() {
+    let fx = fixture("deps");
+    let mut d = driver(&fx, "main", vec![pipeline_item("a", "slow", &[]), pipeline_item("b", "ok", &[]), pipeline_item("c", "ok", &["b"])]);
+    let deps = |p: crate::backlog::DepsPatch| ItemPatch { deps: Some(p), ..patch() };
+    let add = |items: &[&str]| crate::backlog::DepsPatch { add: items.iter().map(|i| Dep::wait(i)).collect(), ..Default::default() };
+    let e = edit(&mut d, "b", deps(add(&["c"]))).unwrap_err().to_string();
+    assert!(e.contains("cycle"), "{e}");
+    let e = edit(&mut d, "b", deps(add(&["nope"]))).unwrap_err().to_string();
+    assert!(e.contains("unknown item `nope`"), "{e}");
+    assert!(edit(&mut d, "b", deps(add(&["b"]))).unwrap_err().to_string().contains("itself"));
+    assert!(d.b.items["b"].deps.is_empty(), "a refused edit changes nothing");
+    // A queued item becomes blocked at once; removing the dependency frees it.
+    edit(&mut d, "b", deps(add(&["a"]))).unwrap();
+    d.settle();
+    assert_eq!((status(&d, "a"), status(&d, "b")), (ItemStatus::Running, ItemStatus::Blocked));
+    edit(&mut d, "b", deps(crate::backlog::DepsPatch { remove: vec!["a".into()], ..Default::default() })).unwrap();
+    d.settle();
+    assert_eq!(d.b.items["b"].status, ItemStatus::Blocked, "b waits for the checkout, not for a");
+    assert_eq!(d.b.items["b"].blocked_by.as_deref(), Some("checkout busy (#a in backlog main)"));
+    edit(&mut d, "c", deps(crate::backlog::DepsPatch { set: Some(vec![]), ..Default::default() })).unwrap();
+    assert!(d.b.items["c"].deps.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reorder_moves_only_queued_items() {
+    let fx = fixture("reorder");
+    let mut d = driver(&fx, "main", vec![pipeline_item("a", "slow", &[]), pipeline_item("b", "ok", &[]), pipeline_item("c", "ok", &[]), pipeline_item("d", "ok", &[])]);
+    d.settle();
+    let order = |d: &Driver| sched::start_order(&d.b).iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+    assert_eq!(order(&d), ["a", "b", "c", "d"]);
+    d.mutate(Op::Reorder(vec!["d".into(), "b".into()]), None, "u").unwrap();
+    assert_eq!(order(&d), ["a", "d", "c", "b"], "the listed items swap the slots they hold");
+    conflict(d.mutate(Op::Reorder(vec!["a".into()]), None, "u"));
+    assert!(d.mutate(Op::Reorder(vec!["b".into(), "b".into()]), None, "u").is_err());
+    assert!(matches!(d.mutate(Op::Reorder(vec!["zz".into()]), None, "u"), Err(BacklogError::NotFound(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_retry_skip_and_remove_follow_the_status_rules() {
+    let fx = fixture("actions");
+    let mut d = driver(&fx, "main", vec![pipeline_item("a", "slow", &[]), pipeline_item("b", "ok", &["a"]), pipeline_item("c", "ok", &["a"])]);
+    d.b.items["c"].deps[0].on_fail = DepFail::Skip;
+    d.settle();
+    // Cancel a running item: its run is cancelled; the item follows when the run ends.
+    d.mutate(Op::Cancel("a".into()), None, "u").unwrap();
+    run_over(&fx, &d, "a").await;
+    d.reconcile();
+    d.settle();
+    assert_eq!(status(&d, "a"), ItemStatus::Cancelled);
+    assert_eq!(d.b.items["a"].attempts[0].status, AttemptStatus::Cancelled);
+    // Dependents follow their DepFail.
+    assert_eq!((status(&d, "b"), status(&d, "c")), (ItemStatus::Blocked, ItemStatus::Skipped));
+    assert_eq!(d.b.items["b"].blocked_by.as_deref(), Some("waiting for #a cancelled"));
+    conflict(d.mutate(Op::Cancel("a".into()), None, "u"));
+    conflict(d.mutate(Op::Retry("b".into()), None, "u"));
+    conflict(d.mutate(Op::Skip("c".into()), None, "u"));
+    // Retry: a new attempt; the earlier ones stay.
+    d.mutate(Op::Retry("a".into()), None, "u").unwrap();
+    d.settle();
+    assert_eq!((status(&d, "a"), d.b.items["a"].attempts.len()), (ItemStatus::Running, 2));
+    // A running or depended-on item can't be removed without care.
+    assert!(conflict(d.mutate(Op::Remove { item: "a".into(), force: true }, None, "u")).contains("cancel it first"));
+    d.mutate(Op::Cancel("a".into()), None, "u").unwrap();
+    run_over(&fx, &d, "a").await;
+    d.reconcile();
+    d.settle();
+    d.mutate(Op::Skip("a".into()), None, "u").unwrap();
+    assert_eq!(status(&d, "a"), ItemStatus::Skipped);
+    assert!(d.b.ledger.iter().any(|l| l.item == "a" && l.summary == "skipped by the user"));
+    // Cancel a queued/blocked item directly.
+    d.mutate(Op::Cancel("b".into()), None, "u").unwrap();
+    assert_eq!(status(&d, "b"), ItemStatus::Cancelled);
+    // Remove with dependents needs force, which drops the edges.
+    let m = conflict(d.mutate(Op::Remove { item: "a".into(), force: false }, None, "u"));
+    assert!(m.contains("b, c"), "{m}");
+    let out = d.mutate(Op::Remove { item: "a".into(), force: true }, None, "u").unwrap();
+    assert_eq!(out.items, ["a", "b", "c"]);
+    assert!(!d.b.items.contains_key("a") && d.b.items["b"].deps.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_resume_settings_and_revisions() {
+    let fx = fixture("control");
+    let mut d = driver(&fx, "main", vec![pipeline_item("a", "ok", &[])]);
+    d.mutate(Op::Pause, None, "u").unwrap();
+    d.settle();
+    assert_eq!((d.b.state, status(&d, "a")), (BacklogState::Paused, ItemStatus::Queued), "paused: nothing starts");
+    d.mutate(Op::Resume, None, "u").unwrap();
+    d.settle();
+    assert_eq!(status(&d, "a"), ItemStatus::Running);
+    // Settings merge; unknown keys and bad values are refused.
+    let up = |d: &mut Driver, p: BacklogPatch| d.mutate(Op::Update(p), None, "u");
+    up(&mut d, BacklogPatch { title: Some("T".into()), brief: Some("goal".into()), settings: Some(serde_json::json!({"max_concurrency": 3, "lanes": {"x": 2}})) }).unwrap();
+    assert_eq!((d.b.title.as_str(), d.b.brief.as_str(), d.b.settings.max_concurrency, d.b.settings.lanes["x"]), ("T", "goal", 3, 2));
+    assert_eq!(d.b.settings.merge, MergePolicy::Ask, "the other settings stay");
+    for bad in [serde_json::json!({"nope": 1}), serde_json::json!({"max_concurrency": 0}), serde_json::json!({"budget_usd": -1}), serde_json::json!({"merge": "sometimes"})] {
+        assert!(matches!(up(&mut d, BacklogPatch { settings: Some(bad), ..Default::default() }), Err(BacklogError::Invalid(_))));
+    }
+    assert!(up(&mut d, BacklogPatch { brief: Some("x".repeat(MAX_BRIEF_BYTES + 1)), ..Default::default() }).is_err());
+    // A stale revision is a conflict for every mutation.
+    d.settle();
+    let stale = d.b.rev - 1;
+    for op in [Op::Pause, Op::Cancel("a".into()), Op::Reorder(vec![]), Op::Update(BacklogPatch::default())] {
+        conflict(d.mutate(op, Some(stale), "u"));
+    }
+    d.mutate(Op::Pause, Some(d.b.rev), "u").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_cancels_running_items_and_resuming_starts_a_new_driver() {
+    let fx = fixture("stop");
+    fx.mgr.create("demo", None, "Main", None, None, "me").unwrap();
+    let wait_for = |what: &'static str, f: Box<dyn Fn(&Backlog) -> bool>| {
+        let mgr = fx.mgr.clone();
+        async move {
+            for _ in 0..600 {
+                if mgr.get("demo", "main").is_some_and(|b| f(&b)) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("timed out waiting for {what}");
+        }
+    };
+    fx.mgr.add_items("demo", "main", vec![pipeline_item("a", "slow", &[]), pipeline_item("b", "ok", &["a"])], None, "me").await.unwrap();
+    wait_for("a to run", Box::new(|b| b.items["a"].status == ItemStatus::Running)).await;
+    let out = fx.mgr.mutate("demo", "main", Op::Stop, None, "me").await.unwrap();
+    assert_eq!(out.items, ["a"]);
+    let b = fx.mgr.get("demo", "main").unwrap();
+    assert_eq!((b.state, b.items["a"].status, b.items["b"].status), (BacklogState::Stopped, ItemStatus::Cancelled, ItemStatus::Blocked));
+    assert_eq!(b.derived_state(), DerivedState::Stopped);
+    assert_eq!(fx.mgr.list("demo")[0].state, DerivedState::Stopped);
+    // No driver any more; everything but resume is refused, and a reload doesn't start one either.
+    assert!(conflict(fx.mgr.add_items("demo", "main", vec![pipeline_item("c", "ok", &[])], None, "me").await).contains("resume"));
+    conflict(fx.mgr.mutate("demo", "main", Op::Pause, None, "me").await);
+    let again = BacklogManager::new(fx.engine.clone());
+    again.load();
+    assert!(again.subscribe("demo", "main").is_none());
+    // Resume: a driver again. Retrying the cancelled item lets the chain finish.
+    assert!(matches!(fx.mgr.mutate("demo", "main", Op::Resume, Some(0), "me").await, Err(BacklogError::Conflict(_))), "a stale rev is refused");
+    fx.mgr.mutate("demo", "main", Op::Resume, None, "me").await.unwrap();
+    assert_eq!(fx.mgr.get("demo", "main").unwrap().state, BacklogState::Active);
+    fx.mgr.mutate("demo", "main", Op::Retry("a".into()), None, "me").await.unwrap();
+    wait_for("the chain to finish", Box::new(|b| b.items.values().all(|i| i.status == ItemStatus::Succeeded))).await;
+    // Delete: refused while unfinished work is there, fine when drained.
+    fx.mgr.add_items("demo", "main", vec![pipeline_item("c", "ok", &[])], None, "me").await.unwrap();
+    fx.mgr.mutate("demo", "main", Op::Pause, None, "me").await.unwrap();
+    wait_for("c to be queued", Box::new(|b| b.items["c"].status != ItemStatus::Running)).await;
+    if fx.mgr.get("demo", "main").unwrap().items["c"].status == ItemStatus::Queued {
+        conflict(fx.mgr.mutate("demo", "main", Op::Delete, None, "me").await);
+    }
+    fx.mgr.mutate("demo", "main", Op::Stop, None, "me").await.unwrap();
+    fx.mgr.mutate("demo", "main", Op::Delete, None, "me").await.unwrap();
+    assert!(fx.mgr.get("demo", "main").is_none() && fx.mgr.list("demo").is_empty());
+}
