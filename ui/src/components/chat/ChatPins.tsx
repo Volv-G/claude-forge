@@ -1,0 +1,176 @@
+import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../../api/client";
+import type { PinScope, PinView } from "../../api/types";
+import { usePolling } from "../../state/usePolling";
+import { copyText } from "../../util/format";
+import { HIGHLIGHT_MS, messageOf, pinnedMessages } from "../../util/messages";
+import { PINS_CHANGED, absoluteLink, announcePinsChanged } from "../../util/pins";
+import { chatMsgHref } from "../../util/routes";
+
+/** What the messages of a chat know about pins: which are pinned, what the user may do, which one a link points at. */
+export interface ChatPins {
+  pinned: Map<number, PinView>;
+  canPin: boolean;
+  /** The `?msg=` seq of the link that opened the chat (notice groups open for it). */
+  focus: number | null;
+  pin: (seq: number) => Promise<void>;
+  unpin: (seq: number) => Promise<void>;
+  copyLink: (seq: number) => void;
+}
+
+const none: ChatPins = { pinned: new Map(), canPin: false, focus: null, pin: async () => {}, unpin: async () => {}, copyLink: () => {} };
+export const ChatPinsContext = createContext<ChatPins>(none);
+
+/** The pins of one chat's messages, with the actions on them. `scope` is the list pins go to. */
+export function useChatPins(chatId: string, scope: PinScope, canPin: boolean, focus: number | null, onError: (m: string | null) => void): ChatPins {
+  const [pins, setPins] = useState<PinView[]>([]);
+  const key = scope === "overseer" ? "overseer" : scope.project;
+  const reload = usePolling(
+    () => api.pins(scope, { kind: "chat_message" }),
+    { onData: (r) => setPins(r.pins), onError: () => {}, intervalMs: 20000, onReset: () => setPins([]) },
+    [key],
+  );
+  useEffect(() => {
+    window.addEventListener(PINS_CHANGED, reload);
+    return () => window.removeEventListener(PINS_CHANGED, reload);
+  }, [reload]);
+  const pinned = useMemo(() => pinnedMessages(pins, chatId), [pins, chatId]);
+  const latest = useRef(pinned);
+  latest.current = pinned;
+  const linkOf = useCallback((seq: number) => absoluteLink(chatMsgHref(chatId, seq), window.location), [chatId]);
+  const pin = useCallback(
+    async (seq: number) => {
+      try {
+        onError(null);
+        await api.pin(scope, { ref: linkOf(seq) });
+        announcePinsChanged();
+      } catch (e) {
+        onError((e as Error).message);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key, linkOf, onError],
+  );
+  const unpin = useCallback(
+    async (seq: number) => {
+      const p = latest.current.get(seq);
+      if (!p) return;
+      try {
+        onError(null);
+        await api.unpin(scope, p.id);
+        announcePinsChanged();
+      } catch (e) {
+        onError((e as Error).message);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key, onError],
+  );
+  const copyLink = useCallback((seq: number) => copyText(linkOf(seq)), [linkOf]);
+  return useMemo(() => ({ pinned, canPin, focus, pin, unpin, copyLink }), [pinned, canPin, focus, pin, unpin, copyLink]);
+}
+
+/** Scroll to message `seq` of the chat in `root`, centre it and flash it; retries while the element isn't there yet (a notice group opening). Returns a cleanup. */
+export function focusMessage(root: HTMLElement | null, seq: number): () => void {
+  let tries = 0;
+  let raf = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let marked: Element | null = null;
+  const attempt = () => {
+    const el = root?.querySelector(`[data-msg="${seq}"]`);
+    if (el) {
+      el.scrollIntoView({ block: "center" });
+      el.classList.add("chat-highlight");
+      marked = el;
+      timer = setTimeout(() => el.classList.remove("chat-highlight"), HIGHLIGHT_MS);
+    } else if (tries++ < 20) raf = requestAnimationFrame(attempt);
+  };
+  attempt();
+  return () => {
+    cancelAnimationFrame(raf);
+    if (timer) clearTimeout(timer);
+    marked?.classList.remove("chat-highlight");
+  };
+}
+
+/**
+ * One "⋯" button that follows the message under the pointer (or the one just tapped) with
+ * Pin / Copy link / Unpin. It finds the message with the same `messageOf` lookup as the selection
+ * menu, so there is one menu per message, not one per kind of bubble.
+ */
+export function MessageActions({ ctx }: { ctx: ChatPins }) {
+  const [at, setAt] = useState<{ seq: number; top: number; right: number } | null>(null);
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    const show = (target: EventTarget | null) => {
+      if (box.current && target instanceof Node && box.current.contains(target)) {
+        clearTimeout(hideTimer.current);
+        return;
+      }
+      const m = messageOf(target as Node | null);
+      if (!m) {
+        // Leave a moment to move the pointer onto the button.
+        clearTimeout(hideTimer.current);
+        hideTimer.current = setTimeout(() => (setAt(null), setOpen(false)), 250);
+        return;
+      }
+      clearTimeout(hideTimer.current);
+      const r = m.el.getBoundingClientRect();
+      setAt((cur) => (cur?.seq === m.seq ? cur : { seq: m.seq, top: Math.max(r.top, 0) + 2, right: window.innerWidth - r.right + 2 }));
+      setOpen((o) => (o && at?.seq === m.seq ? o : false));
+    };
+    const onOver = (e: PointerEvent) => e.pointerType !== "touch" && show(e.target);
+    const onTap = (e: PointerEvent) => e.pointerType === "touch" && show(e.target);
+    const hide = (e: Event) => {
+      if (!box.current?.contains(e.target as Node)) (setAt(null), setOpen(false));
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && (setOpen(false), setAt(null));
+    document.addEventListener("pointerover", onOver);
+    document.addEventListener("pointerup", onTap);
+    window.addEventListener("scroll", hide, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      clearTimeout(hideTimer.current);
+      document.removeEventListener("pointerover", onOver);
+      document.removeEventListener("pointerup", onTap);
+      window.removeEventListener("scroll", hide, true);
+      document.removeEventListener("keydown", onKey);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (!at) return null;
+  const pinned = ctx.pinned.has(at.seq);
+  const choose = (fn: () => void) => () => {
+    setOpen(false);
+    setAt(null);
+    fn();
+  };
+  return (
+    <div ref={box} className="msg-actions" style={{ top: at.top, right: at.right }} onMouseEnter={() => clearTimeout(hideTimer.current)}>
+      <button className="msg-actions-btn" aria-label={`Actions for message ${at.seq}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        ⋯
+      </button>
+      {open && (
+        <div className="msg-actions-pop" role="menu" aria-label={`Message ${at.seq}`}>
+          {ctx.canPin && !pinned && (
+            <button role="menuitem" onClick={choose(() => void ctx.pin(at.seq))}>
+              Pin
+            </button>
+          )}
+          <button role="menuitem" onClick={choose(() => ctx.copyLink(at.seq))}>
+            Copy link
+          </button>
+          {ctx.canPin && pinned && (
+            <button role="menuitem" onClick={choose(() => void ctx.unpin(at.seq))}>
+              Unpin
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

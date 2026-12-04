@@ -147,3 +147,9 @@ export function filterByLabel(pins: PinView[], label: string | null): PinView[] 
 
 /** How many pins before the label filter shows. */
 export const FILTER_FROM = 8;
+
+/** Fired after something pinned or unpinned a thing outside the pins section (chat, run view), so lists reload. */
+export const PINS_CHANGED = "forge-pins-changed";
+export function announcePinsChanged(): void {
+  window.dispatchEvent(new Event(PINS_CHANGED));
+}

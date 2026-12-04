@@ -13,12 +13,14 @@ import { projectCost, projectCostTitle } from "../../util/projectCost";
 import { QuestionDialog } from "../QuestionDialog";
 import { SelectionMenu } from "../SelectionMenu";
 import { distanceFromBottom, isStuck, showJumpButton, unseenCount } from "../../util/chatScroll";
+import { resolveFocus } from "../../util/messages";
 import type { ChatTarget } from "../../util/chatTarget";
 import { Composer } from "./Composer";
+import { ChatPinsContext, MessageActions, focusMessage, useChatPins } from "./ChatPins";
 import { Transcript } from "./Transcript";
 
-export function ChatPanel({ target, chat, switcher }: { target: ChatTarget; chat: ChatState; switcher?: React.ReactNode }) {
-  const { canManagePrime: canChat, primeRole: roleNeeded } = useAuth();
+export function ChatPanel({ target, chat, switcher, focusMsg = null }: { target: ChatTarget; chat: ChatState; switcher?: React.ReactNode; focusMsg?: number | null }) {
+  const { canManagePrime: canChat, primeRole: roleNeeded, can } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   useOutsideClick(menuRef, menuOpen, () => setMenuOpen(false));
@@ -52,6 +54,29 @@ export function ChatPanel({ target, chat, switcher }: { target: ChatTarget; chat
     atBottom.current = true;
     setShowJump(false);
   }, [target.id]);
+
+  // `?msg=<seq>`: scroll to that message once the transcript is here (and stop following new entries).
+  const [missingMsg, setMissingMsg] = useState<number | null>(null);
+  useEffect(() => {
+    if (focusMsg === null || !chat.loaded) {
+      setMissingMsg(null);
+      return;
+    }
+    const f = resolveFocus(chat.entries, focusMsg);
+    if (f.status === "missing") {
+      setMissingMsg(focusMsg);
+      return;
+    }
+    setMissingMsg(null);
+    atBottom.current = false;
+    return focusMessage(scroller.current, f.seq);
+    // Entries arriving later must not pull the view back: only a new link or chat re-focuses.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusMsg, chat.loaded, target.id]);
+
+  // Pins of this chat's messages. Writes are operator-level (the overseer's list: the prime role).
+  const canPin = isOverseer ? canChat : can("operator") && !archived;
+  const pins = useChatPins(target.id, isOverseer ? "overseer" : { project: target.id }, canPin, focusMsg, setActionErr);
 
   const { run } = useAction(setActionErr);
   const act = (fn: () => Promise<unknown>, confirmText?: string) => run(fn, { confirmText });
@@ -173,6 +198,11 @@ export function ChatPanel({ target, chat, switcher }: { target: ChatTarget; chat
         }
       />
       {actionErr && <div className="callout error chat-callout">{actionErr}</div>}
+      {missingMsg !== null && (
+        <div className="callout small chat-callout" role="status">
+          Message #{missingMsg} not found in this chat.
+        </div>
+      )}
       {status?.last_error && !status.busy && <div className="callout error chat-callout">{status.last_error}</div>}
 
       <div className="chat-scroll-wrap">
@@ -218,7 +248,9 @@ export function ChatPanel({ target, chat, switcher }: { target: ChatTarget; chat
               )}
             </div>
           )}
-          <Transcript entries={chat.entries} runs={chat.runs} target={target} />
+          <ChatPinsContext.Provider value={pins}>
+            <Transcript entries={chat.entries} runs={chat.runs} target={target} />
+          </ChatPinsContext.Provider>
           {status?.busy && (
             <div className="chat-working">
               <span className="dots">
@@ -248,7 +280,8 @@ export function ChatPanel({ target, chat, switcher }: { target: ChatTarget; chat
       )}
       </div>
       <Composer target={target} status={status} canChat={canChat} roleNeeded={roleNeeded} quoteRef={quoteRef} />
-      <SelectionMenu sourceOf={sourceOf} onQuote={(md) => quoteRef.current?.(md)} canQuote={canChat && !archived} />
+      <SelectionMenu sourceOf={sourceOf} onQuote={(md) => quoteRef.current?.(md)} canQuote={canChat && !archived} onPin={canPin ? (seq) => void pins.pin(seq) : undefined} />
+      <MessageActions ctx={pins} />
       <QuestionDialog
         questions={chat.questions}
         base={isOverseer ? (q) => (q.project && q.project !== OVERSEER_ID ? { project: q.project } : { overseer: true }) : { project: target.id }}

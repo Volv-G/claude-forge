@@ -27,7 +27,7 @@ export function ProjectDetails({
   onChanged: () => void;
   onDeleted: () => void;
 }) {
-  const { canManagePrime: canManage } = useAuth();
+  const { canManagePrime: canManage, can } = useAuth();
   const p = detail.project;
   const status = chat ?? detail.chat;
   const allWorkers = Object.values(p.workers);
@@ -83,7 +83,7 @@ export function ProjectDetails({
         </div>
       </div>
 
-      <PinsSection scope={{ project: p.id }} canManage={canManage && !p.archived_at} version={detail} />
+      <PinsSection scope={{ project: p.id }} canManage={can("operator") && !p.archived_at} version={detail} />
 
       <PagesSection projectId={p.id} canManage={canManage} />
 

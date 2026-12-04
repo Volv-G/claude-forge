@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { messageOf } from "../util/messages";
 import { markdownForSelection, squashText } from "../util/selection";
 
 interface Picked {
@@ -10,25 +11,21 @@ interface Picked {
   bottom: number;
 }
 
-const MSG = "[data-msg]";
 
-function elementOf(node: Node | null): Element | null {
-  return node instanceof Element ? node : (node?.parentElement ?? null);
-}
 
 /** The text selection if it lies within ONE chat message (with its source), else null. */
 function readSelection(sourceOf: (seq: number) => string | undefined): Picked | null {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
   const range = sel.getRangeAt(0);
-  const msg = elementOf(range.startContainer)?.closest(MSG);
+  const msg = messageOf(range.startContainer)?.el;
   if (!msg) return null;
   if (!msg.contains(range.endContainer)) {
     // A triple click ends at the start of the next block: fine when nothing is selected past the message.
     const past = document.createRange();
     past.setStart(msg, msg.childNodes.length);
     past.setEnd(range.endContainer, range.endOffset);
-    if (past.toString().trim() !== "" || elementOf(range.endContainer)?.closest(MSG)) return null;
+    if (past.toString().trim() !== "" || messageOf(range.endContainer)) return null;
   }
   const raw = sel.toString().trim();
   if (!raw) return null;
@@ -67,10 +64,13 @@ export function SelectionMenu({
   sourceOf,
   onQuote,
   canQuote,
+  onPin,
 }: {
   sourceOf: (seq: number) => string | undefined;
   onQuote: (markdown: string) => void;
   canQuote: boolean;
+  /** Pin the message the selection is in (the same handler as the message's ⋯ menu); absent: no entry. */
+  onPin?: (seq: number) => void;
 }) {
   const [picked, setPicked] = useState<Picked | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -122,7 +122,7 @@ export function SelectionMenu({
   }, []);
 
   if (!picked) return null;
-  const W = 250;
+  const W = onPin ? 330 : 250;
   const left = Math.min(Math.max(picked.x - W / 2, 8), window.innerWidth - W - 8);
   const above = picked.top > 44;
   const top = above ? picked.top - 38 : picked.bottom + 8;
@@ -151,6 +151,16 @@ export function SelectionMenu({
           }}
         >
           Quote
+        </button>
+      )}
+      {onPin && (
+        <button
+          onClick={() => {
+            onPin(picked.seq);
+            setPicked(null);
+          }}
+        >
+          Pin message
         </button>
       )}
       <button onClick={() => done("raw", picked.raw)}>{copied === "raw" ? "Copied ✓" : "Copy raw"}</button>

@@ -25,7 +25,7 @@ function goProject(id: string, replace = false) {
 }
 
 /** Main entry point: chat with the selected project's Prime (left), projects (right). */
-export function ProjectsPage({ projectId, focusPages = false }: { projectId: string | null; focusPages?: boolean }) {
+export function ProjectsPage({ projectId, focusPages = false, msg = null }: { projectId: string | null; focusPages?: boolean; msg?: number | null }) {
   const { canManagePrime: canCreate } = useAuth();
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -116,7 +116,7 @@ export function ProjectsPage({ projectId, focusPages = false }: { projectId: str
             <div className="callout error">Project “{projectId}” not found.</div>
           </div>
         ) : project ? (
-          <ChatPanel target={projectTarget(project)} chat={chat} switcher={<ViewSwitch view={view} onChange={setView} />} />
+          <ChatPanel target={projectTarget(project)} chat={chat} switcher={<ViewSwitch view={view} onChange={setView} />} focusMsg={msg} />
         ) : detailError ? (
           <div className="pad">
             <div className="callout error">{detailError}</div>

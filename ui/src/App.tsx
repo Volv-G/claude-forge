@@ -100,10 +100,10 @@ function Shell() {
         page = <AgentView key={path} projectId={route.projectId} name={route.name} focusInstance={route.instance} />;
         break;
       case "overseer":
-        page = <OverseerPage />;
+        page = <OverseerPage msg={route.msg} />;
         break;
       case "projects":
-        page = <ProjectsPage projectId={route.projectId} focusPages={route.focusPages || route.focusPins} />;
+        page = <ProjectsPage projectId={route.projectId} focusPages={route.focusPages || route.focusPins} msg={route.msg} />;
         break;
     }
   }

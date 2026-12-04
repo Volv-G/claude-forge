@@ -1,24 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { knowledgeHref, pageHref, parseRoute, pinsHref, projectHref, runHref } from "../src/util/routes.ts";
+import { chatMsgHref, knowledgeHref, logMsgHref, pageHref, parseRoute, pinsHref, projectHref, runHref } from "../src/util/routes.ts";
 
 const route = (h: string) => parseRoute(h).route;
 const section = (h: string) => parseRoute(h).section;
 
 test("overseer is the home route", () => {
   for (const h of ["#/", "#", "", "#/overseer"]) {
-    assert.deepEqual(route(h), { kind: "overseer" });
+    assert.deepEqual(route(h), { kind: "overseer", msg: null });
     assert.equal(section(h), "overseer");
   }
 });
 
 test("projects", () => {
-  assert.deepEqual(route("#/projects"), { kind: "projects", projectId: null, focusPages: false, focusPins: false });
-  assert.deepEqual(route("#/projects/my%20proj"), { kind: "projects", projectId: "my proj", focusPages: false, focusPins: false });
-  assert.deepEqual(route("#/projects/p?section=pages"), { kind: "projects", projectId: "p", focusPages: true, focusPins: false });
+  assert.deepEqual(route("#/projects"), { kind: "projects", projectId: null, focusPages: false, focusPins: false, msg: null });
+  assert.deepEqual(route("#/projects/my%20proj"), { kind: "projects", projectId: "my proj", focusPages: false, focusPins: false, msg: null });
+  assert.deepEqual(route("#/projects/p?section=pages"), { kind: "projects", projectId: "p", focusPages: true, focusPins: false, msg: null });
   assert.equal(section("#/projects/p"), "projects");
   assert.equal(section("#/something-unknown"), "projects");
-  assert.deepEqual(route("#/something-unknown"), { kind: "projects", projectId: null, focusPages: false, focusPins: false });
+  assert.deepEqual(route("#/something-unknown"), { kind: "projects", projectId: null, focusPages: false, focusPins: false, msg: null });
 });
 
 test("agent and page views", () => {
@@ -39,11 +39,11 @@ test("runs", () => {
   assert.equal(section("#/runs"), "runs");
   assert.deepEqual(route("#/runs/new"), { kind: "newRun", pipeline: null, projectId: null });
   assert.deepEqual(route("#/runs/new?pipeline=x%20y&project=p"), { kind: "newRun", pipeline: "x y", projectId: "p" });
-  assert.deepEqual(route("#/runs/r1"), { kind: "run", runId: "r1", focus: null, exec: null });
-  assert.deepEqual(route("#/runs/r%201?focus=f&exec=e"), { kind: "run", runId: "r 1", focus: "f", exec: "e" });
+  assert.deepEqual(route("#/runs/r1"), { kind: "run", runId: "r1", focus: null, exec: null, msg: null });
+  assert.deepEqual(route("#/runs/r%201?focus=f&exec=e"), { kind: "run", runId: "r 1", focus: "f", exec: "e", msg: null });
   assert.equal(section("#/runs/r1"), "runs");
   // "/runs/" has no id: it falls through to the projects page, with the runs tab highlighted.
-  assert.deepEqual(route("#/runs/"), { kind: "projects", projectId: null, focusPages: false, focusPins: false });
+  assert.deepEqual(route("#/runs/"), { kind: "projects", projectId: null, focusPages: false, focusPins: false, msg: null });
   assert.equal(section("#/runs/"), "runs");
 });
 
@@ -58,13 +58,24 @@ test("href builders round-trip through parseRoute", () => {
   assert.equal(pageHref("p", "x y"), "#/projects/p/pages/x%20y");
   assert.equal(knowledgeHref(), "#/knowledge");
   assert.equal(knowledgeHref("a b"), "#/projects/a%20b/knowledge");
-  assert.deepEqual(route(projectHref("a b")), { kind: "projects", projectId: "a b", focusPages: false, focusPins: false });
-  assert.deepEqual(route(runHref("r/1")), { kind: "run", runId: "r/1", focus: null, exec: null });
+  assert.deepEqual(route(projectHref("a b")), { kind: "projects", projectId: "a b", focusPages: false, focusPins: false, msg: null });
+  assert.deepEqual(route(runHref("r/1")), { kind: "run", runId: "r/1", focus: null, exec: null, msg: null });
   assert.deepEqual(route(pageHref("p", "x y")), { kind: "page", projectId: "p", pageId: "x y" });
   assert.deepEqual(route(knowledgeHref("a b")), { kind: "knowledge", projectId: "a b" });
 });
 
 test("the pins section", () => {
-  assert.deepEqual(route("#/projects/p?section=pins"), { kind: "projects", projectId: "p", focusPages: false, focusPins: true });
+  assert.deepEqual(route("#/projects/p?section=pins"), { kind: "projects", projectId: "p", focusPages: false, focusPins: true, msg: null });
   assert.equal(pinsHref("my proj"), "#/projects/my%20proj?section=pins");
+});
+
+test("?msg= names a message", () => {
+  assert.deepEqual(route("#/projects/p?msg=42"), { kind: "projects", projectId: "p", focusPages: false, focusPins: false, msg: 42 });
+  assert.deepEqual(route("#/overseer?msg=7"), { kind: "overseer", msg: 7 });
+  assert.deepEqual(route("#/runs/r1?exec=code%233&msg=9"), { kind: "run", runId: "r1", focus: null, exec: "code#3", msg: 9 });
+  for (const bad of ["0", "-3", "x", "1.5", ""]) assert.equal((route(`#/projects/p?msg=${bad}`) as { msg: number | null }).msg, null, bad);
+  assert.equal(chatMsgHref("my proj", 4), "#/projects/my%20proj?msg=4");
+  assert.equal(chatMsgHref("_overseer", 4), "#/overseer?msg=4");
+  assert.equal(logMsgHref("r1", "code#3", 5), "#/runs/r1?exec=code%233&msg=5");
+  assert.deepEqual(route(chatMsgHref("p", 3)), route("#/projects/p?msg=3"));
 });

@@ -6,6 +6,7 @@ import { usePolling } from "../state/usePolling";
 import { copyText, fmtRelative } from "../util/format";
 import {
   FILTER_FROM,
+  PINS_CHANGED,
   absoluteLink,
   detectPinRef,
   filterByLabel,
@@ -175,6 +176,11 @@ export function PinsSection({ scope, canManage, version }: { scope: PinScope; ca
     if (first.current) first.current = false;
     else void reload();
   }, [version, reload]);
+  // Pinned or unpinned elsewhere (a chat message's menu): reload.
+  useEffect(() => {
+    window.addEventListener(PINS_CHANGED, reload);
+    return () => window.removeEventListener(PINS_CHANGED, reload);
+  }, [reload]);
   const { run } = useAction(setError);
 
   // Opened through `#/projects/<id>?section=pins`: bring the section into view.

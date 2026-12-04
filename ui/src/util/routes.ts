@@ -7,12 +7,12 @@ export type Route =
   | { kind: "users" }
   | { kind: "knowledge"; projectId: string | null }
   | { kind: "newRun"; pipeline: string | null; projectId: string | null }
-  | { kind: "run"; runId: string; focus: string | null; exec: string | null }
+  | { kind: "run"; runId: string; focus: string | null; exec: string | null; msg: number | null }
   | { kind: "page"; projectId: string; pageId: string }
   | { kind: "runs" }
   | { kind: "agent"; projectId: string; name: string; instance: string | null }
-  | { kind: "overseer" }
-  | { kind: "projects"; projectId: string | null; focusPages: boolean; focusPins: boolean };
+  | { kind: "overseer"; msg: number | null }
+  | { kind: "projects"; projectId: string | null; focusPages: boolean; focusPins: boolean; msg: number | null };
 
 export interface ParsedRoute {
   route: Route;
@@ -59,6 +59,9 @@ export function parseRoute(hash: string): ParsedRoute {
           : path === "/knowledge"
             ? "knowledge"
             : "projects";
+  /** `?msg=<seq>`: a chat message or log entry to scroll to. */
+  const msgParam = Number(params.get("msg"));
+  const msg = Number.isInteger(msgParam) && msgParam > 0 ? msgParam : null;
   const done = (route: Route): ParsedRoute => ({ route, path, section });
 
   if (path === "/users") return done({ kind: "users" });
@@ -67,13 +70,23 @@ export function parseRoute(hash: string): ParsedRoute {
   if (km) return done({ kind: "knowledge", projectId: dec(km[1]) });
   if (path === "/runs/new") return done({ kind: "newRun", pipeline: params.get("pipeline"), projectId: params.get("project") });
   const m = path.match(/^\/runs\/(.+)$/);
-  if (m) return done({ kind: "run", runId: dec(m[1]), focus: params.get("focus"), exec: params.get("exec") });
+  if (m) return done({ kind: "run", runId: dec(m[1]), focus: params.get("focus"), exec: params.get("exec"), msg });
   const pg = path.match(/^\/projects\/([^/]+)\/pages\/([^/]+)$/);
   if (pg) return done({ kind: "page", projectId: dec(pg[1]), pageId: dec(pg[2]) });
   if (path === "/runs") return done({ kind: "runs" });
   const am = path.match(/^\/projects\/([^/]+)\/agents\/([^/]+)$/);
   if (am) return done({ kind: "agent", projectId: dec(am[1]), name: dec(am[2]), instance: params.get("instance") });
-  if (section === "overseer") return done({ kind: "overseer" });
+  if (section === "overseer") return done({ kind: "overseer", msg });
   const pm = path.match(/^\/projects\/([^/]+)$/);
-  return done({ kind: "projects", projectId: pm ? dec(pm[1]) : null, focusPages: params.get("section") === "pages", focusPins: params.get("section") === "pins" });
+  return done({ kind: "projects", projectId: pm ? dec(pm[1]) : null, focusPages: params.get("section") === "pages", focusPins: params.get("section") === "pins", msg });
+}
+
+/** The link to one message of a chat: a project's (`chatId` its id) or the overseer's (`_overseer`). */
+export function chatMsgHref(chatId: string, seq: number): string {
+  return chatId === "_overseer" ? `#/overseer?msg=${seq}` : `${projectHref(chatId)}?msg=${seq}`;
+}
+
+/** The link to one entry of an execution's log. */
+export function logMsgHref(runId: string, execId: string, seq: number): string {
+  return `${runHref(runId)}?exec=${encodeURIComponent(execId)}&msg=${seq}`;
 }

@@ -1,5 +1,5 @@
 import { Icon } from "../Icon";
-import { memo, useMemo, useState } from "react";
+import { memo, useContext, useEffect, useMemo, useState } from "react";
 import { chatImagePath } from "../../api/client";
 import { TurnChip } from "../TurnChip";
 import type { ChatImage, ExecStatus, JsonValue, LogEntry, NoticeLevel, RunSummary } from "../../api/types";
@@ -13,6 +13,7 @@ import type { ChatTarget } from "../../util/chatTarget";
 import { StatusPill } from "../common";
 import { Markdown } from "../Markdown";
 import { QuestionEntry } from "../QuestionEntry";
+import { ChatPinsContext } from "./ChatPins";
 
 type ToolUse = Extract<LogEntry, { kind: "tool_use" }>;
 type ToolResult = Extract<LogEntry, { kind: "tool_result" }>;
@@ -147,6 +148,17 @@ function UserText({ text, images, projectId }: { text: string; images: ChatImage
 }
 
 /** Compact time on phones (full date in the tooltip), the full stamp on desktop. */
+/** The corner mark of a message that is pinned. */
+function PinMark({ seq }: { seq: number }) {
+  const { pinned } = useContext(ChatPinsContext);
+  const pin = pinned.get(seq);
+  return pin ? (
+    <span className="msg-pin" title={`Pinned: ${pin.title}`} aria-label="Pinned">
+      📌
+    </span>
+  ) : null;
+}
+
 function Time({ ts, className }: { ts: string; className?: string }) {
   const mobile = useIsMobile();
   return (
@@ -160,7 +172,7 @@ function Notice({ entry }: { entry: NoticeEntry }) {
   // One line on phones; tap the text for the rest (errors and warnings always show up to 3 lines).
   const [open, setOpen] = useState(false);
   return (
-    <div className={`chat-notice lvl-${entry.level}${open ? " expanded" : ""}`}>
+    <div className={`chat-notice lvl-${entry.level}${open ? " expanded" : ""}`} data-msg={entry.seq}>
       <span className="chat-notice-icon">{NOTICE_ICON[entry.level] ?? "ℹ"}</span>
       <span className="chat-notice-text" onClick={() => setOpen((o) => !o)}>
         {entry.text}
@@ -172,6 +184,7 @@ function Notice({ entry }: { entry: NoticeEntry }) {
         </button>
       )}
       <Time ts={entry.ts} className="muted tiny chat-notice-time" />
+      <PinMark seq={entry.seq} />
     </div>
   );
 }
@@ -179,6 +192,11 @@ function Notice({ entry }: { entry: NoticeEntry }) {
 /** Consecutive progress notices of one run as one expandable row: the latest status stays visible. */
 function NoticeGroup({ runId, notices, runs }: { runId: string; notices: NoticeEntry[]; runs: Record<string, RunSummary> }) {
   const [open, setOpen] = useState(false);
+  const { focus } = useContext(ChatPinsContext);
+  // A link to one of its notices opens the group first.
+  useEffect(() => {
+    if (focus !== null && notices.some((n) => n.seq === focus)) setOpen(true);
+  }, [focus, notices]);
   const latest = notices[notices.length - 1];
   const level = worstLevel(notices);
   const problems = notices.filter((n) => n.level === "error" || n.level === "warning").length;
@@ -237,6 +255,7 @@ function Entry({
             )}
           </div>
           <div className="chat-bubble" data-msg={entry.seq}>
+            <PinMark seq={entry.seq} />
             <UserText text={entry.text} images={entry.images ?? []} projectId={target.id} />
           </div>
         </div>
@@ -244,6 +263,7 @@ function Entry({
     case "agent_text":
       return (
         <div className="chat-prime" data-msg={entry.seq}>
+          <PinMark seq={entry.seq} />
           <Icon name={target.kind === "overseer" ? "overseer" : "prime"} size={24} />
           <div className="chat-prime-body">
             <Markdown text={entry.text} />

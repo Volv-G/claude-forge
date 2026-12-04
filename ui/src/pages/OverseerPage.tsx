@@ -153,7 +153,7 @@ function ProjectCard({ card, now, onError }: { card: OverseerCard; now: number; 
 }
 
 /** Home page: the overseer chat (left) and one card per project (right). */
-export function OverseerPage() {
+export function OverseerPage({ msg = null }: { msg?: number | null }) {
   const { canManagePrime: allowed, primeRole } = useAuth();
   const state = useOverseerStream();
   const now = useNow(true, 30000);
@@ -181,7 +181,7 @@ export function OverseerPage() {
   return (
     <div className={`projects-page mv-${view}`} ref={page} style={panelWidth ? ({ "--pp-w": `${panelWidth}px` } as React.CSSProperties) : undefined}>
       <div className="chat-pane">
-        <ChatPanel target={OVERSEER_TARGET} chat={state} switcher={<ViewSwitch view={view} onChange={setView} labels={["Chat", "Projects"]} />} />
+        <ChatPanel target={OVERSEER_TARGET} chat={state} switcher={<ViewSwitch view={view} onChange={setView} labels={["Chat", "Projects"]} />} focusMsg={msg} />
       </div>
       <PanelResizer page={page} width={panelWidth} onCommit={commitWidth} />
       <div className="projects-panel ov-panel">
