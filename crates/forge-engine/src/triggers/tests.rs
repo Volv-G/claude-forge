@@ -654,7 +654,7 @@ async fn a_firing_blocked_on_a_worktree_lock_does_not_stall_other_triggers() {
     let a = e.t.create(p, blocked, "a").unwrap();
     let b = e.t.create(p, run_trigger("Free", "quick", json!({"kind": "event", "type": "thing.happened"})), "a").unwrap();
     // A merge in progress holds the worktree's lock.
-    let lock = crate::worktrees::wt_lock(p, "coder/feat");
+    let lock = e.engine.worktree_manager().lock(p, "coder/feat");
     let (release, held) = std::sync::mpsc::channel::<()>();
     let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
     let holder = std::thread::spawn(move || {

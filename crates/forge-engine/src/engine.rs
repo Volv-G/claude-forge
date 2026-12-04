@@ -2,6 +2,7 @@
 
 use crate::events::{Actor, EventSource, EventSourceKind, Events, ForgeEvent};
 use crate::library::FileLibrary;
+use crate::worktrees::{Housekeeping, MergeReport, Removed, WorktreeInfo};
 use crate::projects::{Project, ProjectStore, WorkerDefaults, Worktree};
 use crate::questions::{self, NewQuestion, Pending, Question, QuestionError, QuestionStore};
 use crate::model::*;
@@ -121,6 +122,7 @@ struct Inner {
     library: Arc<FileLibrary>,
     runtimes: RwLock<HashMap<String, Arc<dyn AgentRuntime>>>,
     registry: Arc<RunRegistry>,
+    worktrees: crate::worktrees::WorktreeManager,
     run_questions: Arc<RunQuestions>,
     sessions: ExecSessions,
     agent_slots: Arc<Semaphore>,
@@ -168,6 +170,7 @@ impl Engine {
             }));
         }
         let registry = Arc::new(RunRegistry::new(store.clone()));
+        let worktrees = crate::worktrees::WorktreeManager::new(projects.clone(), config.data_dir.clone(), registry.clone());
         let run_questions = RunQuestions::install(questions.clone(), projects.clone(), registry.clone(), events.clone());
         let inner = Arc::new(Inner {
             events,
@@ -181,6 +184,7 @@ impl Engine {
             store,
             library,
             runtimes: RwLock::new(runtimes),
+            worktrees,
             registry,
             run_questions,
             sessions: ExecSessions::default(),
@@ -306,6 +310,85 @@ impl Engine {
         &self.inner.config
     }
 
+    /// Worktrees of a project (optionally one worker's). A read: it only prunes
+    /// stale git metadata (never work); deleting leftovers is [Self::worktree_housekeeping]'s job.
+    pub fn list_worktrees(&self, project: &str, worker: Option<&str>) -> Result<Vec<WorktreeInfo>, EngineError> {
+        self.inner.worktrees.list_worktrees(project, worker)
+    }
+
+    /// Worktrees with their (briefly cached) git status, without housekeeping.
+    pub fn worktree_infos(&self, project: &str, worker: Option<&str>) -> Result<Vec<WorktreeInfo>, EngineError> {
+        self.inner.worktrees.worktree_infos(project, worker)
+    }
+
+    pub fn create_worktree(&self, project: &str, worker: &str, name: &str, base: Option<&str>) -> Result<WorktreeInfo, EngineError> {
+        self.inner.worktrees.create_worktree(project, worker, name, base)
+    }
+
+    /// Like [Self::create_worktree], and sets the labels of the worker's new instance there.
+    pub fn create_worktree_labeled(&self, project: &str, worker: &str, name: &str, base: Option<&str>, labels: &[String]) -> Result<WorktreeInfo, EngineError> {
+        self.inner.worktrees.create_worktree_labeled(project, worker, name, base, labels)
+    }
+
+    /// Rebase the worktree's branch onto its base, fast-forward the base, then
+    /// (unless `keep`) remove the worktree, its branch and the workers' sessions in it.
+    pub fn merge_worktree(&self, project: &str, id: &str, keep: bool) -> Result<MergeReport, EngineError> {
+        self.inner.worktrees.merge_worktree(project, id, keep)
+    }
+
+    /// Abandon (or clean up) a worktree: delete its directory, its branch
+    /// (unless `delete_branch` is false) and the workers' sessions in it.
+    pub fn remove_worktree(&self, project: &str, id: &str, delete_branch: bool, force: bool) -> Result<Removed, EngineError> {
+        self.inner.worktrees.remove_worktree(project, id, delete_branch, force)
+    }
+
+    /// Where NEW worktrees of `p` go (`<worker>/<name>` below it). Only used at creation:
+    /// every other operation uses the path recorded in the registry.
+    pub fn new_worktree_root(&self, p: &Project) -> PathBuf {
+        self.inner.worktrees.new_worktree_root(p)
+    }
+
+    /// Validate a `worktrees_dir` value for `project`; `""` clears the setting (`Ok(None)`).
+    /// The folder must be absolute, outside the workspace, not be (or contain) the data dir,
+    pub fn validate_worktrees_dir(&self, project: &str, dir: &str) -> std::result::Result<Option<String>, String> {
+        self.inner.worktrees.validate_worktrees_dir(project, dir)
+    }
+
+    /// Folders a cleanup must never touch (see [crate::worktree_cleanup::protected_paths]).
+    pub fn cleanup_protected(&self, p: &Project) -> Vec<PathBuf> {
+        self.inner.worktrees.cleanup_protected(p)
+    }
+
+    /// Check `worktree_cleanup` templates of `project` against its data/workspace/profile folders.
+    pub fn validate_worktree_cleanup(&self, project: &str, templates: &[String]) -> std::result::Result<(), String> {
+        self.inner.worktrees.validate_worktree_cleanup(project, templates)
+    }
+
+    /// Fix stale state; never deletes unmerged work (that is only reported).
+    pub fn worktree_housekeeping(&self, project: &str) -> Result<Housekeeping, EngineError> {
+        self.inner.worktrees.worktree_housekeeping(project)
+    }
+
+    /// Housekeeping for one project unless it ran within the last 10 minutes (any caller).
+    pub fn worktree_sweep(&self, project: &str) -> Option<Housekeeping> {
+        self.inner.worktrees.worktree_sweep(project)
+    }
+
+    /// Rate-limited housekeeping for every project (the periodic background sweep).
+    pub fn worktree_sweep_all(&self) {
+        self.inner.worktrees.worktree_sweep_all()
+    }
+
+    /// Housekeeping for every project (run at server start).
+    pub fn worktree_housekeeping_all(&self) {
+        self.inner.worktrees.worktree_housekeeping_all()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn worktree_manager(&self) -> &crate::worktrees::WorktreeManager {
+        &self.inner.worktrees
+    }
+
     /// The shared library (the configured directories and the built-in pipelines), read afresh.
     pub fn library(&self) -> FileLibrary {
         self.inner.library.as_ref().clone()
@@ -374,10 +457,6 @@ impl Engine {
         crate::activity::worker_activity(&self.inner.projects, &self.inner.registry, project, worker, worktree, limit)
     }
 
-    pub(crate) fn run_registry(&self) -> &RunRegistry {
-        &self.inner.registry
-    }
-
     pub fn get_run(&self, run_id: &str) -> Result<Run, EngineError> {
         self.inner.registry.get_run(run_id)
     }
@@ -410,7 +489,7 @@ impl Engine {
     pub fn start_run(&self, req: StartRunRequest) -> Result<Run, EngineError> {
         let mut plan = self.plan_run(&req)?;
         // Held until the run is registered as active, so remove/merge of this worktree can't slip in between.
-        let wt_lock = req.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()).zip(plan.project.as_ref()).map(|(id, p)| crate::worktrees::wt_lock(&p.id, id));
+        let wt_lock = req.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()).zip(plan.project.as_ref()).map(|(id, p)| self.inner.worktrees.lock(&p.id, id));
         let _wt_guard = wt_lock.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
         if _wt_guard.is_some() {
             // Look the project and worktree up again now that nobody can change them.
