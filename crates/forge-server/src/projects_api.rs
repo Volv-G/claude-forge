@@ -369,7 +369,7 @@ pub(crate) async fn reset_worker(
         Some("") => " (main workspace)".to_string(),
         Some(wt) => format!(" (worktree `{wt}`)"),
     };
-    s.chat.notice(&id, format!("{} reset worker `{name}`{what}: it starts with a fresh memory", p.username), "info", None);
+    s.chat.notice(&id, format!("{} reset role `{name}`{what}: it starts with a fresh memory", p.username), "info", None);
     Ok(Json(serde_json::to_value(w).unwrap_or_default()))
 }
 
@@ -400,7 +400,7 @@ pub(crate) struct NewWorker {
     role: Option<String>,
 }
 
-/// `POST /api/projects/{id}/workers {name, type, role?}`: add a worker from a built-in type.
+/// `POST /api/projects/{id}/roles {name, type, role?}` (alias `/workers`): add a role from a built-in type.
 pub(crate) async fn create_worker(
     State(s): State<AppState>,
     Extension(p): Extension<Principal>,
@@ -420,7 +420,7 @@ pub(crate) async fn create_worker(
         return Err(err(StatusCode::BAD_REQUEST, forge_engine::worker_types::unknown_type_error(b.worker_type.trim())));
     }
     if pr.workers.contains_key(name) {
-        return Err(err(StatusCode::CONFLICT, format!("worker `{name}` already exists")));
+        return Err(err(StatusCode::CONFLICT, format!("role `{name}` already exists")));
     }
     let def = forge_engine::projects::WorkerDefaults {
         role: b.role.unwrap_or_default().trim().to_string(),
@@ -428,7 +428,7 @@ pub(crate) async fn create_worker(
         ..Default::default()
     };
     let w = projects.define_worker(&id, def, name).map_err(|e| err(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
-    s.chat.notice(&id, format!("{} added worker `{name}` (type `{}`)", p.username, b.worker_type.trim()), "info", None);
+    s.chat.notice(&id, format!("{} added role `{name}` (type `{}`)", p.username, b.worker_type.trim()), "info", None);
     let pr = projects.get(&id).ok_or_else(|| not_found(&id))?;
     Ok((StatusCode::CREATED, Json(forge_engine::worker_types::worker_json(&w, &pr))))
 }
@@ -847,6 +847,11 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/projects/{id}/pipelines/{name}", get(get_project_pipeline))
         .route("/worker-types", get(worker_types))
         .route("/models", get(models))
+        // `/roles...` is the current name; `/workers...` is the same set of routes kept as an alias.
+        .route("/projects/{id}/roles", post(create_worker))
+        .route("/projects/{id}/roles/{name}", axum::routing::delete(delete_worker).patch(patch_worker))
+        .route("/projects/{id}/roles/{name}/reset", post(reset_worker))
+        .route("/projects/{id}/roles/{name}/activity", get(worker_activity))
         .route("/projects/{id}/workers", post(create_worker))
         .route("/projects/{id}/workers/{name}", axum::routing::delete(delete_worker).patch(patch_worker))
         .route("/projects/{id}/workers/{name}/reset", post(reset_worker))

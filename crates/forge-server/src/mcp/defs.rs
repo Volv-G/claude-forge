@@ -19,24 +19,23 @@ pub(super) fn event_tool_defs() -> Vec<Value> {
             json!({
                 "type": {"type": "string", "description": "dotted lowercase name, e.g. `deploy.done` (^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$, max 64 chars)"},
                 "data": {"description": "any JSON payload"},
-                "targets": {"type": "array", "items": {"type": "string"}, "description": "optional recipients: `prime`, `worker:<name>` or `worker:<name>@<worktree>`"},
+                "targets": {"type": "array", "items": {"type": "string"}, "description": "optional recipients: `prime`, `worker:<role>` (the role's worker in the main workspace) or `worker:<role>@<worktree>`"},
             }),
             &["type"],
         ),
     ]
 }
 
-/// Instance id from a `worktree` argument: omitted, `""` or `main` is the main workspace.
 pub(super) fn worker_type_enum() -> Vec<&'static str> {
     forge_engine::worker_types::WORKER_TYPES.iter().map(|t| t.id).collect()
 }
 
 pub(super) fn worker_type_description() -> String {
     let list = forge_engine::worker_types::WORKER_TYPES.iter().map(|t| format!("{}: {}", t.id, t.summary)).collect::<Vec<_>>().join("; ");
-    format!("optional built-in worker type to link the worker to ({list}). Omitted = keep the current type; \"\" = detach (custom worker, `role` is the full role)")
+    format!("optional built-in type to link the role to ({list}). Omitted = keep the current type; \"\" = detach (custom role, `role` is the full instruction text)")
 }
 
-/// Prime's own tools: pipelines, workers, worktrees and runs.
+/// Prime's own tools: pipelines, roles, worktrees and runs.
 pub(crate) struct ProjectTools;
 
 impl ToolSet for ProjectTools {
@@ -53,11 +52,11 @@ impl ToolSet for ProjectTools {
                 &["yaml"],
             ),
             tool("delete_pipeline", "Delete one of this project's pipelines.", json!({"name": s("pipeline name")}), &["name"]),
-            tool("list_workers", "List this project's permanent workers.", json!({}), &[]),
+            tool("list_roles", "List this project's roles (name, type, resolved definition and, per place the role works in, its worker: labels, memory, busy).", json!({}), &[]),
             tool(
-                "delete_worker",
-                "Delete a permanent worker (and its memory). Refused while it is busy or still owns worktrees (remove or merge those first).",
-                json!({"name": s("worker name")}),
+                "delete_role",
+                "Delete a role (and the memory of all its workers). Refused while one of its workers is busy or the role still owns worktrees (remove or merge those first).",
+                json!({"name": s("role name")}),
                 &["name"],
             ),
             tool(
@@ -66,26 +65,26 @@ impl ToolSet for ProjectTools {
                 json!({
                     "prime_model": s("model for Prime (opus, sonnet, haiku or a full id like claude-opus-4-5; `auto` is not allowed for Prime); empty string = default; applies from its next session"),
                     "prime_effort": s("effort for Prime (low, medium, high, xhigh, max); empty string = default. Refused when the model doesn't support it (haiku supports none)"),
-                    "models": {"type": "object", "properties": {"type_defaults": {"type": "object", "additionalProperties": {"type": ["object", "null"], "properties": {"model": {"type": "string"}, "effort": {"type": "string"}}}, "description": "per built-in worker type (coder, reviewer, ...) the project's default {model?, effort?}; MERGED into the current map, null or {} removes one. Beats the type's shipped model, loses to the worker's own and a node's"}, "selection": {"type": "string", "enum": ["off", "advise", "auto"], "description": "the model optimizer's mode (default off)"}, "allowed": {"type": "array", "items": {"type": "string"}, "description": "models the optimizer may choose from, cheapest first (replaces the list; default haiku, sonnet, opus)"}}, "description": "the project's model settings"},
-                    "worktree_env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "env var templates for runs in a worktree (values may use {{ worktree.id|name|worker|slug|path }}); REPLACES the whole map, {} clears it"},
-                    "worktrees_dir": {"type": "string", "description": "absolute folder where NEW worktrees are created (<dir>/<project>/<worker>/<name>), e.g. on another drive; \"\" = default under the data folder. Existing worktrees stay where they are. Refused: relative paths, inside the workspace, or a parent of the data folder/workspace/user profile"},
+                    "models": {"type": "object", "properties": {"type_defaults": {"type": "object", "additionalProperties": {"type": ["object", "null"], "properties": {"model": {"type": "string"}, "effort": {"type": "string"}}}, "description": "per built-in type (coder, reviewer, ...) the project's default {model?, effort?}; MERGED into the current map, null or {} removes one. Beats the type's shipped model, loses to the worker's own and a node's"}, "selection": {"type": "string", "enum": ["off", "advise", "auto"], "description": "the model optimizer's mode (default off)"}, "allowed": {"type": "array", "items": {"type": "string"}, "description": "models the optimizer may choose from, cheapest first (replaces the list; default haiku, sonnet, opus)"}}, "description": "the project's model settings"},
+                    "worktree_env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "env var templates for runs in a worktree (values may use {{ worktree.id|name|worker|slug|path }}; `worker` is the owning role); REPLACES the whole map, {} clears it"},
+                    "worktrees_dir": {"type": "string", "description": "absolute folder where NEW worktrees are created (<dir>/<project>/<role>/<name>), e.g. on another drive; \"\" = default under the data folder. Existing worktrees stay where they are. Refused: relative paths, inside the workspace, or a parent of the data folder/workspace/user profile"},
                     "worktree_cleanup": {"type": "array", "items": {"type": "string"}, "description": "folders (absolute path templates containing {{ worktree.slug }}, e.g. the worktree's CARGO_TARGET_DIR) that Forge deletes when a worktree is merged or removed; REPLACES the list, [] turns it off. Default when unset: the CARGO_TARGET_DIR template of worktree_env. Paths that are, or contain, the worktree, the data folder, the workspace or the user profile are refused"},
                     "git_identity": {"type": "object", "properties": {"name": {"type": "string"}, "email": {"type": "string"}}, "description": "committer identity {name, email} for commits Forge makes (rebase in merge_worktree); {} clears it. Default: the repo's git config, then the branch tip author, then Claude Forge <forge@localhost>"},
                     "description": s("project description (empty clears it)"),
-                    "worker_context": s("deployment/operational rules added to EVERY worker's prompt (max 4000 chars; empty clears it). Readable by every user of this Forge and part of the run logs: never put keys, tokens or passwords here"),
+                    "worker_context": s("deployment/operational rules added to EVERY worker's prompt (all roles) (max 4000 chars; empty clears it). Readable by every user of this Forge and part of the run logs: never put keys, tokens or passwords here"),
                     "knowledge": {"type": "object", "properties": {"auto_recall": {"type": "boolean"}, "k": {"type": "integer"}}, "description": "knowledge base settings: auto_recall (default true: relevant notes are added to every agent prompt and Prime turn) and k (notes per prompt, 1-10, default 3)"},
                 }),
                 &[],
             ),
             tool(
-                "define_worker",
-                "Create or redefine a permanent worker (keeps its memory). Agent nodes use it with `worker: <name>`. Prefer define_worker(name, type) with a built-in type: role, model, permissions and tools come from the type and `role` is only extra instructions. Redefining replaces every field (extras and overrides) but keeps the type unless `type` is given; `type: \"\"` detaches (then `role` is the full role: copy resolved.role from list_workers).",
+                "define_role",
+                "Create or redefine a role (keeps the memory of its workers). Agent nodes use it with `role: <name>`. Prefer define_role(name, type) with a built-in type: instructions, model, permissions and tools come from the type and `role` is only extra instructions. Redefining replaces every field (extras and overrides) but keeps the type unless `type` is given; `type: \"\"` detaches (then `role` is the full instruction text: copy resolved.role from list_roles).",
                 json!({
-                    "name": s("lowercase name, e.g. coder"),
+                    "name": s("lowercase role name, e.g. coder"),
                     "type": {"type": "string", "enum": worker_type_enum(), "description": worker_type_description()},
-                    "kind": s("optional role marker: `investigator` = the worker that records knowledge (remember/promote) and is used by the `investigate` pipeline. Omitted = the type's kind (typed worker) or unchanged (type: \"\" detach); \"\" = none. Linking an existing investigator to a type without that kind clears it unless you pass kind: \"investigator\""),
-                    "role": s("standing instructions (system prompt) for the worker. Required without a type; with a type it is only EXTRA instructions appended to the template role (e.g. an auditor's \"Your area: ...\")"),
-                    "model": s("sonnet, opus, haiku, a full id like claude-opus-4-5, or `auto` (let the model optimizer pick, see the project's models.selection); optional: a typed worker inherits the project's default for its type, then the type's"),
+                    "kind": s("optional kind marker: `investigator` = the role that records knowledge (remember/promote) and is used by the `investigate` pipeline. Omitted = the type's kind (typed role) or unchanged (type: \"\" detach); \"\" = none. Linking an existing investigator to a type without that kind clears it unless you pass kind: \"investigator\""),
+                    "role": s("standing instructions (system prompt) of the role. Required without a type; with a type it is only EXTRA instructions appended to the template role (e.g. an auditor's \"Your area: ...\")"),
+                    "model": s("sonnet, opus, haiku, a full id like claude-opus-4-5, or `auto` (let the model optimizer pick, see the project's models.selection); optional: a typed role inherits the project's default for its type, then the type's"),
                     "effort": s("low | medium | high | xhigh | max (optional; refused together with a model that doesn't support it, e.g. haiku). Redefining replaces it: omit to clear"),
                     "permission_mode": s("default | acceptEdits | plan | bypassPermissions (optional)"),
                     "allowed_tools": {"type": "array", "items": {"type": "string"}, "description": "e.g. [Read, Edit, Write, Glob, Grep, Bash]"},
@@ -95,48 +94,48 @@ impl ToolSet for ProjectTools {
             ),
             tool(
                 "label_worker",
-                "Set the labels of one INSTANCE of a worker: the main workspace or one of its worktrees. Labels say what that instance is dedicated to (e.g. coder@coder/triggers -> [trigger system]); roles don't have labels.",
+                "Set the labels of one WORKER: a role's worker in one place (the main workspace or one of its worktrees). Labels say what that worker is dedicated to (e.g. coder@coder/triggers -> [trigger system]); a role itself has no labels.",
                 json!({
-                    "name": s("worker name"),
-                    "labels": {"type": "array", "items": {"type": "string"}, "description": "short tags, e.g. [trigger system]. Max 12, 40 chars each. Replaces the instance's labels; [] clears them"},
-                    "worktree": s("optional: a worktree id (<worker>/<name>); omitted or \"main\" = the main workspace"),
+                    "role": s("role name"),
+                    "labels": {"type": "array", "items": {"type": "string"}, "description": "short tags, e.g. [trigger system]. Max 12, 40 chars each. Replaces the worker's labels; [] clears them"},
+                    "worktree": s("optional: a worktree id (<role>/<name>); omitted or \"main\" = the main workspace"),
                 }),
-                &["name", "labels"],
+                &["role", "labels"],
             ),
             tool(
-                "reset_worker",
-                "Forget a worker's memory (its next use starts a fresh session). A worker has one memory per place it works: the main workspace and each of its worktrees. Without `worktree` all of them are forgotten.",
-                json!({"name": s("worker name"), "worktree": s("optional: a worktree id (<worker>/<name>) or \"main\" to reset only that one")}),
+                "reset_role",
+                "Forget memory (the next use starts a fresh session). A role has one worker per place it works (the main workspace and each of its worktrees), each with its own memory. With `worktree` only that place's worker is reset; without it all of the role's workers are.",
+                json!({"name": s("role name"), "worktree": s("optional: a worktree id (<role>/<name>) or \"main\" to reset only the worker in that place")}),
                 &["name"],
             ),
             tool(
                 "create_worktree",
-                "Create a git worktree owned by a worker (typically a coder) so it can work in parallel with others without touching the main workspace. Needs the project workspace to be a git repo. Branch `<worker>/<name>` is created from `base` (default: the branch checked out in the workspace) under Forge's data folder. Run pipelines in it with start_run's `worktree`. Only the owner should edit in it; other workers (reviewers, testers) may work there too.",
-                json!({"worker": s("owning worker"), "name": s("worktree name, e.g. feature-x (lowercase letters, digits, - _)"), "base": s("optional base branch"), "labels": {"type": "array", "items": {"type": "string"}, "description": "1-3 short labels describing what the worker's instance in this worktree is for (e.g. [trigger system])"}}),
-                &["worker", "name"],
+                "Create a git worktree owned by a role (typically a coder) so its worker there can work in parallel with the role's other workers without touching the main workspace. Needs the project workspace to be a git repo. Branch `<role>/<name>` is created from `base` (default: the branch checked out in the workspace) under Forge's data folder. Run pipelines in it with start_run's `worktree`. Only the owner should edit in it; other roles (reviewers, testers) may work there too.",
+                json!({"role": s("owning role"), "name": s("worktree name, e.g. feature-x (lowercase letters, digits, - _)"), "base": s("optional base branch"), "labels": {"type": "array", "items": {"type": "string"}, "description": "1-3 short labels describing what the owning role's worker in this worktree is for (e.g. [trigger system])"}}),
+                &["role", "name"],
             ),
             tool(
                 "list_worktrees",
-                "List worktrees (id, worker, name, branch, base, path, ahead/behind vs base, dirty file count, active runs). Also cleans up stale state (missing directories, merged leftovers); unmerged work is only reported, never deleted.",
-                json!({"worker": s("optional: only this worker's worktrees")}),
+                "List worktrees (id, role, name, branch, base, path, ahead/behind vs base, dirty file count, active runs). Also cleans up stale state (missing directories, merged leftovers); unmerged work is only reported, never deleted.",
+                json!({"role": s("optional: only this role's worktrees")}),
                 &[],
             ),
             tool(
                 "merge_worktree",
                 "Merge a worktree: rebase its branch onto its base and fast-forward the base branch. On success the worktree directory, its branch and the workers' sessions in it are removed (pass keep: true to keep them). On rebase conflicts the rebase is aborted, nothing changes and the conflicting files are reported. Refused if runs are active, the worktree has uncommitted changes, or the base is checked out in the workspace with uncommitted changes to the affected files.",
-                json!({"id": s("worktree id <worker>/<name>"), "keep": {"type": "boolean", "description": "keep the worktree and branch after merging (default false)"}}),
+                json!({"id": s("worktree id <role>/<name>"), "keep": {"type": "boolean", "description": "keep the worktree and branch after merging (default false)"}}),
                 &["id"],
             ),
             tool(
                 "remove_worktree",
                 "Remove (abandon) a worktree: deletes its directory, its branch and the workers' sessions in it. Refused while runs are active, or if there are uncommitted changes or commits not in the base (the reply says how many would be lost) unless force: true. Use merge_worktree instead to keep the work. `abandon_worktree` is an alias.",
-                json!({"id": s("worktree id <worker>/<name>"), "delete_branch": {"type": "boolean", "description": "default true"}, "force": {"type": "boolean", "description": "discard uncommitted changes and unmerged commits"}}),
+                json!({"id": s("worktree id <role>/<name>"), "delete_branch": {"type": "boolean", "description": "default true"}, "force": {"type": "boolean", "description": "discard uncommitted changes and unmerged commits"}}),
                 &["id"],
             ),
             tool(
                 "abandon_worktree",
                 "Alias of remove_worktree: throw a worktree away (directory, branch, worker sessions). Needs force: true when work would be lost.",
-                json!({"id": s("worktree id <worker>/<name>"), "delete_branch": {"type": "boolean"}, "force": {"type": "boolean"}}),
+                json!({"id": s("worktree id <role>/<name>"), "delete_branch": {"type": "boolean"}, "force": {"type": "boolean"}}),
                 &["id"],
             ),
             tool(
@@ -147,20 +146,20 @@ impl ToolSet for ProjectTools {
                     "yaml": s("inline pipeline YAML (instead of `pipeline`)"),
                     "arguments": {"type": "object", "description": "pipeline inputs"},
                     "label": s("short human label for the run"),
-                    "worktree": s("optional worktree id (<worker>/<name>): the run's workspace (every node's working directory) becomes that worktree"),
+                    "worktree": s("optional worktree id (<role>/<name>): the run's workspace (every node's working directory) becomes that worktree"),
                 }),
                 &[],
             ),
             tool(
                 "run_worker",
-                "Delegate one task to a worker without writing a pipeline: starts a one-node run in which `worker` (with its memory for that place) handles `prompt`. Returns the run id immediately; the result arrives as a [forge] message and via get_run. Use it for investigations, file sweeps, analyses, edits and other one-off work instead of doing them yourself. `worker` may be a built-in type name (e.g. coder, reviewer) that isn't defined yet: it is created from the type. If the worker is busy the run waits for it.",
+                "Delegate one task to a role's worker without writing a pipeline: starts a one-node run in which the worker of `role` in the given place (with its memory) handles `prompt`. Returns the run id immediately; the result arrives as a [forge] message and via get_run. Use it for investigations, file sweeps, analyses, edits and other one-off work instead of doing them yourself. `role` may be a built-in type name (e.g. coder, reviewer) that isn't defined yet: the role is created from the type. If that worker is busy the run waits for it; workers of the same role in different worktrees run in parallel.",
                 json!({
-                    "worker": s("worker name (or built-in type name)"),
+                    "role": s("role name (or built-in type name)"),
                     "prompt": s("the task, self-contained: the worker doesn't see this chat"),
-                    "worktree": s("optional worktree id (<worker>/<name>) or \"main\": where the worker works; default the main workspace"),
+                    "worktree": s("optional worktree id (<role>/<name>) or \"main\": the place the worker works in; default the main workspace"),
                     "outputs": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"type": "string", "enum": ["any", "string", "number", "integer", "boolean", "object", "array"]}, "description": {"type": "string"}, "optional": {"type": "boolean"}}, "required": ["name"]}, "description": "optional structured outputs the worker must return (shown in get_run outputs)"},
                 }),
-                &["worker", "prompt"],
+                &["role", "prompt"],
             ),
             tool("list_runs", "List this project's recent runs.", json!({"limit": {"type": "integer"}}), &[]),
             tool("get_run", "Status, outputs and per-node results of a run.", json!({"run_id": s("run id")}), &["run_id"]),
@@ -209,8 +208,8 @@ impl ToolSet for ConsolidateTools {
         let s = |d: &str| json!({"type": "string", "description": d});
         vec![tool(
             "consolidate_now",
-            "Start the knowledge consolidation (\"dreaming\") now: the `consolidate` pipeline run by the investigator worker over one scope merges near-duplicate notes, re-verifies stale or wrong-rated ones and maintains the topic wiki pages. Global changes are proposed to the user in one batched question. Needs a worker of kind investigator. To run it on a schedule, create a trigger with a schedule source and the `consolidate` pipeline as run target (inputs: scope).",
-            json!({"scope": {"type": "string", "enum": ["project", "global"], "description": "default project"}, "worker": s("investigator worker (default `investigator`)")}),
+            "Start the knowledge consolidation (\"dreaming\") now: the `consolidate` pipeline run by the investigator role over one scope merges near-duplicate notes, re-verifies stale or wrong-rated ones and maintains the topic wiki pages. Global changes are proposed to the user in one batched question. Needs a role of kind investigator. To run it on a schedule, create a trigger with a schedule source and the `consolidate` pipeline as run target (inputs: scope).",
+            json!({"scope": {"type": "string", "enum": ["project", "global"], "description": "default project"}, "role": s("investigator role (default `investigator`)")}),
             &[],
         )]
     }

@@ -42,7 +42,9 @@ fn sorted_names(tools: &Value) -> Vec<String> {
 }
 
 fn names(list: &[&str]) -> Vec<String> {
-    list.iter().map(|s| s.to_string()).collect()
+    let mut v: Vec<String> = list.iter().map(|s| s.to_string()).collect();
+    v.sort();
+    v
 }
 
 /// The result of one `tools/list` response, checking the JSON-RPC envelope.
@@ -143,11 +145,11 @@ const PRIME_TOOLS: &[&str] = &[
     "create_page",
     "create_trigger",
     "create_worktree",
-    "define_worker",
+    "define_role",
     "delete_page",
     "delete_pipeline",
     "delete_trigger",
-    "delete_worker",
+    "delete_role",
     "emit_event",
     "end_turn",
     "fire_trigger",
@@ -164,7 +166,7 @@ const PRIME_TOOLS: &[&str] = &[
     "list_runs",
     "list_sessions",
     "list_triggers",
-    "list_workers",
+    "list_roles",
     "list_worktrees",
     "merge_worktree",
     "page_events",
@@ -172,7 +174,7 @@ const PRIME_TOOLS: &[&str] = &[
     "rate_note",
     "recall",
     "remove_worktree",
-    "reset_worker",
+    "reset_role",
     "rollback_page",
     "run_worker",
     "save_pipeline",
@@ -231,3 +233,71 @@ const HUMAN_TOOLS: &[&str] = &[
     "share_page",
     "update_page_source",
 ];
+
+fn call_req(id: u64, name: &str, args: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}})
+}
+
+/// The text of a tool call's result, and whether it was an error.
+async fn call_tool(c: &Ctx, token: &str, name: &str, args: Value) -> (Value, bool) {
+    let (st, resp) = post(c, "/mcp/demo", token, json!([call_req(1, name, args)])).await;
+    assert_eq!(st, StatusCode::OK);
+    let r = &resp[0]["result"];
+    let text = r["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no result: {resp}"));
+    (serde_json::from_str(text).unwrap_or(Value::String(text.to_string())), r["isError"] == json!(true))
+}
+
+/// Renamed tools and parameters: the old names are accepted but not listed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prime_accepts_old_tool_and_param_names() {
+    let c = setup("mcp-aliases", &[], ServerOptions::default());
+    let ws = c.data.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    c.engine.projects().create("Demo", None, &ws, None).unwrap();
+    let token = c.chat.token("demo");
+
+    // None of the old names is listed.
+    let (_, listing) = post(&c, "/mcp/demo", &token, list_req(1)).await;
+    let listed = tools_of(&listing, 1);
+    for old in ["define_worker", "list_workers", "delete_worker", "reset_worker"] {
+        assert!(!listed.contains(&old.to_string()), "{old} must not be listed");
+    }
+    for new in ["define_role", "list_roles", "delete_role", "reset_role", "label_worker", "run_worker"] {
+        assert!(listed.contains(&new.to_string()), "{new} must be listed");
+    }
+
+    // Old tool names.
+    let (v, err) = call_tool(&c, &token, "define_worker", json!({"name": "scout", "role": "look around"})).await;
+    assert!(!err, "{v}");
+    assert_eq!(v["role"], "scout");
+    let (v, err) = call_tool(&c, &token, "list_workers", json!({})).await;
+    assert!(!err && v["roles"][0]["name"] == "scout", "{v}");
+    let (v, err) = call_tool(&c, &token, "list_roles", json!({})).await;
+    assert!(!err && v["roles"][0]["name"] == "scout", "{v}");
+
+    // Old parameter names: label_worker `name`, create_worktree/list_worktrees `worker`.
+    let (v, err) = call_tool(&c, &token, "label_worker", json!({"name": "scout", "labels": ["a"]})).await;
+    assert!(!err && v["labels"] == json!(["a"]), "{v}");
+    let (v, err) = call_tool(&c, &token, "label_worker", json!({"role": "scout", "labels": ["b"]})).await;
+    assert!(!err && v["labels"] == json!(["b"]), "{v}");
+    let (v, err) = call_tool(&c, &token, "run_worker", json!({"worker": "scout", "prompt": "  "})).await;
+    assert!(err && v.as_str().unwrap().contains("prompt"), "{v}");
+    let (v, err) = call_tool(&c, &token, "run_worker", json!({"role": "scout", "prompt": "  "})).await;
+    assert!(err && v.as_str().unwrap().contains("prompt"), "{v}");
+    let (v, err) = call_tool(&c, &token, "create_worktree", json!({"worker": "scout", "name": "x"})).await;
+    assert!(err, "{v}");
+    assert!(!v.as_str().unwrap().contains("missing"), "the old `worker` parameter must be read: {v}");
+    let (v, err) = call_tool(&c, &token, "list_worktrees", json!({"worker": "scout"})).await;
+    assert!(!err && v["worktrees"] == json!([]), "{v}");
+
+    // reset_worker / reset_role, delete_worker / delete_role.
+    let (v, err) = call_tool(&c, &token, "reset_worker", json!({"name": "scout"})).await;
+    assert!(!err && v["reset"] == "scout", "{v}");
+    let (v, err) = call_tool(&c, &token, "reset_role", json!({"name": "scout", "worktree": "main"})).await;
+    assert!(!err && v["worktree"] == "main", "{v}");
+    let (v, err) = call_tool(&c, &token, "delete_worker", json!({"name": "scout"})).await;
+    assert!(!err && v["deleted"] == "scout", "{v}");
+    let (v, err) = call_tool(&c, &token, "delete_role", json!({"name": "scout"})).await;
+    assert!(err && v.as_str().unwrap().contains("not found"), "{v}");
+    let _ = std::fs::remove_dir_all(&c.data);
+}

@@ -109,7 +109,8 @@ async fn handle<H: ToolHost>(host: &H, msg: Value) -> Option<Value> {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let (text, is_error) = match host.call(name, &args).await {
+            let (name, args) = super::aliases::canonical(name, &args);
+            let (text, is_error) = match host.call(&name, &args).await {
                 Ok(Value::String(s)) => (s, false),
                 Ok(v) => (host.render(&v), false),
                 Err(e) => (e, true),

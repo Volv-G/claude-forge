@@ -220,7 +220,7 @@ async fn crud_and_validation() {
     assert!(err(run_trigger("x", "quick", json!({"kind": "schedule", "cron": "* * * * *", "timezone": "Nope/Zone"}))).contains("unknown timezone `Nope/Zone`"));
     assert!(err(run_trigger("x", "nosuch", json!({"kind": "manual"}))).contains("pipeline `nosuch` not found"));
     assert!(err(json!({"name": "x", "source": {"kind": "manual"}, "target": {"kind": "run", "pipeline": "quick", "arguments": {"zzz": 1}}})).contains("has no input `zzz`"));
-    assert!(err(json!({"name": "x", "source": {"kind": "manual"}, "target": {"kind": "worker", "name": "ghost", "message": "m"}})).contains("worker `ghost` not found"));
+    assert!(err(json!({"name": "x", "source": {"kind": "manual"}, "target": {"kind": "worker", "name": "ghost", "message": "m"}})).contains("role `ghost` not found"));
     assert!(err(json!({"name": "x", "source": {"kind": "manual"}, "target": {"kind": "worker", "name": "coder", "worktree": "coder/none", "message": "m"}})).contains("worktree `coder/none` not found"));
     assert!(err(json!({"name": "x", "source": {"kind": "manual"}, "target": {"kind": "prime", "message": "{{ event.type"}})).contains("unclosed"));
     assert!(err(json!({"name": "x", "source": {"kind": "manual"}, "target": {"kind": "prime", "message": "{{ body.a }}"}})).contains("only available in webhook"));

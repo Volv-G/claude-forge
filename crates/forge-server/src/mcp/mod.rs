@@ -6,6 +6,7 @@
 //! token, which Forge writes into Prime's MCP config. Every tool is scoped to
 //! the project in the URL.
 
+pub(crate) mod aliases;
 mod defs;
 mod human;
 mod prime;

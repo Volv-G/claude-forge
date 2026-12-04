@@ -1,4 +1,4 @@
-//! Prime's MCP endpoint: the project, worker, worktree and run tools of `POST /mcp/{project}`.
+//! Prime's MCP endpoint: the project, role, worktree and run tools of `POST /mcp/{project}`.
 
 use super::*;
 
@@ -24,7 +24,7 @@ impl rpc::ToolHost for Ctx {
     }
 
     fn instructions(&self) -> &'static str {
-        "Claude Forge: design, save and run pipelines for this project; inspect runs; manage workers."
+        "Claude Forge: design, save and run pipelines for this project; inspect runs; manage roles."
     }
 
     fn tools(&self) -> Vec<Value> {
@@ -44,15 +44,15 @@ impl Ctx {
             "validate_pipeline" => self.validate(req_str(a, "yaml")?),
             "save_pipeline" => self.save_pipeline(opt_str(a, "name"), req_str(a, "yaml")?),
             "delete_pipeline" => self.delete_pipeline(req_str(a, "name")?),
-            "list_workers" => self.list_workers(),
-            "delete_worker" => self.delete_worker(req_str(a, "name")?),
+            "list_roles" => self.list_roles(),
+            "delete_role" => self.delete_role(req_str(a, "name")?),
             "update_project" => self.update_project(a),
             "deploy_forge" => self.deploy_forge(a).await,
-            "define_worker" => self.define_worker(a),
+            "define_role" => self.define_role(a),
             "label_worker" => self.label_worker(a),
-            "reset_worker" => self.reset_worker(req_str(a, "name")?, a.get("worktree")),
+            "reset_role" => self.reset_role(req_str(a, "name")?, a.get("worktree")),
             "create_worktree" => self.create_worktree(a).await,
-            "list_worktrees" => self.list_worktrees(opt_str(a, "worker")).await,
+            "list_worktrees" => self.list_worktrees(opt_str(a, "role")).await,
             "merge_worktree" => self.merge_worktree(req_str(a, "id")?, a.get("keep").and_then(Value::as_bool).unwrap_or(false)).await,
             "remove_worktree" | "abandon_worktree" => {
                 self.remove_worktree(
@@ -163,23 +163,23 @@ impl Ctx {
         }
     }
 
-    fn list_workers(&self) -> ToolOut {
+    fn list_roles(&self) -> ToolOut {
         let p = self.s.engine.projects().get(&self.project).ok_or("project not found")?;
         let workers: Vec<Value> = p
             .workers
             .values()
             .map(|w| worker_json(w, &p))
             .collect();
-        Ok(json!({"workers": workers}))
+        Ok(json!({"roles": workers}))
     }
 
-    fn define_worker(&self, a: &Value) -> ToolOut {
+    fn define_role(&self, a: &Value) -> ToolOut {
         let name = req_str(a, "name")?;
         let list = |k: &str| -> Vec<String> {
             a.get(k).and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
         };
         if a.get("labels").is_some() {
-            return Err("define_worker no longer takes `labels`: labels belong to worker instances. Use label_worker(name, labels, worktree?) or create_worktree(..., labels)".into());
+            return Err("define_role takes no `labels`: labels belong to workers (a role in one place). Use label_worker(role, labels, worktree?) or create_worktree(..., labels)".into());
         }
         // `kind` and `type` distinguish "omitted" from "" (none / detach).
         let given = |k: &str| match a.get(k) {
@@ -201,7 +201,7 @@ impl Ctx {
             None => before.as_ref().is_some_and(|w| w.worker_type.is_some()),
         };
         if !typed_after && role.trim().is_empty() {
-            return Err("`role` is required for a worker without a type (give `type` to use a built-in type; then `role` is optional extra instructions)".into());
+            return Err("`role` is required for a role without a type (give `type` to use a built-in type; then `role` is optional extra instructions)".into());
         }
         let def = WorkerDefaults {
             role,
@@ -215,8 +215,8 @@ impl Ctx {
         };
         let kind_given = def.kind.is_some();
         let w = projects.define_worker(&self.project, def, name).map_err(|e| format!("{e:#}"))?;
-        let mut out = json!({"worker": w.name, "type": w.worker_type, "kind": w.kind, "has_memory": w.has_memory()});
-        let mut text = format!("Prime defined worker `{name}`");
+        let mut out = json!({"role": w.name, "type": w.worker_type, "kind": w.kind, "has_memory": w.has_memory()});
+        let mut text = format!("Prime defined role `{name}`");
         if let Some(t) = &w.worker_type {
             text.push_str(&format!(" (type `{t}`)"));
         }
@@ -236,27 +236,27 @@ impl Ctx {
         Ok(out)
     }
 
-    /// Set the labels of one instance of a worker (a worktree, or the main workspace).
+    /// Set the labels of one worker (a role in one place: a worktree, or the main workspace).
     fn label_worker(&self, a: &Value) -> ToolOut {
-        let name = req_str(a, "name")?;
+        let name = req_str(a, "role")?;
         let labels = strict_string_list(a.get("labels").ok_or("missing labels (an array of strings; [] clears them)")?)?;
         let wt = instance_id(opt_str(a, "worktree"));
         let projects = self.s.engine.projects();
         let p = projects.get(&self.project).ok_or("project not found")?;
         if !p.workers.contains_key(name) {
-            return Err(format!("worker `{name}` not found"));
+            return Err(format!("role `{name}` not found"));
         }
         if !wt.is_empty() && !p.worktrees.contains_key(&wt) {
             return Err(format!("worktree `{wt}` not found"));
         }
         let w = projects.set_instance_labels(&self.project, name, &wt, &labels).map_err(|e| format!("{e:#}"))?;
-        Ok(json!({"worker": w.name, "worktree": if wt.is_empty() { "main" } else { wt.as_str() }, "labels": w.instances.get(&wt).map(|i| i.labels.clone()).unwrap_or_default()}))
+        Ok(json!({"role": w.name, "worktree": if wt.is_empty() { "main" } else { wt.as_str() }, "labels": w.instances.get(&wt).map(|i| i.labels.clone()).unwrap_or_default()}))
     }
 
-    /// Same rules as the REST delete: refused while the worker is busy or owns worktrees.
-    fn delete_worker(&self, name: &str) -> ToolOut {
+    /// Same rules as the REST delete: refused while a worker of the role is busy or the role owns worktrees.
+    fn delete_role(&self, name: &str) -> ToolOut {
         self.s.engine.projects().remove_worker(&self.project, name).map_err(|e| format!("{e:#}"))?;
-        self.s.chat.notice(&self.project, format!("Prime deleted worker `{name}`"), "info", None);
+        self.s.chat.notice(&self.project, format!("Prime deleted role `{name}`"), "info", None);
         Ok(json!({"deleted": name}))
     }
 
@@ -398,16 +398,16 @@ impl Ctx {
         }))
     }
 
-    /// `worktree` absent: forget all the worker's sessions; a worktree id or `"main"`: just that one.
-    fn reset_worker(&self, name: &str, worktree: Option<&Value>) -> ToolOut {
+    /// `worktree` absent: forget all the role's workers' sessions; a worktree id or `"main"`: just that one.
+    fn reset_role(&self, name: &str, worktree: Option<&Value>) -> ToolOut {
         let instance = match worktree {
             None | Some(Value::Null) => None,
             Some(Value::String(w)) => Some(if w == "main" { "" } else { w.as_str() }),
             Some(_) => return Err("`worktree` must be a worktree id or \"main\"".into()),
         };
         self.s.engine.projects().reset_worker(&self.project, name, instance).map_err(crate::support::ToolErr::from)?;
-        self.s.chat.notice(&self.project, format!("Prime reset worker `{name}`"), "info", None);
-        Ok(json!({"reset": name, "instance": instance.map(|i| if i.is_empty() { "main" } else { i })}))
+        self.s.chat.notice(&self.project, format!("Prime reset role `{name}`"), "info", None);
+        Ok(json!({"reset": name, "worktree": instance.map(|i| if i.is_empty() { "main" } else { i })}))
     }
 
     async fn blocking<T: Send + 'static>(&self, f: impl FnOnce(forge_engine::Engine) -> T + Send + 'static) -> Result<T, String> {
@@ -416,7 +416,7 @@ impl Ctx {
     }
 
     async fn create_worktree(&self, a: &Value) -> ToolOut {
-        let (worker, name) = (req_str(a, "worker")?.to_string(), req_str(a, "name")?.to_string());
+        let (worker, name) = (req_str(a, "role")?.to_string(), req_str(a, "name")?.to_string());
         let base = opt_str(a, "base").map(String::from);
         let project = self.project.clone();
         let labels = a.get("labels").map(strict_string_list).transpose()?.unwrap_or_default();
@@ -481,10 +481,10 @@ impl Ctx {
         }))
     }
 
-    /// `run_worker`: a one-node run of a worker with `prompt` (see
+    /// `run_worker`: a one-node run of a role's worker with `prompt` (see
     /// `worker_runs::start_worker_run_with_outputs`). A busy worker's run waits for it.
     fn run_worker(&self, a: &Value) -> ToolOut {
-        let (worker, prompt) = (req_str(a, "worker")?.trim(), req_str(a, "prompt")?);
+        let (worker, prompt) = (req_str(a, "role")?.trim(), req_str(a, "prompt")?);
         if prompt.trim().is_empty() {
             return Err("`prompt` is empty".into());
         }
@@ -514,11 +514,11 @@ impl Ctx {
         tracing::info!("Prime ({}) started worker run {} ({worker})", self.project, run.id);
         Ok(json!({
             "run_id": run.id,
-            "worker": worker,
+            "role": worker,
             "worktree": worktree,
             "status": if busy { "queued" } else { "running" },
             "note": if busy {
-                "The worker is busy in another run: this one waits for it and starts when it is free. You'll get a [forge] message when it finishes."
+                "This worker is busy in another run: this one waits for it and starts when it is free. You'll get a [forge] message when it finishes."
             } else {
                 "You'll get a [forge] message when it finishes; get_run shows the worker's result and outputs."
             },
@@ -534,7 +534,7 @@ impl Ctx {
         };
         let mut arguments = Map::new();
         arguments.insert("scope".into(), json!(scope));
-        if let Some(w) = opt_str(a, "worker") {
+        if let Some(w) = opt_str(a, "role") {
             arguments.insert("worker".into(), json!(w));
         }
         self.start_run(&json!({"pipeline": forge_engine::knowledge::CONSOLIDATE_PIPELINE_NAME, "arguments": arguments, "label": format!("consolidate knowledge ({scope})")}))
@@ -637,8 +637,8 @@ mod label_tests {
     fn define_worker_and_label_worker_tools_document_labels() {
         let defs = tool_list(false);
         let find = |n: &str| defs.iter().find(|t| t["name"] == n).unwrap_or_else(|| panic!("tool {n}")).clone();
-        assert!(find("define_worker")["inputSchema"]["properties"].get("labels").is_none());
-        assert_eq!(find("label_worker")["inputSchema"]["required"], json!(["name", "labels"]));
+        assert!(find("define_role")["inputSchema"]["properties"].get("labels").is_none());
+        assert_eq!(find("label_worker")["inputSchema"]["required"], json!(["role", "labels"]));
         assert!(find("label_worker")["inputSchema"]["properties"].get("worktree").is_some());
         assert!(find("create_worktree")["inputSchema"]["properties"].get("labels").is_some());
     }
@@ -671,7 +671,7 @@ mod label_tests {
     }
 
     #[test]
-    fn list_workers_shape_includes_labels() {
+    fn list_roles_shape_includes_labels() {
         let dir = std::env::temp_dir().join(format!("forge-mcp-labels-{}", rand::random::<u32>()));
         let store = forge_engine::projects::ProjectStore::open(&dir).unwrap();
         store.create("Demo", None, &dir, None).unwrap();
@@ -681,8 +681,8 @@ mod label_tests {
         let p = store.get("demo").unwrap();
         let j = worker_json(&w, &p);
         assert!(j.get("labels").is_none());
-        assert_eq!(j["memory"][0]["labels"], json!(["ui"]));
-        assert_eq!(j["memory"][0]["worktree"], "main");
+        assert_eq!(j["workers"][0]["labels"], json!(["ui"]));
+        assert_eq!(j["workers"][0]["worktree"], "main");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -727,13 +727,13 @@ mod prime_tools_tests {
     async fn run_worker_starts_a_one_node_run_of_the_worker() {
         let (c, dir) = ctx(false);
         assert!(tool_list(false).iter().any(|t| t["name"] == "run_worker"));
-        c.call("define_worker", &json!({"name": "scout", "role": "r"})).await.unwrap();
+        c.call("define_role", &json!({"name": "scout", "role": "r"})).await.unwrap();
         let out = c
-            .call("run_worker", &json!({"worker": "scout", "prompt": "look at {{ inputs.x }} please", "outputs": [{"name": "files", "type": "array"}]}))
+            .call("run_worker", &json!({"role": "scout", "prompt": "look at {{ inputs.x }} please", "outputs": [{"name": "files", "type": "array"}]}))
             .await
             .unwrap();
         let run = c.s.engine.get_run(out["run_id"].as_str().unwrap()).unwrap();
-        assert_eq!(out["worker"], "scout");
+        assert_eq!(out["role"], "scout");
         assert_eq!(run.project_id.as_deref(), Some("demo"));
         assert_eq!(run.origin, Some(forge_engine::RunOrigin::Prime));
         let node = &run.spec.body.nodes["turn"];
@@ -749,13 +749,13 @@ mod prime_tools_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn run_worker_accepts_builtin_type_names_and_rejects_other_unknown_workers() {
         let (c, dir) = ctx(false);
-        let e = c.call("run_worker", &json!({"worker": "nobody", "prompt": "x"})).await.unwrap_err();
+        let e = c.call("run_worker", &json!({"role": "nobody", "prompt": "x"})).await.unwrap_err();
         assert!(e.contains("not found") && e.contains("built-in"), "{e}");
-        assert!(c.call("run_worker", &json!({"worker": "coder", "prompt": "  "})).await.is_err());
-        assert!(c.call("run_worker", &json!({"worker": "coder"})).await.is_err());
-        assert!(c.call("run_worker", &json!({"worker": "coder", "prompt": "x", "worktree": "coder/none"})).await.is_err());
-        assert!(c.call("run_worker", &json!({"worker": "coder", "prompt": "x", "outputs": "files"})).await.is_err());
-        let out = c.call("run_worker", &json!({"worker": "coder", "prompt": "x"})).await.unwrap();
+        assert!(c.call("run_worker", &json!({"role": "coder", "prompt": "  "})).await.is_err());
+        assert!(c.call("run_worker", &json!({"role": "coder"})).await.is_err());
+        assert!(c.call("run_worker", &json!({"role": "coder", "prompt": "x", "worktree": "coder/none"})).await.is_err());
+        assert!(c.call("run_worker", &json!({"role": "coder", "prompt": "x", "outputs": "files"})).await.is_err());
+        let out = c.call("run_worker", &json!({"role": "coder", "prompt": "x"})).await.unwrap();
         assert_eq!(out["status"], "running");
         let _ = c.call("cancel_run", &json!({"run_id": out["run_id"]})).await;
         let _ = std::fs::remove_dir_all(&dir);
@@ -776,36 +776,36 @@ mod prime_tools_tests {
         git(&["commit", "-q", "-m", "first"]);
 
         // define_worker no longer takes labels.
-        let e = c.call("define_worker", &json!({"name": "coder", "role": "r", "labels": ["x"]})).await.unwrap_err();
+        let e = c.call("define_role", &json!({"name": "coder", "role": "r", "labels": ["x"]})).await.unwrap_err();
         assert!(e.contains("label_worker"), "{e}");
-        c.call("define_worker", &json!({"name": "coder", "role": "r"})).await.unwrap();
+        c.call("define_role", &json!({"name": "coder", "role": "r"})).await.unwrap();
 
         // The main instance, without a session.
-        let r = c.call("label_worker", &json!({"name": "coder", "labels": [" ui ", "UI", "docs"]})).await.unwrap();
+        let r = c.call("label_worker", &json!({"role": "coder", "labels": [" ui ", "UI", "docs"]})).await.unwrap();
         assert_eq!(r["worktree"], "main");
         assert_eq!(r["labels"], json!(["ui", "docs"]));
-        let r = c.call("label_worker", &json!({"name": "coder", "labels": ["m"], "worktree": "main"})).await.unwrap();
+        let r = c.call("label_worker", &json!({"role": "coder", "labels": ["m"], "worktree": "main"})).await.unwrap();
         assert_eq!(r["labels"], json!(["m"]));
         // Unknown worktree / worker, bad labels.
-        let e = c.call("label_worker", &json!({"name": "coder", "labels": ["x"], "worktree": "coder/nope"})).await.unwrap_err();
+        let e = c.call("label_worker", &json!({"role": "coder", "labels": ["x"], "worktree": "coder/nope"})).await.unwrap_err();
         assert!(e.contains("not found"), "{e}");
-        assert!(c.call("label_worker", &json!({"name": "nobody", "labels": []})).await.is_err());
-        assert!(c.call("label_worker", &json!({"name": "coder", "labels": "ui"})).await.is_err());
+        assert!(c.call("label_worker", &json!({"role": "nobody", "labels": []})).await.is_err());
+        assert!(c.call("label_worker", &json!({"role": "coder", "labels": "ui"})).await.is_err());
 
         // create_worktree sets the new instance's labels; label_worker changes them.
-        let w = c.call("create_worktree", &json!({"worker": "coder", "name": "triggers", "labels": ["trigger system"]})).await.unwrap();
+        let w = c.call("create_worktree", &json!({"role": "coder", "name": "triggers", "labels": ["trigger system"]})).await.unwrap();
         assert_eq!(w["labels"], json!(["trigger system"]));
         let l = c.call("list_worktrees", &json!({})).await.unwrap();
         assert_eq!(l["worktrees"][0]["labels"], json!(["trigger system"]));
-        let r = c.call("label_worker", &json!({"name": "coder", "labels": ["scheduler", "ui"], "worktree": "coder/triggers"})).await.unwrap();
+        let r = c.call("label_worker", &json!({"role": "coder", "labels": ["scheduler", "ui"], "worktree": "coder/triggers"})).await.unwrap();
         assert_eq!(r["labels"], json!(["scheduler", "ui"]));
-        let ws = c.call("list_workers", &json!({})).await.unwrap();
-        let mem = ws["workers"][0]["memory"].as_array().unwrap().clone();
+        let ws = c.call("list_roles", &json!({})).await.unwrap();
+        let mem = ws["roles"][0]["workers"].as_array().unwrap().clone();
         let by = |wt: &str| mem.iter().find(|m| m["worktree"] == wt).unwrap()["labels"].clone();
         assert_eq!(by("main"), json!(["m"]));
         assert_eq!(by("coder/triggers"), json!(["scheduler", "ui"]));
         // Invalid labels on create: nothing is created.
-        let e = c.call("create_worktree", &json!({"worker": "coder", "name": "bad", "labels": ["x".repeat(41)]})).await.unwrap_err();
+        let e = c.call("create_worktree", &json!({"role": "coder", "name": "bad", "labels": ["x".repeat(41)]})).await.unwrap_err();
         assert!(e.contains("longer"), "{e}");
         assert!(c.s.engine.projects().get("demo").unwrap().worktrees.get("coder/bad").is_none());
         let _ = std::fs::remove_dir_all(&dir);
@@ -817,7 +817,7 @@ mod prime_tools_tests {
         let on = tool_list(true);
         let t = on.iter().find(|t| t["name"] == "deploy_forge").expect("listed");
         assert!(t["inputSchema"]["properties"].get("ref").is_some() && t["inputSchema"]["properties"].get("force").is_some());
-        for n in ["delete_worker", "update_project"] {
+        for n in ["delete_role", "update_project"] {
             assert!(tool_list(false).iter().any(|t| t["name"] == n), "{n}");
         }
     }
@@ -909,16 +909,16 @@ mod prime_tools_tests {
         let (c, dir) = ctx(false);
         let def = || WorkerDefaults { role: "r".into(), ..Default::default() };
         c.s.engine.projects().define_worker("demo", def(), "tester").unwrap();
-        let out = c.call("delete_worker", &json!({"name": "tester"})).await.unwrap();
+        let out = c.call("delete_role", &json!({"name": "tester"})).await.unwrap();
         assert_eq!(out["deleted"], "tester");
-        assert!(c.call("delete_worker", &json!({"name": "tester"})).await.unwrap_err().contains("not found"));
-        assert!(c.call("delete_worker", &json!({})).await.is_err());
+        assert!(c.call("delete_role", &json!({"name": "tester"})).await.unwrap_err().contains("not found"));
+        assert!(c.call("delete_role", &json!({})).await.is_err());
         // busy workers can't be deleted
         c.s.engine.projects().define_worker("demo", def(), "coder").unwrap();
         c.s.engine.projects().set_worker_busy("demo", "coder", "", true);
-        assert!(c.call("delete_worker", &json!({"name": "coder"})).await.unwrap_err().contains("busy"));
+        assert!(c.call("delete_role", &json!({"name": "coder"})).await.unwrap_err().contains("busy"));
         c.s.engine.projects().set_worker_busy("demo", "coder", "", false);
-        assert!(c.call("delete_worker", &json!({"name": "coder"})).await.is_ok());
+        assert!(c.call("delete_role", &json!({"name": "coder"})).await.is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

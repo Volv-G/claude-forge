@@ -319,7 +319,7 @@ fn knowledge_pipelines_need_an_investigator_worker_to_start() {
     // Without a project (or without the worker) the knowledge pipelines refuse, naming the worker.
     for name in [INVESTIGATE_PIPELINE_NAME, CONSOLIDATE_PIPELINE_NAME] {
         let e = check_run_preconditions(name, false, &none, None).unwrap_err();
-        assert!(e.contains("investigator worker `investigator`"), "{e}");
+        assert!(e.contains("investigator role `investigator`"), "{e}");
     }
     let mut args = serde_json::Map::new();
     args.insert("worker".into(), "scout".into());

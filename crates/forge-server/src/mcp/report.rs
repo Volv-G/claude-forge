@@ -7,7 +7,7 @@ pub(super) fn worker_json(w: &forge_engine::projects::Worker, p: &forge_engine::
         "name": w.name, "role": w.role, "kind": w.kind, "type": w.worker_type, "resolved": forge_engine::worker_types::resolve(w, p), "model": w.model, "effort": w.effort, "permission_mode": w.permission_mode,
         "allowed_tools": w.allowed_tools, "disallowed_tools": w.disallowed_tools,
         "has_memory": w.has_memory(), "busy": w.busy, "last_used_at": w.last_used_at(),
-        "memory": w.instances.iter().map(|(k, i)| json!({
+        "workers": w.instances.iter().map(|(k, i)| json!({
             "worktree": if k.is_empty() { "main" } else { k.as_str() },
             "labels": i.labels, "has_memory": i.session_id.is_some(), "busy": i.busy, "last_used_at": i.last_used_at,
         })).collect::<Vec<_>>(),

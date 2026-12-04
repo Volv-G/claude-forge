@@ -554,7 +554,7 @@ async fn worker_target_starts_a_worker_turn_run() {
     let t = Target::Worker { name: "coder".into(), worktree: None };
     let msg = |t: &str| AgentMessage { text: t.into(), images: vec![] };
     // Unknown worker / worktree are errors.
-    assert!(mgr.deliver(&id, &t, msg(""), &ev).unwrap_err().to_string().contains("worker `coder` not found"));
+    assert!(mgr.deliver(&id, &t, msg(""), &ev).unwrap_err().to_string().contains("role `coder` not found"));
     engine.projects().define_worker(&id, WorkerDefaults { role: "r".into(), ..Default::default() }, "coder").unwrap();
     let bad = Target::Worker { name: "coder".into(), worktree: Some("coder/none".into()) };
     assert!(mgr.deliver(&id, &bad, msg(""), &ev).unwrap_err().to_string().contains("worktree `coder/none` not found"));

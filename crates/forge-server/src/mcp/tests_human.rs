@@ -146,7 +146,7 @@ async fn exec_endpoint_exposes_only_ask_human_and_page_tools_and_rejects_other_t
     assert_eq!(names, expect);
     assert_eq!(e.rpc("initialize", json!({})).await["result"]["serverInfo"]["name"], "forge-human");
     // other Forge tools are refused here
-    for tool in ["start_run", "list_runs", "delete_worker", "deploy_forge"] {
+    for tool in ["start_run", "list_runs", "delete_role", "deploy_forge"] {
         let v = e.rpc("tools/call", json!({"name": tool, "arguments": {}})).await;
         assert_eq!(v["result"]["isError"], true, "{tool}");
         assert!(text(&v).contains("unknown tool"), "{tool}");

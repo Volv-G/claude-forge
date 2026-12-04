@@ -253,15 +253,15 @@ async fn model_and_effort_settings() {
     let e = env().await;
     let c = Ctx { s: e.s.clone(), project: "demo".into() };
     let projects = e.s.engine.projects();
-    // define_worker: effort stored, bad values and unsupported pairs refused
-    c.call("define_worker", &json!({"name": "coder", "type": "coder", "model": "opus", "effort": "high"})).await.unwrap();
+    // define_role: effort stored, bad values and unsupported pairs refused
+    c.call("define_role", &json!({"name": "coder", "type": "coder", "model": "opus", "effort": "high"})).await.unwrap();
     let w = projects.get("demo").unwrap().workers["coder"].clone();
     assert_eq!((w.model.as_deref(), w.effort.as_deref()), (Some("opus"), Some("high")));
-    let err = c.call("define_worker", &json!({"name": "coder", "type": "coder", "model": "haiku", "effort": "high"})).await.unwrap_err();
+    let err = c.call("define_role", &json!({"name": "coder", "type": "coder", "model": "haiku", "effort": "high"})).await.unwrap_err();
     assert!(err.contains("isn't supported by `haiku`"), "{err}");
-    let err = c.call("define_worker", &json!({"name": "coder", "type": "coder", "effort": "turbo"})).await.unwrap_err();
+    let err = c.call("define_role", &json!({"name": "coder", "type": "coder", "effort": "turbo"})).await.unwrap_err();
     assert!(err.contains("low, medium, high, xhigh, max"), "{err}");
-    assert!(c.call("define_worker", &json!({"name": "coder", "type": "coder", "model": "gpt-4"})).await.is_err());
+    assert!(c.call("define_role", &json!({"name": "coder", "type": "coder", "model": "gpt-4"})).await.is_err());
     // update_project: prime_effort and models
     c.call("update_project", &json!({"prime_model": "opus", "prime_effort": "max"})).await.unwrap();
     let p = projects.get("demo").unwrap();
@@ -280,12 +280,12 @@ async fn model_and_effort_settings() {
     c.call("update_project", &json!({"models": {"type_defaults": {"coder": null}}})).await.unwrap();
     assert!(projects.get("demo").unwrap().models.type_defaults.is_empty());
     // REST: worker model/effort, project prime_effort, GET /api/models
-    let (st, v) = e.http("PATCH", "/api/projects/demo/workers/coder", None, Some(json!({"model": "sonnet", "effort": "low"}))).await;
+    let (st, v) = e.http("PATCH", "/api/projects/demo/roles/coder", None, Some(json!({"model": "sonnet", "effort": "low"}))).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!((v["model"].as_str(), v["effort"].as_str()), (Some("sonnet"), Some("low")));
     assert_eq!(v["resolved"]["effort"], "low");
-    assert_eq!(e.http("PATCH", "/api/projects/demo/workers/coder", None, Some(json!({"model": "haiku"}))).await.0, StatusCode::BAD_REQUEST);
-    let (st, v) = e.http("PATCH", "/api/projects/demo/workers/coder", None, Some(json!({"model": "", "effort": ""}))).await;
+    assert_eq!(e.http("PATCH", "/api/projects/demo/roles/coder", None, Some(json!({"model": "haiku"}))).await.0, StatusCode::BAD_REQUEST);
+    let (st, v) = e.http("PATCH", "/api/projects/demo/roles/coder", None, Some(json!({"model": "", "effort": ""}))).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let w = projects.get("demo").unwrap().workers["coder"].clone();
     assert!(w.model.is_none() && w.effort.is_none());
@@ -300,12 +300,12 @@ async fn model_and_effort_settings() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn define_worker_kind_and_project_settings() {
+async fn define_role_kind_and_project_settings() {
     let e = env().await;
     let c = Ctx { s: e.s.clone(), project: "demo".into() };
-    c.call("define_worker", &json!({"name": "investigator", "role": "r", "kind": "investigator"})).await.unwrap();
+    c.call("define_role", &json!({"name": "investigator", "role": "r", "kind": "investigator"})).await.unwrap();
     assert_eq!(e.s.engine.projects().get("demo").unwrap().workers["investigator"].kind.as_deref(), Some("investigator"));
-    assert!(c.call("define_worker", &json!({"name": "x", "role": "r", "kind": "boss"})).await.unwrap_err().contains("unknown worker kind"));
+    assert!(c.call("define_role", &json!({"name": "x", "role": "r", "kind": "boss"})).await.unwrap_err().contains("unknown role kind"));
     c.call("update_project", &json!({"knowledge": {"auto_recall": false, "k": 5}})).await.unwrap();
     let p = e.s.engine.projects().get("demo").unwrap();
     assert!(!p.knowledge.auto_recall);
@@ -323,7 +323,7 @@ async fn define_worker_kind_and_project_settings() {
         .engine
         .start_run(StartRunRequest { pipeline: Some("investigate".into()), project: Some("demo".into()), arguments: [("question".to_string(), json!("why?"))].into_iter().collect(), ..Default::default() })
         .unwrap_err();
-    assert!(err.to_string().contains("define_worker"), "{err}");
+    assert!(err.to_string().contains("define_role"), "{err}");
     let lib = c.call("list_pipelines", &json!({})).await.unwrap();
     assert!(lib["library"].as_array().unwrap().iter().any(|p| p["name"] == "investigate" && p["problems"].as_array().unwrap().is_empty()));
     e.finish();
@@ -338,32 +338,32 @@ async fn builtin_worker_types_over_mcp_and_rest() {
     let worker = |n: &str| e.s.engine.projects().get("demo").unwrap().workers[n].clone();
     // Schema: `type` enum is the registry, `role` is not required.
     let defs = crate::mcp::tool_list(false);
-    let d = defs.iter().find(|t| t["name"] == "define_worker").unwrap();
+    let d = defs.iter().find(|t| t["name"] == "define_role").unwrap();
     let ids: Vec<&str> = forge_engine::worker_types::WORKER_TYPES.iter().map(|t| t.id).collect();
     assert_eq!(d["inputSchema"]["properties"]["type"]["enum"], json!(ids));
     assert_eq!(d["inputSchema"]["required"], json!(["name"]));
     // Typed without role; role required without a type.
-    let r = c.call("define_worker", &json!({"name": "coder", "type": "coder"})).await.unwrap();
+    let r = c.call("define_role", &json!({"name": "coder", "type": "coder"})).await.unwrap();
     assert_eq!(r["type"], "coder");
-    assert!(c.call("define_worker", &json!({"name": "x"})).await.unwrap_err().contains("`role` is required"));
-    assert!(c.call("define_worker", &json!({"name": "x", "type": "nope"})).await.unwrap_err().contains("unknown worker type"));
-    assert!(c.call("define_worker", &json!({"name": "coder", "type": "", "role": " "})).await.unwrap_err().contains("`role` is required"));
+    assert!(c.call("define_role", &json!({"name": "x"})).await.unwrap_err().contains("`role` is required"));
+    assert!(c.call("define_role", &json!({"name": "x", "type": "nope"})).await.unwrap_err().contains("unknown type"));
+    assert!(c.call("define_role", &json!({"name": "coder", "type": "", "role": " "})).await.unwrap_err().contains("`role` is required"));
     // type omitted keeps the type.
-    c.call("define_worker", &json!({"name": "coder", "permission_mode": "bypassPermissions"})).await.unwrap();
+    c.call("define_role", &json!({"name": "coder", "permission_mode": "bypassPermissions"})).await.unwrap();
     assert_eq!(worker("coder").worker_type.as_deref(), Some("coder"));
-    // list_workers shows type and resolved.
-    let l = c.call("list_workers", &json!({})).await.unwrap();
-    let w = &l["workers"][0];
+    // list_roles shows type and resolved.
+    let l = c.call("list_roles", &json!({})).await.unwrap();
+    let w = &l["roles"][0];
     assert_eq!(w["type"], "coder");
     assert_eq!(w["resolved"]["permission_mode"], "bypassPermissions");
     assert_eq!(w["resolved"]["model"], "sonnet");
     // Typed investigator keeps its kind when re-defined without kind.
-    c.call("define_worker", &json!({"name": "investigator", "type": "investigator"})).await.unwrap();
-    c.call("define_worker", &json!({"name": "investigator", "permission_mode": "bypassPermissions"})).await.unwrap();
+    c.call("define_role", &json!({"name": "investigator", "type": "investigator"})).await.unwrap();
+    c.call("define_role", &json!({"name": "investigator", "permission_mode": "bypassPermissions"})).await.unwrap();
     assert_eq!(worker("investigator").kind.as_deref(), Some("investigator"));
     // A custom investigator linked to another type without kind loses it, and the response says so.
-    c.call("define_worker", &json!({"name": "scout", "role": "r", "kind": "investigator"})).await.unwrap();
-    let r = c.call("define_worker", &json!({"name": "scout", "type": "coder"})).await.unwrap();
+    c.call("define_role", &json!({"name": "scout", "role": "r", "kind": "investigator"})).await.unwrap();
+    let r = c.call("define_role", &json!({"name": "scout", "type": "coder"})).await.unwrap();
     assert!(worker("scout").kind.is_none());
     assert!(r["warning"].as_str().unwrap().contains("no longer one"), "{r}");
     // worker_context via MCP and REST.
