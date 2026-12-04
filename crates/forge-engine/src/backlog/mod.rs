@@ -6,6 +6,7 @@
 //! - [`sched`]: the pure planner (`plan` -> effects).
 //! - [`manager`]: [`BacklogManager`], the commands and the one-task-per-backlog [`driver`].
 
+pub mod context;
 pub mod model;
 pub mod sched;
 pub mod store;

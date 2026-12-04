@@ -136,6 +136,38 @@ async fn mcp_human_endpoint() {
     let _ = std::fs::remove_dir_all(&c.data);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_human_endpoint_of_a_backlog_item_has_backlog_note() {
+    let c = setup("mcp-human-backlog", &[], ServerOptions::default());
+    let ws = c.data.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    c.engine.projects().create("Demo", None, &ws, None).unwrap();
+    let yaml = "name: slow\nnodes:\n  wait:\n    task:\n      command: [\"powershell\", \"-NoProfile\", \"-Command\", \"Start-Sleep -Seconds 60\"]\n";
+    let run = c
+        .engine
+        .start_run(StartRunRequest { yaml: Some(yaml.into()), project: Some("demo".into()), label: Some("main/a".into()), origin: Some(forge_engine::RunOrigin::Backlog), ..Default::default() })
+        .unwrap();
+    let exec_id = loop {
+        let r = c.engine.get_run(&run.id).unwrap();
+        if let Some(e) = r.executions.values().find(|e| e.kind != ExecKind::Pipeline) {
+            break e.id.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let token = c.engine.issue_exec_token(&run.id, &exec_id);
+    let mut expected = names(HUMAN_TOOLS);
+    expected.push("backlog_note".into());
+    expected.sort();
+    check_shapes(&c, "/mcp-human", &token, &expected, false).await;
+    // The backlog this run names doesn't exist: the call is refused with a message, not a crash.
+    let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "backlog_note", "arguments": {"text": "hello"}}});
+    let (st, resp) = post(&c, "/mcp-human", &token, call).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(resp.to_string().contains("not found"), "{resp}");
+    let _ = c.engine.cancel_run(&run.id, "test");
+    let _ = std::fs::remove_dir_all(&c.data);
+}
+
 const PRIME_TOOLS: &[&str] = &[
     "get_pin",
     "list_pins",

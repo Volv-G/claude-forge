@@ -36,7 +36,7 @@ impl rpc::ToolHost for HumanHost {
     fn tools(&self) -> Vec<Value> {
         let (s, run_id, exec_id) = (&self.s, &self.run_id, &self.exec_id);
         let investigator = s.engine.exec_identity(run_id, exec_id).ok().is_some_and(|i| i.project.as_deref().is_some_and(|p| s.engine.knowledge().is_investigator(p, i.worker.as_deref())));
-        human_surface(investigator).defs()
+        human_surface(investigator, crate::backlog_api::is_backlog_run(s, run_id)).defs()
     }
 
     async fn call(&self, name: &str, args: &Value) -> ToolOut {
@@ -46,6 +46,8 @@ impl rpc::ToolHost for HumanHost {
             ask_human(s, Asking::Exec(run_id, exec_id), args).await
         } else if name == "cancel_question" {
             req_str(args, "qid").and_then(|q| cancel_question(s, Asking::Exec(run_id, exec_id), q))
+        } else if name == "backlog_note" {
+            crate::backlog_api::note(s, run_id, args).await
         } else if name == "end_turn" {
             s.engine.end_turn_exec(run_id, exec_id, args).map(end_turn_ack).map_err(|e| e.to_string())
         } else if let Some(r) = crate::pins_api::mcp_call(s, crate::pins_api::Who::Exec { run_id, exec_id }, name, args) {
@@ -69,6 +71,10 @@ impl rpc::ToolHost for HumanHost {
 }
 
 /// The tools of a pipeline agent's endpoint; investigators also get the knowledge write tools.
-pub(crate) fn human_surface(investigator: bool) -> Surface {
-    Surface::new(vec![Box::new(QuestionTools), Box::new(PageTools), Box::new(crate::pins_api::PinTools { overseer: false }), Box::new(crate::knowledge_api::KnowledgeTools { writer: investigator })])
+pub(crate) fn human_surface(investigator: bool, backlog: bool) -> Surface {
+    let mut sets: Vec<Box<dyn ToolSet>> = vec![Box::new(QuestionTools), Box::new(PageTools), Box::new(crate::pins_api::PinTools { overseer: false }), Box::new(crate::knowledge_api::KnowledgeTools { writer: investigator })];
+    if backlog {
+        sets.push(Box::new(crate::backlog_api::BacklogNoteTool));
+    }
+    Surface::new(sets)
 }

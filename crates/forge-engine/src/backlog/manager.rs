@@ -21,6 +21,8 @@ pub struct ItemInput {
     pub title: String,
     pub pipeline: Option<String>,
     pub arguments: Map<String, Value>,
+    /// See `Work::Pipeline::context_input`.
+    pub context_input: Option<String>,
     pub worker: Option<String>,
     pub prompt: Option<String>,
     pub outputs: Vec<forge_pipeline::OutputSpec>,
@@ -91,6 +93,8 @@ pub enum Op {
     Update(BacklogPatch),
     /// Only a stopped or finished backlog with nothing running.
     Delete,
+    /// A note a worker leaves for later items (`backlog_note`): a ledger entry.
+    Note { item: String, text: String },
 }
 
 /// The result of a mutation: the new revision and the items it touched.
@@ -221,6 +225,9 @@ impl BacklogManager {
             return Err(BacklogError::Invalid("the title is empty".into()));
         }
         let brief = brief.unwrap_or_default();
+        if let Some(kind) = crate::knowledge::guard::find_secret(&brief) {
+            return Err(BacklogError::Invalid(format!("the brief looks like it contains a secret ({kind}); backlogs are readable by every viewer of the project")));
+        }
         if brief.len() > MAX_BRIEF_BYTES {
             return Err(BacklogError::Invalid(format!("the brief is longer than {MAX_BRIEF_BYTES} bytes")));
         }

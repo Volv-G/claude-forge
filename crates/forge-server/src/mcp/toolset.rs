@@ -56,8 +56,9 @@ mod tests {
         vec![
             ("prime", prime_surface(false)),
             ("prime with self-deploy", prime_surface(true)),
-            ("human", human_surface(false)),
-            ("human investigator", human_surface(true)),
+            ("human", human_surface(false, false)),
+            ("human backlog item", human_surface(false, true)),
+            ("human investigator", human_surface(true, false)),
             ("overseer", overseer_surface()),
         ]
     }

@@ -36,6 +36,8 @@ nodes:
   t:
     task: {shell: bash, script: 'test -f a.txt'}
 "),
+    ("echo", "name: echo\ninputs:\n  - {name: task, type: string}\nnodes:\n  t:\n    task: {shell: bash, script: 'echo ok'}\n"),
+    ("bad-msg", "name: bad-msg\ninputs:\n  - {name: msg, type: string, default: \"\"}\nnodes:\n  t:\n    task: {shell: bash, script: 'exit 3'}\n"),
     ("bad", "name: bad\nnodes:\n  t:\n    task: {shell: bash, script: 'exit 3'}\n"),
     ("exhausted", "name: exhausted\nnodes:\n  t:\n    task: {shell: bash, script: 'printf false > \"$FORGE_OUTPUT_DONE\"'}\n    outputs: [{name: done, type: boolean}]\noutput_values: {done: t.done}\n"),
 ];
@@ -350,7 +352,7 @@ async fn editing_while_running_changes_only_what_the_rules_allow() {
     assert_eq!(edit(&mut d, "a", p).unwrap(), vec!["a"]);
     assert_eq!((status(&d, "a"), d.b.items["a"].attempts[0].run_id.clone(), d.b.items["a"].max_attempts), (ItemStatus::Running, run, 3));
     // Work and place need a cancel first.
-    let m = conflict(edit(&mut d, "a", ItemPatch { work: Some(Work::Pipeline { name: "ok".into(), arguments: Default::default() }), ..patch() }));
+    let m = conflict(edit(&mut d, "a", ItemPatch { work: Some(Work::Pipeline { name: "ok".into(), arguments: Default::default(), context_input: None }), ..patch() }));
     assert!(m.contains("cancel it first"), "{m}");
     conflict(edit(&mut d, "a", ItemPatch { place: Some(Place::Main), ..patch() }));
     // A new dependency of a running item doesn't stop it.
@@ -366,7 +368,7 @@ async fn editing_while_running_changes_only_what_the_rules_allow() {
     d.mutate(Op::Cancel("a".into()), None, "u").unwrap();
     run_over(&fx, &d, "a").await;
     d.reconcile();
-    edit(&mut d, "a", ItemPatch { work: Some(Work::Pipeline { name: "exhausted".into(), arguments: Default::default() }), ..patch() }).unwrap();
+    edit(&mut d, "a", ItemPatch { work: Some(Work::Pipeline { name: "exhausted".into(), arguments: Default::default(), context_input: None }), ..patch() }).unwrap();
     assert_eq!(d.b.items["a"].success_when.as_deref(), Some("outputs.done"));
     let err = edit(&mut d, "zz", patch()).unwrap_err();
     assert!(matches!(err, BacklogError::NotFound(_)));
@@ -852,4 +854,127 @@ async fn a_merge_conflict_asks_and_retry_merge_runs_the_merge_again() {
     git(&ws, &["checkout", "--", "base.txt"]);
     d.mutate(Op::Merge("a".into()), None, "u").unwrap();
     assert_eq!((status(&d, "a"), d.b.items["a"].attempts.len()), (ItemStatus::Succeeded, 1));
+}
+
+// -- step 6: context -----------------------------------------------------------------------
+
+fn arg(fx: &Fx, d: &Driver, item: &str, attempt: usize, key: &str) -> String {
+    let run = d.b.items[item].attempts[attempt].run_id.clone().expect("a run");
+    fx.engine.get_run(&run).unwrap().arguments[key].as_str().unwrap_or_default().to_string()
+}
+
+fn echo_item(id: &str, task: &str, deps: &[&str]) -> ItemInput {
+    let mut i = pipeline_item(id, "echo", deps);
+    i.arguments.insert("task".into(), task.into());
+    i
+}
+
+async fn finish_all(fx: &Fx, d: &mut Driver) {
+    drive(fx, d, |d| d.b.items.values().all(|i| i.status.is_terminal())).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn templates_wire_outputs_and_imply_dependencies() {
+    let fx = fixture("templates");
+    let mut api = echo_item("api", "build on {{ items.design.outputs.summary }} ({{ items.design.status }}) as {{ item.id }}/{{ item.attempt }}: {{ item.title }}", &[]);
+    api.context_input = Some(String::new());
+    let mut d = driver(&fx, "main", vec![pipeline_item("design", "ok", &[]), api]);
+    assert_eq!(d.b.items["api"].deps, vec![Dep::wait("design")], "the reference is an implicit dependency");
+    finish_all(&fx, &mut d).await;
+    assert_eq!(arg(&fx, &d, "api", 0, "task"), "build on done (succeeded) as api/1: api");
+    // An explicit dependency is not doubled; unknown ids, template errors and cycles are refused.
+    let err = |d: &mut Driver, items: Vec<ItemInput>| d.add_items(items, None, "t").unwrap_err().to_string();
+    let both = d.add_items(vec![echo_item("x", "{{ items.design.status }}", &["design"])], None, "t").unwrap();
+    assert_eq!((both, d.b.items["x"].deps.len()), (vec!["x".to_string()], 1));
+    assert!(err(&mut d, vec![echo_item("y", "{{ items.nope.summary }}", &[])]).contains("unknown item `nope`"));
+    assert!(err(&mut d, vec![echo_item("y", "{{ items.design. }}", &[])]).contains("template error"));
+    assert!(err(&mut d, vec![echo_item("y", "unclosed {{ item.id", &[])]).contains("template error"));
+    assert!(err(&mut d, vec![echo_item("p", "{{ items.q.status }}", &[]), echo_item("q", "{{ items.p.status }}", &[])]).contains("cycle"));
+    // `{{{{` is a literal.
+    d.add_items(vec![echo_item("lit", "a {{{{ b", &[])], None, "t").unwrap();
+    // Editing the work adds the new implicit dependencies.
+    let patch = ItemPatch { work: Some(Work::Pipeline { name: "echo".into(), arguments: [("task".to_string(), "{{ items.api.status }}".into())].into_iter().collect(), context_input: None }), ..ItemPatch::default() };
+    edit(&mut d, "lit", patch).unwrap();
+    assert!(d.b.items["lit"].deps.contains(&Dep::wait("api")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn items_get_the_brief_the_ledger_and_their_dependencies() {
+    let fx = fixture("context");
+    let a = pipeline_item("a", "ok", &[]);
+    let mut c = echo_item("c", "do c", &["a"]);
+    c.context_input = Some(String::new());
+    let mut w = pipeline_item("w", "ok", &["a"]);
+    (w.pipeline, w.worker, w.prompt) = (None, Some("coder".into()), Some("work on {{ items.a.summary }}".into()));
+    let mut d = driver(&fx, "main", vec![a, echo_item("b", "do b", &["a"]), c, w]);
+    d.b.title = "Main".into();
+    d.b.brief = "Goal: ship it".into();
+    d.b.settings.max_concurrency = 1;
+    drive(&fx, &mut d, |d| d.b.items.values().all(|i| i.status.is_terminal())).await;
+    // The first item has nothing behind it besides the brief: it still gets the brief.
+    let b = arg(&fx, &d, "b", 0, "task");
+    assert!(b.starts_with("Backlog \"Main\" — brief:\nGoal: ship it\n"), "{b}");
+    assert!(b.contains("Done so far (newest first, max 10):\n#a a (succeeded): done"), "{b}");
+    assert!(b.contains("From your dependencies:\n#a: done, outputs: {\"summary\":\"done\"}"), "{b}");
+    assert!(b.ends_with("---\n\ndo b"), "{b}");
+    // `context_input: ""` turns it off.
+    assert_eq!(arg(&fx, &d, "c", 0, "task"), "do c");
+    // Worker items get it in front of the (rendered) prompt.
+    let m = arg(&fx, &d, "w", 0, "message");
+    assert!(m.starts_with("Backlog \"Main\" — brief:") && m.ends_with("---\n\nwork on done"), "{m}");
+    // Nothing to say, nothing injected.
+    let mut empty = driver(&fx, "empty", vec![echo_item("solo", "just this", &[])]);
+    drive(&fx, &mut empty, |d| d.b.items["solo"].status.is_terminal()).await;
+    assert_eq!(arg(&fx, &empty, "solo", 0, "task"), "just this");
+}
+
+#[test]
+fn the_context_block_is_capped() {
+    let mut b = Backlog::new("p", "main", "Main", "t");
+    b.brief = "b".repeat(MAX_BRIEF_BYTES);
+    for n in 0..30 {
+        b.push_ledger(LedgerEntry { item: format!("i{n}"), title: "t".into(), status: Some(ItemStatus::Succeeded), summary: "s".repeat(900), at: chrono::Utc::now(), note: false });
+    }
+    let item = serde_json::from_value::<Item>(serde_json::json!({"id": "x", "title": "x", "work": {"worker": {"worker": "coder", "prompt": "p"}}, "status": "queued", "created_by": "t", "created_at": "2026-01-01T00:00:00Z"})).unwrap();
+    let block = context::context_block(&b, &item).unwrap();
+    assert!(block.len() <= context::MAX_CONTEXT_BYTES, "{}", block.len());
+    assert_eq!(block.matches("\n#i").count().min(10), block.matches("\n#i").count(), "at most 10 ledger lines");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_error_and_attempt_reach_the_next_attempt() {
+    let fx = fixture("last-error");
+    let mut item = pipeline_item("a", "bad-msg", &[]);
+    item.arguments.insert("msg".into(), "{{ item.attempt }}|{{ item.last_error }}".into());
+    item.max_attempts = Some(2);
+    item.context_input = Some(String::new());
+    let mut d = driver(&fx, "main", vec![item]);
+    drive(&fx, &mut d, |d| d.b.items["a"].status == ItemStatus::Failed).await;
+    assert_eq!(arg(&fx, &d, "a", 0, "msg"), "1|");
+    let second = arg(&fx, &d, "a", 1, "msg");
+    assert!(second.starts_with("2|") && second.len() > 2, "{second}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn worker_notes_join_the_ledger_and_secrets_are_refused() {
+    let fx = fixture("notes");
+    let mut d = driver(&fx, "main", vec![pipeline_item("a", "ok", &[]), echo_item("b", "do b", &["a"])]);
+    d.mutate(Op::Note { item: "a".into(), text: "  the config loader moved to src/cfg  ".into() }, None, "worker coder").unwrap();
+    assert_eq!(d.b.ledger.len(), 1);
+    assert_eq!((d.b.ledger[0].note, d.b.ledger[0].summary.as_str(), d.b.ledger[0].status), (true, "the config loader moved to src/cfg", None));
+    assert!(matches!(d.mutate(Op::Note { item: "zz".into(), text: "x".into() }, None, "w"), Err(BacklogError::NotFound(_))));
+    assert!(matches!(d.mutate(Op::Note { item: "a".into(), text: " ".into() }, None, "w"), Err(BacklogError::Invalid(_))));
+    let secret = d.mutate(Op::Note { item: "a".into(), text: "use sk-ant-abcdefgh12345678 for it".into() }, None, "w").unwrap_err().to_string();
+    assert!(secret.contains("secret"), "{secret}");
+    // Secrets don't get into the brief or a prompt either.
+    let up = d.mutate(Op::Update(BacklogPatch { brief: Some("token: ghp_abcdefghijklmnopqrstuv".into()), ..Default::default() }), None, "u");
+    assert!(matches!(up, Err(BacklogError::Invalid(_))));
+    let mut w = pipeline_item("w", "ok", &[]);
+    (w.pipeline, w.worker, w.prompt) = (None, Some("coder".into()), Some("password=hunter2hunter2".into()));
+    assert!(d.add_items(vec![w], None, "t").unwrap_err().to_string().contains("secret"));
+    assert!(matches!(fx.mgr.create("demo", None, "M", None, Some("-----BEGIN RSA PRIVATE KEY-----".into()), "me"), Err(BacklogError::Invalid(_))));
+    // Notes are part of what the next item hears.
+    drive(&fx, &mut d, |d| d.b.items["b"].status.is_terminal()).await;
+    let b = arg(&fx, &d, "b", 0, "task");
+    assert!(b.contains("#a a (note): the config loader moved to src/cfg"), "{b}");
 }

@@ -109,6 +109,10 @@ pub enum Work {
         name: String,
         #[serde(default)]
         arguments: Map<String, Value>,
+        /// The pipeline input that gets the context block prepended: `None` is the first required
+        /// string input, `""` turns the injection off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_input: Option<String>,
     },
     Worker {
         worker: String,

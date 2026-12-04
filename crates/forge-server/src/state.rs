@@ -17,6 +17,7 @@ pub(crate) struct AppState {
     pub(crate) triggers: Arc<forge_engine::triggers::Triggers>,
     pub(crate) pin_resolver: Arc<forge_engine::pin_resolve::PinResolver>,
     pub(crate) overseer: Arc<forge_engine::overseer::Overseer>,
+    pub(crate) backlogs: forge_engine::backlog::BacklogManager,
     /// Open public page streams (see `pages_api`).
     pub(crate) stream_counts: crate::pages_api::StreamCounts,
 }
@@ -29,7 +30,8 @@ impl AppState {
         let triggers = forge_engine::triggers::Triggers::new(engine.clone(), chat.clone());
         let overseer = forge_engine::overseer::Overseer::new(chat.clone());
         let pin_resolver = forge_engine::pin_resolve::PinResolver::new(chat.clone());
-        AppState { engine, auth, opts: Arc::new(opts), chat, pages, triggers, pin_resolver, overseer, stream_counts: Default::default() }
+        let backlogs = forge_engine::backlog::BacklogManager::new(engine.clone());
+        AppState { engine, auth, opts: Arc::new(opts), chat, pages, triggers, pin_resolver, overseer, backlogs, stream_counts: Default::default() }
     }
 }
 
@@ -63,4 +65,6 @@ pub(crate) fn start_background(s: &AppState) {
         });
     }
     s.triggers.spawn_loops();
+    // The engine has marked runs cut short by a restart as failed, so the drivers can re-queue their items.
+    s.backlogs.load();
 }

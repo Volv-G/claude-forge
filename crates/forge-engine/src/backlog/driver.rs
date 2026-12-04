@@ -6,6 +6,7 @@
 
 use super::manager::{BacklogEvent, BacklogPatch, Command, ItemInput, ItemPatch, Op, Outcome, Shared};
 use super::model::*;
+use super::context::{referenced_items, Rendered};
 use super::sched::{self, Effect, Env};
 use crate::engine::Engine;
 use crate::questions::{Asker, NewQuestion, Question, QuestionStatus};
@@ -317,25 +318,42 @@ impl Driver {
     fn start_work(&self, item: &Item, worktree: Option<String>) -> Result<Run, String> {
         let label = format!("{}/{}", self.b.id, item.id);
         let created_by = format!("backlog:{} ({})", self.b.id, item.created_by);
-        match &item.work {
-            Work::Pipeline { name, arguments } => self
-                .engine()
-                .start_run(crate::StartRunRequest {
-                    pipeline: Some(name.clone()),
-                    arguments: arguments.clone(),
-                    label: Some(label),
-                    project: Some(self.b.project.clone()),
-                    worktree,
-                    created_by: Some(created_by),
-                    origin: Some(RunOrigin::Backlog),
-                    ..Default::default()
-                })
-                .map_err(|e| e.to_string()),
-            Work::Worker { worker, prompt, outputs } => {
+        // Templates are rendered over the backlog scope; the context block goes in front of the
+        // prompt (worker items) or of one input (pipeline items).
+        let rendered = super::context::render_work(&self.b, item)?;
+        let context = super::context::context_block(&self.b, item);
+        match (&item.work, rendered) {
+            (Work::Pipeline { name, context_input, .. }, Rendered::Pipeline(mut arguments)) => {
+                if let Some(block) = context {
+                    if let Some(input) = self.context_input_of(name, context_input.as_deref()) {
+                        if let Some(Value::String(v)) = arguments.get(&input) {
+                            let joined = format!("{block}\n---\n\n{v}");
+                            arguments.insert(input, Value::String(joined));
+                        }
+                    }
+                }
+                self.engine()
+                    .start_run(crate::StartRunRequest {
+                        pipeline: Some(name.clone()),
+                        arguments,
+                        label: Some(label),
+                        project: Some(self.b.project.clone()),
+                        worktree,
+                        created_by: Some(created_by),
+                        origin: Some(RunOrigin::Backlog),
+                        ..Default::default()
+                    })
+                    .map_err(|e| e.to_string())
+            }
+            (Work::Worker { worker, outputs, .. }, Rendered::Worker(prompt)) => {
                 let outputs = if outputs.is_empty() {
                     vec![forge_pipeline::OutputSpec { name: "summary".into(), ty: forge_pipeline::ValueType::String, description: None, optional: false }]
                 } else {
                     outputs.clone()
+                };
+                let prompt = match context {
+                    Some(block) => format!("{block}\n---\n\n{prompt}"),
+                    None => prompt,
                 };
                 start_worker_run_with_outputs(
                     self.engine(),
@@ -343,7 +361,7 @@ impl Driver {
                         project: &self.b.project,
                         worker,
                         worktree: worktree.as_deref(),
-                        prompt: prompt.clone(),
+                        prompt,
                         label: Some(label),
                         cause: None,
                         created_by: Some(created_by),
@@ -354,6 +372,20 @@ impl Driver {
                     &|_, _| {},
                 )
                 .map_err(|e| format!("{e:#}"))
+            }
+            _ => Err("internal error: the rendered work doesn't match the item".into()),
+        }
+    }
+
+    /// The input of `pipeline` that gets the context block: the one named, else the first required
+    /// string input; none when injection is turned off (`""`) or the pipeline has no such input.
+    fn context_input_of(&self, pipeline: &str, configured: Option<&str>) -> Option<String> {
+        match configured {
+            Some("") => None,
+            Some(name) => Some(name.to_string()),
+            None => {
+                let spec = self.engine().project_library(&self.b.project).pipeline(pipeline)?.spec?;
+                spec.body.inputs.iter().find(|i| i.ty == forge_pipeline::ValueType::String && !i.optional && i.default.is_none()).map(|i| i.name.clone())
             }
         }
     }
@@ -792,6 +824,13 @@ impl Driver {
                 return Err(Invalid(format!("item `{id}` has no title")));
             }
             let work = self.work_of(&id, &input)?;
+            // Templates must parse; the items they refer to become dependencies.
+            let mut deps = input.deps.clone();
+            for r in referenced_items(&work).map_err(|e| Invalid(format!("item `{id}`: {e}")))? {
+                if !deps.iter().any(|d| d.item == r) {
+                    deps.push(Dep::wait(&r));
+                }
+            }
             if let Some(expr) = &input.success_when {
                 forge_pipeline::expr::Expr::parse(expr).map_err(|e| Invalid(format!("item `{id}`: invalid success_when: {e}")))?;
             }
@@ -802,7 +841,7 @@ impl Driver {
                 title: input.title.trim().to_string(),
                 work,
                 place: input.place,
-                deps: input.deps,
+                deps,
                 lane: input.lane.filter(|l| !l.trim().is_empty()),
                 priority: input.priority,
                 position: next_pos,
@@ -872,6 +911,7 @@ impl Driver {
                 self.update(patch, actor)?;
                 vec![]
             }
+            Op::Note { item, text } => self.add_note(&item, &text, actor)?,
             Op::Delete => {
                 if self.b.items.values().any(|i| i.status.occupies_checkout()) {
                     return Err(Conflict("items are still running; stop the backlog first".into()));
@@ -894,6 +934,20 @@ impl Driver {
 
     fn item(&self, id: &str) -> Result<&Item, BacklogError> {
         self.b.items.get(id).ok_or_else(|| NotFound(format!("item `{id}` not found")))
+    }
+
+    /// A note of a worker for the items that follow: a ledger entry without a status.
+    fn add_note(&mut self, id: &str, text: &str, actor: &str) -> Result<Vec<String>, BacklogError> {
+        let title = self.item(id)?.title.clone();
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(Invalid("the note is empty".into()));
+        }
+        no_secret("the note", text)?;
+        self.b.push_ledger(LedgerEntry { item: id.into(), title, status: None, summary: text.into(), at: Utc::now(), note: true });
+        self.record(actor, "note", Some(id), "");
+        self.touch(id);
+        Ok(vec![id.to_string()])
     }
 
     fn set_state(&mut self, to: BacklogState, op: &str, actor: &str) -> Result<(), BacklogError> {
@@ -934,6 +988,7 @@ impl Driver {
             if brief.len() > MAX_BRIEF_BYTES {
                 return Err(Invalid(format!("the brief is longer than {MAX_BRIEF_BYTES} bytes")));
             }
+            no_secret("the brief", &brief)?;
             next.brief = brief;
         }
         if let Some(patch) = p.settings {
@@ -991,6 +1046,12 @@ impl Driver {
             // The default `success_when` follows the pipeline, an explicit one stays.
             if old.success_when.is_none() || old.success_when.as_deref() == Some("outputs.done") {
                 it.success_when = self.default_success_when(&w);
+            }
+            // Templates must parse; the items they refer to become dependencies.
+            for r in referenced_items(&w).map_err(|e| Invalid(format!("item `{id}`: {e}")))? {
+                if !it.deps.iter().any(|d| d.item == r) {
+                    it.deps.push(Dep::wait(&r));
+                }
             }
             it.work = w;
         }
@@ -1129,13 +1190,16 @@ impl Driver {
         match (input.pipeline.as_deref().map(str::trim).filter(|s| !s.is_empty()), input.worker.as_deref().map(str::trim).filter(|s| !s.is_empty())) {
             (Some(_), Some(_)) => Err(Invalid(format!("item `{id}`: give either `pipeline` or `worker`, not both"))),
             (None, None) => Err(Invalid(format!("item `{id}`: give `pipeline` (with `arguments`) or `worker` (with `prompt`)"))),
-            (Some(name), None) => Ok(Work::Pipeline { name: name.into(), arguments: input.arguments.clone() }),
+            (Some(name), None) => Ok(Work::Pipeline { name: name.into(), arguments: input.arguments.clone(), context_input: input.context_input.clone() }),
             (None, Some(worker)) => {
                 if !crate::projects::valid_name(worker) {
                     return Err(Invalid(format!("item `{id}`: invalid worker name `{worker}`")));
                 }
                 match input.prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(prompt) => Ok(Work::Worker { worker: worker.into(), prompt: prompt.into(), outputs: input.outputs.clone() }),
+                    Some(prompt) => {
+                        no_secret("the prompt", prompt)?;
+                        Ok(Work::Worker { worker: worker.into(), prompt: prompt.into(), outputs: input.outputs.clone() })
+                    }
                     None => Err(Invalid(format!("item `{id}`: a worker item needs a `prompt`"))),
                 }
             }
@@ -1232,5 +1296,12 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
     match tokio::runtime::Handle::try_current() {
         Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(f),
         _ => f(),
+    }
+}
+
+fn no_secret(what: &str, text: &str) -> Result<(), BacklogError> {
+    match crate::knowledge::guard::find_secret(text) {
+        Some(kind) => Err(Invalid(format!("{what} looks like it contains a secret ({kind}); backlogs are readable by every viewer of the project"))),
+        None => Ok(()),
     }
 }
