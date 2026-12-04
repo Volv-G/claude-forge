@@ -22,6 +22,7 @@ pub mod run_questions;
 pub mod run_registry;
 pub mod runtime;
 pub mod store;
+pub mod text;
 pub mod triggers;
 pub mod turn;
 pub mod types;

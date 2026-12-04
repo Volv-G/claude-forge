@@ -25,6 +25,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use indexmap::IndexMap;
 use serde::Serialize;
+use crate::text::{first_line, fmt_duration, truncate};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
@@ -106,6 +107,13 @@ impl PrimeStore {
             return Ok(());
         }
         self.projects.update(id, |p| f(&mut p.prime)).map(|_| ())
+    }
+
+    /// [`Self::update`] where a failure to save is only logged.
+    pub fn update_warn(&self, id: &str, f: impl FnOnce(&mut PrimeInfo)) {
+        if let Err(e) = self.update(id, f) {
+            tracing::warn!("saving the prime state of {id}: {e:#}");
+        }
     }
 }
 
@@ -398,10 +406,15 @@ impl ProjectChat {
         let mut entries = self.entries.lock().unwrap();
         let entry = LogEntry { seq: self.seq.fetch_add(1, Ordering::SeqCst) + 1, ts: Utc::now(), body };
         entries.push(entry.clone());
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
-            if let Ok(line) = serde_json::to_string(&entry) {
-                let _ = writeln!(f, "{line}");
+        match std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
+            Ok(mut f) => {
+                if let Ok(line) = serde_json::to_string(&entry) {
+                    if let Err(e) = writeln!(f, "{line}") {
+                        tracing::warn!("chat {}: cannot write {}: {e}", self.project_id, self.path.display());
+                    }
+                }
             }
+            Err(e) => tracing::warn!("chat {}: cannot open {}: {e}", self.project_id, self.path.display()),
         }
         let _ = self.events.send(ChatEvent::Entry { entry: entry.clone() });
         drop(entries);
@@ -445,15 +458,16 @@ impl ChatManager {
             notified: Mutex::new(Default::default()),
         });
         let weak = Arc::downgrade(&mgr);
+        let observer_weak = weak.clone();
         mgr.engine.questions().add_observer(Arc::new(move |q| {
-            if let Some(m) = weak.upgrade() {
+            if let Some(m) = observer_weak.upgrade() {
                 m.on_question(q);
             }
         }));
-        tokio::spawn(mgr.clone().watch_events(mgr.engine.events().subscribe()));
-        tokio::spawn(mgr.clone().watch_runs());
-        let changes = mgr.projects().subscribe_changes();
-        tokio::spawn(mgr.clone().watch_projects(changes));
+        // The watchers hold the manager weakly: they end when it is dropped.
+        tokio::spawn(Self::watch_events(weak.clone(), mgr.engine.events().subscribe()));
+        tokio::spawn(Self::watch_runs(weak.clone(), mgr.engine.subscribe_global()));
+        tokio::spawn(Self::watch_projects(weak, mgr.projects().subscribe_changes()));
         mgr
     }
 
@@ -481,7 +495,7 @@ impl ChatManager {
 
     /// Is the Prime/overseer runtime there (Claude Code found, MCP endpoint known)?
     pub fn can_run_turns(&self) -> bool {
-        self.mcp_base.read().unwrap().is_some() && self.engine.agent_runtime("claude-code").is_some()
+        self.mcp_base.read().unwrap().is_some() && self.engine.agent_runtime(crate::runtime::DEFAULT_RUNTIME).is_some()
     }
 
     /// Where a chat keeps its files: a project's folder, or <data>/overseer.
@@ -1059,7 +1073,7 @@ impl ChatManager {
         let who = if id == OVERSEER_ID { "The overseer" } else { "Prime" };
         let started = Utc::now();
         chat.state.lock().unwrap().turn = TurnCtx { started_at: Some(started), recovery, ..Default::default() };
-        let _ = self.primes.update(&id, |p| p.last_turn = Some(TurnStatus::running(started, recovery)));
+        self.primes.update_warn(&id, |p| p.last_turn = Some(TurnStatus::running(started, recovery)));
         self.emit_status(chat);
         let (mut prompt, mut images) = (prompt, images);
         let ok = loop {
@@ -1096,7 +1110,7 @@ impl ChatManager {
                         AttemptOutcome::Completed => "the turn did not run".into(),
                     };
                     let t = TurnStatus::finished(TurnState::Unfinished, summary, started, retries, recovery);
-                    let _ = self.primes.update(&id, |p| p.last_turn = Some(t));
+                    self.primes.update_warn(&id, |p| p.last_turn = Some(t));
                     break false;
                 }
             }
@@ -1151,7 +1165,7 @@ impl ChatManager {
             t.status = TurnState::Interrupted;
             t.ended_at = Some(Utc::now());
             t.summary = "interrupted by a server restart or crash".into();
-            let _ = self.primes.update(&id, |p| p.last_turn = Some(t.clone()));
+            self.primes.update_warn(&id, |p| p.last_turn = Some(t.clone()));
             chat.append(LogBody::AgentResult { subtype: "interrupted".into(), is_error: true, num_turns: 0, cost_usd: 0.0, cumulative_cost_usd: None, result: None, structured_output: None, turn: Some(t.clone()) });
             if last.recovery {
                 chat.notice("The recovery turn was interrupted too; not retrying again. Look at what it was doing.", "error", None);
@@ -1196,7 +1210,7 @@ impl ChatManager {
             return AttemptOutcome::NotStarted("the project no longer exists".into());
         }
         let prime = self.primes.get(&id).unwrap_or_default();
-        let Some(runtime) = self.engine.agent_runtime("claude-code") else {
+        let Some(runtime) = self.engine.agent_runtime(crate::runtime::DEFAULT_RUNTIME) else {
             chat.notice("The Claude Code CLI was not found on the server, so Prime can't run.", "error", None);
             return AttemptOutcome::NotStarted("Claude Code CLI not found".into());
         };
@@ -1281,7 +1295,7 @@ impl ChatManager {
             match result {
                 Ok(r) => {
                     if let Some(sid) = r.session_id.clone() {
-                        let _ = self.primes.update(&id, |p| {
+                        self.primes.update_warn(&id, |p| {
                             p.session_id = Some(sid);
                             p.fork_from = None;
                             p.session_cost_usd = r.cumulative_cost_usd;
@@ -1305,7 +1319,7 @@ impl ChatManager {
                         "Prime's previous session no longer exists; starting a new conversation."
                     };
                     chat.notice(text, "warning", None);
-                    let _ = self.primes.update(&id, |p| {
+                    self.primes.update_warn(&id, |p| {
                         p.session_id = None;
                         p.fork_from = None;
                     });
@@ -1336,17 +1350,9 @@ impl ChatManager {
         let Some(project) = q.project.clone() else { return };
         let Ok(chat) = self.chat(&project) else { return };
         if q.status != QuestionStatus::Open {
-            let asker = match (&q.asker.run_id, &q.asker.exec_id) {
-                _ if q.asker.is_prime() => "prime".to_string(),
-                (Some(r), Some(e)) => match &q.asker.worker {
-                    Some(w) => format!("{r}/{e} (worker {w})"),
-                    None => format!("{r}/{e}"),
-                },
-                _ => "agent".to_string(),
-            };
             chat.append(LogBody::Question {
                 id: q.id.clone(),
-                asker,
+                asker: log_asker(&q.asker),
                 question: q.question.clone(),
                 context: q.context.clone(),
                 options: q.options.clone(),
@@ -1531,10 +1537,12 @@ impl ChatManager {
 
     /// Follow the event bus: show every event on the project's chat stream and
     /// deliver events that name targets, logging one notice per delivery.
-    async fn watch_events(self: Arc<Self>, mut rx: broadcast::Receiver<ForgeEvent>) {
+    async fn watch_events(weak: std::sync::Weak<Self>, mut rx: broadcast::Receiver<ForgeEvent>) {
         loop {
-            match rx.recv().await {
-                Ok(ev) => self.on_event(&ev),
+            let ev = rx.recv().await;
+            let Some(this) = weak.upgrade() else { break };
+            match ev {
+                Ok(ev) => this.on_event(&ev),
                 Err(broadcast::error::RecvError::Lagged(n)) => tracing::warn!("event watcher lagged by {n} events"),
                 Err(broadcast::error::RecvError::Closed) => break,
             }
@@ -1572,11 +1580,13 @@ impl ChatManager {
     // -- following Prime's runs ------------------------------------------------
 
     /// Forward project changes to the project's chat stream (if its chat is loaded).
-    async fn watch_projects(self: Arc<Self>, mut rx: broadcast::Receiver<crate::projects::ProjectChange>) {
+    async fn watch_projects(weak: std::sync::Weak<Self>, mut rx: broadcast::Receiver<crate::projects::ProjectChange>) {
         loop {
-            match rx.recv().await {
+            let ch = rx.recv().await;
+            let Some(this) = weak.upgrade() else { break };
+            match ch {
                 Ok(ch) => {
-                    let chat = self.chats.lock().unwrap().get(&ch.project).cloned();
+                    let chat = this.chats.lock().unwrap().get(&ch.project).cloned();
                     if let Some(chat) = chat {
                         let _ = chat.events.send(ChatEvent::Project { reason: ch.reason.to_string() });
                     }
@@ -1587,11 +1597,12 @@ impl ChatManager {
         }
     }
 
-    async fn watch_runs(self: Arc<Self>) {
-        let mut rx = self.engine.subscribe_global();
+    async fn watch_runs(weak: std::sync::Weak<Self>, mut rx: broadcast::Receiver<GlobalEvent>) {
         loop {
-            match rx.recv().await {
-                Ok(ev) => self.on_global(ev),
+            let ev = rx.recv().await;
+            let Some(this) = weak.upgrade() else { break };
+            match ev {
+                Ok(ev) => this.on_global(ev),
                 Err(broadcast::error::RecvError::Lagged(n)) => tracing::warn!("chat watcher lagged by {n} events"),
                 Err(broadcast::error::RecvError::Closed) => break,
             }
@@ -1642,7 +1653,7 @@ impl ChatManager {
 
     fn report_run_finished(self: &Arc<Self>, project: &str, summary: &RunSummary) {
         let name = summary.label.clone().unwrap_or_else(|| summary.pipeline_name.clone());
-        let status = serde_json::to_value(summary.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+        let status = summary.status.as_str();
         let took = summary.ended_at.map(|end| fmt_duration((end - summary.created_at).num_seconds())).unwrap_or_default();
         let level = match summary.status {
             RunStatus::Succeeded => "success",
@@ -1731,7 +1742,7 @@ impl AgentSink for ChatSink {
         }
         self.chat.append(body);
         if let Some(t) = final_turn {
-            let _ = self.primes.update(&self.project, |p| p.last_turn = Some(t));
+            self.primes.update_warn(&self.project, |p| p.last_turn = Some(t));
         }
     }
 
@@ -1742,35 +1753,9 @@ impl AgentSink for ChatSink {
         if info.session_id != before {
             if let Some(id) = info.session_id.clone() {
                 // Save as soon as it is known, so a crash mid-turn keeps the conversation.
-                let _ = self.primes.update(&self.project, |p| p.session_id = Some(id));
+                self.primes.update_warn(&self.project, |p| p.session_id = Some(id));
             }
         }
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_string();
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &s[..end])
-}
-
-fn first_line(s: &str, max: usize) -> String {
-    truncate(s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim(), max)
-}
-
-fn fmt_duration(secs: i64) -> String {
-    let secs = secs.max(0);
-    if secs < 60 {
-        format!("{secs}s")
-    } else if secs < 3600 {
-        format!("{}m{:02}s", secs / 60, secs % 60)
-    } else {
-        format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60)
     }
 }
 
@@ -1806,6 +1791,18 @@ fn progress_line(e: &Execution) -> String {
         line.push_str(&format!(" — {d}"));
     }
     line
+}
+
+/// How the chat transcript names the asker of a question (`run/exec (worker w)`).
+fn log_asker(asker: &crate::questions::Asker) -> String {
+    match (&asker.run_id, &asker.exec_id) {
+        _ if asker.is_prime() => "prime".to_string(),
+        (Some(r), Some(e)) => match &asker.worker {
+            Some(w) => format!("{r}/{e} (worker {w})"),
+            None => format!("{r}/{e}"),
+        },
+        _ => "agent".to_string(),
+    }
 }
 
 /// Cost of all runs that belong to a project.
@@ -2477,6 +2474,49 @@ mod tests {
         assert_eq!(fmt_duration(125), "2m05s");
         assert_eq!(fmt_duration(7300), "2h01m");
         assert_eq!(first_line("\n  hello\nworld", 100), "hello");
+    }
+
+    /// Golden texts: the chat's run and progress notices (byte-identical across refactors).
+    #[test]
+    fn golden_notice_lines() {
+        assert_eq!(truncate("abc", 3), "abc");
+        assert_eq!(truncate("héllo", 2), "h…");
+        assert_eq!(truncate("héllo wörld", 3), "hé…");
+        assert_eq!(first_line("
+
+  boom: bad
+second", 6), "boom: …");
+        assert_eq!(fmt_duration(-4), "0s");
+        assert_eq!(fmt_duration(59), "59s");
+        assert_eq!(fmt_duration(60), "1m00s");
+        assert_eq!(fmt_duration(3599), "59m59s");
+        assert_eq!(fmt_duration(3600), "1h00m");
+
+        let asker = |kind: &str, w: Option<&str>| crate::questions::Asker { kind: kind.into(), run_id: Some("r1".into()), exec_id: Some("dev#1".into()), worker: w.map(String::from), instance: None };
+        assert_eq!(log_asker(&crate::questions::Asker::prime()), "prime");
+        assert_eq!(log_asker(&asker("agent", Some("coder"))), "r1/dev#1 (worker coder)");
+        assert_eq!(log_asker(&asker("agent", None)), "r1/dev#1");
+        assert_eq!(log_asker(&crate::questions::Asker { kind: "agent".into(), run_id: None, exec_id: None, worker: None, instance: None }), "agent");
+        for s in [RunStatus::Running, RunStatus::Succeeded, RunStatus::Failed, RunStatus::Cancelled] {
+            assert_eq!(serde_json::to_value(s).unwrap(), s.as_str());
+        }
+        for s in [ExecStatus::Pending, ExecStatus::Running, ExecStatus::Succeeded, ExecStatus::Failed, ExecStatus::Skipped, ExecStatus::Cancelled, ExecStatus::Superseded] {
+            assert_eq!(serde_json::to_value(s).unwrap(), s.as_str());
+        }
+
+        let exec = |v: serde_json::Value| -> Execution { serde_json::from_value(v).unwrap() };
+        let failed = exec(json!({"id": "build#2", "node_id": "build", "name": "build", "kind": "task", "status": "failed", "error": "
+cargo failed
+more"}));
+        assert_eq!(progress_line(&failed), "build #2 failed — cargo failed");
+        let ok_task = exec(json!({"id": "build#1", "node_id": "build", "name": "build", "kind": "task", "status": "succeeded", "task": {"command_line": "x", "exit_code": 0}}));
+        assert_eq!(progress_line(&ok_task), "build succeeded — exit 0");
+        let agent = exec(json!({"id": "review#1", "node_id": "review", "name": "review", "kind": "agent", "status": "succeeded",
+            "outputs": {"result": "x", "session_id": "s", "cost_usd": 1, "approved": false, "comments": "fine
+second"}}));
+        assert_eq!(progress_line(&agent), "review succeeded — approved: false, comments: \"fine\"");
+        let bare = exec(json!({"id": "gate", "node_id": "gate", "name": "gate", "kind": "if", "status": "succeeded"}));
+        assert_eq!(progress_line(&bare), "gate succeeded");
     }
 
     #[test]

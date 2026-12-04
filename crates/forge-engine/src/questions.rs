@@ -71,6 +71,18 @@ impl Asker {
     pub fn is_prime(&self) -> bool {
         self.kind == "prime"
     }
+
+    /// How the overseer's lines and tools name the asker.
+    pub fn label(&self) -> String {
+        if self.is_prime() {
+            return "Prime".into();
+        }
+        match (&self.worker, &self.run_id) {
+            (Some(w), Some(r)) => format!("worker {w} (run {r})"),
+            (None, Some(r)) => format!("a pipeline agent (run {r})"),
+            _ => "an agent".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -450,11 +462,15 @@ impl QuestionStore {
         let lines = std::mem::take(&mut slot.state.lock().unwrap().outbox);
         for (path, line) in lines {
             if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
+                if let Err(e) = std::fs::create_dir_all(dir) {
+                    tracing::warn!("questions: cannot create {}: {e}", dir.display());
+                }
             }
             match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
                 Ok(mut f) => {
-                    let _ = writeln!(f, "{line}");
+                    if let Err(e) = writeln!(f, "{line}") {
+                        tracing::warn!("questions: cannot write {}: {e}", path.display());
+                    }
                 }
                 Err(e) => tracing::warn!("questions: cannot write {}: {e}", path.display()),
             }

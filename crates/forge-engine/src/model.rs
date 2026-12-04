@@ -21,6 +21,16 @@ impl RunStatus {
     pub fn is_terminal(self) -> bool {
         !matches!(self, RunStatus::Running)
     }
+
+    /// The wire name (`running`, `succeeded`, `failed`, `cancelled`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunStatus::Running => "running",
+            RunStatus::Succeeded => "succeeded",
+            RunStatus::Failed => "failed",
+            RunStatus::Cancelled => "cancelled",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +51,19 @@ pub enum ExecStatus {
 impl ExecStatus {
     pub fn is_terminal(self) -> bool {
         !matches!(self, ExecStatus::Pending | ExecStatus::Running)
+    }
+
+    /// The wire name (`pending`, `running`, `succeeded`, ...).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ExecStatus::Pending => "pending",
+            ExecStatus::Running => "running",
+            ExecStatus::Succeeded => "succeeded",
+            ExecStatus::Failed => "failed",
+            ExecStatus::Skipped => "skipped",
+            ExecStatus::Cancelled => "cancelled",
+            ExecStatus::Superseded => "superseded",
+        }
     }
 }
 

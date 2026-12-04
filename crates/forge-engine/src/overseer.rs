@@ -6,7 +6,8 @@
 
 use crate::chat::{ChatManager, Delivery, TurnEnd, OVERSEER_ID};
 use crate::engine::GlobalEvent;
-use crate::model::{ChatImage, ExecStatus, LogBody, RunStatus, RunSummary};
+use crate::model::{ChatImage, LogBody, RunStatus, RunSummary};
+use crate::text::clip;
 use crate::questions::{Answer, Question, QuestionStatus, Reply, OVERSEER_SCOPE, TRIAGE_ESCALATED, TRIAGE_OVERSEER};
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -42,14 +43,6 @@ pub struct Overseer {
     /// Changes the overseer made itself (not echoed back to it): `<project>:paused`.
     quiet: Mutex<HashSet<String>>,
     changes: broadcast::Sender<OverseerChange>,
-}
-
-fn clip(s: &str, max: usize) -> String {
-    let s = s.trim();
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    format!("{}…", s.chars().take(max).collect::<String>())
 }
 
 impl Overseer {
@@ -223,7 +216,7 @@ impl Overseer {
         let Some(project) = q.project.clone().filter(|p| p != OVERSEER_SCOPE) else { return };
         match q.status {
             QuestionStatus::Open if q.with_overseer() => {
-                let mut line = format!("question {} needs triage (asked by {}): {}", q.id, asker_label(q), clip(&q.question, 800));
+                let mut line = format!("question {} needs triage (asked by {}): {}", q.id, q.asker.label(), clip(&q.question, 800));
                 if !q.options.is_empty() {
                     line.push_str(&format!("\n  options: {}{}", q.options.join(" | "), if q.multiple { " (several allowed)" } else { "" }));
                 }
@@ -331,7 +324,7 @@ impl Overseer {
                     "user"
                 };
                 json!({
-                    "project": q.project, "id": q.id, "asker": asker_label(q), "question": q.question, "options": q.options,
+                    "project": q.project, "id": q.id, "asker": q.asker.label(), "question": q.question, "options": q.options,
                     "multiple": q.multiple, "allow_free_text": q.allow_free_text, "context": q.context, "direct": q.direct,
                     "waiting_for": waiting, "escalation_note": q.escalation_note, "asked_at": q.created_at,
                 })
@@ -449,7 +442,7 @@ impl Overseer {
             "error": r.error.as_deref().map(|e| clip(e, 200)), "cost_usd": r.cost_usd,
         })).collect::<Vec<_>>());
         card["questions"] = json!(engine.questions().list(id).into_iter().filter(|q| q.status == QuestionStatus::Open).map(|q| json!({
-            "id": q.id, "question": clip(&q.question, 200), "asker": asker_label(&q), "waiting_for": if q.with_overseer() { "overseer" } else { "user" },
+            "id": q.id, "question": clip(&q.question, 200), "asker": q.asker.label(), "waiting_for": if q.with_overseer() { "overseer" } else { "user" },
         })).collect::<Vec<_>>());
         card["workers_detail"] = json!(p.workers.values().map(|w| json!({"name": w.name, "busy": w.busy, "has_memory": w.has_memory(), "kind": w.kind})).collect::<Vec<_>>());
         card["worktrees"] = json!(p.worktrees.values().map(|w| json!({"id": w.id(), "branch": w.branch, "base": w.base})).collect::<Vec<_>>());
@@ -457,20 +450,9 @@ impl Overseer {
     }
 }
 
-fn asker_label(q: &Question) -> String {
-    if q.asker.is_prime() {
-        return "Prime".into();
-    }
-    match (&q.asker.worker, &q.asker.run_id) {
-        (Some(w), Some(r)) => format!("worker {w} (run {r})"),
-        (None, Some(r)) => format!("a pipeline agent (run {r})"),
-        _ => "an agent".into(),
-    }
-}
-
 fn run_line(s: &RunSummary) -> String {
     let name = s.label.clone().unwrap_or_else(|| s.pipeline_name.clone());
-    let status = serde_json::to_value(s.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+    let status = s.status.as_str();
     let mut line = format!("run {} ({name}) {status}", s.id);
     if let Some(end) = s.ended_at {
         let secs = (end - s.created_at).num_seconds().max(0);
@@ -479,7 +461,6 @@ fn run_line(s: &RunSummary) -> String {
     if let Some(e) = &s.error {
         line.push_str(&format!(": {}", clip(e.lines().find(|l| !l.trim().is_empty()).unwrap_or(""), 160)));
     }
-    let _ = ExecStatus::Failed;
     line
 }
 
@@ -489,6 +470,41 @@ mod tests {
     use crate::engine::{Engine, EngineConfig};
     use crate::questions::NewQuestion;
     use std::path::PathBuf;
+
+    /// Golden texts: the overseer's run lines and asker labels (byte-identical across refactors).
+    #[test]
+    fn golden_lines_and_labels() {
+        assert_eq!(clip("  héllo wörld  ", 3), "hél…");
+        assert_eq!(clip("short", 10), "short");
+        let run: RunSummary = serde_json::from_value(serde_json::json!({
+            "id": "r1", "pipeline_name": "dev-loop", "label": "Fix it", "status": "failed", "paused": false,
+            "created_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T00:02:05Z", "error": "
+boom
+more",
+            "workspace": "", "counts": {}, "cost_usd": 0.0
+        }))
+        .unwrap();
+        assert_eq!(run_line(&run), "run r1 (Fix it) failed after 2m05s: boom");
+        let mut running = run.clone();
+        running.label = None;
+        running.status = crate::model::RunStatus::Running;
+        running.ended_at = None;
+        running.error = None;
+        assert_eq!(run_line(&running), "run r1 (dev-loop) running");
+
+        let mk = |asker: crate::questions::Asker| -> Question {
+            serde_json::from_value(serde_json::json!({
+                "id": "Q1", "project": "p", "asker": asker, "question": "?", "options": [], "multiple": false, "wait": false,
+                "allow_free_text": true, "status": "open", "created_at": "2026-01-01T00:00:00Z"
+            }))
+            .unwrap()
+        };
+        let a = |kind: &str, run: Option<&str>, worker: Option<&str>| crate::questions::Asker { kind: kind.into(), run_id: run.map(String::from), exec_id: None, worker: worker.map(String::from), instance: None };
+        assert_eq!(mk(a("prime", None, None)).asker.label(), "Prime");
+        assert_eq!(mk(a("agent", Some("r1"), Some("coder"))).asker.label(), "worker coder (run r1)");
+        assert_eq!(mk(a("agent", Some("r1"), None)).asker.label(), "a pipeline agent (run r1)");
+        assert_eq!(mk(a("agent", None, None)).asker.label(), "an agent");
+    }
 
     struct Env {
         o: Arc<Overseer>,
