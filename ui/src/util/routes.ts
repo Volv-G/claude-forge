@@ -13,6 +13,7 @@ export type Route =
   | { kind: "agent"; projectId: string; name: string; instance: string | null }
   | { kind: "overseer"; msg: number | null }
   | { kind: "backlog"; projectId: string; backlog: string }
+  | { kind: "improvements"; projectId: string | null; report: string | null }
   | { kind: "projects"; projectId: string | null; focusPages: boolean; focusPins: boolean; msg: number | null };
 
 export interface ParsedRoute {
@@ -56,7 +57,7 @@ export function parseRoute(hash: string): ParsedRoute {
   const params = new URLSearchParams(query);
   const dec = decodeURIComponent;
   const section: Section =
-    path === "" || path === "/" || path === "/overseer"
+    path === "" || path === "/" || path === "/overseer" || path === "/overseer/improvements"
       ? "overseer"
       : path.startsWith("/runs")
         ? "runs"
@@ -77,6 +78,9 @@ export function parseRoute(hash: string): ParsedRoute {
   if (path === "/runs/new") return done({ kind: "newRun", pipeline: params.get("pipeline"), projectId: params.get("project") });
   const m = path.match(/^\/runs\/(.+)$/);
   if (m) return done({ kind: "run", runId: dec(m[1]), focus: params.get("focus"), exec: params.get("exec"), msg });
+  if (path === "/overseer/improvements") return done({ kind: "improvements", projectId: null, report: params.get("report") });
+  const im = path.match(/^\/projects\/([^/]+)\/improvements$/);
+  if (im) return done({ kind: "improvements", projectId: dec(im[1]), report: params.get("report") });
   const bl = path.match(/^\/projects\/([^/]+)\/backlogs\/([^/]+)$/);
   if (bl) return done({ kind: "backlog", projectId: dec(bl[1]), backlog: dec(bl[2]) });
   const pg = path.match(/^\/projects\/([^/]+)\/pages\/([^/]+)$/);

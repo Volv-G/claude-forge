@@ -1,0 +1,17 @@
+.imp-cols { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+.imp-list { display: flex; flex-direction: column; gap: 4px; min-width: 200px; max-width: 260px; }
+.imp-item { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--border, #ddd); border-radius: 6px; text-decoration: none; color: inherit; }
+.imp-item.sel { border-color: var(--accent, #4a7); background: var(--hover, rgba(0, 0, 0, 0.04)); }
+.imp-report { flex: 1; min-width: 320px; display: flex; flex-direction: column; gap: 8px; }
+.imp-report h3 { margin: 12px 0 0; font-size: 1em; }
+.imp-headline { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.imp-card { border: 1px solid var(--border, #ddd); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.imp-card p { margin: 0; }
+.imp-card-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.imp-evidence a { margin-right: 6px; }
+.imp-diff { margin: 0; max-height: 360px; overflow: auto; font-size: 12px; border: 1px solid var(--border, #ddd); border-radius: 4px; padding: 4px 0; }
+.imp-line { white-space: pre-wrap; padding: 0 8px; }
+.imp-line.add { background: rgba(60, 170, 90, 0.18); }
+.imp-line.del { background: rgba(220, 70, 70, 0.18); }
+.imp-mark { display: inline-block; width: 1.2em; user-select: none; }
+.imp-advice { white-space: pre-wrap; border-left: 3px solid var(--border, #ddd); padding-left: 8px; }

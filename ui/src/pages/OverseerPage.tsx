@@ -196,6 +196,9 @@ export function OverseerPage({ msg = null }: { msg?: number | null }) {
               <button className="btn small" title="The overseer's own model and effort" onClick={() => setPickingOwn(true)}>
                 Overseer model{ownModel ? `: ${modelLabel(ownModel.model, ownModel.effort)}` : ""}
               </button>
+              <a className="btn small" href="#/overseer/improvements" title="Reports of the self-improvement analysis over all projects">
+                Improvements
+              </a>
               <button className="btn small primary" onClick={() => setCreating(true)}>
                 + New project
               </button>

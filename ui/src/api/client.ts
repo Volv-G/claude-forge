@@ -1,5 +1,9 @@
 import type { Activity } from "../util/activity";
 import type {
+  ImprovementReport,
+  ProposalAction,
+  Proposal,
+  ReportSummary,
   AgentActivity,
   Backlog,
   BacklogChange,
@@ -122,6 +126,7 @@ const pinsPath = (scope: PinScope) => (scope === "overseer" ? "api/overseer/pins
 
 const enc = encodeURIComponent;
 
+const improvementsPath = (project: string | null) => (project ? `api/projects/${enc(project)}/improvements` : "api/overseer/improvements");
 const backlogPath = (project: string, id: string) => `api/projects/${enc(project)}/backlogs/${enc(id)}`;
 
 export const api = {
@@ -264,6 +269,12 @@ export const api = {
   /** Labels of one worker (a role in one place): a worktree id, or omitted/"main" for the main workspace. */
   setInstanceLabels: (id: string, name: string, labels: string[], worktree?: string) =>
     request<Worker>("PATCH", `api/projects/${enc(id)}/roles/${enc(name)}`, worktree ? { labels, worktree } : { labels }),
+  /** The improvement reports of a project (`null`: over all projects, the overseer's). */
+  improvements: (project: string | null) => request<{ reports: ReportSummary[] }>("GET", `${improvementsPath(project)}`),
+  improvement: (project: string | null, report: string) => request<ImprovementReport>("GET", `${improvementsPath(project)}/${enc(report)}`),
+  /** Approve or reject an open proposal, or revert an applied one (prime role). */
+  decideProposal: (project: string | null, report: string, proposal: string, action: ProposalAction) =>
+    request<Proposal>("POST", `${improvementsPath(project)}/${enc(report)}/proposals/${enc(proposal)}/${action}`, {}),
   deleteWorker: (id: string, name: string) =>
     request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}/roles/${enc(name)}`),
   triggers: (id: string) => request<{ triggers: Trigger[] }>("GET", `api/projects/${enc(id)}/triggers`),

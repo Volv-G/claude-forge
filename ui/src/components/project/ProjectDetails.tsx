@@ -15,6 +15,7 @@ import { ProjectActions } from "./ProjectActions";
 import { PrimeEditMode } from "./PrimeEditMode";
 import { PrimeModel } from "./PrimeModel";
 import { ModelsSection } from "./ModelsSection";
+import { ImprovementsSection } from "./ImprovementsSection";
 import type { ChatStatus, ProjectDetail } from "../../api/types";
 
 export function ProjectDetails({
@@ -93,6 +94,8 @@ export function ProjectDetails({
       <WorkersSection projectId={p.id} workers={allWorkers} worktrees={detail.worktrees ?? []} models={p.models} canManage={canManage} onChanged={onChanged} />
 
       <ModelsSection p={p} canManage={canManage} onChanged={onChanged} />
+
+      <ImprovementsSection projectId={p.id} />
 
       <div className="pdetail-section">
         <div className="pdetail-h">

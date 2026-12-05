@@ -19,6 +19,7 @@ pub mod deploy;
 mod backlog_api;
 mod backlog_tools;
 mod error;
+mod improvements_api;
 mod insights_api;
 mod knowledge_api;
 mod mcp;
@@ -127,6 +128,7 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         .merge(triggers_api::routes())
         .merge(backlog_api::routes())
         .merge(pins_api::routes())
+        .merge(improvements_api::routes())
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state.clone());
 
