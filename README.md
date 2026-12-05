@@ -29,6 +29,23 @@ web UI.
 * **Live UI** with a React Flow run observer, transcripts, pause/cancel and messaging of running agents; multi-user auth with roles.
 * **Self-deploy** (Windows, optional): Prime can rebuild and redeploy Forge itself. ([docs/self-deploy.md](docs/self-deploy.md))
 
+## Concepts
+
+* **Type**: a built-in template for an agent (`coder`, `reviewer`, `tester`, ...) with instructions, model, permissions and tools.
+* **Role**: a named agent definition in one project (e.g. `coder`). It is usually linked to a type and adds project-specific extras; a custom role brings its own instructions. A role has no memory or labels of its own.
+* **Worker**: a role at work in one place, either the main workspace or one worktree. Each worker has its own session memory, labels and busy state, so one role has several workers working in parallel.
+* **Worktree**: a git worktree with its own branch, owned by a role (id `<role>/<name>`). Its work is merged back or abandoned.
+* **Pipeline**: a YAML graph of task, agent and control nodes. An agent node with `role: <name>` runs as that role's worker in the run's place.
+* **Run**: one execution of a pipeline, either in the main workspace or in one worktree.
+* **Backlog**: a persisted graph of work items. Forge starts each item as a run once its dependencies and limits allow.
+* **Pin**: an entry in the project's (or the overseer's) short list of what matters right now, such as a PR, a run, a message or a file.
+
+```text
+type coder  ->  role coder (project "shop", extra: "Your area: ui/")
+                  ├─ worker coder @ main workspace          memory A, idle
+                  └─ worker coder @ coder/checkout  [cart]  memory B, working on a dev-loop run
+```
+
 ## Requirements
 
 * **Rust** (stable, 2021 edition) to build the backend.
@@ -208,18 +225,16 @@ Forge runs commands and agents on the host. Treat access to it like shell access
   want, and it designs a pipeline, saves it in the project, runs it, follows it
   (finished nodes are posted to the chat without spending tokens) and reports
   the outcome. Prime can edit files in the workspace for focused changes, but uses
-  pipelines and workers for multi-step loops and does not commit, push or deploy
+  pipelines and roles' workers for multi-step loops and does not commit, push or deploy
   unless asked. A project can also start from an existing Claude Code session.
   API: [docs/projects-api.md](docs/projects-api.md).
 * **Pipelines.** YAML graphs; see below and [docs/graph-model.md](docs/graph-model.md).
   Library pipelines live in `--pipelines` directories (see [`examples/`](examples)),
   project pipelines under `<data-dir>/projects/<id>/pipelines/`.
-* **Types, roles, workers.** A **type** is a built-in template (`coder`, `reviewer`, ...).
-  A **role** is a named definition in a project (instructions, model, tools; typed or
-  custom). A **worker** is a role at work in one place, the main workspace or one
-  worktree, with its own session memory, labels and busy state: one role has several
-  workers in parallel. An agent node with `role: <name>` (alias `worker:`) runs as that
-  role's worker in the run's place. Nodes without `role:` are ephemeral.
+* **Types, roles, workers.** See [Concepts](#concepts). An agent node with `role: <name>`
+  (alias `worker:`) runs as that role's worker in the run's place; nodes without `role:`
+  are ephemeral. The project panel's "Roles" section shows one card per role (with its
+  type badge) and, inside it, one row per worker: its place, labels, busy state and memory.
 * **Turns.** Every agent turn ends with an `end_turn` status (`done`,
   `waiting_for_run`, `waiting_for_human`, `blocked`); Forge nudges agents that
   stop in the middle. [docs/turns.md](docs/turns.md).

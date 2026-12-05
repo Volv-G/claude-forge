@@ -169,7 +169,13 @@ named definition in a project (Rust: `Worker`, `project.json` `workers`); a **wo
 role in one place, the main workspace or one worktree, with its own session, labels and
 busy state (Rust: `WorkerInstance`, `instances`). The code keeps the old names; the UI,
 the MCP tools, the REST routes (`/roles`, `/workers` as an alias) and the pipeline YAML
-(`role:`, `worker:` as an alias) use type/role/worker.
+(`role:`, `worker:` as an alias) use type/role/worker. A worker is written `<role>` (main
+workspace) or `<role>@<worktree id>`, as in event targets (`worker:coder@coder/x`), question
+askers and the run view. The project panel's "Roles" section shows the three levels: a type
+badge, one card per role, and inside it one row per worker (place, busy state, memory with
+reset, labels; a worktree the role owns adds its git state and merge/abandon). The agent view
+(`#/projects/<id>/agents/<role>?place=main|<worktree id>`, `?instance=` still accepted) has one
+card per worker.
 
 `projects.rs` (`ProjectStore`): `project.json` per project (workspace, Prime info,
 roles whose workers (one per place) have their own session memory, git identity, knowledge config, ...),
