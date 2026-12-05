@@ -31,6 +31,9 @@ nodes:
         extra=""; [ "$SCOPE" = "all" ] && extra="--include-overseer"
         "$FORGE_EXE" insights aggregate --since "$SINCE" --out "$dir/report.json" $extra
         printf '%s' "$dir/report.json" > "$FORGE_OUTPUT_REPORT_PATH"
+    inputs:
+      since: pipeline.since
+      scope: pipeline.scope
     outputs:
       - { name: report_path, type: string }
   detect:
