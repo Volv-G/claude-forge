@@ -5,7 +5,7 @@ export type Section = "overseer" | "runs" | "users" | "knowledge" | "projects";
 
 export type Route =
   | { kind: "users" }
-  | { kind: "knowledge"; projectId: string | null }
+  | { kind: "knowledge"; projectId: string | null; note: string | null }
   | { kind: "newRun"; pipeline: string | null; projectId: string | null }
   | { kind: "run"; runId: string; focus: string | null; exec: string | null; msg: number | null }
   | { kind: "page"; projectId: string; pageId: string }
@@ -41,8 +41,9 @@ export function pageHref(projectId: string, pageId: string): string {
 }
 
 /** The route of a project's knowledge page (`projectId` null: the global one). */
-export function knowledgeHref(projectId?: string | null): string {
-  return projectId ? `${projectHref(projectId)}/knowledge` : "#/knowledge";
+export function knowledgeHref(projectId?: string | null, note?: string | null): string {
+  const base = projectId ? `${projectHref(projectId)}/knowledge` : "#/knowledge";
+  return note ? `${base}?note=${encodeURIComponent(note)}` : base;
 }
 
 export function parseRoute(hash: string): ParsedRoute {
@@ -65,9 +66,9 @@ export function parseRoute(hash: string): ParsedRoute {
   const done = (route: Route): ParsedRoute => ({ route, path, section });
 
   if (path === "/users") return done({ kind: "users" });
-  if (path === "/knowledge") return done({ kind: "knowledge", projectId: null });
+  if (path === "/knowledge") return done({ kind: "knowledge", projectId: null, note: params.get("note") });
   const km = path.match(/^\/projects\/([^/]+)\/knowledge$/);
-  if (km) return done({ kind: "knowledge", projectId: dec(km[1]) });
+  if (km) return done({ kind: "knowledge", projectId: dec(km[1]), note: params.get("note") });
   if (path === "/runs/new") return done({ kind: "newRun", pipeline: params.get("pipeline"), projectId: params.get("project") });
   const m = path.match(/^\/runs\/(.+)$/);
   if (m) return done({ kind: "run", runId: dec(m[1]), focus: params.get("focus"), exec: params.get("exec"), msg });

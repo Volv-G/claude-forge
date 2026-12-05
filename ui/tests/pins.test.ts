@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { PinView } from "../src/api/types";
+import { pinGlyph } from "../src/util/pins.ts";
 import { absoluteLink, detectPinRef, execPin, execRef, filterByLabel, labelCounts, logPins, logRef, movedPosition, parseLabels, pinChip, pinKindText, runPin, runRef, safeHref } from "../src/util/pins.ts";
 
 const pin = (over: Partial<PinView>): PinView => ({
@@ -96,4 +97,24 @@ test("pins of runs, executions and log entries", () => {
   assert.equal(detectPinRef(runRef("r1"))?.kind, "run");
   assert.equal(detectPinRef(execRef("r1", "code#1"))?.kind, "execution");
   assert.equal(detectPinRef(logRef("r1", "code#1", 4))?.kind, "log_entry");
+});
+
+test("the other kinds: detection, chips and text", () => {
+  const k = (x: string) => detectPinRef(x)?.kind ?? null;
+  assert.equal(k("page:home"), "page");
+  assert.equal(k("https://f/#/projects/p/pages/home"), "page");
+  assert.equal(k("note:n-1"), "note");
+  assert.equal(k("https://f/#/projects/p/knowledge?note=n-1"), "note");
+  assert.equal(k("https://f/#/knowledge?note=n-1"), "note");
+  assert.equal(k("question:Q3"), "question");
+  assert.equal(k("file:src/a.rs#L1-L4"), "file");
+  assert.equal(k("https://f/#/knowledge"), "url"); // no note named: just a link
+  const q = pin({ target: { kind: "question", scope: "p", question_id: "Q3" }, resolved: { status: "open" } });
+  assert.deepEqual(pinChip(q), { text: "open", tone: "running" });
+  assert.equal(pinChip(pin({ target: { kind: "question", scope: "p", question_id: "Q3" }, resolved: { status: "answered" } }))?.tone, "muted");
+  assert.equal(pinKindText(pin({ target: { kind: "note", project: "p", note_id: "n", scope: "project" } })), "note");
+  assert.equal(pinKindText(pin({ target: { kind: "note", note_id: "n", scope: "global" } })), "global note");
+  assert.equal(pinGlyph("file"), "🗎");
+  // A file pin is not a link: its href is not a route or an http(s) URL.
+  assert.equal(safeHref("file:src/a.rs"), null);
 });

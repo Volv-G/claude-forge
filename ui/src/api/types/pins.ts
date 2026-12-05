@@ -16,7 +16,11 @@ export type PinTarget =
   | { kind: "url"; url: string }
   | { kind: "run"; run_id: string }
   | { kind: "execution"; run_id: string; exec_id: string }
-  | { kind: "log_entry"; run_id: string; exec_id: string; seq: number; ts?: string };
+  | { kind: "log_entry"; run_id: string; exec_id: string; seq: number; ts?: string }
+  | { kind: "page"; project: string; page_id: string }
+  | { kind: "note"; project?: string; note_id: string; scope: "project" | "global" }
+  | { kind: "file"; project: string; path: string; lines?: [number, number]; rev?: string }
+  | { kind: "question"; scope: string; question_id: string };
 
 export type PinKind = PinTarget["kind"];
 
@@ -40,6 +44,8 @@ export interface PinResolved {
   worker?: string | null;
   started_at?: string;
   finished_at?: string | null;
+  /** Page and note title (live). */
+  title?: string;
 }
 
 export interface PinView {

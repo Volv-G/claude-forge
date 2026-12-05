@@ -124,6 +124,34 @@ pub enum PinTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ts: Option<DateTime<Utc>>,
     },
+    /// An interactive page of a project (only its internal route is stored, never its share link).
+    Page {
+        project: String,
+        page_id: String,
+    },
+    /// A knowledge note: of a project, or a global one (`scope`; `project` is then absent).
+    Note {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        note_id: String,
+        /// `project` or `global`; the resolver sets it from where the note was found.
+        scope: String,
+    },
+    /// A file of the project's workspace, optionally a range of lines and a revision.
+    File {
+        project: String,
+        /// Workspace-relative, `/`-separated, no `..`.
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<[u32; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// A question somebody asked the user: `scope` is its question scope (a project id, or `run:<id>`).
+    Question {
+        scope: String,
+        question_id: String,
+    },
 }
 
 impl PinTarget {
@@ -135,6 +163,10 @@ impl PinTarget {
             PinTarget::Run { .. } => "run",
             PinTarget::Execution { .. } => "execution",
             PinTarget::LogEntry { .. } => "log_entry",
+            PinTarget::Page { .. } => "page",
+            PinTarget::Note { .. } => "note",
+            PinTarget::File { .. } => "file",
+            PinTarget::Question { .. } => "question",
         }
     }
 
@@ -157,6 +189,15 @@ impl PinTarget {
             PinTarget::Run { run_id } => format!("#/runs/{run_id}"),
             PinTarget::Execution { run_id, exec_id } => format!("#/runs/{run_id}?exec={}", enc(exec_id)),
             PinTarget::LogEntry { run_id, exec_id, seq, .. } => format!("#/runs/{run_id}?exec={}&msg={seq}", enc(exec_id)),
+            PinTarget::Page { project, page_id } => format!("#/projects/{project}/pages/{page_id}"),
+            PinTarget::Note { project: Some(p), note_id, .. } => format!("#/projects/{p}/knowledge?note={}", enc(note_id)),
+            PinTarget::Note { note_id, .. } => format!("#/knowledge?note={}", enc(note_id)),
+            // Not a link: there is no file viewer, so the UI offers to copy the path.
+            PinTarget::File { path, .. } => format!("file:{path}"),
+            PinTarget::Question { scope, .. } => match scope.strip_prefix("run:") {
+                Some(run) => format!("#/runs/{run}"),
+                None => format!("#/projects/{scope}"),
+            },
         }
     }
 
@@ -194,6 +235,19 @@ impl PinTarget {
             PinTarget::Run { run_id } => format!("run {run_id}"),
             PinTarget::Execution { run_id, exec_id } => format!("{run_id} / {exec_id}"),
             PinTarget::LogEntry { run_id, exec_id, seq, .. } => format!("{run_id} / {exec_id} #{seq}"),
+            PinTarget::Page { page_id, .. } => format!("page {page_id}"),
+            PinTarget::Note { note_id, .. } => format!("note {note_id}"),
+            PinTarget::File { path, lines, rev, .. } => {
+                let mut t = path.clone();
+                if let Some([a, b]) = lines {
+                    t.push_str(&if a == b { format!(":{a}") } else { format!(":{a}-{b}") });
+                }
+                match rev {
+                    Some(r) => format!("{t}@{r}"),
+                    None => t,
+                }
+            }
+            PinTarget::Question { question_id, .. } => format!("question {question_id}"),
         };
         clip_chars(&t, MAX_TITLE_CHARS)
     }

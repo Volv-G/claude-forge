@@ -6,6 +6,7 @@ use forge_engine::pin_resolve::PinResolver;
 use forge_engine::pins::parse::parse_ref;
 use forge_engine::pins::{Caller, NewPin, PinError, Scope};
 use forge_engine::{Engine, EngineConfig, LogBody, RunStatus, StartRunRequest};
+use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -240,4 +241,49 @@ async fn run_states_in_the_block_come_from_a_fixed_set() {
     }
     let block = pinned_block(&e.engine, &s, "- pinned", "  ").unwrap();
     assert!(block.contains("(missing)") && block.contains("(succeeded)"), "{block}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pages_questions_files_and_notes() {
+    use forge_engine::questions::NewQuestion;
+    let e = env("kinds");
+    let s = Scope::Project(e.project.clone());
+    // A page.
+    let pages = forge_engine::pages::Pages::new(e.engine.projects().clone(), e.engine.events().clone());
+    pages.create(&e.project, "home", "Home dashboard", "export default () => null", None, "ann").unwrap();
+    let p = prep(&e, &s, "page:home", &Caller::User).unwrap();
+    assert_eq!(p.title.as_deref(), Some("Home dashboard"));
+    assert!(matches!(prep(&e, &s, "page:nope", &Caller::User), Err(PinError::NotFound(_))));
+    let pin = e.engine.pins().add(&s, NewPin { target: Some(p.target), title: p.title, ..Default::default() }, actor(), None, &|_| true).unwrap().0;
+    let v = e.resolver.view(&pin, false);
+    assert_eq!((v["missing"].clone(), v["href"].as_str().unwrap(), v["resolved"]["title"].as_str().unwrap()), (json!(false), format!("#/projects/{}/pages/home", e.project).as_str(), "Home dashboard"));
+    assert!(!v.to_string().contains("share_path"), "no share secret in a page pin");
+    pages.delete(&e.project, "home").unwrap();
+    assert_eq!(e.resolver.view(&pin, false)["missing"], true);
+    // A question.
+    let (q, _) = e.engine.ask_human_prime(&e.project, &NewQuestion { question: "Ship it now?".into(), allow_free_text: true, wait: false, direct: true, ..Default::default() }).unwrap();
+    let t = prep(&e, &s, &format!("question:{}", q.id), &Caller::Prime).unwrap();
+    assert_eq!(t.title.as_deref(), Some(format!("{}: Ship it now?", q.id).as_str()));
+    let pin = e.engine.pins().add(&s, NewPin { target: Some(t.target), ..Default::default() }, actor(), None, &|_| true).unwrap().0;
+    assert_eq!(e.resolver.view(&pin, false)["resolved"]["status"], "open");
+    assert!(matches!(prep(&e, &s, "question:Q999", &Caller::Prime), Err(PinError::NotFound(_))));
+    // A file of the workspace: must exist, and stay inside it.
+    let ws = e.root.join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(ws.join("src/lib.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(e.root.join("secret.txt"), "outside").unwrap();
+    let f = prep(&e, &s, "file:src/lib.rs#L1-L2", &Caller::User).unwrap();
+    assert_eq!(f.title, None);
+    let pin = e.engine.pins().add(&s, NewPin { target: Some(f.target), ..Default::default() }, actor(), None, &|_| true).unwrap().0;
+    assert_eq!(pin.title, "src/lib.rs:1-2");
+    assert_eq!(e.resolver.view(&pin, false)["missing"], false);
+    assert!(matches!(prep(&e, &s, "file:src/missing.rs", &Caller::User), Err(PinError::NotFound(_))));
+    assert!(matches!(prep(&e, &s, "file:src", &Caller::User), Err(PinError::NotFound(_))), "a folder is not a file");
+    assert!(matches!(prep(&e, &s, "file:../secret.txt", &Caller::User), Err(PinError::Invalid(_))));
+    std::fs::remove_file(ws.join("src/lib.rs")).unwrap();
+    assert_eq!(e.resolver.view(&pin, false)["missing"], true);
+    // A note that doesn't exist; the overseer scope needs the project named.
+    assert!(matches!(prep(&e, &s, "note:n-1", &Caller::User), Err(PinError::NotFound(_))));
+    assert!(matches!(prep(&e, &Scope::Overseer, "note:nope/n-1", &Caller::Overseer), Err(PinError::NotFound(_))));
+    assert!(prep(&e, &Scope::Overseer, "page:nope/home", &Caller::Overseer).is_err());
 }

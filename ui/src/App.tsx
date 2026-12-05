@@ -82,7 +82,7 @@ function Shell() {
         page = <Users />;
         break;
       case "knowledge":
-        page = <KnowledgePage key={path} projectId={route.projectId} />;
+        page = <KnowledgePage key={path} projectId={route.projectId} initialNote={route.note} />;
         break;
       case "newRun":
         page = <NewRun initialPipeline={route.pipeline} projectId={route.projectId} />;

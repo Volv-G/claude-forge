@@ -29,14 +29,18 @@ import "./knowledge.css";
 const STATUSES = ["active", "pending_approval", "rejected", "archived", "superseded", "all"];
 
 /** The knowledge base of a project (`projectId`) or the global one (null): docs/knowledge.md. */
-export function KnowledgePage({ projectId }: { projectId: string | null }) {
+export function KnowledgePage({ projectId, initialNote = null }: { projectId: string | null; /** `?note=<id>`: open this note (a pin's link). */ initialNote?: string | null }) {
   const { canManagePrime: canManage } = useAuth();
   const global = projectId === null;
   const [f, setF] = useState<KnowledgeFilters>({ ...DEFAULT_FILTERS, scope: global ? "global" : "project" });
   const [notes, setNotes] = useState<KnowledgeHit[] | null>(null);
   const [status, setStatus] = useState<KnowledgeStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<{ id: string; scope: "project" | "global" } | null>(null);
+  const [open, setOpen] = useState<{ id: string; scope: "project" | "global" } | null>(initialNote ? { id: initialNote, scope: projectId ? "project" : "global" } : null);
+  // A link to another note while the page is open.
+  useEffect(() => {
+    if (initialNote) setOpen({ id: initialNote, scope: projectId ? "project" : "global" });
+  }, [initialNote, projectId]);
   const seq = useRef(0);
 
   const load = useCallback(() => {

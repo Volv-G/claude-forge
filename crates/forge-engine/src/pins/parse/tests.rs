@@ -156,13 +156,13 @@ fn deep_links() {
     assert!(parse_ref("https://f/#/projects/other?msg=1", &project(), &u).is_err());
     assert!(parse_ref("https://f/#/overseer?msg=1", &project(), &u).is_err());
     assert!(parse_ref("https://f/#/projects/demo", &project(), &u).is_err());
-    assert!(parse_ref("https://f/#/projects/demo/pages/x", &project(), &u).is_err());
+    assert!(parse_ref("https://f/#/projects/demo/pages", &project(), &u).is_err());
     assert!(parse_ref("https://f/#/runs/r1?msg=3", &project(), &u).is_err());
 }
 
 #[test]
 fn bad_refs() {
-    for t in ["", "nonsense", "run:", "run:a b", "exec:r1", "exec:r1/", "exec:r1/code", "log:r1/code#3", "log:r1/code#3#0", "page:x", "foo:bar", "javascript:alert(1)"] {
+    for t in ["", "nonsense", "run:", "run:a b", "exec:r1", "exec:r1/", "exec:r1/code", "log:r1/code#3", "log:r1/code#3#0", "pipeline:x", "page:a/b", "page:", "foo:bar", "javascript:alert(1)"] {
         assert!(parse_ref(t, &project(), &Caller::User).is_err(), "{t}");
     }
     assert!(parse_ref("https://example.com/?token=x", &project(), &Caller::User).is_err());
@@ -175,4 +175,44 @@ fn percent_codec() {
     assert_eq!(percent_decode("%zz"), "%zz");
     assert_eq!(percent_encode("code#3"), "code%233");
     assert_eq!(percent_decode(&percent_encode("a b/é#")), "a b/é#");
+}
+
+#[test]
+fn page_note_question_and_file_refs() {
+    let u = Caller::User;
+    let p = project();
+    let o = Scope::Overseer;
+    assert_eq!(target("page:home", &p, &u), PinTarget::Page { project: "demo".into(), page_id: "home".into() });
+    assert_eq!(target("page:demo/home", &o, &Caller::Overseer), PinTarget::Page { project: "demo".into(), page_id: "home".into() });
+    assert!(parse_ref("page:demo/home", &p, &u).is_err());
+    assert!(parse_ref("page:home", &o, &Caller::Overseer).is_err());
+    assert_eq!(target("https://f/#/projects/demo/pages/home", &p, &u), PinTarget::Page { project: "demo".into(), page_id: "home".into() });
+    assert!(parse_ref("https://f/#/projects/other/pages/home", &p, &u).is_err());
+    assert_eq!(target("note:n-1", &p, &u), PinTarget::Note { project: Some("demo".into()), note_id: "n-1".into(), scope: "project".into() });
+    assert_eq!(target("note:global/n-1", &o, &Caller::Overseer), PinTarget::Note { project: None, note_id: "n-1".into(), scope: "project".into() });
+    assert_eq!(target("note:demo/n-1", &o, &Caller::Overseer), PinTarget::Note { project: Some("demo".into()), note_id: "n-1".into(), scope: "project".into() });
+    assert_eq!(target("https://f/#/projects/demo/knowledge?note=n-1", &p, &u), PinTarget::Note { project: Some("demo".into()), note_id: "n-1".into(), scope: "project".into() });
+    assert_eq!(target("https://f/#/knowledge?note=n-2", &p, &u), PinTarget::Note { project: None, note_id: "n-2".into(), scope: "global".into() });
+    assert!(parse_ref("https://f/#/knowledge", &p, &u).is_err());
+    assert_eq!(target("question:Q3", &p, &Caller::Prime), PinTarget::Question { scope: "demo".into(), question_id: "Q3".into() });
+    assert_eq!(target("question:demo/Q3", &o, &Caller::Overseer), PinTarget::Question { scope: "demo".into(), question_id: "Q3".into() });
+    assert!(parse_ref("question:3", &p, &u).is_err());
+    let f = |path: &str| PinTarget::File { project: "demo".into(), path: path.into(), lines: None, rev: None };
+    assert_eq!(target("file:src/lib.rs", &p, &u), f("src/lib.rs"));
+    assert_eq!(target("file:src\\lib.rs", &p, &u), f("src/lib.rs"));
+    assert_eq!(target("file:./src//lib.rs", &p, &u), f("src/lib.rs"));
+    assert_eq!(target("file:src/lib.rs#L10-L20", &p, &u), PinTarget::File { project: "demo".into(), path: "src/lib.rs".into(), lines: Some([10, 20]), rev: None });
+    assert_eq!(target("file:a/b.rs@v1.2#L5", &p, &u), PinTarget::File { project: "demo".into(), path: "a/b.rs".into(), lines: Some([5, 5]), rev: Some("v1.2".into()) });
+    assert!(parse_ref("file:src/lib.rs", &o, &Caller::Overseer).is_err());
+    assert!(parse_ref("file:src/lib.rs#Lx", &p, &u).is_err());
+}
+
+#[test]
+fn workspace_paths_stay_inside() {
+    for ok in ["a", "a/b/c.rs", "./a", "a//b", "dir/.hidden", "a b/c"] {
+        assert!(check_workspace_path(ok).is_ok(), "{ok}");
+    }
+    for bad in ["", " ", "/etc/passwd", "C:/x", "c:\\x", "../x", "a/../../x", "a/..", "..\\x", "a\0b", "a\nb", ".", "./", &"x".repeat(501)] {
+        assert!(check_workspace_path(bad).is_err(), "{bad:?}");
+    }
 }

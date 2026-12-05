@@ -246,7 +246,10 @@ export function PinsSection({ scope, canManage }: { scope: PinScope; canManage: 
                     { key: "up", text: "Move up", disabled: movedPosition(ids, p.id, -1) === null || label !== null, onSelect: () => move(p, -1) },
                     { key: "down", text: "Move down", disabled: movedPosition(ids, p.id, 1) === null || label !== null, onSelect: () => move(p, 1) },
                     ...(p.target.kind === "github" ? [{ key: "refresh", text: "Refresh from GitHub", onSelect: () => void refresh(p) }] : []),
-                    { key: "copy", text: "Copy link", onSelect: () => copyLink(p) },
+                    // There is no file viewer: a file pin is a path to copy, not a link.
+                    p.target.kind === "file"
+                      ? { key: "copy", text: "Copy path", onSelect: () => copyText(p.target.kind === "file" ? p.target.path : "") }
+                      : { key: "copy", text: "Copy link", onSelect: () => copyLink(p) },
                     { key: "unpin", text: "Unpin…", danger: true, onSelect: () => void unpin(p) },
                   ]}
                 />

@@ -15,7 +15,7 @@ export function detectPinRef(text: string): DetectedRef | null {
   if (!t) return null;
   if (/^https?:\/\//i.test(t)) {
     const frag = t.split("#")[1] ?? "";
-    if (/^\/(projects|runs)\//.test(frag) || frag === "/overseer" || frag.startsWith("/overseer?")) return detectForgeRoute(frag);
+    if (/^\/(projects|runs)\//.test(frag) || frag === "/overseer" || frag.startsWith("/overseer?") || frag.startsWith("/knowledge?")) return detectForgeRoute(frag);
     const gh = GITHUB.exec(t);
     if (!gh) return { kind: "url", label: "link" };
     const rest = (gh[3] ?? "").split("/").filter(Boolean);
@@ -42,6 +42,10 @@ export function detectPinRef(text: string): DetectedRef | null {
   }
   if (t.startsWith("#/")) return detectForgeRoute(t.slice(1));
   if (/^run:\S+$/.test(t)) return { kind: "run", label: "run" };
+  if (/^page:\S+$/.test(t)) return { kind: "page", label: "page" };
+  if (/^note:\S+$/.test(t)) return { kind: "note", label: "knowledge note" };
+  if (/^question:\S+$/.test(t)) return { kind: "question", label: "question" };
+  if (/^file:\S+$/.test(t)) return { kind: "file", label: "file in the workspace" };
   if (/^exec:\S+\/\S+$/.test(t)) return { kind: "execution", label: "execution" };
   if (/^log:\S+\/\S+#\d+$/.test(t)) return { kind: "log_entry", label: "log entry" };
   return null;
@@ -52,6 +56,8 @@ function detectForgeRoute(route: string): DetectedRef | null {
   const q = new URLSearchParams(query);
   if (/^\/projects\/[^/]+$/.test(path) && q.has("msg")) return { kind: "chat_message", label: "chat message" };
   if (path === "/overseer" && q.has("msg")) return { kind: "chat_message", label: "overseer chat message" };
+  if (/^\/projects\/[^/]+\/pages\/[^/]+$/.test(path)) return { kind: "page", label: "page" };
+  if (/^(\/projects\/[^/]+)?\/knowledge$/.test(path) && q.has("note")) return { kind: "note", label: "knowledge note" };
   const run = /^\/runs\/[^/]+$/.test(path);
   if (run && q.has("exec") && q.has("msg")) return { kind: "log_entry", label: "log entry" };
   if (run && q.has("exec")) return { kind: "execution", label: "execution" };
@@ -94,6 +100,7 @@ export function pinChip(p: PinView): Chip | null {
     return s ? { text: s, tone: s === "open" ? "running" : s === "merged" ? "succeeded" : "muted" } : null;
   }
   if ((t.kind === "run" || t.kind === "execution") && p.resolved.status) return { text: p.resolved.status, tone: p.resolved.status };
+  if (t.kind === "question" && p.resolved.status) return { text: p.resolved.status, tone: p.resolved.status === "open" ? "running" : "muted" };
   return null;
 }
 
@@ -116,6 +123,14 @@ export function pinKindText(p: PinView): string {
       return r.pipeline ? `run · ${r.pipeline}${r.label ? ` / ${r.label}` : ""}` : "run";
     case "execution":
       return r.node ? `execution · ${r.node}${r.worker ? ` · ${r.worker}` : ""}` : "execution";
+    case "page":
+      return "page";
+    case "note":
+      return t.scope === "global" ? "global note" : "note";
+    case "file":
+      return "file · copy its path";
+    case "question":
+      return "question";
     case "log_entry":
       return r.node ? `log entry · ${r.node}${r.worker ? ` · ${r.worker}` : ""}` : "log entry";
   }
@@ -123,7 +138,7 @@ export function pinKindText(p: PinView): string {
 
 /** A glyph for the kind. */
 export function pinGlyph(kind: PinKind): string {
-  return { chat_message: "💬", github: "⎇", url: "🔗", run: "▶", execution: "▣", log_entry: "≡" }[kind];
+  return { chat_message: "💬", github: "⎇", url: "🔗", run: "▶", execution: "▣", log_entry: "≡", page: "▤", note: "✎", file: "🗎", question: "?" }[kind];
 }
 
 /** Move `id` one place up (-1) or down (+1) in display order: its new position, or null at the end. */

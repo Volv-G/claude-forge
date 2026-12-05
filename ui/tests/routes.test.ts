@@ -28,8 +28,8 @@ test("agent and page views", () => {
 });
 
 test("knowledge", () => {
-  assert.deepEqual(route("#/knowledge"), { kind: "knowledge", projectId: null });
-  assert.deepEqual(route("#/projects/a%20b/knowledge"), { kind: "knowledge", projectId: "a b" });
+  assert.deepEqual(route("#/knowledge"), { kind: "knowledge", projectId: null, note: null });
+  assert.deepEqual(route("#/projects/a%20b/knowledge"), { kind: "knowledge", projectId: "a b", note: null });
   assert.equal(section("#/knowledge"), "knowledge");
   assert.equal(section("#/projects/p/knowledge"), "projects");
 });
@@ -61,7 +61,7 @@ test("href builders round-trip through parseRoute", () => {
   assert.deepEqual(route(projectHref("a b")), { kind: "projects", projectId: "a b", focusPages: false, focusPins: false, msg: null });
   assert.deepEqual(route(runHref("r/1")), { kind: "run", runId: "r/1", focus: null, exec: null, msg: null });
   assert.deepEqual(route(pageHref("p", "x y")), { kind: "page", projectId: "p", pageId: "x y" });
-  assert.deepEqual(route(knowledgeHref("a b")), { kind: "knowledge", projectId: "a b" });
+  assert.deepEqual(route(knowledgeHref("a b")), { kind: "knowledge", projectId: "a b", note: null });
 });
 
 test("the pins section", () => {
@@ -78,4 +78,12 @@ test("?msg= names a message", () => {
   assert.equal(chatMsgHref("_overseer", 4), "#/overseer?msg=4");
   assert.equal(logMsgHref("r1", "code#3", 5), "#/runs/r1?exec=code%233&msg=5");
   assert.deepEqual(route(chatMsgHref("p", 3)), route("#/projects/p?msg=3"));
+});
+
+test("?note= opens a note", () => {
+  assert.deepEqual(route("#/projects/p/knowledge?note=n%201"), { kind: "knowledge", projectId: "p", note: "n 1" });
+  assert.deepEqual(route("#/knowledge?note=g1"), { kind: "knowledge", projectId: null, note: "g1" });
+  assert.equal(knowledgeHref("p", "n 1"), "#/projects/p/knowledge?note=n%201");
+  assert.equal(knowledgeHref(null, "g1"), "#/knowledge?note=g1");
+  assert.deepEqual(route(knowledgeHref("p", "n 1")), route("#/projects/p/knowledge?note=n%201"));
 });

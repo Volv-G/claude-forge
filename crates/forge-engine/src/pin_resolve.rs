@@ -11,6 +11,7 @@ use crate::chat::{ChatKind, ChatManager};
 use crate::engine::{Engine, EngineError};
 use crate::model::{LogBody, LogEntry, RunSummary};
 use crate::pins::parse::Parsed;
+use crate::knowledge::types::Scope as KScope;
 use crate::pins::{clip_chars, Pin, PinError, PinTarget, Scope};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -31,6 +32,8 @@ pub struct Prepared {
 pub struct PinResolver {
     engine: Engine,
     chat: Arc<ChatManager>,
+    /// Only used to read pages (it has no state of its own to share).
+    pages: Arc<crate::pages::Pages>,
 }
 
 /// (kind, author, text) of a chat entry.
@@ -72,7 +75,29 @@ fn not_found(e: EngineError) -> PinError {
 
 impl PinResolver {
     pub fn new(chat: Arc<ChatManager>) -> Arc<Self> {
-        Arc::new(PinResolver { engine: chat.engine().clone(), chat })
+        let engine = chat.engine().clone();
+        let pages = crate::pages::Pages::new(engine.projects().clone(), engine.events().clone());
+        Arc::new(PinResolver { engine, chat, pages })
+    }
+
+    /// A project scope can only point into itself; the overseer scope into any existing project.
+    fn in_scope(&self, scope: &Scope, project: &str) -> Result<(), PinError> {
+        match scope {
+            Scope::Project(p) if p != project => Err(PinError::Invalid(format!("pins of project `{p}` can only point into it"))),
+            Scope::Project(_) => Ok(()),
+            Scope::Overseer if self.engine.projects().exists(project) => Ok(()),
+            Scope::Overseer => Err(PinError::NotFound(format!("project `{project}` not found"))),
+        }
+    }
+
+    /// The file is a regular file inside the project's workspace (a link out of it doesn't count).
+    fn file_exists(&self, project: &str, path: &str) -> bool {
+        let Some(p) = self.engine.projects().get(project) else { return false };
+        let root = std::path::Path::new(&p.workspace);
+        match (root.canonicalize(), root.join(path).canonicalize()) {
+            (Ok(root), Ok(full)) => full.starts_with(&root) && full.is_file(),
+            _ => false,
+        }
     }
 
     /// A run of a project scope must belong to the project; the overseer scope may point anywhere.
@@ -138,6 +163,42 @@ impl PinResolver {
                 Ok(Prepared { target: PinTarget::LogEntry { run_id, exec_id, seq, ts: Some(e.ts) }, title })
             }
             t @ (PinTarget::Github { .. } | PinTarget::Url { .. }) => Ok(Prepared { target: t, title: None }),
+            PinTarget::Page { project, page_id } => {
+                self.in_scope(scope, &project)?;
+                let info = self.pages.get(&project, &page_id).map_err(|_| PinError::NotFound(format!("page `{page_id}` not found in project `{project}`")))?;
+                Ok(Prepared { target: PinTarget::Page { project, page_id }, title: Some(clip_chars(&info.title, TITLE_EXCERPT_CHARS)) })
+            }
+            PinTarget::Note { project, note_id, .. } => {
+                if let Some(p) = &project {
+                    self.in_scope(scope, p)?;
+                }
+                let k = self.engine.knowledge();
+                let found = match &project {
+                    Some(p) => k.get(KScope::Project, p, &note_id).ok().flatten().or_else(|| k.get(KScope::Global, "", &note_id).ok().flatten()),
+                    None => k.get(KScope::Global, "", &note_id).ok().flatten(),
+                };
+                let n = found.ok_or_else(|| PinError::NotFound(format!("note `{note_id}` not found")))?;
+                let global = n.note.scope == KScope::Global;
+                Ok(Prepared {
+                    target: PinTarget::Note { project: if global { None } else { project }, note_id: n.note.id.clone(), scope: n.note.scope.as_str().to_string() },
+                    title: Some(clip_chars(&n.note.title, TITLE_EXCERPT_CHARS)),
+                })
+            }
+            PinTarget::File { project, path, lines, rev } => {
+                if !matches!(scope, Scope::Project(_)) {
+                    return Err(PinError::Invalid("file pins belong to a project's workspace".into()));
+                }
+                self.in_scope(scope, &project)?;
+                if !self.file_exists(&project, &path) {
+                    return Err(PinError::NotFound(format!("file `{path}` not found in the workspace of project `{project}`")));
+                }
+                Ok(Prepared { target: PinTarget::File { project, path, lines, rev }, title: None })
+            }
+            PinTarget::Question { scope: qscope, question_id } => {
+                self.in_scope(scope, &qscope)?;
+                let q = self.engine.questions().get(&qscope, &question_id).ok_or_else(|| PinError::NotFound(format!("question `{question_id}` not found")))?;
+                Ok(Prepared { target: PinTarget::Question { scope: qscope, question_id: question_id.clone() }, title: Some(format!("{question_id}: {}", excerpt(&q.question, TITLE_EXCERPT_CHARS))) })
+            }
         }
     }
 
@@ -221,6 +282,33 @@ impl PinResolver {
                 }
             }
             PinTarget::Github { .. } | PinTarget::Url { .. } => true,
+            PinTarget::Page { project, page_id } => match self.pages.get(project, page_id) {
+                Ok(info) => {
+                    out.insert("title".into(), json!(info.title));
+                    true
+                }
+                Err(_) => false,
+            },
+            PinTarget::Note { project, note_id, scope } => {
+                let k = self.engine.knowledge();
+                let found = if scope == "global" { k.get(KScope::Global, "", note_id) } else { k.get(KScope::Project, project.as_deref().unwrap_or(""), note_id) };
+                match found.ok().flatten() {
+                    Some(n) => {
+                        out.insert("title".into(), json!(n.note.title));
+                        out.insert("status".into(), serde_json::to_value(&n.note.status).unwrap_or(Value::Null));
+                        true
+                    }
+                    None => false,
+                }
+            }
+            PinTarget::File { project, path, .. } => self.file_exists(project, path),
+            PinTarget::Question { scope, question_id } => match self.engine.questions().get(scope, question_id) {
+                Some(q) => {
+                    out.insert("status".into(), json!(crate::questions::status_word(q.status)));
+                    true
+                }
+                None => false,
+            },
         };
         (exists, out)
     }
@@ -273,6 +361,10 @@ fn prompt_state(engine: &Engine, pin: &Pin, runs: &HashMap<String, RunSummary>) 
                 _ => return None,
             })
         }
+        PinTarget::Question { scope, question_id } => Some(match engine.questions().get(scope, question_id) {
+            Some(q) => crate::questions::status_word(q.status),
+            None => "missing",
+        }),
         PinTarget::Github { .. } => match pin.meta.as_ref().and_then(|m| m.state.as_deref()).map(str::to_ascii_lowercase).as_deref() {
             Some("open") => Some("open"),
             Some("closed") => Some("closed"),
