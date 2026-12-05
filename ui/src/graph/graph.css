@@ -36,6 +36,27 @@
 .gnode.kind-any { --k: var(--k-loop); }
 .gnode.kind-pipeline, .gnode.kind-outputs { --k: var(--k-pipeline); border-style: dashed; border-top-style: solid; }
 .gnode.kind-legacy { --k: var(--k-iteration); }
+/* A sub-pipeline: a stacked card (two cards peeking out behind it). */
+.gnode.kind-subpipeline {
+  --k: var(--k-graph);
+  background: color-mix(in srgb, var(--k-graph) 6%, var(--bg-2));
+  box-shadow: 3px 3px 0 -1px var(--bg-2), 3px 3px 0 0 var(--border-2), 6px 6px 0 -1px var(--bg-2), 6px 6px 0 0 var(--border-2);
+}
+.gnode.kind-subpipeline.selected {
+  box-shadow: 0 0 0 2px var(--accent), 3px 3px 0 -1px var(--bg-2), 3px 3px 0 0 var(--border-2), 6px 6px 0 -1px var(--bg-2), 6px 6px 0 0 var(--border-2);
+}
+.gnode-open {
+  flex: none;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--k);
+  background: none;
+  border: none;
+  padding: 0 2px;
+  cursor: pointer;
+}
+span.gnode-open { cursor: default; opacity: 0.6; }
+button.gnode-open:hover { color: var(--text); }
 .gnode.st-running::after {
   content: "";
   position: absolute;

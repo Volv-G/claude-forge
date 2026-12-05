@@ -61,6 +61,7 @@ export const KIND_LABEL: Record<ExecKind, string> = {
   iteration: "ITER",
   if: "IF",
   any: "ANY",
+  subpipeline: "SUB-PIPELINE",
   legacy: "OLD",
 };
 
@@ -73,6 +74,7 @@ export const KIND_ICON: Record<ExecKind, string> = {
   iteration: "↻",
   if: "◇",
   any: "⤓",
+  subpipeline: "⧉",
   legacy: "▦",
 };
 

@@ -10,7 +10,13 @@ export const ROW = 18;
 export const HEAD = 36;
 const PAD = 10;
 
-export type NodeShape = "pipeline" | "outputs" | "task" | "agent" | "if" | "any" | "legacy";
+/** `pipeline`/`outputs`: the pseudo nodes of the pipeline's own inputs and outputs; `subpipeline`: a node of kind `pipeline`. */
+export type NodeShape = "pipeline" | "outputs" | "task" | "agent" | "if" | "any" | "subpipeline" | "legacy";
+
+/** The card shape of a graph node (a `pipeline` node is a sub-pipeline, not the pipeline-inputs pseudo node). */
+export function shapeOf(kind: GraphNode["kind"]): NodeShape {
+  return kind === "pipeline" ? "subpipeline" : kind;
+}
 
 export interface PPort {
   name: string;
@@ -89,6 +95,7 @@ const BUILTIN_OUTPUTS: Record<string, string[]> = {
   task: ["stdout", "stderr", "exit_code"],
   agent: ["result", "session_id", "cost_usd"],
   if: ["stdout", "stderr", "exit_code"],
+  pipeline: ["run_id", "status", "cost_usd"],
 };
 
 /** Height of the "+N built-in outputs" toggle row. */
@@ -156,6 +163,7 @@ function nodeSub(n: GraphNode, view: GraphView): { text?: string; muted?: boolea
     const text = [worker ? `⚇ ${worker}` : null, c.model].filter(Boolean).join(" · ");
     return { text: text || undefined, muted };
   }
+  if (n.kind === "pipeline") return { text: n.pipeline };
   return { text: n.component ? `component ${n.component}` : undefined };
 }
 
@@ -252,7 +260,7 @@ export function buildLayout(view: GraphView, expanded: ReadonlySet<string> = new
     // Collapsed with nothing hidden = no toggle; expanded keeps it so it can be closed again.
     const toggleable = all.filter((p) => p.builtin && !wired.has(`${n.id}.${p.name}`)).length;
     const sub = nodeSub(n, view);
-    nodes.push(buildNode(n.id, n.kind, n.name, n.inputs.map((p) => toPort(p)), shown, sub.text, n, open ? toggleable : hidden, sub.muted, open));
+    nodes.push(buildNode(n.id, shapeOf(n.kind), n.name, n.inputs.map((p) => toPort(p)), shown, sub.text, n, open ? toggleable : hidden, sub.muted, open));
   }
   const wires: PWire[] = view.wires.map((w) => ({
     id: w.id,

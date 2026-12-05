@@ -3,6 +3,7 @@ import type { Execution, Run } from "../api/types";
 import { FlowGraph, type NodeState, type WireState } from "../graph/FlowGraph";
 import { PIPELINE_ID, buildLayout, layoutKey, legacyLayout, type Layout } from "../graph/layout";
 import { nodeExecutions, resolvePath, valueText } from "../graph/values";
+import { subPipelineNodeState } from "../util/subruns";
 
 interface Props {
   run: Run;
@@ -10,6 +11,10 @@ interface Props {
   selectedId: string | null;
   now: number;
   onSelect: (nodeId: string | null) => void;
+  /** Double-click (or ↗) on a sub-pipeline node: open its sub-run. */
+  onOpen?: (nodeId: string) => void;
+  /** A node to centre the view on (back from a sub-run). */
+  focusId?: string | null;
 }
 
 const FINISHED = new Set(["succeeded", "skipped", "failed", "cancelled"]);
@@ -18,6 +23,12 @@ function nodeStateOf(list: Execution[] | undefined): NodeState {
   const last = list?.[list.length - 1];
   if (!last) return { count: 0, status: null };
   const exit = last.task?.exit_code !== undefined && last.task.exit_code !== null ? `exit ${last.task.exit_code}` : undefined;
+  if (last.kind === "subpipeline") {
+    // Coloured by the sub-run's status, its running nodes as the subtitle.
+    const sub = subPipelineNodeState(last);
+    const note = [last.awaiting_human ? "⏳ waiting for you" : undefined, sub.note].filter(Boolean).join(" · ") || undefined;
+    return { count: list.length, status: sub.status, started_at: last.started_at, ended_at: last.ended_at, attempt: last.attempt, maxAttempts: last.max_attempts, note };
+  }
   const note = last.awaiting_human ? "⏳ waiting for you" : exit;
   return { count: list.length, status: last.status, started_at: last.started_at, ended_at: last.ended_at, attempt: last.attempt, maxAttempts: last.max_attempts, note, worker: last.agent?.worker };
 }
@@ -57,7 +68,7 @@ function wireStates(run: Run, layout: Layout, groups: Map<string, Execution[]>):
   return out;
 }
 
-export function RunGraph({ run, selectedId, now, onSelect }: Props) {
+export function RunGraph({ run, selectedId, now, onSelect, onOpen, focusId }: Props) {
   const legacy = !run.graph;
   const topCount = legacy ? Object.values(run.executions).filter((e) => e.parent === "root").length : 0;
   const graphKey = run.graph ? layoutKey(run.graph) : `legacy:${run.id}:${topCount}`;
@@ -83,6 +94,8 @@ export function RunGraph({ run, selectedId, now, onSelect }: Props) {
     return m;
   }, [layout, groups]);
   const wireState = useMemo(() => wireStates(run, layout, groups), [run, layout, groups]);
+  // Double-click opens sub-runs only in graphs that have sub-pipelines; elsewhere it keeps zooming.
+  const hasSub = !!run.graph?.nodes.some((n) => n.kind === "pipeline");
 
   if (layout.nodes.length === 0) {
     return <div className="graph-empty">Nothing here yet.</div>;
@@ -90,7 +103,7 @@ export function RunGraph({ run, selectedId, now, onSelect }: Props) {
   return (
     <>
       {legacy && <div className="callout muted small legacy-note">Recorded with the old graph model — limited view (no ports, loops or activations).</div>}
-      <FlowGraph layout={layout} nodeState={nodeState} wireState={wireState} selectedId={selectedId} now={now} onSelect={onSelect} onToggleExpand={toggle} />
+      <FlowGraph layout={layout} nodeState={nodeState} wireState={wireState} selectedId={selectedId} now={now} onSelect={onSelect} onOpen={hasSub ? onOpen : undefined} onToggleExpand={toggle} focusId={focusId} />
     </>
   );
 }

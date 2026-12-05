@@ -173,7 +173,7 @@ export type ExecStatus = "pending" | "running" | "succeeded" | "failed" | "skipp
 
 /** "graph" | "loop" | "iteration" | "legacy" only occur in runs recorded before graph model v2;
  *  the UI still renders them until the port-based UI lands. */
-export type ExecKind = "pipeline" | "task" | "agent" | "if" | "any" | "graph" | "loop" | "iteration" | "legacy";
+export type ExecKind = "pipeline" | "task" | "agent" | "if" | "any" | "subpipeline" | "graph" | "loop" | "iteration" | "legacy";
 
 export type TurnState = "done" | "waiting_for_run" | "waiting_for_human" | "blocked" | "unfinished" | "interrupted" | "running";
 
@@ -218,6 +218,32 @@ export interface TaskInfo {
   pid?: number;
 }
 
+/** The child run (sub-run) of a sub-pipeline execution, mirrored on the parent's execution. */
+export interface SubRunInfo {
+  run_id: string;
+  /** The pipeline the sub-run runs. */
+  pipeline: string;
+  status: RunStatus;
+  /** Names of the sub-run's running nodes (a few at most), e.g. `["review#2", "tests#2"]`. */
+  active?: string[];
+  /** An execution of the sub-run waits for a human. */
+  awaiting_human?: boolean;
+  cost_usd: number;
+  /** Sub-run ids of earlier attempts (retries), oldest first. */
+  attempts?: string[];
+}
+
+/** Where a sub-run (the child run of a sub-pipeline node) comes from. */
+export interface RunParent {
+  run_id: string;
+  /** The parent's sub-pipeline execution (`<node>#<activation>`). */
+  exec_id: string;
+  /** 1 for a sub-run of a top-level run. */
+  depth: number;
+  /** Pipeline names of the ancestors, outermost first (the parent's own pipeline last). */
+  chain: string[];
+}
+
 /** Pre-v2 runs only. */
 export interface LoopInfo {
   iteration: number;
@@ -254,6 +280,8 @@ export interface Execution {
   awaiting_human?: boolean;
   /** Pre-v2 runs only. */
   loop?: LoopInfo;
+  /** Sub-pipeline executions: the sub-run of this activation. */
+  subrun?: SubRunInfo;
 }
 
 export interface Run {
@@ -276,9 +304,11 @@ export interface Run {
   error?: string;
   outputs: JsonValue;
   executions: Record<string, Execution>;
+  /** A sub-run: the run and sub-pipeline execution that started it. */
+  parent?: RunParent;
 }
 
-export type RunOrigin = "user" | "prime";
+export type RunOrigin = "user" | "prime" | "trigger" | "event" | "backlog" | "subpipeline";
 
 export interface RunSummary {
   id: string;
@@ -299,6 +329,8 @@ export interface RunSummary {
   cost_usd: number;
   /** The nodes running now (node ids); absent when none is. */
   active?: string[];
+  /** A sub-run: the run and sub-pipeline execution that started it. */
+  parent?: RunParent;
 }
 
 export type LogBody =

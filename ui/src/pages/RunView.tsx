@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
-import { ROOT_EXECUTION_ID, type Execution, type Run } from "../api/types";
+import { ROOT_EXECUTION_ID, type Execution, type RunSummary } from "../api/types";
 import { RunGraph } from "../components/RunGraph";
 import { ExecutionPanel } from "../components/ExecutionPanel";
 import { StatusPill } from "../components/common";
@@ -20,12 +20,9 @@ import { PinToggle } from "../components/PinToggle";
 import { useScopePins } from "../state/useScopePins";
 import { runPin, runRef } from "../util/pins";
 import { attemptOfRun, backlogCrumb, backlogOfRun } from "../util/backlog";
-
-function totalCost(run: Run): number {
-  let c = 0;
-  for (const e of Object.values(run.executions)) c += e.agent?.cost_usd ?? 0;
-  return c;
-}
+import { runCostInclSubRuns, subRunCrumbs, subRunNode, subRunOf } from "../util/subruns";
+import { navigate } from "../util/nav";
+import { pipelineHref, runHref } from "../util/routes";
 
 /** Run controls report failures in a browser alert. */
 function alertError(message: string | null) {
@@ -34,12 +31,14 @@ function alertError(message: string | null) {
 
 export function RunView({
   runId,
+  initialFocus = null,
   initialExec,
   initialMsg = null,
 }: {
   runId: string;
-  /** Deep link: `#/runs/<id>?exec=code%233`. */
+  /** Deep link: `?focus=<node>` selects and centres a node (the back action of a sub-run). */
   initialFocus?: string | null;
+  /** Deep link: `#/runs/<id>?exec=code%233`. */
   initialExec?: string | null;
   /** Deep link: `&msg=<seq>`, an entry of that execution's log. */
   initialMsg?: number | null;
@@ -74,8 +73,32 @@ export function RunView({
   const canPin = canControl && !!run?.project_id;
 
   /** Selected graph node (null = the pipeline itself) and the activation picked in it (null = follow the latest). */
-  const [selNode, setSelNode] = useState<string | null>(nodeOfExec(initialExec));
+  const [selNode, setSelNode] = useState<string | null>(initialFocus ?? nodeOfExec(initialExec));
   const [pick, setPick] = useState<string | null>(initialExec ?? null);
+  /** The node the view is centred on until another one is selected. */
+  const [focus, setFocus] = useState<string | null>(initialFocus);
+
+  // Sub-runs: the run summaries (sub-runs included) name a sub-run's ancestors in the crumb
+  // and add the sub-runs' costs to this run's total.
+  const hasSubRuns = !!run && (!!run.parent || Object.values(run.executions).some((e) => e.kind === "subpipeline"));
+  const [summaries, setSummaries] = useState<RunSummary[] | null>(null);
+  const liveRun = run?.status === "running";
+  useEffect(() => {
+    if (!hasSubRuns) return;
+    let alive = true;
+    const load = () =>
+      api
+        .runs(true)
+        .then((rs) => alive && setSummaries(rs))
+        .catch(() => {});
+    void load();
+    const t = liveRun ? setInterval(load, 10000) : undefined;
+    return () => {
+      alive = false;
+      if (t) clearInterval(t);
+    };
+  }, [runId, hasSubRuns, liveRun]);
+  const byId = useMemo(() => new Map((summaries ?? []).map((r) => [r.id, r])), [summaries]);
 
   const groups = useMemo(() => (run ? nodeExecutions(run) : new Map<string, Execution[]>()), [run?.executions, run?.graph]); // eslint-disable-line react-hooks/exhaustive-deps
   const activations = selNode ? (groups.get(selNode) ?? []) : [];
@@ -86,6 +109,18 @@ export function RunView({
     : pendingNode
       ? undefined
       : (activations.find((e) => e.id === pick) ?? activations[activations.length - 1] ?? (pick ? run.executions[pick] : undefined) ?? run.executions[ROOT_EXECUTION_ID] ?? Object.values(run.executions)[0]);
+
+  /** Double-click (or ↗) on a sub-pipeline node: its selected activation's sub-run, else the latest one's. */
+  const selectedForOpen = selected;
+  const openSubRun = useCallback(
+    (nodeId: string) => {
+      const list = groups.get(nodeId) ?? [];
+      const exec = selectedForOpen && selectedForOpen.node_id === nodeId ? selectedForOpen : list[list.length - 1];
+      const child = subRunOf(exec);
+      if (child) navigate(runHref(child));
+    },
+    [groups, selectedForOpen],
+  );
 
   // Keep the URL shareable without triggering a route change.
   const selectedExecId = selected?.id;
@@ -110,6 +145,8 @@ export function RunView({
 
   const running = run.status === "running" && canControl;
   const activationCount = [...groups.values()].reduce((n, l) => n + l.length, 0);
+  const cost = runCostInclSubRuns(run, summaries);
+  const subNode = run.parent ? subRunNode(run.parent) : null;
 
   return (
     <div className="runview">
@@ -117,13 +154,25 @@ export function RunView({
         className="run-header"
         crumbs={
           run.project_id
-            ? [...projectCrumbs(run.project_id, projName?.name, projName?.deleted, { label: "Runs", href: "#/runs" }), ...(inner ? [backlogCrumb(inner, attempt)] : [])]
-            : backCrumb("Runs", "#/runs")
+            ? [
+                ...projectCrumbs(run.project_id, projName?.name, projName?.deleted, { label: "Runs", href: "#/runs" }),
+                ...(inner ? [backlogCrumb(inner, attempt)] : []),
+                ...subRunCrumbs(run.parent, byId),
+              ]
+            : run.parent
+              ? [{ label: "Runs", href: "#/runs" }, ...subRunCrumbs(run.parent, byId)]
+              : backCrumb("Runs", "#/runs")
         }
-        title={run.label || run.pipeline_name}
+        title={subNode ?? (run.label || run.pipeline_name)}
+        titleTip={run.label}
         badges={
           <>
-            {run.label && <span className="muted">{run.pipeline_name}</span>}
+            {subNode && (
+              <span className="tag" title={`A sub-run: node ${subNode} of its parent run runs the pipeline ${run.pipeline_name}`}>
+                sub-run
+              </span>
+            )}
+            {(run.label || subNode) && <span className="muted">{run.pipeline_name}</span>}
             <span className="mono muted small">{run.id}</span>
             {run.created_by && <span className="muted small">by {run.created_by}</span>}
             {run.worktree && (
@@ -135,8 +184,9 @@ export function RunView({
             <span className="run-stat" title="Elapsed">
               ⏱ {elapsed(run.created_at, run.ended_at, now)}
             </span>
-            <span className="run-stat" title="Agent cost">
-              {fmtCost(totalCost(run))}
+            <span className="run-stat" title={cost.sub > 0 ? `Agent cost incl. sub-runs (this run ${fmtCost(cost.own)}, sub-runs ${fmtCost(cost.sub)})` : "Agent cost"}>
+              {fmtCost(cost.own + cost.sub)}
+              {cost.sub > 0 && <span className="muted small"> incl. sub-runs</span>}
             </span>
             <span className="run-stat mono small" title="Workspace">
               {run.workspace}
@@ -177,17 +227,23 @@ export function RunView({
             <span className="muted small">
               {run.graph ? `${run.graph.nodes.length} nodes · ${activationCount} activations` : "old graph model"}
             </span>
-            <span className="muted small">click a node to inspect it · click the background for the run</span>
+            <span className="muted small">
+              click a node to inspect it · click the background for the run{run.graph?.nodes.some((n) => n.kind === "pipeline") ? " · double-click a sub-pipeline to open its sub-run" : ""}
+            </span>
           </div>
           <div className="graph-canvas">
             <RunGraph
               run={run}
               selectedId={selNode}
               now={now}
+              focusId={focus}
               onSelect={(id) => {
+                // Clicking the selected node again keeps the activation picked in it.
+                if (id !== selNode) setPick(null);
+                if (id !== focus) setFocus(null);
                 setSelNode(id);
-                setPick(null);
               }}
+              onOpen={openSubRun}
             />
           </div>
         </div>
@@ -215,7 +271,7 @@ export function RunView({
                 </div>
               </div>
               <div className="panel-scroll gview-side-inline">
-                <NodeInspector node={pendingNode} view={run.graph} id={pendingNode.id} />
+                <NodeInspector node={pendingNode} view={run.graph} id={pendingNode.id} onOpenPipeline={(name) => navigate(pipelineHref(run.project_id ?? null, name))} />
               </div>
             </div>
           ) : (

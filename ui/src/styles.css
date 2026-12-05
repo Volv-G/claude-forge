@@ -416,6 +416,9 @@ textarea {
 .kind-pipeline {
   --k: var(--k-pipeline);
 }
+.kind-subpipeline {
+  --k: var(--k-graph);
+}
 
 /* ------------------------------------------------------------ tables */
 .table {
@@ -1497,3 +1500,12 @@ textarea {
     max-width: 30vw;
   }
 }
+
+/* A sub-pipeline execution's sub-run (run view side panel). */
+.subrun-box { white-space: normal; display: flex; flex-direction: column; gap: 4px; }
+.subrun-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.subrun-line .btn { margin-left: auto; }
+/* The run list's "N sub-runs" chip and the indented sub-run rows. */
+button.subrun-chip { cursor: pointer; margin-left: 6px; font: inherit; font-size: 11px; font-weight: 400; }
+button.subrun-chip.open { border-color: var(--accent); }
+.runs-table tr.subrun-row td { background: color-mix(in srgb, var(--bg-3) 50%, transparent); }

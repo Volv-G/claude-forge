@@ -55,6 +55,7 @@ const KIND_ICON: Record<string, string> = {
   agent: "✦",
   if: "◇",
   any: "⤓",
+  subpipeline: "⧉",
   legacy: "▦",
 };
 
@@ -64,6 +65,8 @@ const NowContext = createContext(0);
 const ToggleContext = createContext<(id: string) => void>(() => {});
 /** Whether ports can be dragged onto each other (backlog graph: drag a dependency). */
 const ConnectContext = createContext(false);
+/** Opening a node (the ↗ of a sub-pipeline card); absent when the view opens nothing. */
+const OpenContext = createContext<((id: string) => void) | undefined>(undefined);
 
 type GData = { pn: PNode; state?: NodeState; selected: boolean };
 type GNode = Node<GData, "g">;
@@ -83,6 +86,7 @@ const GraphNodeView = memo(function GraphNodeView({ data }: NodeProps<GNode>) {
   const now = useContext(NowContext);
   const toggle = useContext(ToggleContext);
   const connectable = useContext(ConnectContext);
+  const open = useContext(OpenContext);
   const dim = state?.status === "skipped" || state?.status === "superseded";
   const never = state !== undefined && state.count === 0;
   const st = state?.status ?? undefined;
@@ -115,6 +119,23 @@ const GraphNodeView = memo(function GraphNodeView({ data }: NodeProps<GNode>) {
       </span>
       {pn.shape === "if" && <span className="gnode-kind">if</span>}
       {pn.shape === "any" && <span className="gnode-kind">any</span>}
+      {pn.shape === "subpipeline" &&
+        (open ? (
+          <button
+            className="gnode-open nodrag"
+            title={`Open ${pn.sub ?? "the sub-pipeline"} (or double-click the node)`}
+            onClick={(e) => {
+              e.stopPropagation();
+              open(pn.id);
+            }}
+          >
+            ↗
+          </button>
+        ) : (
+          <span className="gnode-open" title={`Sub-pipeline ${pn.sub ?? ""}`}>
+            ↗
+          </span>
+        ))}
       {state && state.count > 0 && (
         <span className="gnode-count" title={`${state.count} activation${state.count === 1 ? "" : "s"}`}>
           ×{state.count}
@@ -261,13 +282,15 @@ export interface FlowGraphProps {
   onToggleExpand?: (id: string) => void;
   /** Dragging from an output port to an input port: `from` is the node the arrow starts at. */
   onConnect?: (from: string, to: string) => void;
+  /** A node to centre the view on instead of fitting the whole graph (back from a sub-run). */
+  focusId?: string | null;
 }
 
 function stateSig(s?: NodeState): string {
   return s ? `${s.count}|${s.status}|${s.started_at}|${s.ended_at}|${s.attempt}|${s.note}|${s.worker}` : "";
 }
 
-function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, onOpen, onToggleExpand, onConnect }: FlowGraphProps) {
+function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, onOpen, onToggleExpand, onConnect, focusId }: FlowGraphProps) {
   // Reuse each node object until its state, selection or position changes: React Flow
   // re-adopts every node whose object changed, and doing that needlessly made it
   // intermittently treat nodes as unmeasured (hidden nodes, missing edges). Nodes have
@@ -321,12 +344,17 @@ function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, on
     return list;
   }, [layout, wireState, selectedId]);
 
+  // A focused node is centred (at most at 100 %) instead of fitting the whole graph.
+  const focusRef = useRef<string | null>(null);
+  focusRef.current = focusId && layout.positions.has(focusId) ? focusId : null;
+  const fitOptions = (duration: number) => (focusRef.current ? { ...FIT_VIEW, duration, nodes: [{ id: focusRef.current }] } : { ...FIT_VIEW, duration });
+
   // Refit when the structure changes.
   const { fitView } = useReactFlow();
   useEffect(() => {
-    const t = setTimeout(() => void fitView({ ...FIT_VIEW, duration: 150 }), 30);
+    const t = setTimeout(() => void fitView(fitOptions(150)), 30);
     return () => clearTimeout(t);
-  }, [layout.key, fitView]);
+  }, [layout.key, fitView, focusId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Refit when the canvas changes size (the side panel appearing, the window resizing),
   // so the graph never ends up off-centre or cut off.
@@ -337,17 +365,18 @@ function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, on
     let t: ReturnType<typeof setTimeout>;
     const ro = new ResizeObserver(() => {
       clearTimeout(t);
-      t = setTimeout(() => void fitView({ ...FIT_VIEW, duration: 0 }), 120);
+      t = setTimeout(() => void fitView(fitOptions(0)), 120);
     });
     ro.observe(domNode);
     return () => {
       ro.disconnect();
       clearTimeout(t);
     };
-  }, [fitView]);
+  }, [fitView]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <NowContext.Provider value={now}>
+      <OpenContext.Provider value={onOpen}>
       <ConnectContext.Provider value={!!onConnect}>
       <ToggleContext.Provider value={onToggleExpand ?? noop}>
       <div ref={wrapRef} className="flow-fill">
@@ -376,6 +405,7 @@ function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, on
       </div>
       </ToggleContext.Provider>
       </ConnectContext.Provider>
+      </OpenContext.Provider>
     </NowContext.Provider>
   );
 }

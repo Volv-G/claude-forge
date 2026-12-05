@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { Execution, LogEntry, Run } from "../api/types";
+import type { Execution, LogEntry, Run, SubRunInfo } from "../api/types";
 import { Copyable, JsonView, KV, Section, StatusPill } from "./common";
 import { LogView } from "./LogView";
 import { agentHref, placeLabel, workerLabel } from "../util/agents";
@@ -11,6 +11,8 @@ import { execPin, execRef } from "../util/pins";
 import type { ScopePins } from "../state/useScopePins";
 import { useLogPins } from "../state/useLogPins";
 import { PinToggle } from "./PinToggle";
+import { runHref } from "../util/routes";
+import { subRunText } from "../util/subruns";
 
 interface Props {
   run: Run;
@@ -102,6 +104,7 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
         {exec.error && <div className="callout error">{exec.error}</div>}
         {exec.skip_reason && <div className="callout muted">{exec.status === "superseded" ? exec.skip_reason : `skipped: ${exec.skip_reason}`}</div>}
         {err && <div className="callout error">{err}</div>}
+        {exec.subrun && <SubRunBox sub={exec.subrun} />}
 
         <KV
           rows={[
@@ -168,6 +171,34 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
       </div>
 
       {canControl && exec.agent?.accepts_input && <MessageBox runId={run.id} executionId={exec.id} />}
+    </div>
+  );
+}
+
+/** A sub-pipeline execution's sub-run: what it is doing, a link to open it, earlier attempts. */
+function SubRunBox({ sub }: { sub: SubRunInfo }) {
+  return (
+    <div className="callout subrun-box">
+      <div className="subrun-line">
+        <span className="wrap">{subRunText(sub)}</span>
+        <span className="muted small">{fmtCost(sub.cost_usd)}</span>
+        <a className="btn small" href={runHref(sub.run_id)} title="Open the sub-run (or double-click the node)">
+          Open ↗
+        </a>
+      </div>
+      {sub.attempts && sub.attempts.length > 0 && (
+        <div className="muted small">
+          earlier attempts:{" "}
+          {sub.attempts.map((id, i) => (
+            <span key={id}>
+              {i > 0 && ", "}
+              <a className="mono" href={runHref(id)}>
+                {id}
+              </a>
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

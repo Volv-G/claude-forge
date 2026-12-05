@@ -146,7 +146,8 @@ export const api = {
   pipelines: () => request<PipelineListItem[]>("GET", "api/pipelines"),
   pipeline: (name: string) => request<PipelineDetail>("GET", `api/pipelines/${enc(name)}`),
   validate: (yaml: string) => request<ValidateResponse>("POST", "api/validate", { yaml }),
-  runs: () => request<RunSummary[]>("GET", "api/runs"),
+  /** Top-level runs; `withSubRuns`: sub-runs too (`top_level=false`). */
+  runs: (withSubRuns = false) => request<RunSummary[]>("GET", withSubRuns ? "api/runs?top_level=false" : "api/runs"),
   run: (id: string) => request<Run>("GET", `api/runs/${enc(id)}`),
   startRun: (req: StartRunRequest) => request<Run>("POST", "api/runs", req),
   cancelRun: (id: string) => request<RunSummary>("POST", `api/runs/${enc(id)}/cancel`),
