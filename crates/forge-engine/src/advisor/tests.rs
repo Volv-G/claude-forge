@@ -165,12 +165,13 @@ async fn a_slow_failing_or_panicking_advisor_falls_back_and_never_fails_the_turn
     // slower than the timeout
     let (slow, _) = {
         let calls = Arc::new(AtomicU32::new(0));
-        (Arc::new(Fixed { model: "opus", difficulty: 5, delay: Duration::from_millis(600), fail: false, calls: calls.clone() }), calls)
+        (Arc::new(Fixed { model: "opus", difficulty: 5, delay: Duration::from_millis(2500), fail: false, calls: calls.clone() }), calls)
     };
     let adv = advisor(slow, Some(Duration::from_millis(50)), &d);
     let started = Instant::now();
     let v = adv.decide(ask(SelectionMode::Auto, request())).await;
-    assert!(started.elapsed() < Duration::from_millis(500), "the turn must not wait for a slow advisor");
+    // (wide margins: a loaded build machine must not fail this; the advisor takes 2.5 s)
+    assert!(started.elapsed() < Duration::from_millis(1500), "the turn must not wait for a slow advisor: {:?}", started.elapsed());
     assert_eq!((v.model.as_deref(), v.source), (Some("sonnet"), ModelSource::Default));
     let line = std::fs::read_to_string(adv.log().path("demo")).unwrap();
     assert!(line.contains("took longer than"), "{line}");
@@ -197,11 +198,12 @@ async fn a_slow_failing_or_panicking_advisor_falls_back_and_never_fails_the_turn
 async fn advise_mode_never_delays_the_turn_and_logs_the_decision_when_it_arrives() {
     let d = dir("advise");
     let calls = Arc::new(AtomicU32::new(0));
-    let slow = Arc::new(Fixed { model: "opus", difficulty: 5, delay: Duration::from_millis(400), fail: false, calls: calls.clone() });
+    let slow = Arc::new(Fixed { model: "opus", difficulty: 5, delay: Duration::from_millis(2000), fail: false, calls: calls.clone() });
     let adv = advisor(slow, None, &d);
     let started = Instant::now();
     let v = adv.decide(ask(SelectionMode::Advise, request())).await;
-    assert!(started.elapsed() < Duration::from_millis(200), "shadow mode must not wait: {:?}", started.elapsed());
+    // (wide margins: a loaded build machine must not fail this; the advisor takes 2 s)
+    assert!(started.elapsed() < Duration::from_millis(1200), "shadow mode must not wait: {:?}", started.elapsed());
     // the turn runs with the `off` resolution, linked to the decision it will get
     assert_eq!((v.model.as_deref(), v.source), (Some("sonnet"), ModelSource::Default));
     let id = v.advice_id.clone().unwrap();
