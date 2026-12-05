@@ -500,12 +500,14 @@ impl Sched {
     }
 
     /// An `any` node just fired round `count`: activations still running on an
-    /// older round of it are obsolete. Cancel them (they end `superseded`).
-    pub(super) fn supersede(&mut self, any: &str, count: u32) -> Vec<String> {
+    /// older round of it are obsolete. Cancel them (they end `superseded`); `before_cancel`
+    /// gets each victim's execution id just before its token fires.
+    pub(super) fn supersede(&mut self, any: &str, count: u32, mut before_cancel: impl FnMut(&str)) -> Vec<String> {
         let mut out = Vec::new();
         for (id, n) in self.nodes.iter_mut() {
             if n.running && n.run_stamp.get(any).is_some_and(|c| *c < count) {
                 n.superseded = true;
+                before_cancel(&n.run_exec);
                 if let Some(t) = &n.run_cancel {
                     t.cancel();
                 }
@@ -813,9 +815,9 @@ nodes:
             f.run_exec = "f#1".into();
             f.run_cancel = Some(token.clone());
         }
-        assert!(s.supersede("w", 1).is_empty(), "same round is not superseded");
+        assert!(s.supersede("w", 1, |_| {}).is_empty(), "same round is not superseded");
         assert!(!token.is_cancelled());
-        let victims = s.supersede("w", 2);
+        let victims = s.supersede("w", 2, |_| {});
         assert_eq!(victims.len(), 1);
         assert!(token.is_cancelled());
         assert!(s.nodes["f"].superseded);

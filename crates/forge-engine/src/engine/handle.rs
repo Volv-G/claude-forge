@@ -38,6 +38,8 @@ pub(super) struct RunCtx {
     pub(super) insights_projects: String,
     /// The model advisor (docs/design/self-improvement.md section 7).
     pub(super) advisor: Arc<crate::advisor::Advisor>,
+    /// Starts and controls the child runs of sub-pipeline nodes.
+    pub(super) children: Arc<dyn ChildRuns>,
 }
 
 #[derive(Debug, Clone)]

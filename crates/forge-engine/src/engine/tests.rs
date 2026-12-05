@@ -425,3 +425,59 @@ async fn a_sub_run_uses_its_parents_snapshot_and_records_its_parent() {
     assert_eq!(children[0].parent, run.parent);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sub_runs_emit_no_run_events_on_the_bus() {
+    let (engine, root, pipes) = subrun_engine("bus");
+    std::fs::write(pipes.join("inner.yaml"), "name: inner\nnodes:\n  t: { task: { shell: bash, script: printf hi } }\noutput_values:\n  v: t.stdout\n").unwrap();
+    let req = StartRunRequest { yaml: Some("name: outer\nnodes:\n  sub: { pipeline: inner }\noutput_values:\n  v: sub.v\n".into()), project: Some("demo".into()), ..Default::default() };
+    let run = engine.start_run(req).unwrap();
+    let r = finished(&engine, &run.id).await;
+    assert_eq!(r.status, RunStatus::Succeeded, "{:?}", r.executions);
+    assert_eq!(r.outputs["v"], json!("hi"));
+    let child = r.executions["sub#1"].subrun.as_ref().unwrap().run_id.clone();
+    assert_eq!(engine.get_run(&child).unwrap().status, RunStatus::Succeeded);
+    let filter = crate::events::EventFilter { type_prefix: Some("run.".into()), source: None };
+    let runs: Vec<String> = engine.events().recent("demo", 50, &filter).iter().filter_map(|e| e.source.id.clone()).collect();
+    assert_eq!(runs, [run.id.clone()], "only the parent reports its end");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A [`ChildRuns`] whose child has already ended; it never emits an event for it.
+struct EndedChild;
+
+impl ChildRuns for EndedChild {
+    fn subscribe(&self) -> broadcast::Receiver<GlobalEvent> {
+        unreachable!()
+    }
+    fn start(&self, _: StartRunRequest) -> Result<Run, EngineError> {
+        unreachable!()
+    }
+    fn status(&self, _: &str) -> Option<ChildState> {
+        Some(ChildState { status: RunStatus::Succeeded, active: vec![], awaiting_human: false, cost_usd: 0.25, outputs: json!({"v": 1}), error: None })
+    }
+    fn cancel(&self, _: &str, _: &str) {}
+    fn set_paused(&self, _: &str, _: bool) {}
+}
+
+#[tokio::test]
+async fn a_lagged_receiver_reconciles_with_the_registry() {
+    // The receiver lagged past the child's terminal event: the state read finds the end at
+    // once instead of waiting for the next periodic reconciliation.
+    let (tx, mut rx) = broadcast::channel(1);
+    for i in 0..3 {
+        let _ = tx.send(GlobalEvent::Execution { run_id: format!("other-{i}"), project_id: None, origin: None, execution: Box::new(Execution::new("x#1".into(), None, "x".into(), "x".into(), ExecKind::Task)) });
+    }
+    let t0 = std::time::Instant::now();
+    let followed = tokio::time::timeout(Duration::from_secs(10), follow(&EndedChild, "child", &mut rx, &CancellationToken::new(), &|_| {})).await.expect("follow returned");
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    match followed {
+        Followed::Ended(s) => assert_eq!((s.status, s.outputs), (RunStatus::Succeeded, json!({"v": 1}))),
+        Followed::Cancelled => panic!("not cancelled"),
+    }
+    // A fired parent token returns at once.
+    let (_tx, mut rx) = broadcast::channel::<GlobalEvent>(4);
+    let token = CancellationToken::new();
+    token.cancel();
+    assert!(matches!(follow(&EndedChild, "child", &mut rx, &token, &|_| {}).await, Followed::Cancelled));
+}

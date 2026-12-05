@@ -79,7 +79,11 @@ pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: 
                             sched.cancel_all();
                         } else if fired {
                             let count = sched.nodes[&id].firings;
-                            for victim in sched.supersede(&id, count) {
+                            let reason = format!("was superseded by round {count}");
+                            let victims = sched.supersede(&id, count, |exec| {
+                                ctx.run.cancel_reasons.lock().unwrap().insert(exec.to_string(), reason.clone());
+                            });
+                            for victim in victims {
                                 ctx.sink(ROOT_EXECUTION_ID).system(format!("{victim} superseded: `{id}` started round {count}"));
                             }
                         }
@@ -228,7 +232,10 @@ pub(super) fn finish_run(ctx: &RunCtx, status: ExecStatus, outputs: Value, out_e
         }
     });
     let run = ctx.run.state.lock().unwrap().clone();
-    emit_run_finished(&ctx.events, &run);
+    // A sub-run's end reaches others through its parent, which emits its own (design 4.5).
+    if run.parent.is_none() {
+        emit_run_finished(&ctx.events, &run);
+    }
 }
 
 /// `run.finished` / `run.failed` / `run.cancelled` for a run of a project.
@@ -313,6 +320,7 @@ pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<Resolve
             e.error = None;
         });
         let attempt_token = cancel.child_token();
+        ctx.run.cancel_reasons.lock().unwrap().remove(&exec_id);
         {
             let mut controls = ctx.run.controls.lock().unwrap();
             controls.insert(exec_id.clone(), ExecControl { cancel: attempt_token.clone(), input: None });
@@ -324,6 +332,7 @@ pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<Resolve
                 tokio::select! {
                     r = &mut fut => r,
                     _ = tokio::time::sleep(std::time::Duration::from_secs(secs)) => {
+                        ctx.run.cancel_reasons.lock().unwrap().insert(exec_id.clone(), format!("timed out after {secs}s"));
                         attempt_token.cancel();
                         let _ = fut.await;
                         Outcome::failed(Value::Null, format!("timed out after {secs}s"))
@@ -363,7 +372,7 @@ pub(super) fn run_impl(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<ResolvedNode>,
             NodeImpl::Task(t) | NodeImpl::If(t) => run_task(&ctx, &exec_id, t, &rn.declared_outputs, scope, cancel).await,
             NodeImpl::Agent(a) => run_agent(&ctx, &exec_id, a, &rn.declared_outputs, scope, cancel).await,
             NodeImpl::Any(_) => Outcome::failed(Value::Null, "an `any` node has nothing to run"),
-            NodeImpl::Pipeline { name, .. } => Outcome::failed(Value::Null, format!("sub-pipeline nodes can't run yet (pipeline `{name}`)")),
+            NodeImpl::Pipeline { name, spec } => run_subpipeline(&ctx, &exec_id, &rn, name, spec, scope, cancel).await,
         }
     }
     .boxed()

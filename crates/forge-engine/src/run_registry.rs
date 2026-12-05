@@ -151,6 +151,9 @@ pub struct RunHandle {
     pub(crate) cancel: CancellationToken,
     pub(crate) paused_tx: watch::Sender<bool>,
     pub(crate) controls: Mutex<HashMap<String, ExecControl>>,
+    /// Why a cancel token fired, by execution id (`root` for the whole run), e.g. "was
+    /// superseded by round 3": a sub-pipeline node passes it on to its child run.
+    pub(crate) cancel_reasons: Mutex<HashMap<String, String>>,
     pub(crate) persist: RunPersist,
 }
 
@@ -170,6 +173,7 @@ impl RunHandle {
             cancel: CancellationToken::new(),
             paused_tx,
             controls: Mutex::new(HashMap::new()),
+            cancel_reasons: Mutex::new(HashMap::new()),
         })
     }
 
@@ -407,7 +411,14 @@ impl RunRegistry {
     /// Cancel a run. Whether it is still running is decided under the same lock as the act.
     pub fn cancel_run(&self, run_id: &str, actor: &str) -> Result<RunSummary, EngineError> {
         let h = self.handle(run_id)?;
-        h.act_live(format!("run cancelled by {actor}"), |h, _| {
+        h.cancel_reasons.lock().unwrap().entry(ROOT_EXECUTION_ID.to_string()).or_insert_with(|| format!("cancelled by {actor}"));
+        self.cancel_run_because(run_id, format!("run cancelled by {actor}"))
+    }
+
+    /// Cancel a run, logging `log_text` on its root (a parent cancelling its sub-run says why).
+    pub(crate) fn cancel_run_because(&self, run_id: &str, log_text: String) -> Result<RunSummary, EngineError> {
+        let h = self.handle(run_id)?;
+        h.act_live(log_text, |h, _| {
             h.cancel.cancel();
             // Wake a paused scheduler so it can observe the cancellation.
             let _ = h.paused_tx.send_replace(false);
@@ -415,13 +426,20 @@ impl RunRegistry {
         })
     }
 
+    /// Pause or resume a run and, recursively, its running sub-runs.
     pub fn set_paused(&self, run_id: &str, paused: bool, actor: &str) -> Result<RunSummary, EngineError> {
         let h = self.handle(run_id)?;
-        h.act_live(format!("run {} by {actor}", if paused { "paused" } else { "resumed" }), |h, run| {
+        let summary = h.act_live(format!("run {} by {actor}", if paused { "paused" } else { "resumed" }), |h, run| {
             let _ = h.paused_tx.send_replace(paused);
             run.paused = paused;
             true
-        })
+        })?;
+        for child in self.children(run_id) {
+            if self.run_status(&child) == Some(RunStatus::Running) {
+                let _ = self.set_paused(&child, paused, actor);
+            }
+        }
+        Ok(summary)
     }
 
     pub fn cancel_execution(&self, run_id: &str, exec_id: &str, actor: &str) -> Result<(), EngineError> {
@@ -434,6 +452,7 @@ impl RunRegistry {
             .map(|c| c.cancel.clone())
             .ok_or_else(|| EngineError::Conflict(format!("execution `{exec_id}` is not running")))?;
         h.log(exec_id, LogBody::System { text: format!("cancelled by {actor}") });
+        h.cancel_reasons.lock().unwrap().insert(exec_id.to_string(), format!("was cancelled by {actor}"));
         token.cancel();
         Ok(())
     }

@@ -52,6 +52,7 @@ mod approval;
 mod advice;
 mod improvements;
 mod agent_mcp;
+mod subpipeline;
 #[cfg(test)]
 mod tests;
 
@@ -63,6 +64,7 @@ use drive::*;
 use task::*;
 use agent::*;
 use agent_mcp::*;
+use subpipeline::*;
 
 // ---------------------------------------------------------------------------
 // Configuration & public API types
@@ -791,7 +793,8 @@ impl Engine {
             arguments: Value::Object(arguments.clone()),
             workspace: workspace.display().to_string(),
             status: RunStatus::Running,
-            paused: false,
+            // A sub-run started while its parent is paused starts paused.
+            paused: parent.as_ref().and_then(|p| self.inner.registry.find(&p.run_id)).is_some_and(|h| *h.paused_tx.borrow()),
             created_at: Utc::now(),
             ended_at: None,
             error: None,
@@ -825,6 +828,7 @@ impl Engine {
             extra_env,
             insights_projects,
             advisor: self.inner.advisor.read().unwrap().clone(),
+            children: Arc::new(EngineChildren(Arc::downgrade(&self.inner))),
         });
         let inner = self.inner.clone();
         let run_id = id.clone();

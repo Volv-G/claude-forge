@@ -54,6 +54,7 @@ async fn wait(engine: &Engine, id: &str) -> Run {
 fn start(engine: &Engine, req: StartRunRequest) -> String {
     match engine.start_run(req) {
         Ok(r) => r.id,
+        Err(EngineError::Invalid { message, diagnostics }) => panic!("start failed: {message}: {diagnostics:?}"),
         Err(e) => panic!("start failed: {e}"),
     }
 }
@@ -881,4 +882,293 @@ async fn dev_loop_build_always_failing_never_runs_tests() {
     assert_eq!(run.status, RunStatus::Failed, "{}", dump(&run));
     assert_eq!(count(&run, "test", ExecStatus::Succeeded), 0, "{}", dump(&run));
     assert_eq!(count(&run, "done", ExecStatus::Succeeded), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Sub-pipelines (docs/design/subpipelines.md section 4): task-only inner pipelines.
+// ---------------------------------------------------------------------------
+
+/// An engine whose library holds the given pipelines (in a folder of its own, removed on drop).
+struct SubEngine {
+    engine: Engine,
+    root: PathBuf,
+}
+
+impl Drop for SubEngine {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root); // our own unique folder
+    }
+}
+
+fn sub_engine(tag: &str, pipelines: &[(&str, &str)], max_tasks: usize) -> SubEngine {
+    let root = std::env::temp_dir().join(format!("forge-test-sub-{tag}-{}-{}", std::process::id(), rand_suffix()));
+    let pipes = root.join("pipelines");
+    std::fs::create_dir_all(&pipes).unwrap();
+    for (name, yaml) in pipelines {
+        std::fs::write(pipes.join(format!("{name}.yaml")), yaml).unwrap();
+    }
+    let engine = Engine::new(EngineConfig {
+        data_dir: root.join("data"),
+        pipeline_dirs: vec![pipes],
+        component_dirs: vec![],
+        claude_bin: None,
+        max_parallel_agents: 1,
+        max_parallel_tasks: max_tasks,
+        strip_api_key: true,
+        default_workspace: std::env::temp_dir(),
+    })
+    .expect("engine");
+    SubEngine { engine, root }
+}
+
+fn rand_suffix() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+}
+
+/// Poll until `f` holds (up to ~20 s).
+async fn until(what: &str, mut f: impl FnMut() -> bool) {
+    for _ in 0..400 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// The child run id of a sub-pipeline execution, once it has one.
+fn subrun_id(engine: &Engine, run: &str, exec: &str) -> Option<String> {
+    engine.get_run(run).ok()?.executions.get(exec)?.subrun.as_ref().map(|s| s.run_id.clone())
+}
+
+fn root_log(engine: &Engine, run: &str) -> String {
+    engine.read_log(run, "root").unwrap().iter().map(|e| serde_json::to_string(&e.body).unwrap()).collect::<Vec<_>>().join("\n")
+}
+
+const INNER_ECHO: &str = r#"
+name: inner
+inputs:
+  - { name: x, type: string }
+nodes:
+  t: { task: { shell: bash, env: { X: "{{ inputs.x }}" }, script: 'printf "inner:%s" "$X"' }, inputs: { x: pipeline.x } }
+output_values:
+  v: t.stdout
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subpipeline_success_passes_outputs_and_links_the_child() {
+    let f = sub_engine("ok", &[("inner", INNER_ECHO)], 4);
+    let outer = r#"
+name: outer
+nodes:
+  sub: { pipeline: inner, inputs: { x: pipeline.x }, display_name: step }
+  after: { task: { shell: bash, env: { V: "{{ inputs.v }}" }, script: 'printf "got:%s" "$V"' }, inputs: { v: sub.v } }
+inputs:
+  - { name: x, type: string }
+output_values:
+  v: sub.v
+  child: sub.run_id
+  status: sub.status
+  after: after.stdout
+"#;
+    let run = run_yaml(&f.engine, outer, args(&[("x", json!("hi"))])).await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    assert_eq!(run.outputs["v"], json!("inner:hi"));
+    assert_eq!(run.outputs["after"], json!("got:inner:hi"));
+    assert_eq!(run.outputs["status"], json!("succeeded"));
+    let exec = &run.executions["sub#1"];
+    assert_eq!(exec.kind, forge_engine::model::ExecKind::Subpipeline);
+    assert!(exec.outputs.get("cost_usd").is_some_and(Value::is_number), "{}", dump(&run));
+    let sub = exec.subrun.as_ref().expect("subrun");
+    assert_eq!((sub.pipeline.as_str(), sub.status), ("inner", RunStatus::Succeeded));
+    assert!(sub.attempts.is_empty());
+    assert_eq!(run.outputs["child"], json!(sub.run_id));
+    // The child is an ordinary run, linked to its parent.
+    let child = f.engine.get_run(&sub.run_id).unwrap();
+    assert_eq!(child.status, RunStatus::Succeeded);
+    assert_eq!(child.origin, Some(forge_engine::model::RunOrigin::Subpipeline));
+    assert_eq!(child.label.as_deref(), Some("outer › step"));
+    let parent = child.parent.as_ref().expect("parent");
+    assert_eq!((parent.run_id.as_str(), parent.exec_id.as_str(), parent.depth), (run.id.as_str(), "sub#1", 1));
+    assert_eq!(parent.chain, ["outer"]);
+    assert_eq!(f.engine.child_runs(&run.id).iter().map(|s| s.id.clone()).collect::<Vec<_>>(), [sub.run_id.clone()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subpipeline_failure_is_retried_with_a_new_child_run() {
+    let failing = "name: broken\nnodes:\n  t: { task: { shell: bash, script: 'echo boom >&2; exit 3' } }\n";
+    let f = sub_engine("fail", &[("broken", failing)], 4);
+    let outer = "name: outer\nnodes:\n  sub: { pipeline: broken, retries: 1 }\n";
+    let run = run_yaml(&f.engine, outer, Map::new()).await;
+    assert_eq!(run.status, RunStatus::Failed, "{}", dump(&run));
+    let exec = &run.executions["sub#1"];
+    assert_eq!(exec.status, ExecStatus::Failed);
+    assert_eq!(exec.attempt, 2);
+    let err = exec.error.clone().unwrap_or_default();
+    assert!(err.starts_with("sub-pipeline `broken` failed:"), "{err}");
+    let sub = exec.subrun.as_ref().expect("subrun");
+    assert_eq!(sub.attempts.len(), 1, "the first attempt's child is kept: {sub:?}");
+    assert_ne!(sub.attempts[0], sub.run_id);
+    let first = f.engine.get_run(&sub.attempts[0]).unwrap();
+    let second = f.engine.get_run(&sub.run_id).unwrap();
+    assert_eq!((first.status, second.status), (RunStatus::Failed, RunStatus::Failed));
+    assert_eq!(second.label.as_deref(), Some("outer › sub (attempt 2)"));
+    assert_eq!(f.engine.child_runs(&run.id).len(), 2);
+}
+
+const INNER_SLOW: &str = r#"
+name: slow
+inputs:
+  - { name: secs, type: string, default: "60" }
+nodes:
+  wait: { task: { shell: bash, env: { S: "{{ inputs.secs }}" }, script: 'sleep "$S"; echo slept' }, inputs: { secs: pipeline.secs } }
+output_values:
+  out: wait.stdout
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_the_parent_cancels_the_child() {
+    let f = sub_engine("cancel", &[("slow", INNER_SLOW)], 4);
+    let id = start(&f.engine, StartRunRequest { yaml: Some("name: outer\nnodes:\n  sub: { pipeline: slow }\n".into()), ..Default::default() });
+    until("the child's task to run", || {
+        subrun_id(&f.engine, &id, "sub#1").and_then(|c| f.engine.get_run(&c).ok()).is_some_and(|c| c.executions.get("wait#1").is_some_and(|e| e.status == ExecStatus::Running))
+    })
+    .await;
+    let child = subrun_id(&f.engine, &id, "sub#1").unwrap();
+    f.engine.cancel_run(&id, "tester").unwrap();
+    let run = wait(&f.engine, &id).await;
+    assert_eq!(run.status, RunStatus::Cancelled, "{}", dump(&run));
+    assert_eq!(status(&run, "sub#1"), ExecStatus::Cancelled);
+    let c = wait(&f.engine, &child).await;
+    assert_eq!(c.status, RunStatus::Cancelled);
+    let log = root_log(&f.engine, &child);
+    assert!(log.contains("cancelled: parent `outer` node `sub` was cancelled with its run (cancelled by tester)"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outer_any_round_supersedes_the_child() {
+    let f = sub_engine("supersede", &[("slow", INNER_SLOW)], 4);
+    // Round 1 starts a slow child; `kick` starts round 2 a second later, which supersedes it.
+    let outer = r#"
+name: outer
+inputs:
+  - { name: go, type: boolean, default: true }
+nodes:
+  loop:
+    any: { max_activations: 2 }
+    inputs: { start: pipeline.go, again: kick.primary }
+  secs:
+    task: { shell: bash, env: { C: "{{ inputs.c }}" }, script: 'if [ "$C" = 1 ]; then printf 60; else printf 0; fi' }
+    inputs: { c: loop.count }
+  sub: { pipeline: slow, inputs: { secs: secs.stdout } }
+  kick:
+    if: { shell: bash, env: { C: "{{ inputs.c }}" }, script: 'sleep 1; if [ "$C" = 1 ]; then echo true; else echo false; fi > "$FORGE_OUTPUT_PRIMARY"' }
+    inputs: { c: loop.count }
+    outputs: [{ name: primary, type: boolean }]
+output_values:
+  out: sub.out
+"#;
+    let run = run_yaml(&f.engine, outer, Map::new()).await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    assert_eq!(status(&run, "sub#1"), ExecStatus::Superseded, "{}", dump(&run));
+    assert_eq!(status(&run, "sub#2"), ExecStatus::Succeeded);
+    let first = run.executions["sub#1"].subrun.as_ref().expect("subrun").run_id.clone();
+    let c = wait(&f.engine, &first).await;
+    assert_eq!(c.status, RunStatus::Cancelled);
+    let log = root_log(&f.engine, &first);
+    assert!(log.contains("cancelled: parent `outer` node `sub` was superseded by round 2"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pausing_the_parent_pauses_the_child() {
+    let inner = "name: steps\nnodes:\n  a: { task: { shell: bash, script: 'sleep 1; echo a' } }\n  b: { task: { shell: bash, script: echo b }, inputs: { x: a.stdout } }\n";
+    let f = sub_engine("pause", &[("steps", inner)], 4);
+    let id = start(&f.engine, StartRunRequest { yaml: Some("name: outer\nnodes:\n  sub: { pipeline: steps }\n".into()), ..Default::default() });
+    until("the child's first task to run", || {
+        subrun_id(&f.engine, &id, "sub#1").and_then(|c| f.engine.get_run(&c).ok()).is_some_and(|c| c.executions.get("a#1").is_some_and(|e| e.status == ExecStatus::Running))
+    })
+    .await;
+    let child = subrun_id(&f.engine, &id, "sub#1").unwrap();
+    f.engine.set_paused(&id, true, "tester").unwrap();
+    assert!(f.engine.get_run(&child).unwrap().paused, "the pause reaches the child");
+    until("the child's first task to end", || f.engine.get_run(&child).unwrap().executions["a#1"].status.is_terminal()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let c = f.engine.get_run(&child).unwrap();
+    assert!(!c.executions.contains_key("b#1"), "the paused child starts nothing new");
+    assert_eq!(c.status, RunStatus::Running);
+    f.engine.set_paused(&id, false, "tester").unwrap();
+    assert!(!f.engine.get_run(&child).unwrap().paused);
+    let run = wait(&f.engine, &id).await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    assert_eq!(f.engine.get_run(&child).unwrap().status, RunStatus::Succeeded);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subpipeline_holds_no_slot() {
+    // One task slot: a sub-pipeline node holding it would starve its own child.
+    let f = sub_engine("slots", &[("inner", INNER_ECHO)], 1);
+    let outer = r#"
+name: outer
+nodes:
+  first: { pipeline: inner, inputs: { x: { value: "1" } } }
+  second: { pipeline: inner, inputs: { x: { value: "2" } } }
+  side: { task: { shell: bash, script: printf side } }
+output_values:
+  a: first.v
+  b: second.v
+"#;
+    let run = tokio::time::timeout(Duration::from_secs(60), run_yaml(&f.engine, outer, Map::new())).await.expect("no deadlock");
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    assert_eq!((run.outputs["a"].clone(), run.outputs["b"].clone()), (json!("inner:1"), json!("inner:2")));
+}
+
+const INNER_DEFAULTS: &str = r#"
+name: defaults
+inputs:
+  - { name: a, type: string, default: "A" }
+  - { name: b, type: string, default: "B" }
+  - { name: c, type: string, default: "C" }
+  - { name: d, type: string, default: "D" }
+  - { name: e, type: string, default: "E" }
+nodes:
+  t:
+    task: { shell: bash, env: { A: "{{ inputs.a }}", B: "{{ inputs.b }}", C: "{{ inputs.c }}", D: "{{ inputs.d }}", E: "{{ inputs.e }}" }, script: 'printf "%s|%s|%s|%s|%s" "$A" "$B" "$C" "$D" "$E"' }
+    inputs: { a: pipeline.a, b: pipeline.b, c: pipeline.c, d: pipeline.d, e: pipeline.e }
+output_values:
+  v: t.stdout
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unset_inputs_fall_back_to_the_inner_defaults() {
+    let f = sub_engine("defaults", &[("defaults", INNER_DEFAULTS)], 4);
+    // a: an optional outer input left unset; b: an explicit ""; c: optional, wired to a skipped
+    // source; d: a literal null; e: not wired at all.
+    let outer = r#"
+name: outer
+inputs:
+  - { name: a, type: string, optional: true }
+nodes:
+  skipped:
+    task: { shell: bash, script: 'printf x > "$FORGE_OUTPUT_OUT"' }
+    inputs: { enabled: false }
+    outputs: [{ name: out, type: string }]
+  sub:
+    pipeline: defaults
+    inputs:
+      a: { from: pipeline.a, required: false }
+      b: { value: "" }
+      c: { from: skipped.out, required: false }
+      d: null
+output_values:
+  v: sub.v
+"#;
+    let run = run_yaml(&f.engine, outer, Map::new()).await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    // `d` shows the null was left out: passed on, it would replace the inner default ("").
+    assert_eq!(run.outputs["v"], json!("A||C|D|E"), "{}", dump(&run));
+    let child = f.engine.get_run(&run.executions["sub#1"].subrun.as_ref().unwrap().run_id).unwrap();
+    assert_eq!(child.arguments["b"], json!(""), "an explicit \"\" is passed on");
+    // An explicit outer value wins over the inner default.
+    let run = run_yaml(&f.engine, outer, args(&[("a", json!("mine"))])).await;
+    assert_eq!(run.outputs["v"], json!("mine||C|D|E"), "{}", dump(&run));
 }
