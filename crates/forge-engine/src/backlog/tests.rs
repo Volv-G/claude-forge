@@ -1118,7 +1118,7 @@ async fn items_can_be_added_at_the_top_or_after_an_item() {
 fn a_role_is_called_role_on_the_wire_and_worker_is_still_read() {
     let work = Work::Worker { worker: "coder".into(), prompt: "p".into(), outputs: vec![] };
     let place = Place::NewWorktree { worker: "coder".into(), name: Some("x".into()) };
-    assert_eq!(serde_json::to_value(&work).unwrap(), serde_json::json!({"worker": {"role": "coder", "prompt": "p", "outputs": []}}));
+    assert_eq!(serde_json::to_value(&work).unwrap(), serde_json::json!({"role": {"role": "coder", "prompt": "p", "outputs": []}}));
     assert_eq!(serde_json::to_value(&place).unwrap(), serde_json::json!({"new_worktree": {"role": "coder", "name": "x"}}));
     // Snapshots written before, and the old name in requests, still read.
     let old_work: Work = serde_json::from_value(serde_json::json!({"worker": {"worker": "coder", "prompt": "p"}})).unwrap();

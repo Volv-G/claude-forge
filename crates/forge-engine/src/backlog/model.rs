@@ -114,6 +114,7 @@ pub enum Work {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_input: Option<String>,
     },
+    #[serde(rename = "role", alias = "worker")]
     Worker {
         #[serde(rename = "role", alias = "worker")]
         worker: String,
