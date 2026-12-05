@@ -36,7 +36,7 @@ impl rpc::ToolHost for HumanHost {
     fn tools(&self) -> Vec<Value> {
         let (s, run_id, exec_id) = (&self.s, &self.run_id, &self.exec_id);
         let investigator = s.engine.exec_identity(run_id, exec_id).ok().is_some_and(|i| i.project.as_deref().is_some_and(|p| s.engine.knowledge().is_investigator(p, i.worker.as_deref())));
-        let optimizer = s.engine.exec_identity(run_id, exec_id).ok().is_some_and(|i| crate::insights_api::is_optimizer(s, i.project.as_deref(), i.worker.as_deref()));
+        let optimizer = s.engine.exec_identity(run_id, exec_id).ok().is_some_and(|i| crate::insights_api::is_optimizer(s, run_id, i.project.as_deref(), i.worker.as_deref()));
         human_surface(investigator, crate::backlog_api::is_backlog_run(s, run_id), optimizer).defs()
     }
 

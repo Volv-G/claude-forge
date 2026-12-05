@@ -208,6 +208,15 @@ It is embedded like `consolidate` (`BUILTIN_PIPELINES`).
 
   Both tools are on the `/mcp-human` surface, only for `optimizer` workers, as `INVESTIGATOR_TOOLS` are for investigators.
 
+**Implementation notes (A5).**
+
+- The shipped pipeline is `crates/forge-engine/src/pipelines/self-improve.yaml`. The two tasks pass files through `<data>/insights/<run id>/` (the report can be larger than an environment variable); the `detect` task also writes the clipped report (at most 30 KB, `forge insights findings --digest-out`) and the findings (at most 40).
+- `max_budget_usd` is an input the optimizer is told about; the node's own cap is a fixed 2 USD, because a node's budget can't be templated.
+- A run over `all` has no project, so there is no stored role for the optimizer: the engine uses the built-in `optimizer` type as it is (read-only, no session), and the report tools check the run's `insights_scope` instead of the role's kind.
+- `FORGE_INSIGHTS_PROJECTS` is set last on every task of every run (a project run gets its own project, a project-less run an id that is no project), so no pipeline's `env:` can widen its scope.
+- The overseer has no tool that starts a run today, so an `all` analysis is started through `POST /api/runs` by a prime-role user (the route refuses everybody else with 403); the engine flag `insights_all` is how a later overseer tool would authorise one.
+- The Prime chat notice for an applied or reverted proposal is posted by the chat manager when it sees the `improvement.applied` / `improvement.reverted` event, so it works for answers to the batched question too.
+
 ### 5.2 Report and proposals
 
 ```rust

@@ -30,6 +30,16 @@ crate::util::wire::string_enum! {
     }
 }
 
+/// Whose runs a `self-improve` run analyses (resolved by the engine, never taken from a request).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InsightsScope {
+    /// The run's own project.
+    Project,
+    /// Every project (a run without a project, started by an authorised caller).
+    All,
+}
+
 pub const ROOT_EXECUTION_ID: &str = "root";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,6 +323,9 @@ pub struct Run {
     #[serde(default)]
     pub outputs: Value,
     pub executions: IndexMap<String, Execution>,
+    /// `self-improve` runs: whose data they analyse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insights_scope: Option<InsightsScope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -695,6 +695,13 @@ impl ChatManager {
             "- project pipelines: {}\n",
             if pipelines.is_empty() { "none yet".to_string() } else { pipelines.join(", ") }
         ));
+        // Proposals of the latest improvement report that wait for the user's decision.
+        let reports = self.engine.improvements().list(&project.id);
+        let open: usize = reports.iter().map(|r| r.open).sum();
+        if let (Some(latest), true) = (reports.first(), open > 0) {
+            s.push_str(&format!("- improvements: report {}, {open} proposal(s) awaiting your user's decision (list_improvements, get_improvement_report)
+", latest.created_at.format("%Y-%m-%d")));
+        }
         if let Some(block) = crate::pin_resolve::pinned_block(&self.engine, &crate::pins::Scope::Project(project.id.clone()), "- pinned", "  ") {
             s.push_str(&block);
         }

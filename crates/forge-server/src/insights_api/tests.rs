@@ -110,10 +110,10 @@ async fn only_optimizers_get_the_tools() {
     assert_eq!(ImprovementTools { optimizer: true }.defs().len(), 3);
     assert!(ImprovementTools { optimizer: false }.defs().is_empty());
     assert!(ImprovementTools { optimizer: false }.handles("get_excerpt"));
-    assert!(!is_optimizer(&e.s, Some("demo"), Some("coder")));
+    assert!(!is_optimizer(&e.s, &e.run_id, Some("demo"), Some("coder")));
     e.engine().projects().define_worker("demo", forge_engine::projects::WorkerDefaults { role: "r".into(), kind: Some("optimizer".into()), ..Default::default() }, "analyst").unwrap();
-    assert!(is_optimizer(&e.s, Some("demo"), Some("analyst")));
-    assert!(!is_optimizer(&e.s, None, Some("analyst")));
+    assert!(is_optimizer(&e.s, &e.run_id, Some("demo"), Some("analyst")));
+    assert!(!is_optimizer(&e.s, &e.run_id, None, Some("analyst")));
     e.finish();
 }
 
@@ -346,4 +346,53 @@ fn only_the_newest_twenty_reports_are_kept() {
     assert!(store.get("demo", "r04").is_none() && store.get("demo", "r05").is_some());
     assert!(store.get("demo", "../x").is_none() && store.get("../x", "r05").is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prime_and_the_overseer_can_read_reports_but_not_decide() {
+    use crate::mcp::ToolSet;
+    let e = env().await;
+    let out = e.submit(base_report(json!([{"title": "opus", "change": {"kind": "role_model", "role": "coder", "model": "opus"}}]))).unwrap();
+    let rid = out["report_id"].as_str().unwrap();
+    // Prime: its own project's reports
+    let list = read_call(&e.s, Some("demo"), "list_improvements", &json!({})).unwrap().unwrap();
+    assert_eq!((list["reports"][0]["id"].as_str(), list["reports"][0]["open"].as_u64()), (Some(rid), Some(1)));
+    let got = read_call(&e.s, Some("demo"), "get_improvement_report", &json!({"id": rid})).unwrap().unwrap();
+    assert_eq!(got["proposals"][0]["status"], "proposed");
+    assert!(read_call(&e.s, Some("demo"), "get_improvement_report", &json!({"id": "nope"})).unwrap().is_err());
+    assert!(read_call(&e.s, Some("other"), "get_improvement_report", &json!({"id": rid})).unwrap().is_err(), "another project's scope has no such report");
+    // the overseer's default scope is `all`: none yet
+    assert_eq!(read_call(&e.s, None, "list_improvements", &json!({})).unwrap().unwrap()["reports"], json!([]));
+    assert!(read_call(&e.s, Some("demo"), "pin", &json!({})).is_none());
+    // no tool decides anything
+    let names: Vec<String> = [true, false].iter().flat_map(|o| ImprovementReadTools { overseer: *o }.defs()).map(|d| d["name"].as_str().unwrap().to_string()).collect();
+    assert!(names.iter().all(|n| n == "list_improvements" || n == "get_improvement_report"), "{names:?}");
+    // the all-projects analysis may read another project's chat; a project run may not
+    let chat = e.engine().projects().chat_log_path("other");
+    std::fs::create_dir_all(chat.parent().unwrap()).unwrap();
+    std::fs::write(&chat, format!("{}\n", json!({"seq": 1, "ts": "2026-12-02T10:00:00Z", "kind": "agent_text", "text": "hello"}))).unwrap();
+    assert!(e.engine().improvement_excerpt(&e.run_id, "#/projects/other?msg=1", false).is_err());
+    assert!(e.engine().improvement_excerpt(&e.run_id, "#/projects/other?msg=1", true).unwrap()["excerpt"].as_str().unwrap().contains("hello"));
+    e.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_applied_proposal_notifies_prime_and_a_finished_run_forgets_its_excerpt_count() {
+    use forge_engine::chat::ChatManager;
+    let e = env().await;
+    let chat = ChatManager::new(e.engine().clone());
+    let out = e.submit(base_report(json!([{"title": "opus for coder", "change": {"kind": "role_model", "role": "coder", "model": "opus"}}]))).unwrap();
+    let rid = out["report_id"].as_str().unwrap().to_string();
+    e.engine().approve_proposal("demo", &rid, "P1", "alice").unwrap();
+    let mut seen = false;
+    for _ in 0..100 {
+        let (_, entries, _, _) = chat.subscribe("demo").unwrap();
+        seen = entries.iter().any(|x| matches!(&x.body, forge_engine::LogBody::Notice { text, .. } if text.contains("alice applied the improvement P1") && text.contains("opus for coder")));
+        if seen {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(seen, "Prime's chat gets a notice");
+    e.finish();
 }

@@ -114,6 +114,10 @@ pub struct StartRunRequest {
     /// The trigger starting this run. Set by the trigger system, never from the body.
     #[serde(skip)]
     pub trigger: Option<crate::events::TriggerCause>,
+    /// The caller may start a `self-improve` run over all projects (the overseer, or a prime-role
+    /// user). Set by the server, never from the body.
+    #[serde(skip)]
+    pub insights_all: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -161,11 +165,15 @@ struct Inner {
 
 /// Pipelines shipped inside the binary, `(name, yaml)`: the knowledge pipelines and the
 /// worker loops. The library only gets this list; it doesn't know what is in it.
+/// The role the `self-improve` pipeline's analysis runs as (the built-in type of that name).
+pub const OPTIMIZER_ROLE: &str = "optimizer";
+
 pub const BUILTIN_PIPELINES: &[(&str, &str)] = &[
     (crate::knowledge::INVESTIGATE_PIPELINE_NAME, crate::knowledge::INVESTIGATE_PIPELINE),
     (crate::knowledge::CONSOLIDATE_PIPELINE_NAME, crate::knowledge::CONSOLIDATE_PIPELINE),
     ("dev-loop", include_str!("../pipelines/dev-loop.yaml")),
     ("design-loop", include_str!("../pipelines/design-loop.yaml")),
+    (crate::insights::scope::SELF_IMPROVE_PIPELINE, include_str!("../pipelines/self-improve.yaml")),
 ];
 
 impl Engine {
@@ -649,10 +657,6 @@ impl Engine {
         if diagnostics.iter().any(is_blocking) {
             return Err(EngineError::Invalid { message: "pipeline is invalid".into(), diagnostics });
         }
-        if project.is_none() && uses_workers(&spec, library.as_ref()) {
-            return Err(invalid("`role:` agent nodes only work in a project run (pass `project`)"));
-        }
-
         // Arguments: defaults, then provided values; check required inputs.
         let mut arguments = Map::new();
         for input in &spec.body.inputs {
@@ -667,6 +671,11 @@ impl Engine {
             arguments.insert(k.clone(), coerce(v.clone(), spec.body.inputs.iter().find(|i| &i.name == k).map(|i| i.ty)));
         }
         crate::knowledge::check_run_preconditions(&pipeline_name, req.yaml.is_some(), &arguments, project.as_ref()).map_err(invalid)?;
+        let insights_scope = crate::insights::scope::resolve_scope(&pipeline_name, req.yaml.is_some(), &arguments, project.as_ref(), req.insights_all).map_err(invalid)?;
+        // The all-projects analysis runs without a project and has its analyst built in (see `run_agent`).
+        if project.is_none() && insights_scope != Some(crate::model::InsightsScope::All) && uses_workers(&spec, library.as_ref()) {
+            return Err(invalid("`role:` agent nodes only work in a project run (pass `project`)"));
+        }
         let missing: Vec<&str> = spec
             .body
             .inputs
@@ -691,6 +700,7 @@ impl Engine {
             created_by: req.created_by.clone(),
             origin: req.origin.clone().unwrap_or(RunOrigin::User),
             trigger: req.trigger.clone(),
+            insights_scope,
         })
     }
 
@@ -724,7 +734,7 @@ impl Engine {
 
     /// Build, register and spawn a planned run (needs a tokio runtime).
     pub fn launch(&self, plan: RunPlan) -> Run {
-        let RunPlan { project, library, pipeline_name, spec, arguments, worktree, workspace, label, created_by, origin, trigger } = plan;
+        let RunPlan { project, library, pipeline_name, spec, arguments, worktree, workspace, label, created_by, origin, trigger, insights_scope } = plan;
         let id = format!("{}-{:04x}", Utc::now().format("%Y%m%d-%H%M%S"), rand::random::<u16>());
         let mut root = Execution::new(ROOT_EXECUTION_ID.into(), None, ROOT_EXECUTION_ID.into(), pipeline_name.clone(), ExecKind::Pipeline);
         root.status = ExecStatus::Running;
@@ -753,12 +763,15 @@ impl Engine {
             error: None,
             outputs: Value::Null,
             executions,
+            insights_scope,
         };
         let handle = RunHandle::new(run.clone(), self.inner.registry.persister(), self.inner.global.clone());
         handle.persist_snapshot();
         let _ = self.inner.global.send(GlobalEvent::Run(run.summary()));
         self.inner.registry.insert(handle.clone());
 
+        let all_projects: Vec<String> = if insights_scope == Some(crate::model::InsightsScope::All) { self.inner.projects.list().into_iter().filter(|p| p.archived_at.is_none()).map(|p| p.id).collect() } else { vec![] };
+        let insights_projects = crate::insights::scope::projects_env(insights_scope, project.as_ref().map(|p| p.id.as_str()), &all_projects);
         let extra_env = worktree.map(|(_, env)| env).unwrap_or_default();
         let worktree = handle.state.lock().unwrap().worktree.clone().unwrap_or_default();
         let ctx = Arc::new(RunCtx {
@@ -775,8 +788,15 @@ impl Engine {
             workspace,
             library,
             extra_env,
+            insights_projects,
         });
-        tokio::spawn(drive_run(ctx, spec, Value::Object(arguments)));
+        let inner = self.inner.clone();
+        let run_id = id.clone();
+        tokio::spawn(async move {
+            drive_run(ctx, spec, Value::Object(arguments)).await;
+            // The analysis agent's excerpt count of a finished run is not needed any more.
+            inner.excerpts.lock().unwrap().remove(&run_id);
+        });
         run
     }
 }
@@ -806,6 +826,7 @@ pub struct RunPlan {
     created_by: Option<String>,
     origin: RunOrigin,
     trigger: Option<crate::events::TriggerCause>,
+    insights_scope: Option<crate::model::InsightsScope>,
 }
 
 fn dunce_canonicalize(p: &Path) -> PathBuf {

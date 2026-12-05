@@ -88,6 +88,7 @@ impl Ctx {
             }
             other => pages_api::call(&self.s, &self.project, "prime", other, a)
                 .or_else(|| crate::triggers_api::mcp_call(&self.s, &self.project, other, a))
+                .or_else(|| crate::insights_api::read_call(&self.s, Some(&self.project), other, a))
                 .unwrap_or_else(|| Err(format!("unknown tool `{other}`"))),
         }
     }
@@ -389,6 +390,7 @@ impl Ctx {
             created_by: Some("Prime".into()),
             origin: Some("prime".into()),
             trigger: self.s.triggers.prime_cause(&self.project),
+            insights_all: false,
         };
         let run = self.s.engine.start_run(req).map_err(|e| e.to_string())?;
         self.s.chat.log_run_started(&self.project, &run.id, &run.pipeline_name, run.label.clone());
@@ -467,6 +469,7 @@ impl Ctx {
             created_by: Some("Prime".into()),
             origin: Some("prime".into()),
             trigger: self.s.triggers.prime_cause(&self.project),
+            insights_all: false,
         };
         let run = self.s.engine.start_run(req).map_err(|e| match e {
             forge_engine::EngineError::Invalid { message, diagnostics } if !diagnostics.is_empty() => format!(

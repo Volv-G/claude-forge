@@ -181,6 +181,20 @@ impl Drop for WorkerLease {
     }
 }
 
+/// Give `req` the defaults of the built-in optimizer type (the node's own settings still win).
+fn apply_builtin_optimizer(req: &mut AgentRequest) {
+    let Some(t) = crate::worker_types::worker_type(crate::engine::OPTIMIZER_ROLE) else { return };
+    req.system_prompt = Some(worker_system_prompt(t.role, req.system_prompt.take()));
+    req.model = req.model.take().or(t.model.map(str::to_string));
+    req.permission_mode = req.permission_mode.take().or(t.permission_mode.map(str::to_string));
+    if req.allowed_tools.is_empty() {
+        req.allowed_tools = t.allowed_tools.iter().map(|s| s.to_string()).collect();
+    }
+    if req.disallowed_tools.is_empty() {
+        req.disallowed_tools = t.disallowed_tools.iter().map(|s| s.to_string()).collect();
+    }
+}
+
 /// The running session of an agent node. Dropping it ends the session on every way out,
 /// even a panic: the token is revoked and the recorded `end_turn` cleared, the worker lease (if
 /// any) released, the MCP config file deleted and the questions the node still asks cancelled.
@@ -453,7 +467,14 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
 
     // Permanent worker: its definition supplies defaults, its session is resumed,
     // and only one node can use it at a time.
+    // The all-projects analysis has no project to keep a role in: its analyst is the built-in optimizer type, used
+    // as it is, without a stored role or session.
+    let all_analyst = worker.as_deref() == Some(crate::engine::OPTIMIZER_ROLE) && ctx.run.project_id.is_none() && ctx.run.state.lock().unwrap().insights_scope == Some(crate::model::InsightsScope::All);
     let lease = match &worker {
+        Some(_) if all_analyst => {
+            apply_builtin_optimizer(&mut req);
+            None
+        }
         Some(name) => match WorkerLease::acquire(ctx, &sink, &cancel, a, name, &mut req).await {
             Ok(l) => Some(l),
             Err(outcome) => return outcome,
@@ -493,7 +514,7 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
     // Every agent node can ask the human: its own MCP endpoint (loopback, per-execution
     // token) that exposes only `ask_human`.
     let investigator = enrich_with_knowledge(ctx, &sink, &mut req, worker.as_deref()).await;
-    let optimizer = ctx.run.project_id.as_deref().zip(worker.as_deref()).is_some_and(|(p, w)| ctx.projects.get(p).is_some_and(|p| p.workers.get(w).is_some_and(|w| w.kind.as_deref() == Some(crate::types::knowledge::KIND_OPTIMIZER))));
+    let optimizer = all_analyst || ctx.run.project_id.as_deref().zip(worker.as_deref()).is_some_and(|(p, w)| ctx.projects.get(p).is_some_and(|p| p.workers.get(w).is_some_and(|w| w.kind.as_deref() == Some(crate::types::knowledge::KIND_OPTIMIZER))));
     session.mcp_config = register_human_mcp(ctx, exec_id, &mut req, investigator, optimizer, worker.is_some());
     let has_schema = req.output_schema.is_some();
     // Workers are held to ending their turns with end_turn (see docs/turns.md).

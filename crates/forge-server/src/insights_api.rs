@@ -66,18 +66,21 @@ pub(crate) fn mcp_call(s: &AppState, run_id: &str, exec_id: &str, name: &str, a:
         return None;
     }
     let ident = s.engine.exec_identity(run_id, exec_id).ok();
-    let optimizer = ident.as_ref().is_some_and(|i| is_optimizer(s, i.project.as_deref(), i.worker.as_deref()));
+    let optimizer = ident.as_ref().is_some_and(|i| is_optimizer(s, run_id, i.project.as_deref(), i.worker.as_deref()));
     if !optimizer {
         return Some(Err(NOT_OPTIMIZER.to_string()));
     }
     Some(call(s, run_id, exec_id, ident.and_then(|i| i.project), name, a))
 }
 
-/// Is `worker` of `project` an optimizer? (In a project-less run too: only the `self-improve` pipeline
-/// of an authorised `all` run gets there.)
-pub(crate) fn is_optimizer(s: &AppState, project: Option<&str>, worker: Option<&str>) -> bool {
-    let (Some(w), Some(p)) = (worker, project) else { return false };
-    s.engine.projects().get(p).and_then(|p| p.workers.get(w).map(|w| w.kind.as_deref() == Some(forge_engine::types::knowledge::KIND_OPTIMIZER))).unwrap_or(false)
+/// Is the execution an optimizer? A role of kind `optimizer` in the run's project, or the built-in optimizer of a
+/// `self-improve` run over all projects (which has no project to keep a role in).
+pub(crate) fn is_optimizer(s: &AppState, run_id: &str, project: Option<&str>, worker: Option<&str>) -> bool {
+    let Some(w) = worker else { return false };
+    match project {
+        Some(p) => s.engine.projects().get(p).and_then(|p| p.workers.get(w).map(|w| w.kind.as_deref() == Some(forge_engine::types::knowledge::KIND_OPTIMIZER))).unwrap_or(false),
+        None => w == forge_engine::engine::OPTIMIZER_ROLE && s.engine.run_insights_scope(run_id) == Some(forge_engine::InsightsScope::All),
+    }
 }
 
 /// The tools themselves, after the gate.
@@ -89,8 +92,9 @@ pub(crate) fn call(s: &AppState, run_id: &str, exec_id: &str, project: Option<St
         }
         "get_excerpt" => {
             let link = req_str(a, "ref")?;
-            // `allow_all` becomes the run's authorised scope with the `self-improve` pipeline (step A5).
-            s.engine.improvement_excerpt(run_id, link, false)
+            // Another project's data only for a run that was authorised to analyse all of them.
+            let all = s.engine.run_insights_scope(run_id) == Some(forge_engine::InsightsScope::All);
+            s.engine.improvement_excerpt(run_id, link, all)
         }
         "get_definition" => {
             let kind = req_str(a, "kind")?;
@@ -99,6 +103,45 @@ pub(crate) fn call(s: &AppState, run_id: &str, exec_id: &str, project: Option<St
         }
         _ => Err(format!("unknown tool `{name}`")),
     }
+}
+
+/// `list_improvements` and `get_improvement_report` for Prime and the overseer: read-only. There is no tool to
+/// approve, reject, apply or revert a proposal: only the user decides.
+pub(crate) struct ImprovementReadTools {
+    pub(crate) overseer: bool,
+}
+
+impl crate::mcp::ToolSet for ImprovementReadTools {
+    fn defs(&self) -> Vec<Value> {
+        let s = |d: &str| json!({"type": "string", "description": d});
+        let scope = if self.overseer { json!({"project": s("a project id; omitted = the reports over all projects")}) } else { json!({}) };
+        let mut list = scope.clone();
+        let mut get = scope;
+        list["limit"] = json!({"type": "integer", "description": "how many reports (default 5, newest first)"});
+        get["id"] = s("the report id from list_improvements");
+        vec![
+            tool("list_improvements", "The improvement reports of the self-improvement analysis, newest first: id, date, findings, proposals and how many still wait for the user's decision. Only the user approves proposals.", list, &[]),
+            tool("get_improvement_report", "One improvement report: ranked findings with evidence links and estimated savings, and its proposals with their status (proposed, approved, rejected, applied, apply_failed, reverted, superseded), the change, the risk and the measurement once there is one. Explain it to the user plainly; you can't approve a proposal.", get, &["id"]),
+        ]
+    }
+}
+
+/// Dispatch the read tools; `project` is Prime's own project, or what the overseer asked for (`None` = all projects).
+pub(crate) fn read_call(s: &AppState, project: Option<&str>, name: &str, a: &Value) -> Option<ToolOut> {
+    let scope = project.unwrap_or(forge_engine::insights::reports::SCOPE_ALL);
+    let store = s.engine.improvements();
+    Some(match name {
+        "list_improvements" => {
+            let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, 20) as usize;
+            let reports: Vec<_> = store.list(scope).into_iter().take(limit).collect();
+            Ok(json!({"scope": scope, "reports": reports}))
+        }
+        "get_improvement_report" => req_str(a, "id").and_then(|id| match store.get(scope, id) {
+            Some(r) => Ok(serde_json::to_value(r).unwrap_or_default()),
+            None => Err(format!("report `{id}` not found in scope `{scope}`")),
+        }),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

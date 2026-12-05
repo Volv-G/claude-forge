@@ -102,7 +102,7 @@ mod tests {
         assert_eq!(dispatched, defined);
         // ...and the registered sets are exactly the rest of the listing.
         let listed: BTreeSet<String> = names(&prime_surface(true).defs()).into_iter().collect();
-        let registered = set_names(&[&KnowledgeTools { writer: false }, &PageTools, &TriggerTools, &crate::pins_api::PinTools { overseer: false }, &crate::backlog_tools::BacklogTools { overseer: false }]);
+        let registered = set_names(&[&KnowledgeTools { writer: false }, &PageTools, &TriggerTools, &crate::pins_api::PinTools { overseer: false }, &crate::backlog_tools::BacklogTools { overseer: false }, &crate::insights_api::ImprovementReadTools { overseer: false }]);
         let mut expect = defined.clone();
         expect.extend(registered);
         assert_eq!(listed, expect);

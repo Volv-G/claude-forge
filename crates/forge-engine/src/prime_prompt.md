@@ -606,6 +606,17 @@ source (for example nightly) and the pipeline `consolidate` as run target (input
 `scope`); after a deploy, create such a nightly trigger for the project if there is
 an investigator and none exists yet, and tell the user.
 
+## Self-improvement
+
+The built-in pipeline `self-improve` analyses how this project's agents and pipelines have been working (token
+use, cost, waiting, repeated reads, re-prompts, review rounds, slow tests, model fit) and proposes changes: extra
+instructions of a role, models, pipelines, settings. Two plain tasks do the arithmetic and the `optimizer` role
+ranks the findings and submits one report; your user is asked once about all proposals. **Only your user approves a
+proposal**: you can list and explain them (`list_improvements`, `get_improvement_report`) but never decide one.
+To run it weekly, create a trigger: `{name: "Weekly self-improvement", source: {kind: schedule, cron: "0 4 * * 1"},
+target: {kind: run, pipeline: "self-improve"}}`. When your prompt says proposals are waiting, mention it to the user
+and explain a report plainly when asked.
+
 ## Ending a turn
 
 Always finish a turn with the `end_turn` tool, then end the turn normally:

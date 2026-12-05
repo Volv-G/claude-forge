@@ -4,7 +4,7 @@
 //! A typed worker is *linked*, not copied: the template is read from the binary on every
 //! turn, and the worker's own fields are project-level overrides on top of it ([resolve]).
 
-use crate::types::knowledge::KIND_INVESTIGATOR;
+use crate::types::knowledge::{KIND_INVESTIGATOR, KIND_OPTIMIZER};
 
 mod resolve;
 pub use resolve::{model_of, project_json, resolve, summary_line, types_json, worker_json, ResolvedWorker};
@@ -115,6 +115,18 @@ pub static WORKER_TYPES: &[WorkerType] = &[
         disallowed_tools: NO_WRITE,
         kind: None,
     },
+    WorkerType {
+        id: "optimizer",
+        display_name: "Optimizer",
+        summary: "analyses usage and proposes cost and time savings for the user to approve, read-only (used by the self-improve pipeline)",
+        role: include_str!("worker_types/optimizer.md"),
+        model: Some("opus"),
+        effort: None,
+        permission_mode: None,
+        allowed_tools: &["Read", "Glob", "Grep"],
+        disallowed_tools: &["Bash", "Edit", "Write", "NotebookEdit"],
+        kind: Some(KIND_OPTIMIZER),
+    },
 ];
 
 pub fn worker_type(id: &str) -> Option<&'static WorkerType> {
@@ -140,12 +152,14 @@ mod tests {
         let mut ids: Vec<_> = WORKER_TYPES.iter().map(|t| t.id).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 6);
+        assert_eq!(ids.len(), 7);
         for t in WORKER_TYPES {
             assert!(!t.role.trim().is_empty() && !t.summary.is_empty(), "{}", t.id);
             assert!(!t.role.contains("forge-") && !t.role.contains("7300"), "{} must be project-agnostic", t.id);
         }
         assert_eq!(worker_type("investigator").unwrap().kind, Some(KIND_INVESTIGATOR));
+        assert_eq!(worker_type("optimizer").unwrap().kind, Some(KIND_OPTIMIZER));
+        assert!(worker_type("optimizer").unwrap().disallowed_tools.contains(&"Bash"));
         assert!(worker_type("nope").is_none());
         let coder = worker_type("coder").unwrap().role;
         assert!(coder.contains("image name") && coder.contains("HARD RULES"));

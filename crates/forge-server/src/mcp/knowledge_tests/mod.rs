@@ -377,7 +377,7 @@ async fn builtin_worker_types_over_mcp_and_rest() {
     // REST: types list, add from a type.
     let (st, v) = e.http("GET", "/api/worker-types", None, None).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(v.as_array().unwrap().len(), 6);
+    assert_eq!(v.as_array().unwrap().len(), 7);
     assert!(v[0]["role"].as_str().unwrap().len() > 100 && v[0]["id"] == "coder");
     let (st, v) = e.http("POST", "/api/projects/demo/workers", None, Some(json!({"name": "audit-ui", "type": "auditor", "role": "Your area: ui/"}))).await;
     assert_eq!(st, StatusCode::CREATED, "{v}");

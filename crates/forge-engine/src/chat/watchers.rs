@@ -19,6 +19,12 @@ impl ChatManager {
     pub(super) fn on_event(self: &Arc<Self>, ev: &ForgeEvent) {
         let Ok(chat) = self.chat(&ev.project) else { return };
         let _ = chat.events.send(ChatEvent::ForgeEvent { event: ev.clone() });
+        // Applied or reverted improvements (docs/design/self-improvement.md 5.3): Prime sees what changed.
+        if let Some(what) = ev.r#type.strip_prefix("improvement.").filter(|w| *w == "applied" || *w == "reverted") {
+            let by = ev.actor.as_ref().map(|a| a.name.as_str()).unwrap_or("someone");
+            let field = |k: &str| ev.data.get(k).and_then(Value::as_str).unwrap_or("");
+            chat.notice(format!("{by} {what} the improvement {} of report {}: {} ({})", field("proposal_id"), field("report_id"), field("title"), field("change")), "info", None);
+        }
         for target in &ev.targets {
             let text = ev.data.get("text").and_then(Value::as_str).unwrap_or("").to_string();
             let mut steered = false;

@@ -134,6 +134,12 @@ enum InsightsAction {
         /// Write the findings here (default: print them).
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Also write the clipped report (at most 30 KB) for the analysis agent here.
+        #[arg(long)]
+        digest_out: Option<PathBuf>,
+        /// At most this many findings (the most valuable first).
+        #[arg(long, default_value_t = 40)]
+        max_findings: usize,
     },
 }
 
@@ -256,7 +262,7 @@ async fn main() -> Result<()> {
             let data_dir = data_dir.unwrap_or_else(|| home().join(".claude-forge"));
             match action {
                 InsightsAction::Aggregate { since, out, projects, include_overseer } => insights_cmd::aggregate_command(&data_dir, &since, out, projects, include_overseer),
-                InsightsAction::Findings { report, out } => insights_cmd::findings_command(&report, out),
+                InsightsAction::Findings { report, out, digest_out, max_findings } => insights_cmd::findings_command(&report, out, digest_out, max_findings),
             }
         }
         Command::User { action, data_dir } => user_command(action, data_dir.unwrap_or_else(|| home().join(".claude-forge"))),
@@ -357,6 +363,7 @@ async fn run_headless(pipeline: String, args: Vec<String>, verbose: bool, engine
         origin: Some("user".into()),
         trigger: None,
         created_by: std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok().map(|u| format!("{u} (terminal)")),
+        insights_all: false,
     };
     let run = match engine.start_run(req) {
         Ok(r) => r,

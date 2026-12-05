@@ -1,0 +1,92 @@
+name: self-improve
+description: >
+  Analyse the recorded runs and chats of this project (or, started by the overseer or a prime-role
+  user without a project, of all projects) and propose changes that cut cost and time: role
+  instructions, models, pipelines, settings. Two plain tasks do the arithmetic (usage report,
+  detectors); the optimizer role ranks the findings and submits one report. The user is asked once
+  about all proposals; only they approve, and nothing changes before. Meant to run on a schedule
+  (a trigger with a schedule source and this pipeline as target).
+inputs:
+  - name: scope
+    type: string
+    default: project
+    description: "`project` (this project) or `all` (every project: only a run without a project that the overseer or a prime-role user started)"
+  - name: since
+    type: string
+    default: 7d
+    description: how far back to look, like 7d or 12h (at most 30d)
+  - name: max_budget_usd
+    type: number
+    default: 2
+    description: what the analysis itself may spend; the optimizer is told and its node is capped at 2 USD
+
+nodes:
+  aggregate:
+    task:
+      shell: bash
+      env: { SINCE: "{{ inputs.since }}", SCOPE: "{{ inputs.scope }}" }
+      script: |
+        set -e
+        dir="$FORGE_DATA_DIR/insights/$FORGE_RUN_ID"; mkdir -p "$dir"
+        extra=""; [ "$SCOPE" = "all" ] && extra="--include-overseer"
+        "$FORGE_EXE" insights aggregate --since "$SINCE" --out "$dir/report.json" $extra
+        printf '%s' "$dir/report.json" > "$FORGE_OUTPUT_REPORT_PATH"
+    outputs:
+      - { name: report_path, type: string }
+  detect:
+    task:
+      shell: bash
+      env: { REPORT_PATH: "{{ inputs.report_path }}" }
+      script: |
+        set -e
+        dir="$(dirname "$REPORT_PATH")"
+        "$FORGE_EXE" insights findings --report "$REPORT_PATH" --out "$dir/findings.json" --digest-out "$dir/digest.json" --max-findings 40
+        cp "$dir/findings.json" "$FORGE_OUTPUT_FINDINGS"
+        cp "$dir/digest.json" "$FORGE_OUTPUT_DIGEST"
+    inputs:
+      report_path: aggregate.report_path
+    outputs:
+      - { name: findings, type: object }
+      - { name: digest, type: object }
+  analyse:
+    agent:
+      role: optimizer
+      max_budget_usd: 2
+      prompt: |
+        Analyse how this Forge installation works and propose improvements that cut cost and time.
+        Scope: `{{ inputs.scope }}`, window: the last {{ inputs.since }}. Keep the analysis under {{ inputs.max_budget_usd }} USD.
+
+        USAGE REPORT (clipped; counts, sizes and durations only, never tool output):
+        {{ inputs.digest }}
+
+        CANDIDATE FINDINGS (found by fixed rules, with evidence links and savings estimates):
+        {{ inputs.findings }}
+
+        Do this:
+        1. Rank the findings that matter most (cost or time saved, how sure you are). Drop weak ones. Look at
+           the evidence only where you need it: `get_excerpt` with a link from `evidence` shows a short
+           redacted piece of that transcript.
+        2. For the ones you can fix, call `get_definition` for what a proposal would change (a role, a
+           pipeline, a setting), then write a typed proposal: new extra instructions for a role, a model or
+           effort, a type default, a worker_context text, a full new pipeline text, an allowed setting, or
+           advice for what can't be applied automatically. A proposal changes only what the finding is about
+           and says what could go wrong (`risk`) and which metric should move (`expected`).
+        3. Call `submit_improvement_report` ONCE with the headline numbers, the ranked findings (with a
+           short plain-language `explanation` each) and the proposals. A malformed proposal is refused with
+           the reason: fix it and call again. The user is then asked about all proposals at once; you do
+           not approve anything and nothing is applied by you.
+        4. End your turn with a two-line summary of what you submitted.
+
+        Never include secrets. Prefer a few well-founded proposals over many guesses; say so when the data
+        is too thin to conclude anything.
+    inputs:
+      scope: pipeline.scope
+      since: pipeline.since
+      max_budget_usd: pipeline.max_budget_usd
+      digest: detect.digest
+      findings: detect.findings
+    outputs:
+      - { name: summary, type: string, description: two lines on what was submitted }
+
+output_values:
+  summary: analyse.summary

@@ -93,6 +93,12 @@ async fn start_run(
     check_workspace(&s.opts, &p, req.workspace.as_deref())?;
     req.created_by = Some(p.username.clone());
     req.origin = Some("user".into());
+    // An analysis over all projects reads every project's data: only the prime role may start one, and the
+    // engine records the scope itself (it refuses it in a project run).
+    if req.pipeline.as_deref() == Some(forge_engine::insights::scope::SELF_IMPROVE_PIPELINE) && req.arguments.get("scope").and_then(|v| v.as_str()) == Some("all") {
+        crate::support::require(&s, &p, crate::support::Need::Prime, "an analysis over all projects requires")?;
+        req.insights_all = true;
+    }
     let run = s.engine.start_run(req)?;
     tracing::info!("{} started run {} ({})", p.username, run.id, run.pipeline_name);
     Ok((StatusCode::CREATED, Json(serde_json::to_value(run).unwrap_or_default())))

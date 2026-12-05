@@ -126,6 +126,9 @@ pub(super) async fn run_task(ctx: &RunCtx, exec_id: &str, t: &TaskImpl, declared
         }
     }
 
+    // Last, so nothing in the pipeline can override it: the projects this run's scope allows.
+    cmd.env("FORGE_INSIGHTS_PROJECTS", &ctx.insights_projects);
+
     let command_line = process::display_command_line(&argv);
     sink.update_task(|ti| {
         ti.command_line = command_line.clone();

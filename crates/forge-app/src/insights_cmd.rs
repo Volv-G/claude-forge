@@ -46,10 +46,16 @@ fn emit(json: &[u8], out: Option<PathBuf>) -> Result<()> {
 }
 
 /// `forge insights findings`: run the detectors over a report written by `aggregate`.
-pub fn findings_command(report: &Path, out: Option<PathBuf>) -> Result<()> {
+/// `digest_out` also gets the clipped report for the analysis agent (at most 30 KB); `max_findings` caps the list.
+pub fn findings_command(report: &Path, out: Option<PathBuf>, digest_out: Option<PathBuf>, max_findings: usize) -> Result<()> {
     let text = std::fs::read_to_string(report).with_context(|| format!("reading {}", report.display()))?;
     let report: forge_engine::insights::Report = serde_json::from_str(&text).with_context(|| format!("{} is not a usage report", report.display()))?;
-    emit(&serde_json::to_vec_pretty(&forge_engine::insights::findings(&report))?, out)
+    if let Some(path) = digest_out {
+        emit(&serde_json::to_vec_pretty(&forge_engine::insights::digest::digest(&report, forge_engine::insights::digest::DIGEST_BYTES))?, Some(path))?;
+    }
+    let mut found = forge_engine::insights::findings(&report);
+    found.findings.truncate(max_findings);
+    emit(&serde_json::to_vec_pretty(&found)?, out)
 }
 
 pub fn aggregate_command(data_dir: &Path, since: &str, out: Option<PathBuf>, projects: Option<String>, include_overseer: bool) -> Result<()> {
@@ -87,11 +93,13 @@ mod tests {
         let report = forge_engine::insights::aggregate(&Options::new(&dir, vec!["demo".into()], until - chrono::Duration::days(7), until)).unwrap();
         let (rp, fp) = (dir.join("report.json"), dir.join("findings.json"));
         std::fs::write(&rp, serde_json::to_vec(&report).unwrap()).unwrap();
-        findings_command(&rp, Some(fp.clone())).unwrap();
+        let dp = dir.join("digest.json");
+        findings_command(&rp, Some(fp.clone()), Some(dp.clone()), 40).unwrap();
+        assert!(std::fs::read_to_string(&dp).unwrap().contains("\"headline\""));
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&fp).unwrap()).unwrap();
         assert_eq!(v["findings"], serde_json::json!([]));
         std::fs::write(&rp, "{}").unwrap();
-        assert!(findings_command(&rp, None).unwrap_err().to_string().contains("not a usage report"));
+        assert!(findings_command(&rp, None, None, 40).unwrap_err().to_string().contains("not a usage report"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -7,9 +7,11 @@
 
 pub mod aggregate;
 pub mod apply;
+pub mod digest;
 pub mod excerpt;
 pub mod findings;
 pub mod reports;
+pub mod scope;
 
 pub use aggregate::{aggregate, parse_window, Options, Report};
 pub use findings::{detect, findings, Finding, FindingKind, FindingsReport};

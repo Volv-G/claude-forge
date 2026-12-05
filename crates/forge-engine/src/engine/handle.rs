@@ -34,6 +34,8 @@ pub(super) struct RunCtx {
     pub(super) library: Arc<FileLibrary>,
     /// Env vars every node gets (worktree runs: `FORGE_WORKTREE*` and the project's `worktree_env`).
     pub(super) extra_env: Vec<(String, String)>,
+    /// `FORGE_INSIGHTS_PROJECTS` of the run's tasks: the projects its scope allows (see `insights::scope`).
+    pub(super) insights_projects: String,
 }
 
 #[derive(Debug, Clone)]

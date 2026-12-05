@@ -76,6 +76,11 @@ const MAX_FINDINGS: usize = 40;
 const MAX_PROPOSALS: usize = 20;
 
 impl Engine {
+    /// Whose data a `self-improve` run analyses (`None` for any other run).
+    pub fn run_insights_scope(&self, run_id: &str) -> Option<crate::model::InsightsScope> {
+        self.get_run(run_id).ok().and_then(|r| r.insights_scope)
+    }
+
     /// The reports and proposals of every scope.
     pub fn improvements(&self) -> &Arc<ReportStore> {
         &self.inner.improvements

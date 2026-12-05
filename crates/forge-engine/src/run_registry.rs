@@ -479,6 +479,7 @@ mod tests {
             error: None,
             outputs: Value::Null,
             executions: IndexMap::new(),
+            insights_scope: None,
         };
         let (global, _) = broadcast::channel(16);
         let h = RunHandle::new(run, f.registry.persister(), global);
