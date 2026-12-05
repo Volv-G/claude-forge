@@ -1,8 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api } from "../../api/client";
 import type { PinScope, PinView } from "../../api/types";
 import { usePolling } from "../../state/usePolling";
 import { copyText } from "../../util/format";
+import { type MenuAnchor, closedMenu, messageMenuReducer } from "../../util/messageMenu";
 import { HIGHLIGHT_MS, messageOf, pinnedMessages } from "../../util/messages";
 import { PINS_CHANGED, absoluteLink, announcePinsChanged } from "../../util/pins";
 import { chatMsgHref } from "../../util/routes";
@@ -93,65 +94,84 @@ export function focusMessage(root: HTMLElement | null, seq: number): () => void 
   };
 }
 
+/** The place of the "⋯" button on message element `el` (its top right corner). */
+function anchorOf(el: Element, seq: number): MenuAnchor {
+  const r = el.getBoundingClientRect();
+  return { seq, top: Math.max(r.top, 0) + 2, right: window.innerWidth - r.right + 2 };
+}
+
 /**
  * One "⋯" button that follows the message under the pointer (or the one just tapped) with
  * Pin / Copy link / Unpin. It finds the message with the same `messageOf` lookup as the selection
- * menu, so there is one menu per message, not one per kind of bubble.
+ * menu, so there is one menu per message, not one per kind of bubble. Once its menu is open it stays
+ * open (see `messageMenuReducer`) until an item is chosen, Escape is pressed or the user clicks outside.
  */
 export function MessageActions({ ctx, pinnable }: { ctx: ChatPins; /** Which messages get the menu (default: every `data-msg` element). */ pinnable?: (el: Element) => boolean }) {
-  const [at, setAt] = useState<{ seq: number; top: number; right: number } | null>(null);
-  const [open, setOpen] = useState(false);
+  const [state, dispatch] = useReducer(messageMenuReducer, closedMenu);
+  const { at, open } = state;
   const box = useRef<HTMLDivElement>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // The listeners below are registered once: they read the current state and props through refs.
+  const current = useRef(state);
+  current.current = state;
+  const anchored = useRef<Element | null>(null);
+  const filter = useRef(pinnable);
+  filter.current = pinnable;
 
   useEffect(() => {
+    const inBox = (target: EventTarget | null) => !!box.current && target instanceof Node && box.current.contains(target);
     const show = (target: EventTarget | null) => {
-      if (box.current && target instanceof Node && box.current.contains(target)) {
-        clearTimeout(hideTimer.current);
-        return;
-      }
-      const m = messageOf(target as Node | null);
-      if (!m || (pinnable && !pinnable(m.el))) {
-        // Leave a moment to move the pointer onto the button.
-        clearTimeout(hideTimer.current);
-        hideTimer.current = setTimeout(() => (setAt(null), setOpen(false)), 250);
-        return;
-      }
       clearTimeout(hideTimer.current);
-      const r = m.el.getBoundingClientRect();
-      setAt((cur) => (cur?.seq === m.seq ? cur : { seq: m.seq, top: Math.max(r.top, 0) + 2, right: window.innerWidth - r.right + 2 }));
-      setOpen((o) => (o && at?.seq === m.seq ? o : false));
+      if (inBox(target) || current.current.open) return;
+      const m = messageOf(target as Node | null);
+      if (!m || (filter.current && !filter.current(m.el))) {
+        // Leave a moment to move the pointer onto the button.
+        hideTimer.current = setTimeout(() => dispatch({ type: "leave" }), 250);
+        return;
+      }
+      if (current.current.at?.seq !== m.seq) anchored.current = m.el;
+      dispatch({ type: "hover", anchor: anchorOf(m.el, m.seq) });
     };
     const onOver = (e: PointerEvent) => e.pointerType !== "touch" && show(e.target);
     const onTap = (e: PointerEvent) => e.pointerType === "touch" && show(e.target);
-    const hide = (e: Event) => {
-      if (!box.current?.contains(e.target as Node)) (setAt(null), setOpen(false));
+    // A press outside the open menu closes it (a tap on another message then moves the button there).
+    const onDown = (e: PointerEvent) => current.current.open && !inBox(e.target) && dispatch({ type: "close" });
+    const onScroll = (e: Event) => {
+      if (inBox(e.target)) return;
+      const { at: a, open: o } = current.current;
+      const el = anchored.current;
+      let anchor: MenuAnchor | null = null;
+      if (a && o && el?.isConnected) {
+        const r = el.getBoundingClientRect();
+        if (r.bottom > 0 && r.top < window.innerHeight) anchor = anchorOf(el, a.seq);
+      }
+      dispatch({ type: "scroll", anchor });
     };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && (setOpen(false), setAt(null));
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && dispatch({ type: "close" });
     document.addEventListener("pointerover", onOver);
     document.addEventListener("pointerup", onTap);
-    window.addEventListener("scroll", hide, true);
+    document.addEventListener("pointerdown", onDown);
+    window.addEventListener("scroll", onScroll, true);
     document.addEventListener("keydown", onKey);
     return () => {
       clearTimeout(hideTimer.current);
       document.removeEventListener("pointerover", onOver);
       document.removeEventListener("pointerup", onTap);
-      window.removeEventListener("scroll", hide, true);
+      document.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("scroll", onScroll, true);
       document.removeEventListener("keydown", onKey);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (!at) return null;
   const pinned = ctx.pinned.has(at.seq);
   const choose = (fn: () => void) => () => {
-    setOpen(false);
-    setAt(null);
+    dispatch({ type: "close" });
     fn();
   };
   return (
-    <div ref={box} className="msg-actions" style={{ top: at.top, right: at.right }} onMouseEnter={() => clearTimeout(hideTimer.current)}>
-      <button className="msg-actions-btn" aria-label={`Actions for message ${at.seq}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+    <div ref={box} className="msg-actions" style={{ top: at.top, right: at.right }} onPointerEnter={() => clearTimeout(hideTimer.current)}>
+      <button className="msg-actions-btn" aria-label={`Actions for message ${at.seq}`} aria-haspopup="menu" aria-expanded={open} onClick={() => dispatch({ type: "toggle" })}>
         ⋯
       </button>
       {open && (

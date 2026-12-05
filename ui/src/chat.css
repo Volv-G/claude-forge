@@ -1387,7 +1387,7 @@ a.tag.turn-chip {
 .msg-actions-pop {
   position: absolute;
   right: 0;
-  top: 24px;
+  top: 100%;
   display: flex;
   flex-direction: column;
   min-width: 110px;
