@@ -32,7 +32,7 @@ pub struct Prepared {
 pub struct PinResolver {
     engine: Engine,
     chat: Arc<ChatManager>,
-    /// Only used to read pages (it has no state of its own to share).
+    /// Only used to read pages.
     pages: Arc<crate::pages::Pages>,
 }
 
@@ -74,10 +74,16 @@ fn not_found(e: EngineError) -> PinError {
 }
 
 impl PinResolver {
+    /// With its own reader of pages (tests, and anything without a `Pages` of its own).
     pub fn new(chat: Arc<ChatManager>) -> Arc<Self> {
-        let engine = chat.engine().clone();
+        let engine = chat.engine();
         let pages = crate::pages::Pages::new(engine.projects().clone(), engine.events().clone());
-        Arc::new(PinResolver { engine, chat, pages })
+        Self::with_pages(chat, pages)
+    }
+
+    /// Reading pages through the server's `Pages` (the engine doesn't own one).
+    pub fn with_pages(chat: Arc<ChatManager>, pages: Arc<crate::pages::Pages>) -> Arc<Self> {
+        Arc::new(PinResolver { engine: chat.engine().clone(), chat, pages })
     }
 
     /// A project scope can only point into itself; the overseer scope into any existing project.

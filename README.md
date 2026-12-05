@@ -150,6 +150,10 @@ privileges for the service: see [docs/self-deploy.md](docs/self-deploy.md) for
 setup and its security model. Review the scripts before running them and adapt
 the defaults (account name, folders) to your machine.
 
+## Pins
+
+A short, shared list of what matters right now: a pull request under review, the message where something was decided, the failing run, a page or note, a file in the workspace. Each project has one (the "Pinned" section of the project panel, also visible to Prime), and the overseer has one for cross-project items. Pin from the panel, from a chat message's ⋯ menu, from the run view, or let Prime and workers pin with the `pin` tools. GitHub links get a title and state through `gh` when it is installed and logged in. See [docs/design/pins.md](docs/design/pins.md).
+
 ## Security
 
 Forge runs commands and agents on the host. Treat access to it like shell access.

@@ -29,7 +29,7 @@ impl AppState {
         let pages = forge_engine::pages::Pages::new(engine.projects().clone(), engine.events().clone());
         let triggers = forge_engine::triggers::Triggers::new(engine.clone(), chat.clone());
         let overseer = forge_engine::overseer::Overseer::new(chat.clone());
-        let pin_resolver = forge_engine::pin_resolve::PinResolver::new(chat.clone());
+        let pin_resolver = forge_engine::pin_resolve::PinResolver::with_pages(chat.clone(), pages.clone());
         let backlogs = forge_engine::backlog::BacklogManager::new(engine.clone());
         AppState { engine, auth, opts: Arc::new(opts), chat, pages, triggers, pin_resolver, overseer, backlogs, stream_counts: Default::default() }
     }

@@ -158,7 +158,7 @@ pub struct Pin {
 
 - Every run is in the run registry's memory (`load_existing_runs` inserts every persisted run at startup). Run facts (status, pipeline, label) come from its summary, and execution facts (node, worker, status) from its in-memory snapshot.
 - The list view uses the stored title. Chat and log **excerpts** are read only for `GET …/pins/{pin}` (one pin) and `get_pin`.
-- So `GET …/pins` reads no file apart from `pins.json`.
+- So `GET …/pins` reads no run file. It does read small per-item metadata for the kinds that need it: the page's `page.json` (title), the note's record (title, status) and a stat of the file's path. Chat entries come from the chats' in-memory transcripts (loaded once). All of this is bounded by the 200-pin limit, and none of it reads logs, excerpts or file contents.
 
 The resolver needs the chat, so it can't live in the stores. It goes in `crates/forge-engine/src/pin_resolve.rs` in the upper layer, next to `worker_runs.rs`; the layering table in `tests/layering.rs` gets `pins` as a store and `pin_resolve` as upper layer. The resolver reads; it never starts anything.
 

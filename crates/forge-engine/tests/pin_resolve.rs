@@ -287,3 +287,40 @@ async fn pages_questions_files_and_notes() {
     assert!(matches!(prep(&e, &Scope::Overseer, "note:nope/n-1", &Caller::Overseer), Err(PinError::NotFound(_))));
     assert!(prep(&e, &Scope::Overseer, "page:nope/home", &Caller::Overseer).is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_pin_shows_the_notes_live_title_and_status() {
+    use forge_engine::knowledge::{Author, Refs, RememberReq, Scope as KScope, Source};
+    let e = env("note");
+    let s = Scope::Project(e.project.clone());
+    let req = |scope: KScope, title: &str| RememberReq {
+        project: e.project.clone(),
+        scope,
+        title: title.into(),
+        body: "It rebases the branch onto the base and fast-forwards.".into(),
+        tags: vec![],
+        refs: Refs::default(),
+        update_id: None,
+        author: Author { kind: "agent".into(), name: "investigator".into(), worker: Some("investigator".into()), worktree: None },
+        source: Source::default(),
+    };
+    let note = e.engine.knowledge().remember(req(KScope::Project, "How merge works")).unwrap().note;
+    let p = prep(&e, &s, &format!("note:{}", note.id), &Caller::User).unwrap();
+    assert_eq!(p.title.as_deref(), Some("How merge works"));
+    assert!(matches!(&p.target, forge_engine::pins::PinTarget::Note { project: Some(pr), scope, .. } if pr == &e.project && scope == "project"));
+    let pin = e.engine.pins().add(&s, NewPin { target: Some(p.target), title: p.title, ..Default::default() }, actor(), None, &|_| true).unwrap().0;
+    let v = e.resolver.view(&pin, false);
+    assert_eq!(v["missing"], false);
+    assert_eq!(v["resolved"]["title"], "How merge works");
+    assert_eq!(v["resolved"]["status"], serde_json::to_value(&note.status).unwrap());
+    assert_eq!(v["href"], format!("#/projects/{}/knowledge?note={}", e.project, note.id));
+    // Editing a note writes a new revision and supersedes the pinned one: the pin's live status shows it.
+    let rev = e.engine.knowledge().patch(KScope::Project, &e.project, &note.id, forge_engine::knowledge::NotePatch { title: Some("How merge_worktree works".into()), ..Default::default() }).unwrap();
+    assert_ne!(rev.id, note.id);
+    let v = e.resolver.view(&pin, false);
+    assert_eq!(v["resolved"]["status"], "superseded");
+    assert_eq!(v["title"], "How merge works");
+    // Deleted: missing.
+    e.engine.knowledge().delete(KScope::Project, &e.project, &note.id).unwrap();
+    assert_eq!(e.resolver.view(&pin, false)["missing"], true);
+}
