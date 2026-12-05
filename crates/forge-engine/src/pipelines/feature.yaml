@@ -1,0 +1,81 @@
+name: feature
+description: >
+  Design first, then build: design-loop (designer + design reviewer until approved),
+  optionally a human approval of the design, then dev-loop (coder, reviewer, build and
+  tests until done) with the approved design as the task.
+inputs:
+  - { name: request, type: string, description: "The feature to design and build" }
+  - { name: doc_path, type: string, description: "Where the designer writes the design doc (in the run's workspace/worktree)" }
+  - { name: approve_design, type: boolean, default: false, description: "Ask a human to approve the design before building" }
+  - { name: test_command, type: string, optional: true, description: "Overrides dev-loop's own test command; unset = dev-loop's default" }
+outputs:                                                  # typed, so backlog's success_when default (outputs.done) applies
+  - { name: done, type: boolean }
+  - { name: doc_path, type: string }
+  - { name: design_approved, type: boolean }
+  - { name: human_approved, type: boolean, optional: true }
+  - { name: design_rounds, type: integer }
+  - { name: dev_rounds, type: integer, optional: true }
+  - { name: review, type: string, optional: true }
+nodes:
+  design:
+    pipeline: design-loop
+    display_name: design
+    inputs: { request: pipeline.request, doc_path: pipeline.doc_path }
+  design_ok:                               # stop here unless the design reviewer approved
+    display_name: "design approved?"
+    if: { shell: bash, env: { A: "{{ inputs.approved }}" }, script: 'echo "$A" > "$FORGE_OUTPUT_PRIMARY"' }
+    inputs: { approved: design.approved }
+    outputs: [{ name: primary, type: boolean }]
+  need_human:                              # primary = approve_design (only after an approved design)
+    display_name: "human approval wanted?"
+    if: { shell: bash, env: { H: "{{ inputs.h }}" }, script: 'echo "$H" > "$FORGE_OUTPUT_PRIMARY"' }
+    inputs: { h: pipeline.approve_design, after: design_ok.primary }
+    outputs: [{ name: primary, type: boolean }]
+  approve:                                 # a small agent whose only job is a blocking ask_human
+    display_name: "human approval"
+    agent:
+      model: haiku
+      prompt: |
+        Ask the user with the ask_human tool (blocking, options: approve, reject) whether the design in
+        `{{ inputs.doc_path }}` may be implemented. Summary of the design review: {{ inputs.review }}
+        Return approved (true only for "approve") and the user's comments.
+    inputs: { doc_path: pipeline.doc_path, review: design.review, gate: need_human.primary }
+    outputs: [{ name: approved, type: boolean }, { name: comments, type: string }]
+  human_ok:
+    display_name: "approved by human?"
+    if: { shell: bash, env: { A: "{{ inputs.a }}" }, script: 'echo "$A" > "$FORGE_OUTPUT_PRIMARY"' }
+    inputs: { a: approve.approved }
+    outputs: [{ name: primary, type: boolean }]
+  go:                                      # either path starts the build, at most once
+    any: { max_activations: 1 }
+    inputs: { auto: need_human.negative, human: human_ok.primary }
+  compose:                                 # the dev-loop task, built from the request and the design doc
+    display_name: "task for dev-loop"
+    task:
+      shell: bash
+      stdin: |
+        Implement the approved design in `{{ inputs.doc_path }}` (read it first; it is the spec).
+        Original request:
+        {{ inputs.request }}
+        {{ inputs.comments }}
+      script: 'cat > "$FORGE_OUTPUT_TASK"'
+    inputs:
+      doc_path: pipeline.doc_path
+      request: pipeline.request
+      comments: { from: approve.comments, required: false, default: "" }
+      start: go.value
+    outputs: [{ name: task, type: string }]
+  dev:
+    pipeline: dev-loop
+    display_name: build
+    inputs:
+      task: compose.task
+      test_command: { from: pipeline.test_command, required: false }   # unset -> left out -> dev-loop's own default
+output_values:
+  done: dev.done
+  doc_path: pipeline.doc_path
+  design_approved: design.approved
+  human_approved: approve.approved
+  design_rounds: design.rounds
+  dev_rounds: dev.rounds
+  review: dev.review

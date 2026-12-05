@@ -86,6 +86,14 @@ Semantics: [docs/graph-model.md](docs/graph-model.md). The scheduler's unit
 tests are in `engine/tests.rs`; end-to-end ones in
 `forge-engine/tests/pipelines.rs`.
 
+Built-in pipelines are embedded YAML (`forge-engine/src/pipelines/*.yaml` and the
+knowledge pipelines), listed in `engine::BUILTIN_PIPELINES`; a project or library
+pipeline of the same name shadows them. `feature.yaml` composes `design-loop` and
+`dev-loop` as sub-pipelines (docs/design/subpipelines.md section 6) and wires only
+inputs every dev-loop version has (`task`, `test_command`), because it is validated
+against the project's copy when there is one. Its tests are in
+`forge-engine/tests/feature_pipeline.rs`.
+
 ### `exec_node`, `run_task`, `run_agent`
 
 `exec_node` renders inputs and dispatches on node kind (`run_impl`):

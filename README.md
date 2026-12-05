@@ -230,7 +230,12 @@ Forge runs commands and agents on the host. Treat access to it like shell access
   API: [docs/projects-api.md](docs/projects-api.md).
 * **Pipelines.** YAML graphs; see below and [docs/graph-model.md](docs/graph-model.md).
   Library pipelines live in `--pipelines` directories (see [`examples/`](examples)),
-  project pipelines under `<data-dir>/projects/<id>/pipelines/`.
+  project pipelines under `<data-dir>/projects/<id>/pipelines/`. Built in: `dev-loop`
+  (coder, reviewer, build and tests until done), `design-loop` (designer and design
+  reviewer until approved) and `feature`, which runs `design-loop` and then `dev-loop`
+  as sub-pipelines, with an optional human approval of the design in between
+  (`approve_design`, default off). A project's own copy of a built-in replaces it,
+  also inside `feature`.
 * **Types, roles, workers.** See [Concepts](#concepts). An agent node with `role: <name>`
   (alias `worker:`) runs as that role's worker in the run's place; nodes without `role:`
   are ephemeral. The project panel's "Roles" section shows one card per role (with its

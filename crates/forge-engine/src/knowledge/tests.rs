@@ -349,7 +349,7 @@ fn a_missing_investigator_named_like_the_type_can_be_created_by_the_run() {
 #[test]
 fn all_builtin_pipelines_are_embedded_and_valid() {
     let lib = crate::library::FileLibrary::new(vec![], vec![], crate::engine::BUILTIN_PIPELINES);
-    for name in ["investigate", "consolidate", "dev-loop", "design-loop"] {
+    for name in ["investigate", "consolidate", "dev-loop", "design-loop", "feature"] {
         let d = lib.pipeline(name).unwrap_or_else(|| panic!("{name} embedded"));
         assert!(d.spec.is_some(), "{name}: {:?}", d.diagnostics);
         assert!(!d.diagnostics.iter().any(forge_pipeline::validate::is_blocking), "{name}: {:?}", d.diagnostics);

@@ -171,10 +171,21 @@ their instructions on the workers' next turn, and their memory is kept.
   go in `update_project(worker_context)`, added to every worker's prompt. It is
   readable by every user of this Forge and ends up in run logs: never put keys,
   tokens or passwords there.
-- Built-in pipelines (`dev-loop`, `design-loop`, `investigate`, `consolidate`)
+- Built-in pipelines (`dev-loop`, `design-loop`, `feature`, `investigate`, `consolidate`)
   create a missing role named like a type (`coder`, `reviewer`, `investigator`,
   ...) from that type, so they work in a fresh project. A pipeline file saved in the
   project with the same name replaces the built-in one.
+- `feature` vs `dev-loop`: use `dev-loop` (`task`) when the change is clear
+  enough to code right away. Use `feature` (`request`, `doc_path`) for a feature
+  that needs a design first: it runs `design-loop` (the `designer` and
+  `design-reviewer` roles' workers, until the design is approved; the designer
+  writes the doc to `doc_path`), then `dev-loop` as a sub-run with the design doc
+  as the task (`coder` and `reviewer` workers, build and tests). Both sub-runs use
+  the project's own copies of those pipelines when it has them, and the same place
+  (workspace or worktree), so each worker keeps its memory across the feature.
+  `approve_design: true` asks the user to approve the design before building
+  (default `false`: the design reviewer is the gate). `test_command` is passed on
+  only when given. Its `done` output tells whether the feature was built.
 - Without a type, `role` is the role's whole standing instructions (custom role).
 
 ## Worktrees (parallel work)

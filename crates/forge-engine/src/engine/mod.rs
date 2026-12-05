@@ -185,6 +185,7 @@ pub const BUILTIN_PIPELINES: &[(&str, &str)] = &[
     (crate::knowledge::CONSOLIDATE_PIPELINE_NAME, crate::knowledge::CONSOLIDATE_PIPELINE),
     ("dev-loop", include_str!("../pipelines/dev-loop.yaml")),
     ("design-loop", include_str!("../pipelines/design-loop.yaml")),
+    ("feature", include_str!("../pipelines/feature.yaml")),
     (crate::insights::scope::SELF_IMPROVE_PIPELINE, include_str!("../pipelines/self-improve.yaml")),
 ];
 
