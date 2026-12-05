@@ -5,6 +5,7 @@ import { api, MOCK } from "./api/client";
 import type { Health } from "./api/types";
 import { RunsList } from "./pages/RunsList";
 import { NewRun } from "./pages/NewRun";
+import { PipelinePage } from "./pages/PipelinePage";
 import { RunView } from "./pages/RunView";
 import { Login } from "./pages/Login";
 import { Users } from "./pages/Users";
@@ -100,6 +101,9 @@ function Shell() {
         break;
       case "page":
         page = <PageView key={path} projectId={route.projectId} pageId={route.pageId} />;
+        break;
+      case "pipeline":
+        page = <PipelinePage key={path} projectId={route.projectId} name={route.name} via={route.via} />;
         break;
       case "runs":
         page = <RunsList />;

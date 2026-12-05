@@ -14,3 +14,8 @@ export function useHashRoute(): string {
 export function navigate(hash: string) {
   window.location.hash = hash;
 }
+
+/** Opens an app route (`#/…`) in a new browser tab, so the current page and its unsaved state stay. */
+export function openInNewTab(hash: string) {
+  window.open(`${window.location.href.split("#")[0]}${hash}`, "_blank", "noopener");
+}

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chatMsgHref, knowledgeHref, logMsgHref, pageHref, parseRoute, pinsHref, projectHref, runHref } from "../src/util/routes.ts";
+import { chatMsgHref, knowledgeHref, logMsgHref, pageHref, parseRoute, pinsHref, pipelineHref, projectHref, runHref, subPipelineHref } from "../src/util/routes.ts";
 
 const route = (h: string) => parseRoute(h).route;
 const section = (h: string) => parseRoute(h).section;
@@ -88,4 +88,27 @@ test("?note= opens a note", () => {
   assert.equal(knowledgeHref("p", "n 1"), "#/projects/p/knowledge?note=n%201");
   assert.equal(knowledgeHref(null, "g1"), "#/knowledge?note=g1");
   assert.deepEqual(route(knowledgeHref("p", "n 1")), route("#/projects/p/knowledge?note=n%201"));
+});
+
+test("pipeline definition pages", () => {
+  assert.deepEqual(route("#/projects/p/pipelines/dev-loop"), { kind: "pipeline", projectId: "p", name: "dev-loop", via: [] });
+  assert.deepEqual(route("#/projects/my%20proj/pipelines/dev-loop?via=feature"), { kind: "pipeline", projectId: "my proj", name: "dev-loop", via: ["feature"] });
+  assert.deepEqual(route("#/projects/p/pipelines/x?via=feature,outer%20one"), { kind: "pipeline", projectId: "p", name: "x", via: ["feature", "outer one"] });
+  assert.deepEqual(route("#/pipelines/dev-loop"), { kind: "pipeline", projectId: null, name: "dev-loop", via: [] });
+  assert.deepEqual(route("#/pipelines/a%20b?via=f"), { kind: "pipeline", projectId: null, name: "a b", via: ["f"] });
+  // An empty trail entry is dropped.
+  assert.deepEqual(route("#/pipelines/x?via="), { kind: "pipeline", projectId: null, name: "x", via: [] });
+  assert.equal(section("#/projects/p/pipelines/x"), "projects");
+  assert.equal(section("#/pipelines/x"), "projects");
+});
+
+test("pipeline hrefs round-trip and grow the via trail", () => {
+  assert.equal(pipelineHref("p", "dev-loop"), "#/projects/p/pipelines/dev-loop");
+  assert.equal(pipelineHref(null, "dev-loop"), "#/pipelines/dev-loop");
+  assert.equal(pipelineHref("p", "dev-loop", ["feature"]), "#/projects/p/pipelines/dev-loop?via=feature");
+  assert.equal(subPipelineHref("p", [], "feature", "dev-loop"), "#/projects/p/pipelines/dev-loop?via=feature");
+  assert.equal(subPipelineHref("p", ["outer"], "feature", "dev-loop"), "#/projects/p/pipelines/dev-loop?via=outer,feature");
+  for (const [pid, name, via] of [["a b", "x y", ["o 1", "f"]], [null, "x", []]] as const) {
+    assert.deepEqual(route(pipelineHref(pid, name, [...via])), { kind: "pipeline", projectId: pid, name, via: [...via] });
+  }
 });

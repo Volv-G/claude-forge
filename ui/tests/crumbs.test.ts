@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { backCrumb, projectCrumbs } from "../src/util/crumbs.ts";
+import { backCrumb, pipelineCrumbs, projectCrumbs } from "../src/util/crumbs.ts";
 
 test("project crumbs link the project and the section", () => {
   const c = projectCrumbs("p 1", "Proj", false, { label: "Runs", href: "#/runs" });
@@ -25,6 +25,7 @@ test("every surface renders the shared SurfaceHeader", () => {
     "pages/RunView.tsx",
     "pages/KnowledgePage.tsx",
     "pages/OverseerPage.tsx",
+    "pages/PipelinePage.tsx",
     "components/PageView.tsx",
     "components/AgentView.tsx",
     "components/chat/ChatPanel.tsx",
@@ -34,4 +35,19 @@ test("every surface renders the shared SurfaceHeader", () => {
     const src = readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
     assert.match(src, /<SurfaceHeader/, f);
   }
+});
+
+test("pipeline crumbs: Project › Pipelines › the via trail, each linking back with its own trail", () => {
+  assert.deepEqual(pipelineCrumbs("p", "Proj", false, []), [
+    { label: "Proj", href: "#/projects/p", title: "Proj" },
+    { label: "Pipelines", href: "#/projects/p" },
+  ]);
+  assert.deepEqual(pipelineCrumbs("p", "Proj", false, ["feature", "mid"]).slice(2), [
+    { label: "feature", href: "#/projects/p/pipelines/feature" },
+    { label: "mid", href: "#/projects/p/pipelines/mid?via=feature" },
+  ]);
+  assert.deepEqual(pipelineCrumbs(null, undefined, undefined, ["feature"]), [
+    { label: "Pipelines" },
+    { label: "feature", href: "#/pipelines/feature" },
+  ]);
 });

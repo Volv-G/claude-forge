@@ -9,6 +9,8 @@ export type Route =
   | { kind: "newRun"; pipeline: string | null; projectId: string | null }
   | { kind: "run"; runId: string; focus: string | null; exec: string | null; msg: number | null }
   | { kind: "page"; projectId: string; pageId: string }
+  /** A pipeline's definition; `projectId` null: the global library. `via`: the pipelines it was opened from, outermost first. */
+  | { kind: "pipeline"; projectId: string | null; name: string; via: string[] }
   | { kind: "runs" }
   | { kind: "agent"; projectId: string; name: string; place: string | null }
   | { kind: "overseer"; msg: number | null }
@@ -44,6 +46,20 @@ export function pinsHref(projectId: string): string {
 
 export function pageHref(projectId: string, pageId: string): string {
   return `${projectHref(projectId)}/pages/${encodeURIComponent(pageId)}`;
+}
+
+/**
+ * A pipeline's definition page (`projectId` null: the global library). `via` is the trail of
+ * pipelines it was opened from (outermost first), kept in `?via=a,b`.
+ */
+export function pipelineHref(projectId: string | null, name: string, via: string[] = []): string {
+  const base = projectId ? `${projectHref(projectId)}/pipelines/${encodeURIComponent(name)}` : `#/pipelines/${encodeURIComponent(name)}`;
+  return via.length ? `${base}?via=${via.map(encodeURIComponent).join(",")}` : base;
+}
+
+/** Opening the sub-pipeline `inner` from the definition of `current` (itself reached through `via`): the trail grows by `current`. */
+export function subPipelineHref(projectId: string | null, via: string[], current: string, inner: string): string {
+  return pipelineHref(projectId, inner, [...via, current]);
 }
 
 /** The route of a project's knowledge page (`projectId` null: the global one). */
@@ -85,6 +101,11 @@ export function parseRoute(hash: string): ParsedRoute {
   if (bl) return done({ kind: "backlog", projectId: dec(bl[1]), backlog: dec(bl[2]) });
   const pg = path.match(/^\/projects\/([^/]+)\/pages\/([^/]+)$/);
   if (pg) return done({ kind: "page", projectId: dec(pg[1]), pageId: dec(pg[2]) });
+  const via = (params.get("via") ?? "").split(",").filter((v) => v !== "");
+  const gp = path.match(/^\/pipelines\/([^/]+)$/);
+  if (gp) return done({ kind: "pipeline", projectId: null, name: dec(gp[1]), via });
+  const pp = path.match(/^\/projects\/([^/]+)\/pipelines\/([^/]+)$/);
+  if (pp) return done({ kind: "pipeline", projectId: dec(pp[1]), name: dec(pp[2]), via });
   if (path === "/runs") return done({ kind: "runs" });
   const am = path.match(/^\/projects\/([^/]+)\/agents\/([^/]+)$/);
   if (am) return done({ kind: "agent", projectId: dec(am[1]), name: dec(am[2]), place: params.get("place") ?? params.get("instance") });

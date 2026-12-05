@@ -3,8 +3,8 @@ import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { useAuth } from "../../state/auth";
 import { navigate } from "../../util/nav";
-import { Diagnostics } from "../common";
-import { PipelineGraphView } from "../../graph/PipelineGraphView";
+import { pipelineHref, subPipelineHref } from "../../util/routes";
+import { PipelineDetailBody } from "./PipelineDetailBody";
 import { Modal } from "../ui/Modal";
 import type { PipelineDetail, PipelineListItem } from "../../api/types";
 
@@ -12,7 +12,6 @@ function PipelineModal({ projectId, name, onClose }: { projectId: string; name: 
   const { can } = useAuth();
   const [detail, setDetail] = useState<PipelineDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [tab, setTab] = useState<"graph" | "yaml">("graph");
   useEffect(() => {
     api
       .projectPipeline(projectId, name)
@@ -25,26 +24,13 @@ function PipelineModal({ projectId, name, onClose }: { projectId: string; name: 
       {!detail && !err && <div className="muted">Loading…</div>}
       {detail && (
         <>
-          {detail.spec?.description && <p className="muted">{detail.spec.description}</p>}
-          <Diagnostics items={detail.diagnostics} />
-          <div className="tabs">
-            <button className={`tab ${tab === "graph" ? "active" : ""}`} onClick={() => setTab("graph")}>
-              Graph
-            </button>
-            <button className={`tab ${tab === "yaml" ? "active" : ""}`} onClick={() => setTab("yaml")}>
-              YAML
-            </button>
-          </div>
-          {tab === "graph" && detail.graph ? (
-            <PipelineGraphView graph={detail.graph} />
-          ) : tab === "graph" ? (
-            <div className="callout muted">No graph yet: fix the problems above (the graph needs every node to resolve). The YAML tab shows the source.</div>
-          ) : (
-            <pre className="mono yaml-view">{detail.yaml}</pre>
-          )}
+          <PipelineDetailBody detail={detail} onOpenPipeline={(inner) => navigate(subPipelineHref(projectId, [], name, inner))} />
           <div className="modal-actions">
             <span className="mono tiny muted">{detail.file}</span>
             <div className="spacer" />
+            <a className="btn" href={pipelineHref(projectId, name)} title="Open this pipeline on its own page">
+              Open ↗
+            </a>
             {can("operator") && (
               <button
                 className="btn primary"

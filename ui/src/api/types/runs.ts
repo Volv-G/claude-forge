@@ -98,7 +98,7 @@ export interface NodeSpec {
   description?: string;
 }
 
-export type NodeKind = "task" | "agent" | "if" | "any";
+export type NodeKind = "task" | "agent" | "if" | "any" | "pipeline";
 
 /** One input or output port of a node. */
 export interface GraphPort {
@@ -118,6 +118,8 @@ export interface GraphNode {
   kind: NodeKind;
   name: string;
   component?: string;
+  /** Sub-pipeline nodes: the referenced pipeline. */
+  pipeline?: string;
   description?: string;
   inputs: GraphPort[];
   /** Declared outputs first, then builtins, then `enabled`. */

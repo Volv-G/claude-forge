@@ -23,7 +23,7 @@ function PortRow({ p, kind }: { p: GraphPort; kind: "in" | "out" }) {
 }
 
 /** Config of a selected node: kind, prompt/script, worker, inputs with their wires, outputs. */
-export function NodeInspector({ node, view, id }: { node?: GraphNode; view: GraphView; id: string }) {
+export function NodeInspector({ node, view, id, onOpenPipeline }: { node?: GraphNode; view: GraphView; id: string; onOpenPipeline?: (name: string) => void }) {
   if (id === PIPELINE_ID) {
     return (
       <>
@@ -70,6 +70,17 @@ export function NodeInspector({ node, view, id }: { node?: GraphNode; view: Grap
       </div>
       {node.description && <div className="muted">{node.description}</div>}
       {node.component && <div className="insp-row"><span className="k">component</span><span>{node.component}</span></div>}
+      {node.pipeline && (
+        <div className="insp-row">
+          <span className="k">sub-pipeline</span>
+          <span className="mono">{node.pipeline}</span>
+          {onOpenPipeline && (
+            <button className="btn small" title={`Open the definition of ${node.pipeline}`} onClick={() => onOpenPipeline(node.pipeline!)}>
+              Open ↗
+            </button>
+          )}
+        </div>
+      )}
       {typeof (cfg.role ?? cfg.worker) === "string" && <div><span className="tag tag-worker">role: {String(cfg.role ?? cfg.worker)}</span></div>}
       {node.kind === "if" && <div className="muted">First output is the primary (condition); <b style={{ color: "#e0823d" }}>negative</b> carries true when it is falsy.</div>}
       {node.kind === "any" && <div className="muted">Fires on every fresh input; max {node.max_activations} activations. Outputs value, source, count, exhausted.</div>}
@@ -108,8 +119,11 @@ export function NodeInspector({ node, view, id }: { node?: GraphNode; view: Grap
   );
 }
 
-/** A pipeline's graph (no run state) with a node inspector beside it. */
-export function PipelineGraphView({ graph, height }: { graph: GraphView; height?: number | string }) {
+/**
+ * A pipeline's graph (no run state) with a node inspector beside it. `onOpenPipeline`: opening a
+ * sub-pipeline node's inner pipeline (double-click, or the inspector's Open button).
+ */
+export function PipelineGraphView({ graph, height, onOpenPipeline }: { graph: GraphView; height?: number | string; onOpenPipeline?: (name: string) => void }) {
   const key = layoutKey(graph);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const toggle = useCallback(
@@ -126,13 +140,22 @@ export function PipelineGraphView({ graph, height }: { graph: GraphView; height?
   const layout = useMemo(() => buildLayout(graph, expanded), [key, expandedKey]);
   const [sel, setSel] = useState<string | null>(null);
   const node = graph.nodes.find((n) => n.id === sel);
+  // Only graphs with sub-pipelines take over double-click; the others keep double-click to zoom.
+  const hasSub = onOpenPipeline !== undefined && graph.nodes.some((n) => n.pipeline);
+  const open = useCallback(
+    (id: string) => {
+      const inner = graph.nodes.find((n) => n.id === id)?.pipeline;
+      if (inner) onOpenPipeline?.(inner);
+    },
+    [graph, onOpenPipeline],
+  );
   return (
     <div className="gview" style={height ? { height } : undefined}>
       <div className="gview-canvas">
-        <FlowGraph layout={layout} selectedId={sel} onSelect={setSel} onToggleExpand={toggle} />
+        <FlowGraph layout={layout} selectedId={sel} onSelect={setSel} onOpen={hasSub ? open : undefined} onToggleExpand={toggle} />
       </div>
       <div className="gview-side">
-        {sel ? <NodeInspector node={node} view={graph} id={sel} /> : <span className="muted">Click a node to see its config, inputs (with their wires) and outputs.</span>}
+        {sel ? <NodeInspector node={node} view={graph} id={sel} onOpenPipeline={onOpenPipeline} /> : <span className="muted">Click a node to see its config, inputs (with their wires) and outputs.</span>}
       </div>
     </div>
   );

@@ -6,7 +6,8 @@ import { RunCrumb } from "../components/RunCrumb";
 import { PipelineGraphView } from "../graph/PipelineGraphView";
 import { useAuth } from "../state/auth";
 import { hasRole } from "../api/types";
-import { navigate } from "../util/nav";
+import { navigate, openInNewTab } from "../util/nav";
+import { pipelineHref } from "../util/routes";
 
 type Mode = "pipeline" | "yaml";
 
@@ -332,7 +333,7 @@ export function NewRun({ initialPipeline, projectId }: { initialPipeline?: strin
               </div>
               {yamlGraph && (
                 <div className="yaml-graph">
-                  <PipelineGraphView graph={yamlGraph} height={420} />
+                  <PipelineGraphView graph={yamlGraph} height={420} onOpenPipeline={(inner) => openInNewTab(pipelineHref(projectId ?? null, inner))} />
                 </div>
               )}
             </div>
