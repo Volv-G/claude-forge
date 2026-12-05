@@ -14,7 +14,7 @@ const card = (id: string, over: Partial<OverseerCard> = {}): OverseerCard => ({
   open_questions: 0,
   escalated_questions: 0,
   triage_questions: 0,
-  workers: 0,
+  roles: 0,
   spend: { today: 0, week: 0, total: 0 },
   ...over,
 });

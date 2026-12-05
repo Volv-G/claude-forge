@@ -104,7 +104,11 @@ impl Asker {
             return format!("backlog:{b}");
         }
         match (&self.worker, &self.run_id) {
-            (Some(w), Some(r)) => format!("worker {w} (run {r})"),
+            // A role's worker: `coder` in the main workspace, `coder@coder/x` in a worktree.
+            (Some(w), Some(r)) => match self.instance.as_deref().filter(|i| !i.is_empty()) {
+                Some(place) => format!("worker {w}@{place} (run {r})"),
+                None => format!("worker {w} (run {r})"),
+            },
             (None, Some(r)) => format!("a pipeline agent (run {r})"),
             _ => "an agent".into(),
         }

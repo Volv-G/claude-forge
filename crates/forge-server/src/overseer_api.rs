@@ -253,7 +253,7 @@ fn own_tool_defs() -> Vec<Value> {
     let id = || json!({"id": st("project id (see list_projects)")});
     let tools = vec![
         tool("list_projects", "List all projects: id, name, description, workspace, archived/paused, Prime state (idle/working/queued), model, can_edit, the project's status line, active runs, open questions, last activity and spend (today/week/total, information only).", json!({"include_archived": {"type": "boolean", "description": "default false"}}), &[]),
-        tool("project_status", "Details of one project: its card plus the recent chat (Prime's last replies, notices, messages), runs, open questions, workers and worktrees.", json!({"id": st("project id"), "recent": {"type": "integer", "description": "how many recent chat entries (default 12, max 50)"}}), &["id"]),
+        tool("project_status", "Details of one project: its card plus the recent chat (Prime's last replies, notices, messages), runs, open questions, roles (each with its workers, one per place: main workspace or a worktree) and worktrees.", json!({"id": st("project id"), "recent": {"type": "integer", "description": "how many recent chat entries (default 12, max 50)"}}), &["id"]),
         tool(
             "send_to_project",
             "Send a message to a project's Prime. It lands in the project's chat as a message from `overseer` (steered into a running turn if Prime is busy). Prime's reply and run results come back to you as messages.",

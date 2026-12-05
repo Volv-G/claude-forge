@@ -98,7 +98,7 @@ async fn see_and_dispatch_tools() {
 
     let st = e.call("project_status", json!({"id": "demo", "recent": 5})).await.unwrap();
     assert!(st["recent"].as_array().unwrap().iter().any(|r| r["from"] == "overseer"));
-    assert!(st.get("runs").is_some() && st.get("worktrees").is_some() && st.get("workers_detail").is_some());
+    assert!(st.get("runs").is_some() && st.get("worktrees").is_some() && st.get("roles_detail").is_some());
 
     // set_prime
     e.call("set_prime", json!({"id": "demo", "model": "sonnet", "can_edit": false})).await.unwrap();

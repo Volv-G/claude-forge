@@ -413,7 +413,7 @@ impl Overseer {
             "open_questions": qs.iter().filter(|q| !q.with_overseer()).count(),
             "escalated_questions": qs.iter().filter(|q| q.triage == Some(Triage::Escalated)).count(),
             "triage_questions": qs.iter().filter(|q| q.with_overseer()).count(),
-            "workers": p.workers.len(),
+            "roles": p.workers.len(),
             "pins": engine.pins().count(&crate::pins::Scope::Project(p.id.clone())),
             "last_activity": self.chat.last_entry_at(id).into_iter().chain(last_run).max(),
             "spend": {"today": cd + run_cost(Some(day)), "week": cw + run_cost(Some(week)), "total": ct + run_cost(None)},
@@ -451,7 +451,13 @@ impl Overseer {
         card["questions"] = json!(engine.questions().list(id).into_iter().filter(|q| q.status == QuestionStatus::Open).map(|q| json!({
             "id": q.id, "question": clip(&q.question, 200), "asker": q.asker.label(), "waiting_for": if q.with_overseer() { "overseer" } else { "user" },
         })).collect::<Vec<_>>());
-        card["workers_detail"] = json!(p.workers.values().map(|w| json!({"name": w.name, "busy": w.busy, "has_memory": w.has_memory(), "kind": w.kind})).collect::<Vec<_>>());
+        // Each role with its workers (one per place: "main" = the main workspace, else a worktree id).
+        card["roles_detail"] = json!(p.workers.values().map(|w| json!({
+            "name": w.name, "type": w.worker_type, "kind": w.kind, "busy": w.busy, "has_memory": w.has_memory(),
+            "workers": w.instances.iter().map(|(k, i)| json!({
+                "worktree": if k.is_empty() { "main" } else { k.as_str() }, "busy": i.busy, "has_memory": i.session_id.is_some(), "labels": i.labels,
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>());
         card["worktrees"] = json!(p.worktrees.values().map(|w| json!({"id": w.id(), "branch": w.branch, "base": w.base})).collect::<Vec<_>>());
         Some(card)
     }
@@ -507,6 +513,9 @@ mod tests {
         let a = |kind: &str, run: Option<&str>, worker: Option<&str>| crate::questions::Asker { kind: kind.into(), run_id: run.map(String::from), exec_id: None, worker: worker.map(String::from), instance: None, backlog: None };
         assert_eq!(mk(a("prime", None, None)).asker.label(), "Prime");
         assert_eq!(mk(a("agent", Some("r1"), Some("coder"))).asker.label(), "worker coder (run r1)");
+        let mut wt = a("agent", Some("r1"), Some("coder"));
+        wt.instance = Some("coder/x".into());
+        assert_eq!(mk(wt).asker.label(), "worker coder@coder/x (run r1)");
         assert_eq!(mk(a("agent", Some("r1"), None)).asker.label(), "a pipeline agent (run r1)");
         assert_eq!(mk(a("agent", None, None)).asker.label(), "an agent");
     }
@@ -762,7 +771,7 @@ mod tests {
         assert!(got[0].contains("- resumed"), "{got:?}");
         let st = e.o.project_status(&e.project, 5).unwrap();
         assert!(st["recent"].as_array().unwrap().iter().any(|r| r["kind"] == "message" && r["from"] == "overseer"));
-        assert!(st.get("runs").is_some() && st.get("workers_detail").is_some());
+        assert!(st.get("runs").is_some() && st.get("roles_detail").is_some());
         let _ = std::fs::remove_dir_all(&e.root);
     }
 

@@ -19,7 +19,8 @@ export interface OverseerCard {
   escalated_questions: number;
   /** Questions the overseer still decides on. */
   triage_questions: number;
-  workers: number;
+  /** Number of roles (each has one worker per place it works in). */
+  roles: number;
   last_activity?: string;
   spend: { today: number; week: number; total: number };
 }
