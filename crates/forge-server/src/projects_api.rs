@@ -417,7 +417,7 @@ pub(crate) async fn create_worker(
     };
     let name = b.name.trim();
     if !forge_engine::projects::valid_name(name) {
-        return Err(err(StatusCode::BAD_REQUEST, "worker name must be lowercase letters, digits, `-` or `_`"));
+        return Err(err(StatusCode::BAD_REQUEST, "role name must be lowercase letters, digits, `-` or `_`"));
     }
     if b.worker_type.trim().is_empty() || forge_engine::worker_types::worker_type(b.worker_type.trim()).is_none() {
         return Err(err(StatusCode::BAD_REQUEST, forge_engine::worker_types::unknown_type_error(b.worker_type.trim())));
@@ -466,7 +466,7 @@ pub(crate) async fn patch_worker(
         return Err(err(StatusCode::NOT_FOUND, format!("project {id} not found")));
     };
     if !pr.workers.contains_key(&name) {
-        return Err(err(StatusCode::NOT_FOUND, format!("worker {name} not found")));
+        return Err(err(StatusCode::NOT_FOUND, format!("role {name} not found")));
     }
     let wt = match b.worktree.as_deref().map(str::trim) {
         None | Some("") | Some("main") => String::new(),

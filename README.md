@@ -42,8 +42,8 @@ web UI.
 
 ```text
 type coder  ->  role coder (project "shop", extra: "Your area: ui/")
-                  ├─ worker coder @ main workspace          memory A, idle
-                  └─ worker coder @ coder/checkout  [cart]  memory B, working on a dev-loop run
+                  ├─ worker coder (main workspace)          memory A, idle
+                  └─ worker coder@coder/checkout  [cart]    memory B, working on a dev-loop run
 ```
 
 ## Requirements
