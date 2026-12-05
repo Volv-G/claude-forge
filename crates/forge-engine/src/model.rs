@@ -356,16 +356,23 @@ pub struct RunSummary {
     /// Number of executions per status.
     pub counts: IndexMap<String, usize>,
     pub cost_usd: f64,
+    /// The nodes running now (node ids in execution order, without repeats); left out when none is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active: Vec<String>,
 }
 
 impl Run {
     pub fn summary(&self) -> RunSummary {
         let mut counts: IndexMap<String, usize> = IndexMap::new();
         let mut cost = 0.0;
+        let mut active: Vec<String> = Vec::new();
         for e in self.executions.values() {
             if matches!(e.kind, ExecKind::Task | ExecKind::Agent | ExecKind::If) {
                 let key = serde_json::to_value(e.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
                 *counts.entry(key).or_default() += 1;
+                if e.status == ExecStatus::Running && !active.contains(&e.node_id) {
+                    active.push(e.node_id.clone());
+                }
             }
             if let Some(a) = &e.agent {
                 cost += a.cost_usd;
@@ -387,6 +394,7 @@ impl Run {
             workspace: self.workspace.clone(),
             counts,
             cost_usd: cost,
+            active,
         }
     }
 }
@@ -542,6 +550,32 @@ mod tests {
         };
         let back: LogBody = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
         assert_eq!(back, with);
+    }
+
+    #[test]
+    fn summary_lists_the_running_nodes_once() {
+        let mut run: Run = serde_json::from_value(serde_json::json!({
+            "id": "r", "pipeline_name": "p", "spec": {}, "arguments": {}, "workspace": ".", "status": "running",
+            "created_at": "2026-01-01T00:00:00Z", "executions": {},
+        }))
+        .unwrap();
+        assert!(run.summary().active.is_empty());
+        assert!(!serde_json::to_string(&run.summary()).unwrap().contains("active"));
+        let exec = |id: &str, node: &str, kind: ExecKind, status: ExecStatus| {
+            let mut e = Execution::new(id.into(), None, node.into(), node.into(), kind);
+            e.status = status;
+            e
+        };
+        for e in [
+            exec("root", "root", ExecKind::Pipeline, ExecStatus::Running),
+            exec("code#1", "code", ExecKind::Agent, ExecStatus::Succeeded),
+            exec("review#1", "review", ExecKind::Agent, ExecStatus::Running),
+            exec("tests#1", "tests", ExecKind::Task, ExecStatus::Running),
+            exec("review#2", "review", ExecKind::Agent, ExecStatus::Running),
+        ] {
+            run.executions.insert(e.id.clone(), e);
+        }
+        assert_eq!(run.summary().active, vec!["review".to_string(), "tests".to_string()]);
     }
 
     #[test]
