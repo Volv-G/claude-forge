@@ -45,6 +45,8 @@ pub fn setup(tag: &str, users: &[(&str, Role)], opts: ServerOptions) -> Ctx {
     for (name, role) in users {
         auth.users.add(name, &format!("{name}-password"), *role).unwrap();
     }
+    // Tests never call the real GitHub (and its login) through gh.
+    engine.pins().set_gh(forge_engine::pins::github::Gh::disabled());
     let chat = ChatManager::new(engine.clone());
     Ctx { engine: engine.clone(), app: router_with(engine, auth.clone(), opts, chat.clone()), auth, chat, data }
 }

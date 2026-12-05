@@ -118,3 +118,49 @@ async fn overseer_pins_need_the_prime_role() {
     assert_eq!(call(&c.app, "DELETE", &format!("/api/overseer/pins/{id}"), &[("authorization", &boss)], None).await.body, json!({"ok": true}));
     let _ = std::fs::remove_dir_all(&c.data);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn github_pins_are_enriched_through_gh_and_refreshable() {
+    use forge_engine::pins::github::Gh;
+    use futures::future::BoxFuture;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let c = setup("pins-gh", &[("op", Role::Operator)], ServerOptions { require_auth: true, ..Default::default() });
+    let ws = c.data.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let id = c.engine.projects().create("Demo", None, &ws, None).unwrap().id;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    c.engine.pins().set_gh(Gh::with_runner(Arc::new(move |args: Vec<String>| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        let out = if args[0] == "auth" { Ok(String::new()) } else { Ok(r#"{"title":"Rework login","state":"open"}"#.to_string()) };
+        Box::pin(async move { out }) as BoxFuture<'static, Result<String, String>>
+    })));
+    let op = basic("op", "op-password");
+    let h = [("authorization", op.as_str())];
+    let base = format!("/api/projects/{id}/pins");
+    let r = call(&c.app, "POST", &base, &h, Some(json!({"ref": "https://github.com/o/r/pull/12"}))).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert!(r.body.get("meta").is_none(), "the response doesn't wait for gh");
+    let pin = r.body["id"].as_str().unwrap().to_string();
+    // The metadata arrives in the background.
+    let mut meta = json!(null);
+    for _ in 0..100 {
+        meta = call(&c.app, "GET", &format!("{base}/{pin}"), &h, None).await.body["meta"].clone();
+        if !meta.is_null() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    assert_eq!((meta["title"].as_str(), meta["state"].as_str()), (Some("Rework login"), Some("open")), "{meta}");
+    // Refresh within ten minutes is a no-op (no new gh call); other kinds of pins are left alone.
+    let before = calls.load(Ordering::SeqCst);
+    let r = call(&c.app, "POST", &format!("{base}/{pin}/refresh"), &h, Some(json!({}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["meta"]["title"], "Rework login");
+    assert_eq!(calls.load(Ordering::SeqCst), before);
+    let u = call(&c.app, "POST", &base, &h, Some(json!({"ref": "https://example.com/x"}))).await.body["id"].as_str().unwrap().to_string();
+    assert!(call(&c.app, "POST", &format!("{base}/{u}/refresh"), &h, Some(json!({}))).await.body.get("meta").is_none());
+    assert_eq!(call(&c.app, "POST", &format!("{base}/pin_nope/refresh"), &h, Some(json!({}))).await.status, StatusCode::NOT_FOUND);
+    let _ = std::fs::remove_dir_all(&c.data);
+}

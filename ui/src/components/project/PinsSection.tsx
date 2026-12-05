@@ -196,6 +196,7 @@ export function PinsSection({ scope, canManage }: { scope: PinScope; canManage: 
     if (pos !== null) void run(async () => (await api.updatePin(scope, p.id, { position: pos }), await reload()));
   };
   const copyLink = (p: PinView) => copyText(absoluteLink(p.href, window.location));
+  const refresh = (p: PinView) => run(async () => (await api.refreshPin(scope, p.id), await reload()), { clearError: false });
 
   return (
     <div className="pdetail-section pins-section" ref={root}>
@@ -244,6 +245,7 @@ export function PinsSection({ scope, canManage }: { scope: PinScope; canManage: 
                     { key: "edit", text: "Edit…", onSelect: () => setEditing(p) },
                     { key: "up", text: "Move up", disabled: movedPosition(ids, p.id, -1) === null || label !== null, onSelect: () => move(p, -1) },
                     { key: "down", text: "Move down", disabled: movedPosition(ids, p.id, 1) === null || label !== null, onSelect: () => move(p, 1) },
+                    ...(p.target.kind === "github" ? [{ key: "refresh", text: "Refresh from GitHub", onSelect: () => void refresh(p) }] : []),
                     { key: "copy", text: "Copy link", onSelect: () => copyLink(p) },
                     { key: "unpin", text: "Unpin…", danger: true, onSelect: () => void unpin(p) },
                   ]}

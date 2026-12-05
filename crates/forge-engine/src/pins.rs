@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
+pub mod github;
 pub mod parse;
 
 /// The chat id of the overseer (`chat::OVERSEER_ID`; a test keeps them equal: a store may not import `chat`).
@@ -279,6 +280,7 @@ pub struct Pins {
     data_dir: PathBuf,
     locks: Mutex<HashMap<Scope, Arc<Mutex<()>>>>,
     quotas: Mutex<HashMap<String, u32>>,
+    gh: RwLock<Arc<github::Gh>>,
 }
 
 fn guard_text(what: &str, text: &str) -> Result<(), PinError> {
@@ -323,7 +325,7 @@ fn clean_labels(labels: &[String]) -> Result<Vec<String>, PinError> {
 
 impl Pins {
     pub fn new(projects: Arc<ProjectStore>, events: Arc<Events>, data_dir: PathBuf) -> Arc<Self> {
-        Arc::new(Pins { projects, events, data_dir, locks: Mutex::new(HashMap::new()), quotas: Mutex::new(HashMap::new()) })
+        Arc::new(Pins { projects, events, data_dir, locks: Mutex::new(HashMap::new()), quotas: Mutex::new(HashMap::new()), gh: RwLock::new(github::Gh::new()) })
     }
 
     fn file(&self, scope: &Scope) -> PathBuf {
@@ -522,6 +524,48 @@ impl Pins {
         self.save(scope, &pins)?;
         self.changed(scope);
         Ok(out)
+    }
+
+    /// Replace the `gh` runner (tests use [`github::Gh::disabled`] or a fake).
+    pub fn set_gh(&self, gh: Arc<github::Gh>) {
+        *self.gh.write().unwrap() = gh;
+    }
+
+    /// Fetch the GitHub title and state of a pin (design 3.2) into its `meta`. At most once per 10
+    /// minutes per pin (`force` still honours that); nothing happens for other kinds of pins or when
+    /// `gh` isn't available. A failed call is stored as `meta.error`, keeping the old title and state.
+    pub async fn refresh(&self, scope: &Scope, id: &str) -> Result<Pin, PinError> {
+        let pin = self.get(scope, id)?;
+        let fresh = pin.meta.as_ref().and_then(|m| m.fetched_at).is_some_and(|t| (Utc::now() - t).to_std().is_ok_and(|age| age < github::CACHE));
+        if fresh {
+            return Ok(pin);
+        }
+        let gh = self.gh.read().unwrap().clone();
+        let Some(mut meta) = gh.fetch(&pin.target).await else { return Ok(pin) };
+        if meta.error.is_some() {
+            if let Some(old) = &pin.meta {
+                meta.title = old.title.clone();
+                meta.state = old.state.clone();
+            }
+        }
+        match self.set_meta(scope, id, meta) {
+            Err(PinError::NotFound(_)) => Ok(pin), // unpinned meanwhile
+            r => r,
+        }
+    }
+
+    /// Enrich a new GitHub pin without making the caller wait (design: "after `pin`, off the async
+    /// threads"). Needs a Tokio runtime; without one nothing happens. The change notification
+    /// tells watchers when the metadata arrived.
+    pub fn spawn_enrich(self: &Arc<Self>, scope: &Scope, pin: &Pin) {
+        if !matches!(pin.target, PinTarget::Github { .. }) {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        let (me, scope, id) = (self.clone(), scope.clone(), pin.id.clone());
+        rt.spawn(async move {
+            let _ = me.refresh(&scope, &id).await;
+        });
     }
 
     /// Store what a refresh found out about the target (the GitHub cache).

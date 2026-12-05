@@ -346,9 +346,10 @@ single pin). Writes are operator-only (overseer scope: the prime role); `pinned_
 GET    /api/projects/{id}/pins?label=&kind=   -> { pins: PinView[] }
 POST   /api/projects/{id}/pins {ref,title?,note?,labels?,position?} -> PinView   (operator; 201, or 200 when the target was already pinned)
 GET    /api/projects/{id}/pins/{pin}          -> PinView (with excerpts)
+POST   /api/projects/{id}/pins/{pin}/refresh  -> PinView   (operator; GitHub title/state through `gh`)
 PATCH  /api/projects/{id}/pins/{pin} {title?,note?,labels?,position?} -> PinView  (operator; note "" clears it)
 DELETE /api/projects/{id}/pins/{pin}          -> { ok: true }   (operator)
-GET|POST|PATCH|DELETE /api/overseer/pins[/{pin}]   same shapes, prime role
+GET|POST|PATCH|DELETE /api/overseer/pins[/{pin}][/refresh]   same shapes, prime role
 ```
 
 `ref` is a URL (GitHub URLs become `github` pins), a Forge deep link (`…#/projects/p?msg=42`, `…#/runs/r?exec=e&msg=7`),
@@ -361,3 +362,10 @@ omitted) and pipeline agents/workers on `/mcp-human` (the run's project). Worker
 for their own transcript, can't change a pin someone else made (a re-pin returns it unchanged with `created: false`) and only
 unpin their own. Limits: 20 new pins per agent execution, 50 per Prime/overseer turn. Prime's and the overseer's prompts list
 the pinned items (stored titles, notes, labels and a fixed-set state only).
+
+GitHub metadata (design 3.2): if `gh` is on PATH and `gh auth status` succeeds (checked once, cached 10 minutes), a new
+GitHub pin (issue, PR, discussion, commit) gets `meta {title, state, fetched_at, error?}` in the background (the `pins`
+change notification announces it); `refresh` and `get_pin(refresh: true)` renew it, at most once per 10 minutes per pin.
+`gh` runs as the Forge service account with that account's own login, with fixed arguments, no shell and a 10 s timeout.
+Without `gh` pins simply stay unenriched. `meta.title` is text from GitHub: shown in the UI as plain text and by
+`get_pin` marked `(from GitHub)`, never in Prime's prompt.

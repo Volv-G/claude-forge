@@ -183,6 +183,8 @@ export const api = {
     request<PinView>("POST", pinsPath(scope), body),
   updatePin: (scope: PinScope, id: string, body: { title?: string; note?: string; labels?: string[]; position?: number }) =>
     request<PinView>("PATCH", `${pinsPath(scope)}/${enc(id)}`, body),
+  /** Ask GitHub (through gh on the server) for a pin's title and state; at most once per 10 minutes per pin. */
+  refreshPin: (scope: PinScope, id: string) => request<PinView>("POST", `${pinsPath(scope)}/${enc(id)}/refresh`, {}),
   unpin: (scope: PinScope, id: string) => request<{ ok: boolean }>("DELETE", `${pinsPath(scope)}/${enc(id)}`),
   pages: (id: string) => request<{ pages: PageSummary[] }>("GET", `api/projects/${enc(id)}/pages`),
   page: (id: string, page: string) => request<PageDetail>("GET", `api/projects/${enc(id)}/pages/${enc(page)}`),

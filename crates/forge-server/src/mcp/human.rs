@@ -50,7 +50,7 @@ impl rpc::ToolHost for HumanHost {
             crate::backlog_api::note(s, run_id, args).await
         } else if name == "end_turn" {
             s.engine.end_turn_exec(run_id, exec_id, args).map(end_turn_ack).map_err(|e| e.to_string())
-        } else if let Some(r) = crate::pins_api::mcp_call(s, crate::pins_api::Who::Exec { run_id, exec_id }, name, args) {
+        } else if let Some(r) = crate::pins_api::mcp_call(s, crate::pins_api::Who::Exec { run_id, exec_id }, name, args).await {
             r
         } else if let Some(r) = crate::knowledge_api::mcp_call(s, project.as_deref(), crate::knowledge_api::Who::Exec { run_id, exec_id }, name, args).await {
             r

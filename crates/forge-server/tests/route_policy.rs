@@ -111,11 +111,13 @@ const ROUTES: &[Row] = &[
     ("POST", "/projects/{id}/knowledge/notes/{nid}/promote", [401, 403, 403, 400]),
     ("GET", "/projects/{id}/pins", [401, 404, 404, 404]),
     ("POST", "/projects/{id}/pins", [401, 403, 404, 404]),
+    ("POST", "/projects/{id}/pins/{pin}/refresh", [401, 403, 404, 404]),
     ("GET", "/projects/{id}/pins/{pin}", [401, 404, 404, 404]),
     ("PATCH", "/projects/{id}/pins/{pin}", [401, 403, 404, 404]),
     ("DELETE", "/projects/{id}/pins/{pin}", [401, 403, 404, 404]),
     ("GET", "/overseer/pins", [401, 403, 403, 200]),
     ("POST", "/overseer/pins", [401, 403, 403, 400]),
+    ("POST", "/overseer/pins/{pin}/refresh", [401, 403, 403, 404]),
     ("GET", "/overseer/pins/{pin}", [401, 403, 403, 404]),
     ("PATCH", "/overseer/pins/{pin}", [401, 403, 403, 404]),
     ("DELETE", "/overseer/pins/{pin}", [401, 403, 403, 404]),
@@ -214,7 +216,7 @@ fn table_covers_every_api_route() {
             }
         }
     }
-    assert_eq!(paths.len(), 89, "number of /api routes changed: update route_policy.rs");
+    assert_eq!(paths.len(), 91, "number of /api routes changed: update route_policy.rs");
     for p in &paths {
         assert!(ROUTES.iter().any(|(_, rp, _)| rp == p), "route {p} has no row in ROUTES");
     }
