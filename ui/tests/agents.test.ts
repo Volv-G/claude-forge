@@ -91,9 +91,9 @@ test("workerInstanceKeys: main + sessions + owned worktrees, unique, main first"
   assert.deepEqual(workerInstanceKeys({ name: "reviewer", instances: {} } as unknown as Worker, wts), [""]);
 });
 
-test("agentHref with instance and anchors", () => {
-  assert.equal(agentHref("p", "coder", ""), "#/projects/p/agents/coder?instance=main");
-  assert.equal(agentHref("p", "coder", "coder/x"), "#/projects/p/agents/coder?instance=coder%2Fx");
+test("agentHref with a place and anchors", () => {
+  assert.equal(agentHref("p", "coder", ""), "#/projects/p/agents/coder?place=main");
+  assert.equal(agentHref("p", "coder", "coder/x"), "#/projects/p/agents/coder?place=coder%2Fx");
   assert.equal(instanceAnchor(""), "instance-main");
   assert.equal(instanceAnchor("coder/x"), "instance-coder_x");
   assert.equal(workersText(1), "1 worker");
@@ -107,4 +107,36 @@ test("workersSummary counts busy instances", () => {
   assert.equal(workersSummary(w, ["", "c/x", "c/y"]), "3 workers · 2 working");
   assert.equal(workersSummary({ instances: {}, busy: false } as unknown as Worker, [""]), "1 worker");
   assert.equal(workersSummary({ instances: {}, busy: true } as unknown as Worker, [""]), "1 worker · 1 working");
+});
+
+import { placeLabel, rolesSummary, workerLabel, workerPlaces } from "../src/util/agents.ts";
+
+test("workers are named <role> (main workspace) or <role>@<worktree>", () => {
+  assert.equal(workerLabel("coder", ""), "coder");
+  assert.equal(workerLabel("coder", undefined), "coder");
+  assert.equal(workerLabel("coder", "coder/x"), "coder@coder/x");
+  assert.equal(placeLabel(""), "main workspace");
+  assert.equal(placeLabel("coder/x"), "coder/x");
+});
+
+test("rolesSummary counts roles and their workers separately", () => {
+  assert.equal(rolesSummary(1, 1), "1 role · 1 worker");
+  assert.equal(rolesSummary(2, 5), "2 roles · 5 workers");
+});
+
+test("workerPlaces: main, owned worktrees, other roles' worktrees and gone ones", () => {
+  const wts = [
+    { id: "coder/x", worker: "coder" },
+    { id: "coder/y", worker: "coder" },
+  ];
+  const coder = { name: "coder", instances: { "": {}, "coder/x": { session_id: "s" } } } as unknown as Worker;
+  assert.deepEqual(
+    workerPlaces(coder, wts).map((p) => [p.key, p.kind]),
+    [["", "main"], ["coder/x", "owned"], ["coder/y", "owned"]],
+  );
+  // A reviewer working in the coder's worktree, plus a memory left from a worktree that is gone.
+  const reviewer = { name: "reviewer", instances: { "coder/x": { session_id: "s" }, "coder/old": { session_id: "t" } } } as unknown as Worker;
+  const places = workerPlaces(reviewer, wts);
+  assert.deepEqual(places.map((p) => [p.key, p.kind]), [["", "main"], ["coder/old", "gone"], ["coder/x", "shared"]]);
+  assert.equal(places[2].worktree?.worker, "coder");
 });

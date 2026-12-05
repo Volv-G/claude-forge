@@ -34,7 +34,7 @@ export function targetSummary(t: TriggerTarget): string {
     case "prime":
       return "message Prime";
     case "worker":
-      return `message ${t.name}${t.worktree ? ` in ${t.worktree}` : ""}`;
+      return `message worker ${t.name}${t.worktree ? `@${t.worktree}` : ""}`;
   }
 }
 

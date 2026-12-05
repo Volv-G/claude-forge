@@ -60,12 +60,6 @@
   padding: 3px 6px;
   border-left: 2px solid var(--border);
 }
-.worker-memory .mem-chip {
-  margin-right: 8px;
-}
-.worker-memory .mem-chip .link {
-  margin-left: 3px;
-}
 .tag-project {
   margin-left: 6px;
   border-color: var(--k-graph);
@@ -1430,4 +1424,22 @@ a.tag.turn-chip {
 .chat-prime-time {
   display: block;
   margin-bottom: 2px;
+}
+
+/* ---- Roles section: role card (type badge -> role) with one row per worker inside ---- */
+.role-card .role-type {
+  flex: none;
+}
+.role-workers {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 0 12px;
+}
+.role-workers .worker-place {
+  margin-top: 0;
+}
+.role-workers .worker-place + .worker-labels,
+.role-workers [role="listitem"] > .worker-labels {
+  margin: 2px 0 4px 16px;
 }

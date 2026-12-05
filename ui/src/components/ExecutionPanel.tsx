@@ -3,7 +3,7 @@ import { api } from "../api/client";
 import type { Execution, LogEntry, Run } from "../api/types";
 import { Copyable, JsonView, KV, Section, StatusPill } from "./common";
 import { LogView } from "./LogView";
-import { agentHref } from "../util/agents";
+import { agentHref, placeLabel, workerLabel } from "../util/agents";
 import { inputRows, nodeCost } from "../util/runNode";
 import { KIND_ICON, KIND_LABEL, elapsed, fmtCost, fmtTime } from "../util/format";
 import { execModelText } from "../util/models";
@@ -119,11 +119,11 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
               "worker",
               exec.agent?.worker ? (
                 run.project_id ? (
-                  <a className="tag tag-worker" href={agentHref(run.project_id, exec.agent.worker)} title="What this worker is doing and has done">
-                    worker: {exec.agent.worker}
+                  <a className="tag tag-worker" href={agentHref(run.project_id, exec.agent.worker, run.worktree ?? "")} title={`Role ${exec.agent.worker} in ${placeLabel(run.worktree ?? "")}: what this worker is doing and has done`}>
+                    {workerLabel(exec.agent.worker, run.worktree)}
                   </a>
                 ) : (
-                  <span className="tag tag-worker">worker: {exec.agent.worker}</span>
+                  <span className="tag tag-worker">{workerLabel(exec.agent.worker, run.worktree)}</span>
                 )
               ) : undefined,
             ],

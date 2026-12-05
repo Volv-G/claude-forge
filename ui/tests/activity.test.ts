@@ -22,9 +22,11 @@ test("aggregates runs, workers, primes and the overseer with links", () => {
   assert.deepEqual(items.map((i) => i.kind), ["run", "worker", "worker", "prime", "overseer"]);
   assert.equal(items[0].href, "#/runs/r%201");
   assert.equal(items[0].sub, "Proj · paused");
-  assert.equal(items[1].href, "#/projects/p/agents/coder?instance=main");
-  assert.equal(items[1].sub, "Proj · main");
-  assert.equal(items[2].href, "#/projects/p/agents/coder?instance=coder%2Fa");
+  assert.equal(items[1].href, "#/projects/p/agents/coder?place=main");
+  assert.equal(items[1].sub, "Proj · main workspace");
+  assert.equal(items[1].title, "coder");
+  assert.equal(items[2].title, "coder@coder/a");
+  assert.equal(items[2].href, "#/projects/p/agents/coder?place=coder%2Fa");
   assert.equal(items[3].href, "#/projects/p");
   assert.equal(items[4].href, "#/overseer");
   assert.equal(new Set(items.map((i) => i.key)).size, 5);

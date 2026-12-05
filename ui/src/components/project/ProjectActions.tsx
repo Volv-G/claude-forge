@@ -126,7 +126,7 @@ export function ProjectActions({
             act(
               () => api.deleteProject(p.id),
               onDeleted,
-              `Delete “${p.name}”? It disappears from Forge with its chat, graphs and workers. (Its folder is kept on the server, renamed to .deleted-…; runs stay in the run history; the workspace is not touched.)`,
+              `Delete “${p.name}”? It disappears from Forge with its chat, graphs, roles and their workers. (Its folder is kept on the server, renamed to .deleted-…; runs stay in the run history; the workspace is not touched.)`,
             )
           }
         >

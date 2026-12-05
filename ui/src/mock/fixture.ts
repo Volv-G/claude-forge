@@ -341,7 +341,7 @@ export function mockSubscribeChat(_projectId: string, h: ChatStreamHandlers): ()
       text: [
         "Plan:",
         "",
-        "1. Define workers **coder**, **reviewer**, **tester**",
+        "1. Define roles **coder**, **reviewer**, **tester**",
         "2. Save `code-review-test` and run it",
         "",
         "```yaml",

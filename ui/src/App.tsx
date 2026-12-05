@@ -105,7 +105,7 @@ function Shell() {
         page = <RunsList />;
         break;
       case "agent":
-        page = <AgentView key={path} projectId={route.projectId} name={route.name} focusInstance={route.instance} />;
+        page = <AgentView key={path} projectId={route.projectId} name={route.name} focusPlace={route.place} />;
         break;
       case "overseer":
         page = <OverseerPage msg={route.msg} />;

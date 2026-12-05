@@ -9,7 +9,7 @@ import { InstanceLabels } from "./Labels";
 import { TurnChip } from "./TurnChip";
 import { useChatStream } from "../state/chatState";
 import { useRunStream } from "../state/runState";
-import { PRIME_AGENT, entriesSince, execHref, instanceAnchor, instanceLabel, itemHref, sortInstances, tailEntries } from "../util/agents";
+import { PRIME_AGENT, entriesSince, execHref, instanceAnchor, placeLabel, workerLabel, itemHref, sortInstances, tailEntries } from "../util/agents";
 import { elapsed, fmtCost, fmtRelative, fmtShortTime, fmtTime, useNow } from "../util/format";
 import { SurfaceHeader } from "./ui/SurfaceHeader";
 import { projectCrumbs } from "../util/crumbs";
@@ -123,8 +123,11 @@ function InstanceCard({
   onEditLabels,
   focused,
   projectId,
+  role,
 }: {
   projectId: string;
+  /** The role's name (the agent view's name). */
+  role: string;
   focused?: boolean;
   inst: InstanceActivity;
   prime: boolean;
@@ -139,7 +142,10 @@ function InstanceCard({
     <section id={instanceAnchor(inst.worktree)} className={`agent-instance${inst.busy ? " busy" : ""}${focused ? " focused" : ""}`}>
       <header className="agent-instance-head">
         <span className={`worker-dot ${inst.busy ? "busy" : inst.session_id ? "mem" : "fresh"}`} />
-        <span className="strong mono agent-instance-name">{prime ? "conversation" : instanceLabel(inst.worktree)}</span>
+        <span className="strong mono agent-instance-name" title={prime ? undefined : `Worker ${workerLabel(role, inst.worktree)}: role ${role} in ${placeLabel(inst.worktree)}, with its own memory and labels`}>
+          {prime ? "conversation" : `${inst.worktree === "" ? "⌂" : "⎇"} ${placeLabel(inst.worktree)}`}
+        </span>
+        {!prime && <span className="muted tiny">worker {workerLabel(role, inst.worktree)}</span>}
         <span className={`tag ${inst.busy ? "st-running" : ""}`}>{inst.busy ? "working" : "idle"}</span>
         {!inst.busy && <TurnChip turn={inst.last_turn} projectId={projectId} />}
         <span className="muted small agent-instance-totals">
@@ -183,14 +189,14 @@ function InstanceCard({
 }
 
 /** What an agent (a worker, or Prime as `@prime`) is doing and has done, per place it works. */
-export function AgentView({ projectId, name, focusInstance }: { projectId: string; name: string; focusInstance?: string | null }) {
+export function AgentView({ projectId, name, focusPlace }: { projectId: string; name: string; focusPlace?: string | null }) {
   const prime = name === PRIME_AGENT;
   const project = useProjectName(projectId);
   const { canManagePrime } = useAuth();
   const canManage = !prime && canManagePrime;
   const [data, setData] = useState<AgentActivity | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [workerType, setWorkerType] = useState<string | null>(null);
+  const [workerType, setWorkerType] = useState<string | null | undefined>(undefined); // undefined = not loaded yet
   usePolling(
     () => api.project(projectId),
     { onData: (d) => setWorkerType(d.project.workers[name]?.type ?? null), enabled: !prime },
@@ -229,7 +235,7 @@ export function AgentView({ projectId, name, focusInstance }: { projectId: strin
   const now = useNow(anyBusy);
   const primeEntries = prime ? entriesSince(chat.entries, instances[0]?.current?.started_at) : undefined;
   const title = prime ? "Prime" : name;
-  const focusKey = focusInstance === "main" ? "" : focusInstance;
+  const focusKey = focusPlace === "main" ? "" : focusPlace;
   const scrolled = useRef(false);
   useEffect(() => {
     if (!data || focusKey == null || scrolled.current) return;
@@ -243,10 +249,15 @@ export function AgentView({ projectId, name, focusInstance }: { projectId: strin
         crumbs={projectCrumbs(projectId, project?.name, project?.deleted)}
         icon={prime ? <Icon name="prime" size={22} /> : <WorkerIcon name={name} type={workerType} size={22} />}
         title={title}
-        titleTip={prime ? "Prime" : `Agent ${name}`}
+        titleTip={prime ? "Prime" : `Role ${name}: one card per worker (the main workspace and each worktree it works in)`}
         badges={
           data && (
             <>
+              {!prime && workerType !== undefined && (
+                <span className="tag" title={workerType ? `Role linked to the built-in type ${workerType}` : "Custom role (no built-in type)"}>
+                  {workerType ? `type ${workerType}` : "custom"} → role
+                </span>
+              )}
               {anyBusy && <span className="tag st-running">working</span>}
               {data.model && <span className="muted small">{data.model}</span>}
             </>
@@ -254,7 +265,7 @@ export function AgentView({ projectId, name, focusInstance }: { projectId: strin
         }
         actions={
           data && (
-            <span className="muted small" title="All executions of this agent">
+            <span className="muted small" title={prime ? "All of Prime's turns" : "All executions of this role's workers"}>
               total {fmtCost(data.total_cost_usd)}
             </span>
           )
@@ -266,7 +277,7 @@ export function AgentView({ projectId, name, focusInstance }: { projectId: strin
       {data && (
         <>
           {data.role && (
-            <Section title="Role" defaultOpen={false}>
+            <Section title={prime ? "Role" : "Instructions"} defaultOpen={false}>
               <div className="agent-role">{data.role}</div>
             </Section>
           )}
@@ -274,6 +285,7 @@ export function AgentView({ projectId, name, focusInstance }: { projectId: strin
           {instances.map((inst) => (
             <InstanceCard
               projectId={projectId}
+              role={name}
               key={inst.worktree}
               inst={inst}
               focused={focusKey != null && inst.worktree === focusKey}

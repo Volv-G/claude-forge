@@ -353,8 +353,8 @@ export function NewRun({ initialPipeline, projectId }: { initialPipeline?: strin
               <label className="field">
                 <span className="field-label">worktree</span>
                 <span className="field-desc">
-                  Run in one of the project's git worktrees instead of the main workspace: every node starts there and workers use their memory for that worktree. Only the
-                  owner should edit; reviewers and testers can work there too.
+                  Run in one of the project's git worktrees instead of the main workspace: every node starts there and agent nodes with a role run as that role's worker in this worktree (its own memory). Only the
+                  owning role should edit; reviewers and testers can work there too.
                 </span>
                 <select value={worktree} onChange={(e) => setWorktree(e.target.value)}>
                   <option value="">main workspace</option>

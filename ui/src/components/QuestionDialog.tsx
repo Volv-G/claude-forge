@@ -7,15 +7,16 @@ import { navigate } from "../util/nav";
 import { isSendEnter } from "../util/enterKey";
 import { Markdown } from "./Markdown";
 import { backlogHref } from "../util/routes";
+import { workerLabel } from "../util/agents";
 import "./question.css";
 
-/** Who asked, for people: `Prime`, `worker coder`, `agent <node>`, `backlog:<backlog>/<item>`. */
+/** Who asked, for people: `Prime`, `worker coder (<node>)` / `worker coder@coder/x (<node>)` (a role's worker in the main workspace / a worktree), `agent <node>`, `backlog:<backlog>/<item>`. */
 export function askerLabel(q: Pick<Question, "asker">): string {
   const a = q.asker;
   if (a.kind === "prime") return "Prime";
   if (a.kind === "backlog") return `backlog:${a.backlog ?? ""}`;
   const node = a.exec_id ?? "an agent";
-  return a.worker ? `worker ${a.worker} (${node})` : `agent ${node}`;
+  return a.worker ? `worker ${workerLabel(a.worker, a.instance)} (${node})` : `agent ${node}`;
 }
 
 /**

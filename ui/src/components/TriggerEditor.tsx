@@ -17,7 +17,7 @@ const SOURCE_KINDS: [SourceKind, string][] = [
 const TARGET_KINDS: [TargetKind, string][] = [
   ["run", "Start a run"],
   ["prime", "Message Prime"],
-  ["worker", "Message a worker"],
+  ["worker", "Message a role's worker"],
 ];
 const EVENT_SOURCES = ["", "schedule", "webhook", "run", "page", "question", "pin", "backlog", "manual", "system"];
 
@@ -303,9 +303,10 @@ export function TriggerEditor({
           {targetKind === "worker" && (
             <>
               <label className="field">
-                <span className="field-label">worker</span>
+                <span className="field-label">role</span>
+                <span className="field-desc">The worker is this role in the place chosen below (the main workspace or a worktree).</span>
                 <select value={worker} onChange={(e) => setWorker(e.target.value)}>
-                  {choices.workers.length === 0 && <option value="">(no workers yet)</option>}
+                  {choices.workers.length === 0 && <option value="">(no roles yet)</option>}
                   {choices.workers.map((w) => (
                     <option key={w} value={w}>
                       {w}

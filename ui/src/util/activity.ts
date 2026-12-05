@@ -31,8 +31,8 @@ export function activityItems(a: Activity | null | undefined): ActivityItem[] {
     items.push({
       kind: "worker",
       key: `worker:${w.project}/${w.worker}/${w.place}`,
-      title: w.worker,
-      sub: `${w.project_name} · ${w.place === "" ? "main" : w.place}`,
+      title: w.place === "" ? w.worker : `${w.worker}@${w.place}`,
+      sub: `${w.project_name} · ${w.place === "" ? "main workspace" : w.place}`,
       href: agentHref(w.project, w.worker, w.place),
     });
   }
@@ -45,5 +45,5 @@ export function activityItems(a: Activity | null | undefined): ActivityItem[] {
 
 // Not imported from ./agents: the node test runner resolves imports without extensions.
 function agentHref(project: string, worker: string, place: string): string {
-  return `#/projects/${encodeURIComponent(project)}/agents/${encodeURIComponent(worker)}?instance=${encodeURIComponent(place === "" ? "main" : place)}`;
+  return `#/projects/${encodeURIComponent(project)}/agents/${encodeURIComponent(worker)}?place=${encodeURIComponent(place === "" ? "main" : place)}`;
 }

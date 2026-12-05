@@ -17,10 +17,11 @@ test("picker name suffixing", () => {
 });
 
 test("type badge", () => {
-  assert.equal(typeBadge(worker({}), types), null);
-  assert.deepEqual(typeBadge(worker({ type: "coder" }), types), { text: "built-in", unknown: false });
-  assert.deepEqual(typeBadge(worker({ name: "audit-ui", type: "auditor" }), types), { text: "auditor", unknown: false });
-  assert.deepEqual(typeBadge(worker({ type: "gone" }), types), { text: "unknown type", unknown: true });
+  assert.deepEqual(typeBadge(worker({}), types), { text: "custom", unknown: false, custom: true });
+  assert.deepEqual(typeBadge(worker({ type: "coder" }), types), { text: "type coder", unknown: false });
+  assert.deepEqual(typeBadge(worker({ name: "audit-ui", type: "auditor" }), types), { text: "type auditor", unknown: false });
+  assert.deepEqual(typeBadge(worker({ type: "gone" }), types), { text: "unknown type gone", unknown: true });
+  assert.deepEqual(typeBadge(worker({ type: "gone" }), []), { text: "type gone", unknown: false });
 });
 
 test("overrides are listed next to the built-in value", () => {

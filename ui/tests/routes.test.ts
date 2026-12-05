@@ -22,8 +22,10 @@ test("projects", () => {
 });
 
 test("agent and page views", () => {
-  assert.deepEqual(route("#/projects/p/agents/coder?instance=coder%2Fx"), { kind: "agent", projectId: "p", name: "coder", instance: "coder/x" });
-  assert.deepEqual(route("#/projects/p/agents/%40prime"), { kind: "agent", projectId: "p", name: "@prime", instance: null });
+  assert.deepEqual(route("#/projects/p/agents/coder?place=coder%2Fx"), { kind: "agent", projectId: "p", name: "coder", place: "coder/x" });
+  // links from before the rename keep working
+  assert.deepEqual(route("#/projects/p/agents/coder?instance=main"), { kind: "agent", projectId: "p", name: "coder", place: "main" });
+  assert.deepEqual(route("#/projects/p/agents/%40prime"), { kind: "agent", projectId: "p", name: "@prime", place: null });
   assert.deepEqual(route("#/projects/p/pages/pg%201"), { kind: "page", projectId: "p", pageId: "pg 1" });
 });
 

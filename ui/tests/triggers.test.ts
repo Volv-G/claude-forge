@@ -28,7 +28,8 @@ test("summaries", () => {
   assert.equal(sourceSummary({ kind: "manual" }), "manual");
   assert.equal(targetSummary({ kind: "run", pipeline: "dev-loop", worktree: "coder/ci" }), "run dev-loop in coder/ci");
   assert.equal(targetSummary({ kind: "prime", message: "x" }), "message Prime");
-  assert.equal(targetSummary({ kind: "worker", name: "coder", message: "x" }), "message coder");
+  assert.equal(targetSummary({ kind: "worker", name: "coder", message: "x" }), "message worker coder");
+  assert.equal(targetSummary({ kind: "worker", name: "coder", worktree: "coder/x", message: "x" }), "message worker coder@coder/x");
   assert.equal(outcomeText({ status: "skipped", reason: "overlap: x" }), "skipped: overlap: x");
   assert.equal(outcomeText({ status: "started", run_id: "r" }), "started a run");
   assert.equal(outcomeText(undefined), "");

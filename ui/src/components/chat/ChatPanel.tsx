@@ -84,7 +84,7 @@ export function ChatPanel({ target, chat, switcher, focusMsg = null }: { target:
   const resetChat = () =>
     act(
       () => api.resetChat(target.id),
-      isOverseer ? "Start a new conversation with the overseer? It will forget this conversation (the projects are unaffected)." : "Start a new conversation with Prime? It will forget this conversation (workers keep their memory).",
+      isOverseer ? "Start a new conversation with the overseer? It will forget this conversation (the projects are unaffected)." : "Start a new conversation with Prime? It will forget this conversation (the roles' workers keep their memory).",
     );
   // Compacting is its own turn: offered only while idle, with an optional one-line focus.
   const compactChat = () => {
@@ -242,7 +242,7 @@ export function ChatPanel({ target, chat, switcher, focusMsg = null }: { target:
                   <ul className="muted small">
                     <li>“Build a coder → reviewer → tester loop that implements the TODOs in src/, until review and tests are green.”</li>
                     <li>“Run the test suite nightly-style and summarize failures.”</li>
-                    <li>“What workflows and workers does this project have?”</li>
+                    <li>“What pipelines and roles does this project have?”</li>
                   </ul>
                 </>
               )}
