@@ -169,6 +169,12 @@ async fn mcp_human_endpoint_of_a_backlog_item_has_backlog_note() {
 }
 
 const PRIME_TOOLS: &[&str] = &[
+    "backlog_create",
+    "backlog_get",
+    "backlog_add",
+    "backlog_edit",
+    "backlog_item",
+    "backlog_control",
     "get_pin",
     "list_pins",
     "pin",
@@ -227,6 +233,8 @@ const PRIME_TOOLS: &[&str] = &[
 ];
 
 const OVERSEER_TOOLS: &[&str] = &[
+    "backlog_get",
+    "backlog_control",
     "get_pin",
     "list_pins",
     "pin",

@@ -20,6 +20,7 @@ pub struct ChatManager {
     pub(super) tokens: Mutex<HashMap<String, String>>,
     pub(super) primes: Arc<PrimeStore>,
     pub(super) turn_hook: RwLock<Option<TurnHook>>,
+    pub(super) project_context: RwLock<Option<super::ProjectContext>>,
     /// Ids of chats whose status changed (the overseer page follows all of them).
     pub(super) status_tx: broadcast::Sender<String>,
     /// Runs / executions already reported (so repeated updates don't repeat notices).
@@ -81,6 +82,7 @@ impl ChatManager {
             tokens: Mutex::new(HashMap::new()),
             primes: PrimeStore::open(engine.projects().clone(), &engine.config().data_dir),
             turn_hook: RwLock::new(None),
+            project_context: RwLock::new(None),
             status_tx: broadcast::channel(256).0,
             notified: Mutex::new(Default::default()),
         });
@@ -113,6 +115,16 @@ impl ChatManager {
     /// Called when a turn ends (see [TurnEnd]).
     pub fn set_turn_hook(&self, hook: TurnHook) {
         *self.turn_hook.write().unwrap() = Some(hook);
+    }
+
+    /// The system prompt Prime of `project` would start with now.
+    pub fn prime_system_prompt(&self, project: &str) -> Option<String> {
+        self.projects().get(project).map(|p| self.system_prompt(&p))
+    }
+
+    /// Extra lines (full `- ...` lines) for the "This project" section of the system prompt.
+    pub fn set_project_context(&self, f: ProjectContext) {
+        *self.project_context.write().unwrap() = Some(f);
     }
 
     /// Chat ids whose status changed.
@@ -685,6 +697,11 @@ impl ChatManager {
         ));
         if let Some(block) = crate::pin_resolve::pinned_block(&self.engine, &crate::pins::Scope::Project(project.id.clone()), "- pinned", "  ") {
             s.push_str(&block);
+        }
+        let context = self.project_context.read().unwrap().clone();
+        for line in context.map(|f| f(&project.id)).unwrap_or_default() {
+            s.push_str(&line);
+            s.push('\n');
         }
         s
     }

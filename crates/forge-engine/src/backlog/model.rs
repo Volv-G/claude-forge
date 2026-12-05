@@ -115,6 +115,7 @@ pub enum Work {
         context_input: Option<String>,
     },
     Worker {
+        #[serde(alias = "role")]
         worker: String,
         prompt: String,
         /// Declared outputs; empty means one string output `summary`.
@@ -129,6 +130,7 @@ pub enum Place {
     #[default]
     Main,
     NewWorktree {
+        #[serde(alias = "role")]
         worker: String,
         #[serde(default)]
         name: Option<String>,
@@ -283,7 +285,7 @@ impl Item {
     }
 
     pub fn cost_usd(&self) -> f64 {
-        self.attempts.iter().map(|a| a.cost_usd).sum()
+        self.attempts.iter().map(|a| a.cost_usd).sum::<f64>() + 0.0 // an empty sum is -0.0
     }
 }
 
@@ -343,7 +345,7 @@ impl Backlog {
 
     /// The sum of the attempts' costs.
     pub fn spent(&self) -> f64 {
-        self.items.values().map(Item::cost_usd).sum()
+        self.items.values().map(Item::cost_usd).sum::<f64>() + 0.0
     }
 
     /// Nothing queued, blocked, running or waiting.

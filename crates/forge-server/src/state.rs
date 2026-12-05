@@ -67,4 +67,9 @@ pub(crate) fn start_background(s: &AppState) {
     s.triggers.spawn_loops();
     // The engine has marked runs cut short by a restart as failed, so the drivers can re-queue their items.
     s.backlogs.load();
+    // One coalesced message per backlog to Prime, and a line per open backlog in its prompt.
+    let chat = s.chat.clone();
+    s.backlogs.set_notifier(std::sync::Arc::new(move |project, text| chat.notify_prime(project, text)));
+    let backlogs = s.backlogs.clone();
+    s.chat.set_project_context(std::sync::Arc::new(move |project| backlogs.prime_lines(project)));
 }

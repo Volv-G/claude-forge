@@ -5,6 +5,7 @@ use super::driver::Driver;
 use super::*;
 use crate::{Engine, EngineConfig};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 struct Fx {
@@ -168,7 +169,7 @@ async fn a_run_end_lost_while_lagging_is_found_by_reconciliation() {
 async fn a_planning_failure_fails_the_attempt_without_an_event() {
     let fx = fixture("plan");
     let mut worker = pipeline_item("w", "ok", &[]);
-    (worker.pipeline, worker.worker, worker.prompt) = (None, Some("nobody".into()), Some("hi".into()));
+    (worker.pipeline, worker.role, worker.prompt) = (None, Some("nobody".into()), Some("hi".into()));
     let mut d = driver(&fx, "main", vec![pipeline_item("a", "no-such-pipeline", &[]), pipeline_item("b", "ok", &["a"]), worker]);
     d.settle();
     assert_eq!(status(&d, "a"), ItemStatus::Failed);
@@ -310,7 +311,7 @@ async fn adding_validates_the_batch() {
     assert!(err(&mut d, vec![pipeline_item("n", "ok", &["zz"])]).contains("unknown item `zz`"));
     assert!(err(&mut d, vec![pipeline_item("p", "ok", &["q"]), pipeline_item("q", "ok", &["p"])]).contains("cycle"));
     assert!(err(&mut d, vec![ItemInput { title: "t".into(), ..Default::default() }]).contains("pipeline"));
-    assert!(err(&mut d, vec![ItemInput { title: "t".into(), worker: Some("coder".into()), ..Default::default() }]).contains("prompt"));
+    assert!(err(&mut d, vec![ItemInput { title: "t".into(), role: Some("coder".into()), ..Default::default() }]).contains("prompt"));
     let mut bad = pipeline_item("s", "ok", &[]);
     bad.success_when = Some("outputs.".into());
     assert!(err(&mut d, vec![bad]).contains("success_when"));
@@ -905,7 +906,7 @@ async fn items_get_the_brief_the_ledger_and_their_dependencies() {
     let mut c = echo_item("c", "do c", &["a"]);
     c.context_input = Some(String::new());
     let mut w = pipeline_item("w", "ok", &["a"]);
-    (w.pipeline, w.worker, w.prompt) = (None, Some("coder".into()), Some("work on {{ items.a.summary }}".into()));
+    (w.pipeline, w.role, w.prompt) = (None, Some("coder".into()), Some("work on {{ items.a.summary }}".into()));
     let mut d = driver(&fx, "main", vec![a, echo_item("b", "do b", &["a"]), c, w]);
     d.b.title = "Main".into();
     d.b.brief = "Goal: ship it".into();
@@ -970,7 +971,7 @@ async fn worker_notes_join_the_ledger_and_secrets_are_refused() {
     let up = d.mutate(Op::Update(BacklogPatch { brief: Some("token: ghp_abcdefghijklmnopqrstuv".into()), ..Default::default() }), None, "u");
     assert!(matches!(up, Err(BacklogError::Invalid(_))));
     let mut w = pipeline_item("w", "ok", &[]);
-    (w.pipeline, w.worker, w.prompt) = (None, Some("coder".into()), Some("password=hunter2hunter2".into()));
+    (w.pipeline, w.role, w.prompt) = (None, Some("coder".into()), Some("password=hunter2hunter2".into()));
     assert!(d.add_items(vec![w], None, "t").unwrap_err().to_string().contains("secret"));
     assert!(matches!(fx.mgr.create("demo", None, "M", None, Some("-----BEGIN RSA PRIVATE KEY-----".into()), "me"), Err(BacklogError::Invalid(_))));
     // Notes are part of what the next item hears.
@@ -1030,4 +1031,85 @@ async fn an_answer_given_while_the_backlog_was_stopped_is_applied_on_resume() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("the answer was not applied: {:?}", fx.mgr.get("demo", "main").unwrap().items["a"]);
+}
+
+// -- step 8: notices for Prime, the prompt line, positions ----------------------------------
+
+fn collect_notices(fx: &Fx, window_ms: u64) -> Arc<Mutex<Vec<(String, String)>>> {
+    let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let sink = seen.clone();
+    fx.mgr.set_notifier(Arc::new(move |project, text| sink.lock().unwrap().push((project.to_string(), text))));
+    fx.mgr.set_notify_window(Duration::from_millis(window_ms));
+    seen
+}
+
+async fn wait_notices(seen: &Arc<Mutex<Vec<(String, String)>>>, n: usize) {
+    for _ in 0..200 {
+        if seen.lock().unwrap().len() >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notices_are_coalesced_per_backlog_and_follow_the_level() {
+    let fx = fixture("notices");
+    let seen = collect_notices(&fx, 700);
+    let settings = BacklogSettings { on_failure: FailurePolicy::Skip, max_concurrency: 1, ..Default::default() };
+    fx.mgr.create("demo", None, "Main", Some(settings), None, "me").unwrap();
+    fx.mgr.add_items("demo", "main", vec![pipeline_item("a", "ok", &[]), pipeline_item("b", "bad", &[])], None, "me").await.unwrap();
+    wait_notices(&seen, 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let all = seen.lock().unwrap().clone();
+    assert_eq!(all.len(), 1, "one message for the whole window: {all:?}");
+    let (project, text) = &all[0];
+    assert_eq!(project, "demo");
+    assert!(text.starts_with("backlog main: #a succeeded (summary: done); #b failed: "), "{text}");
+    assert!(text.contains("(attempt 1/1)") && text.contains("$0.00 spent"), "{text}");
+
+    // `failures`: progress is left out, failures and pauses are in; `none`: silence.
+    seen.lock().unwrap().clear();
+    fx.mgr.create("demo", Some("quiet"), "Quiet", Some(BacklogSettings { notify: NotifyLevel::Failures, on_failure: FailurePolicy::Skip, ..Default::default() }), None, "me").unwrap();
+    fx.mgr.create("demo", Some("mute"), "Mute", Some(BacklogSettings { notify: NotifyLevel::None, on_failure: FailurePolicy::Skip, ..Default::default() }), None, "me").unwrap();
+    fx.mgr.add_items("demo", "quiet", vec![pipeline_item("a", "ok", &[])], None, "me").await.unwrap();
+    for _ in 0..40 {
+        if fx.mgr.get("demo", "quiet").unwrap().items["a"].status == ItemStatus::Succeeded {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // (the one checkout is busy only with its own backlog's items, so `mute` can run too)
+    fx.mgr.add_items("demo", "mute", vec![pipeline_item("b", "bad", &[])], None, "me").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let later = seen.lock().unwrap().clone();
+    assert!(later.iter().all(|(_, t)| !t.contains("quiet") || t.contains("idle")), "no progress at `failures`: {later:?}");
+    assert!(later.iter().all(|(_, t)| !t.starts_with("backlog mute")), "{later:?}");
+    assert!(later.iter().any(|(_, t)| t.starts_with("backlog quiet: idle")), "idle is always reported: {later:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prime_gets_a_line_per_open_backlog() {
+    let fx = fixture("prime-lines");
+    assert!(fx.mgr.prime_lines("demo").is_empty());
+    fx.mgr.create("demo", None, "Main", Some(BacklogSettings { budget_usd: Some(20.0), ..Default::default() }), None, "me").unwrap();
+    fx.mgr.mutate("demo", "main", Op::Pause, None, "me").await.unwrap();
+    fx.mgr.add_items("demo", "main", vec![pipeline_item("a", "ok", &[]), pipeline_item("b", "ok", &["a"])], None, "me").await.unwrap();
+    let lines = fx.mgr.prime_lines("demo");
+    assert_eq!(lines, vec!["- backlog `main`: paused, 2 queued, $0.00 of $20".to_string()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn items_can_be_added_at_the_top_or_after_an_item() {
+    let fx = fixture("positions");
+    let mut d = driver(&fx, "main", vec![pipeline_item("a", "ok", &[]), pipeline_item("b", "ok", &[]), pipeline_item("c", "ok", &[])]);
+    let order = |d: &Driver| sched::start_order(&d.b).iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+    d.mutate(Op::AddAt(vec![pipeline_item("t", "ok", &[])], AddAt::Top), None, "u").unwrap();
+    d.mutate(Op::AddAt(vec![pipeline_item("x", "ok", &[]), pipeline_item("y", "ok", &[])], AddAt::After("a".into())), None, "u").unwrap();
+    d.mutate(Op::AddAt(vec![pipeline_item("z", "ok", &[])], AddAt::End), None, "u").unwrap();
+    assert_eq!(order(&d), ["t", "a", "x", "y", "b", "c", "z"]);
+    assert!(matches!(d.mutate(Op::AddAt(vec![pipeline_item("q", "ok", &[])], AddAt::After("zz".into())), None, "u"), Err(BacklogError::NotFound(_))));
+    assert!(!d.b.items.contains_key("q"), "nothing was added");
+    assert_eq!(AddAt::parse("after:b").unwrap(), AddAt::After("b".into()));
+    assert!(AddAt::parse("middle").is_err());
 }

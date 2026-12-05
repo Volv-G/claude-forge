@@ -4,7 +4,7 @@
 //! message it plans against its state, applies the effects and plans again until nothing
 //! changes, then persists. The methods are synchronous, so tests drive them step by step.
 
-use super::manager::{BacklogEvent, BacklogPatch, Command, ItemInput, ItemPatch, Op, Outcome, Shared};
+use super::manager::{AddAt, BacklogEvent, BacklogPatch, Command, ItemInput, ItemPatch, Op, Outcome, Shared, Weight};
 use super::model::*;
 use super::context::{referenced_items, Rendered};
 use super::sched::{self, Effect, Env};
@@ -315,6 +315,7 @@ impl Driver {
                 *counts.entry(serde_json::to_value(i.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()).or_default() += 1;
             }
             let actor = if by == "system" { Actor::system() } else { Actor::new(ActorKind::User, by) };
+            self.notify_backlog(ty, &reason);
             self.emit(ty, actor, json!({"backlog": self.b.id, "reason": reason, "counts": counts, "cost_usd": self.b.spent()}));
         }
     }
@@ -332,12 +333,52 @@ impl Driver {
         if let (Some(d), Some(x)) = (data.as_object_mut(), extra.as_object()) {
             d.extend(x.clone());
         }
+        self.notify_item(ty, id, &extra);
         self.emit(ty, Actor::system(), data);
     }
 
     fn emit(&self, ty: &str, actor: Actor, data: Value) {
         let source = EventSource::new(EventSourceKind::Backlog, Some(self.b.id.clone()));
         self.engine().events().emit(ForgeEvent::new(&self.b.project, source, ty, data).with_actor(actor));
+    }
+
+    // -- notices for Prime ------------------------------------------------------------------
+
+    /// Queue a line for Prime (coalesced by the manager), subject to `settings.notify`.
+    fn notify(&self, weight: Weight, line: String) {
+        let send = match self.b.settings.notify {
+            NotifyLevel::All => true,
+            NotifyLevel::Failures => weight != Weight::Progress,
+            NotifyLevel::None => false,
+        };
+        if send {
+            Shared::notify(&self.shared, &self.b.project, &self.b.id, line);
+        }
+    }
+
+    fn notify_item(&self, ty: &str, id: &str, extra: &Value) {
+        let Some(i) = self.b.items.get(id) else { return };
+        let a = i.last_attempt();
+        let (weight, text) = match ty {
+            "backlog.item.succeeded" => (Weight::Progress, format!("#{id} succeeded{}", i.summary.as_deref().filter(|s| !s.is_empty()).map(|s| format!(" (summary: {})", clip(s, 160))).unwrap_or_default())),
+            "backlog.item.failed" => (Weight::Important, format!("#{id} failed: {} (attempt {}/{})", clip(a.and_then(|a| a.error.as_deref()).unwrap_or("no reason recorded"), 160), i.attempts.len(), i.max_attempts)),
+            "backlog.item.waiting" => (Weight::Important, format!("#{id} waiting for you ({})", extra["reason"].as_str().unwrap_or("decision"))),
+            "backlog.item.cancelled" => (Weight::Progress, format!("#{id} cancelled")),
+            "backlog.item.skipped" => (Weight::Progress, format!("#{id} skipped")),
+            _ => return,
+        };
+        self.notify(weight, text);
+    }
+
+    fn notify_backlog(&self, ty: &str, reason: &str) {
+        let with = |what: &str| if reason.is_empty() { what.to_string() } else { format!("{what} ({reason})") };
+        match ty {
+            "backlog.paused" => self.notify(Weight::Important, with("paused")),
+            "backlog.resumed" => self.notify(Weight::Progress, with("resumed")),
+            "backlog.idle" => self.notify(Weight::State, "idle: nothing left to do".into()),
+            "backlog.done" => self.notify(Weight::State, "done".into()),
+            _ => {}
+        }
     }
 
     // -- starting ---------------------------------------------------------------------------
@@ -911,7 +952,7 @@ impl Driver {
             if input.title.trim().is_empty() {
                 return Err(Invalid(format!("item `{id}` has no title")));
             }
-            let work = self.work_of(&id, &input)?;
+            let work = input.work(&id)?;
             // Templates must parse; the items they refer to become dependencies.
             let mut deps = input.deps.clone();
             for r in referenced_items(&work).map_err(|e| Invalid(format!("item `{id}`: {e}")))? {
@@ -974,6 +1015,14 @@ impl Driver {
         let mut applied = Applied::default();
         applied.items = match op {
             Op::Add(inputs) => self.add_items(inputs, None, actor)?,
+            Op::AddAt(inputs, at) => {
+                if let AddAt::After(item) = &at {
+                    self.item(item)?;
+                }
+                let ids = self.add_items(inputs, None, actor)?;
+                self.place_items(&ids, &at);
+                ids
+            }
             Op::Edit { item, patch } => self.edit_item(&item, patch, actor)?,
             Op::Reorder(order) => self.reorder(&order, actor)?,
             Op::Cancel(item) => self.cancel_item(&item, actor)?,
@@ -1172,6 +1221,31 @@ impl Driver {
         Ok(vec![id.to_string()])
     }
 
+    /// Move freshly added items to `at` in the start order: the positions of all items are
+    /// renumbered in the new order (only their order matters).
+    fn place_items(&mut self, ids: &[String], at: &AddAt) {
+        if *at == AddAt::End {
+            return;
+        }
+        let mut order: Vec<String> = sched::start_order(&self.b).iter().map(|i| i.id.clone()).filter(|i| !ids.contains(i)).collect();
+        let index = match at {
+            AddAt::Top => 0,
+            AddAt::After(item) => order.iter().position(|i| i == item).map_or(order.len(), |p| p + 1),
+            AddAt::End => order.len(),
+        };
+        for (n, id) in ids.iter().enumerate() {
+            order.insert(index + n, id.clone());
+        }
+        for (pos, id) in order.iter().enumerate() {
+            if let Some(i) = self.b.items.get_mut(id) {
+                if i.position != pos as u32 {
+                    i.position = pos as u32;
+                    self.changed.insert(id.clone());
+                }
+            }
+        }
+    }
+
     fn reorder(&mut self, order: &[String], actor: &str) -> Result<Vec<String>, BacklogError> {
         let mut seen = BTreeSet::new();
         for id in order {
@@ -1271,27 +1345,6 @@ impl Driver {
         self.record(actor, "remove", Some(id), &dependents.join(", "));
         self.touch(id);
         Ok(std::iter::once(id.to_string()).chain(dependents).collect())
-    }
-
-    fn work_of(&self, id: &str, input: &ItemInput) -> Result<Work, super::BacklogError> {
-        use super::BacklogError::Invalid;
-        match (input.pipeline.as_deref().map(str::trim).filter(|s| !s.is_empty()), input.worker.as_deref().map(str::trim).filter(|s| !s.is_empty())) {
-            (Some(_), Some(_)) => Err(Invalid(format!("item `{id}`: give either `pipeline` or `worker`, not both"))),
-            (None, None) => Err(Invalid(format!("item `{id}`: give `pipeline` (with `arguments`) or `worker` (with `prompt`)"))),
-            (Some(name), None) => Ok(Work::Pipeline { name: name.into(), arguments: input.arguments.clone(), context_input: input.context_input.clone() }),
-            (None, Some(worker)) => {
-                if !crate::projects::valid_name(worker) {
-                    return Err(Invalid(format!("item `{id}`: invalid worker name `{worker}`")));
-                }
-                match input.prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(prompt) => {
-                        no_secret("the prompt", prompt)?;
-                        Ok(Work::Worker { worker: worker.into(), prompt: prompt.into(), outputs: input.outputs.clone() })
-                    }
-                    None => Err(Invalid(format!("item `{id}`: a worker item needs a `prompt`"))),
-                }
-            }
-        }
     }
 
     /// `outputs.done` when the item's pipeline declares a boolean output `done` (the dev-loop does):

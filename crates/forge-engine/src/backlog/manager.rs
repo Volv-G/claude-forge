@@ -23,7 +23,9 @@ pub struct ItemInput {
     pub arguments: Map<String, Value>,
     /// See `Work::Pipeline::context_input`.
     pub context_input: Option<String>,
-    pub worker: Option<String>,
+    /// The role of a worker item (a type name or a role of the project); `worker` is accepted too.
+    #[serde(alias = "worker")]
+    pub role: Option<String>,
     pub prompt: Option<String>,
     pub outputs: Vec<forge_pipeline::OutputSpec>,
     pub place: Place,
@@ -76,6 +78,8 @@ pub struct BacklogPatch {
 #[derive(Debug, Clone)]
 pub enum Op {
     Add(Vec<ItemInput>),
+    /// Append items at a place in the start order (among items of the same priority).
+    AddAt(Vec<ItemInput>, AddAt),
     Edit { item: String, patch: ItemPatch },
     /// The queued items in their new order.
     Reorder(Vec<String>),
@@ -156,6 +160,7 @@ pub(super) struct Shared {
     /// Held while a driver plans and applies, so two backlogs of a project can't both start an
     /// item in the same checkout. The map is what each driver sees of the others.
     pub occupancy: Mutex<Occupancy>,
+    pub notices: Notices,
 }
 
 #[derive(Clone)]
@@ -166,7 +171,7 @@ pub struct BacklogManager {
 impl BacklogManager {
     pub fn new(engine: Engine) -> BacklogManager {
         let store = BacklogStore::new(&engine.config().data_dir);
-        let shared = Arc::new(Shared { engine, store, drivers: Mutex::new(HashMap::new()), occupancy: Mutex::new(HashMap::new()) });
+        let shared = Arc::new(Shared { engine, store, drivers: Mutex::new(HashMap::new()), occupancy: Mutex::new(HashMap::new()), notices: Default::default() });
         // A closed backlog question goes to the driver of its item (weakly held: the engine outlives us).
         let weak = Arc::downgrade(&shared);
         shared.engine.questions().add_observer(Arc::new(move |q| {
@@ -323,8 +328,163 @@ impl BacklogManager {
         self.handle(project, backlog, |h| h.events.subscribe()).ok()
     }
 
+    /// Where notices for Prime go: called with the project and the text of one coalesced message.
+    pub fn set_notifier(&self, hook: Arc<dyn Fn(&str, String) + Send + Sync>) {
+        *self.shared.notices.hook.write().unwrap() = Some(hook);
+    }
+
+    /// The window that coalesces notices of one backlog (default 30 s).
+    pub fn set_notify_window(&self, window: std::time::Duration) {
+        *self.shared.notices.window.lock().unwrap() = window;
+    }
+
+    /// One line per backlog of the project for Prime's prompt: `- backlog \`main\`: active, 2
+    /// running, 5 queued, 1 waiting for you, $4.20 of $20` (at most 200 characters).
+    pub fn prime_lines(&self, project: &str) -> Vec<String> {
+        self.shared
+            .store
+            .ids(project)
+            .iter()
+            .filter_map(|id| self.get(project, id))
+            .filter(|b| b.derived_state() != DerivedState::Done)
+            .map(|b| {
+                let n = |f: &dyn Fn(ItemStatus) -> bool| b.items.values().filter(|i| f(i.status)).count();
+                let state = serde_json::to_value(b.derived_state()).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+                let mut line = format!("- backlog `{}`: {state}", b.id);
+                for (count, what) in [(n(&|s| s.occupies_checkout()), "running"), (n(&|s| matches!(s, ItemStatus::Queued | ItemStatus::Blocked)), "queued"), (n(&|s| matches!(s, ItemStatus::WaitingForHuman | ItemStatus::MergeConflict)), "waiting for you")] {
+                    if count > 0 {
+                        line.push_str(&format!(", {count} {what}"));
+                    }
+                }
+                line.push_str(&format!(", ${:.2}", b.spent()));
+                if let Some(limit) = b.settings.budget_usd {
+                    line.push_str(&format!(" of ${limit:.0}"));
+                }
+                clip(&line, 200)
+            })
+            .collect()
+    }
+
     /// The newest `limit` lines of the audit log.
     pub fn log(&self, project: &str, backlog: &str, limit: usize) -> Vec<LogLine> {
         self.shared.store.read_log(project, backlog, limit)
+    }
+}
+
+impl ItemInput {
+    /// The work this input describes: a pipeline (`pipeline` + `arguments`) or a worker turn
+    /// (`role` + `prompt` + `outputs`). `id` names the item in error messages.
+    pub fn work(&self, id: &str) -> Result<Work, BacklogError> {
+        use BacklogError::Invalid;
+        let pipeline = self.pipeline.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let role = self.role.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        match (pipeline, role) {
+            (Some(_), Some(_)) => Err(Invalid(format!("item `{id}`: give either `pipeline` or `role`, not both"))),
+            (None, None) => Err(Invalid(format!("item `{id}`: give `pipeline` (with `arguments`) or `role` (with `prompt`)"))),
+            (Some(name), None) => Ok(Work::Pipeline { name: name.into(), arguments: self.arguments.clone(), context_input: self.context_input.clone() }),
+            (None, Some(role)) => {
+                if !crate::projects::valid_name(role) {
+                    return Err(Invalid(format!("item `{id}`: invalid role name `{role}`")));
+                }
+                let Some(prompt) = self.prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                    return Err(Invalid(format!("item `{id}`: a worker item needs a `prompt`")));
+                };
+                if let Some(kind) = crate::knowledge::guard::find_secret(prompt) {
+                    return Err(Invalid(format!("the prompt looks like it contains a secret ({kind}); backlogs are readable by every viewer of the project")));
+                }
+                Ok(Work::Worker { worker: role.into(), prompt: prompt.into(), outputs: self.outputs.clone() })
+            }
+        }
+    }
+}
+
+/// Where `Op::AddAt` puts new items in the start order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AddAt {
+    End,
+    Top,
+    /// Right behind this item.
+    After(String),
+}
+
+impl AddAt {
+    /// `end`, `top` or `after:<item>`.
+    pub fn parse(s: &str) -> Result<AddAt, BacklogError> {
+        match s.trim() {
+            "" | "end" => Ok(AddAt::End),
+            "top" => Ok(AddAt::Top),
+            other => match other.strip_prefix("after:") {
+                Some(item) if !item.trim().is_empty() => Ok(AddAt::After(item.trim().to_string())),
+                _ => Err(BacklogError::Invalid(format!("unknown position `{other}` (end, top or after:<item>)"))),
+            },
+        }
+    }
+}
+
+/// How a notice weighs for `settings.notify`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Weight {
+    /// Failures, items waiting for the user and pauses: sent at `failures` and `all`.
+    Important,
+    /// Progress: sent at `all` only.
+    Progress,
+    /// Idle and done: sent unless notifications are off.
+    State,
+}
+
+type Hook = Arc<dyn Fn(&str, String) + Send + Sync>;
+
+/// Notices for Prime, coalesced: one message per backlog per window (30 s by default).
+pub(super) struct Notices {
+    hook: RwLock<Option<Hook>>,
+    window: Mutex<std::time::Duration>,
+    pending: Mutex<HashMap<(String, String), Vec<String>>>,
+}
+
+impl Default for Notices {
+    fn default() -> Notices {
+        Notices { hook: RwLock::new(None), window: Mutex::new(std::time::Duration::from_secs(30)), pending: Mutex::new(HashMap::new()) }
+    }
+}
+
+impl Shared {
+    /// Queue a line for Prime; the first line of a window starts the timer that sends them all.
+    pub(super) fn notify(self: &Arc<Shared>, project: &str, backlog: &str, line: String) {
+        if self.notices.hook.read().unwrap().is_none() {
+            return;
+        }
+        let key = (project.to_string(), backlog.to_string());
+        let first = {
+            let mut pending = self.notices.pending.lock().unwrap();
+            let lines = pending.entry(key.clone()).or_default();
+            lines.push(line);
+            lines.len() == 1
+        };
+        if first {
+            let (shared, window) = (self.clone(), *self.notices.window.lock().unwrap());
+            tokio::spawn(async move {
+                tokio::time::sleep(window).await;
+                shared.flush_notices(&key);
+            });
+        }
+    }
+
+    fn flush_notices(&self, key: &(String, String)) {
+        let Some(lines) = self.notices.pending.lock().unwrap().remove(key) else { return };
+        let hook = self.notices.hook.read().unwrap().clone();
+        let Some(hook) = hook else { return };
+        let b = self.drivers.lock().unwrap().get(key).map(|h| h.view.read().unwrap().clone()).or_else(|| self.store.load(&key.0, &key.1).ok());
+        let tail = b.map(|b| {
+            let n = |f: &dyn Fn(ItemStatus) -> bool| b.items.values().filter(|i| f(i.status)).count();
+            let mut parts = Vec::new();
+            for (count, what) in [(n(&|s| s.occupies_checkout()), "running"), (n(&|s| matches!(s, ItemStatus::Queued | ItemStatus::Blocked)), "queued"), (n(&|s| matches!(s, ItemStatus::WaitingForHuman | ItemStatus::MergeConflict)), "waiting for you")] {
+                if count > 0 {
+                    parts.push(format!("{count} {what}"));
+                }
+            }
+            parts.push(format!("${:.2} spent", b.spent()));
+            format!(" — {}.", parts.join(", "))
+        });
+        hook(&key.0, format!("backlog {}: {}{}", key.1, lines.join("; "), tail.unwrap_or_default()));
     }
 }

@@ -17,6 +17,7 @@
 pub mod auth;
 pub mod deploy;
 mod backlog_api;
+mod backlog_tools;
 mod error;
 mod knowledge_api;
 mod mcp;

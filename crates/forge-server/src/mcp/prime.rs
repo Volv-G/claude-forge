@@ -83,6 +83,9 @@ impl Ctx {
                 crate::knowledge_api::mcp_call(&self.s, Some(&self.project), crate::knowledge_api::Who::Prime, other, a).await.unwrap_or_else(|| Err(format!("unknown tool `{other}`")))
             }
             other if crate::pins_api::mcp_handles(other) => crate::pins_api::mcp_call(&self.s, crate::pins_api::Who::Prime(&self.project), other, a).await.unwrap_or_else(|| Err(format!("unknown tool `{other}`"))),
+            other if (crate::backlog_tools::BacklogTools { overseer: false }).handles(other) => {
+                crate::backlog_tools::mcp_call(&self.s, crate::backlog_tools::Who::Prime(&self.project), other, a).await.unwrap_or_else(|| Err(format!("unknown tool `{other}`")))
+            }
             other => pages_api::call(&self.s, &self.project, "prime", other, a)
                 .or_else(|| crate::triggers_api::mcp_call(&self.s, &self.project, other, a))
                 .unwrap_or_else(|| Err(format!("unknown tool `{other}`"))),

@@ -173,6 +173,10 @@ pub struct TurnEnd {
 
 pub type TurnHook = Arc<dyn Fn(TurnEnd) + Send + Sync>;
 
+/// Lines for the "This project" section of Prime's prompt, by project id (e.g. one line per open
+/// backlog). Set by whoever owns the data; chat doesn't import it.
+pub type ProjectContext = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
+
 /// Public, minimal activity of an event target (`working` / `idle`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TargetState {

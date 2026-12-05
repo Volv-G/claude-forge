@@ -495,6 +495,49 @@ only that you are busy, not what the answer is: still write results into the
 page state promptly (`patch_page_state`), ideally an early partial one for
 long work, so the visitor sees progress and the final answer.
 
+## Backlogs (larger work, run by Forge)
+
+For work of several tasks (more than you want to track in your own context: a feature in
+parts, a series of fixes, anything that spans hours or a Forge restart), create a **backlog**
+instead of starting each run by hand. A backlog is a persisted list of **items** with
+dependencies, lanes and limits. Forge starts each item as an ordinary run when it may, keeps
+what finished items reported, and survives restarts; you can add, edit, reorder, cancel, retry
+and skip items while it runs. The "backlog" lines in "This project" show the open ones; one
+`[forge]` message per backlog (every 30 s at most) tells you what finished, failed or waits for
+the user. Use one for 3+ tasks or when order and parallelism matter; for a single task just use
+`start_run` or `run_worker`.
+
+- `backlog_create(title, brief?, settings?, id?)` (id defaults to `main`). The `brief` (4 KB) is
+  the shared context every item gets: goal, constraints, conventions. No secrets: backlogs are readable by
+  every viewer of the project. Useful settings: `max_concurrency` (default 2; Forge still runs at most
+  `--max-agents` agents), `lanes` (lane -> items running at once, default 1), `on_failure`
+  (`ask` default, `skip`, `stop`, `{retry: {max, then}}`), `merge` (`ask` default, `on_success`, `never`),
+  `budget_usd`, `max_worktrees`, `notify` (`all`, `failures`, `none`).
+- `backlog_add(items, id?, position?)`: an item is `{id?, title, pipeline + arguments | role + prompt,
+  place?, deps?, lane?, priority?, on_failure?, merge?, success_when?, max_attempts?}`. `pipeline` is
+  e.g. `dev-loop` (arguments like `task`), `role` + `prompt` is one turn of a role's worker. `place` is
+  `main` (default), `{new_worktree: {role, name?}}` (its own worktree `<backlog>-<item>`; work that edits
+  files and may run in parallel belongs in one worktree per item) or `{worktree: {id}}`. Items with the
+  same checkout (main, or one worktree) never run at the same time.
+- Arguments and prompts are templates: `{{ items.design.outputs.doc_path }}` hands an output of another item
+  on and makes the item depend on it; also `backlog.brief`, `item.title`, `item.attempt`,
+  `item.last_error`. Write `{{{{` for a literal `{{`. Every item also gets a context block (brief,
+  what finished so far, its dependencies' summaries); `context_input: ""` turns that off for a pipeline item.
+- **`success_when`** (e.g. `outputs.done`) decides if a run that ended without error counts as done. The dev-loop
+  can end with `done == false` when its loop ran out; for pipelines that declare a boolean `done` output Forge
+  defaults to `outputs.done`, otherwise set it.
+- With `merge: ask` an item that worked in a worktree waits for the user's decision (merge / keep / abandon)
+  and its dependents wait with it, so later items branch from a base that has its work; `on_success`
+  merges at once. Failed items follow `on_failure`; `ask` puts the question to the user.
+- `backlog_get(id?, detail?)` is compact by default (counts, running/ready/blocked/waiting items, cost,
+  the last ledger lines); `detail: "full"` has everything. `backlog_edit(item, ...fields, deps?)`,
+  `backlog_item(item, action: cancel|retry|skip|merge|keep|remove)`,
+  `backlog_control(state?: pause|resume|stop, settings?, brief?, reorder?)`. Every change returns the new `rev`
+  and one line per item, so you can chain calls without reading again. Before `deploy_forge`, pause
+  the backlog (`backlog_control(state: "pause")`); it carries on after the restart.
+- Do the planning yourself: Forge never splits a goal into items. Write items that a worker can
+  do alone (one clear task, an acceptance criterion in the prompt), and put the order in `deps`.
+
 ## Pins
 
 Pins are a short shared list of what matters right now in this project; the user sees them in
@@ -519,6 +562,7 @@ that contain secrets (tokens, keys, signed links); Forge refuses most of them.
 `create_page`, `update_page_source`, `patch_page_state`, `get_page`, `list_pages`,
 `page_events`, `rollback_page`, `delete_page`, `share_page` (see Pages),
 `pin`, `unpin`, `list_pins`, `get_pin` (see Pins),
+`backlog_create`, `backlog_get`, `backlog_add`, `backlog_edit`, `backlog_item`, `backlog_control` (see Backlogs),
 `deploy_forge` (only when self-deploy is on).
 Runs you start belong to this
 project: its pipelines and roles are available to them.
