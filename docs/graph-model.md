@@ -87,12 +87,15 @@ All kinds share section 1 and 2 (`inputs`, `enabled`, `retries`,
 | `task` | `shell`/`script` or `command`, `cwd`, `env`, `stdin`, `allow_failure` | declared (files), `stdout`, `stderr`, `exit_code` |
 | `agent` | `prompt`, `role` (alias `worker`), `model`, `allowed_tools`, `permission_mode`, `cwd`, ... | declared (structured output), `result`, `session_id`, `cost_usd` |
 | `component` | `component: <name>` + `arguments` (wires or literals; `inputs:` is an alias) | the component's outputs |
+| `pipeline` | `pipeline: <name>` + `inputs` (wires or literals; `arguments:` is an alias) | the inner pipeline's `output_values`, `run_id`, `status`, `cost_usd` |
 | `if` | a `task` body | declared, `negative`, plus the task builtins |
 | `any` | `any: { max_activations: N }` | `value`, `source`, `count`, `exhausted` |
 
 * **component:** a library component with a single `task`, `agent`, `if` or
   `any` implementation. Its declared inputs are the node's inputs; unwired
   inputs use the component's default (or fail validation if required).
+* **pipeline** runs another pipeline (a graph) as a **sub-run**: each
+  activation starts a child run. See [Sub-pipelines](#sub-pipelines).
 * **if** is a script node. Its **first declared output is the primary output**.
   The engine adds an output `negative`.
   * Primary value truthy: declared outputs carry their values, `negative` is
@@ -199,7 +202,59 @@ task:
 ```
 
 Used as `lint: { component: run-command, arguments: { command: pipeline.cmd } }`.
-Pipelines (graphs) cannot be used as components.
+Pipelines (graphs) cannot be used as components (`component: x` naming a
+graph fails with "`x` is a pipeline: use `pipeline: x`"); use a sub-pipeline.
+
+## Sub-pipelines
+
+A `pipeline:` node runs another pipeline by name. Each activation (and each
+retry) starts a **sub-run**: a full child run of the inner pipeline, in the
+parent's project, worktree (or workspace) and trigger. Design:
+[design/subpipelines.md](design/subpipelines.md).
+
+```yaml
+nodes:
+  dev:
+    pipeline: dev-loop          # project copy first, then the library, then the built-ins
+    inputs:                     # the inner pipeline's inputs (`arguments:` is an alias)
+      task: compose.task
+      test_command: { from: pipeline.test_command, required: false }
+    retries: 0                  # each attempt is a new sub-run
+    timeout_secs: 14400
+```
+
+* **Resolution.** The parent run keeps one snapshot of the pipelines it
+  references directly. A sub-run resolves its own `pipeline:` nodes again when
+  it starts, so a project copy changed in between applies there.
+* **Inputs** are checked against the inner pipeline's `inputs`, like a
+  component's. No templates and no `outputs:` on the node. An input whose value
+  is `null`, or an optional input with no node default whose source is skipped
+  or missing, is **left out** of the sub-run's arguments, so the inner default
+  applies. An explicit value, `""` included, wins.
+* **Outputs:** the inner pipeline's `output_values` (typed by its `outputs:`
+  list, otherwise `any`; skipped inner outputs arrive as `null`), plus
+  `run_id` (the sub-run), `status` and `cost_usd`. Those three names are
+  reserved for inner outputs.
+* **Validation** validates the inner pipeline too and names the copy used
+  (project copy, library or built-in) in contract errors. Reference cycles
+  ("pipeline cycle: feature → dev-loop → feature") and nesting deeper than 4
+  levels are errors; the engine checks both again when a sub-run starts.
+  `self-improve` is refused unless `scope` is the literal `project`.
+* **Outcome:** the node succeeds, fails ("sub-pipeline `dev-loop` failed: …",
+  retried if `retries` allows) or is cancelled as its sub-run does.
+* **Lifecycle.** Cancelling the parent, superseding the node or its
+  `timeout_secs` cancel the sub-run, with the reason on the sub-run's log.
+  Pause and resume reach the active sub-runs. The node holds no agent or task
+  slot; only the sub-run's own nodes do.
+* **State.** The parent's execution has `kind: subpipeline` and `subrun`
+  (`run_id`, `pipeline`, `status`, `active` nodes, `awaiting_human`,
+  `cost_usd`, earlier `attempts`). The sub-run has `parent` (`run_id`,
+  `exec_id`, `depth`, `chain`), `origin: subpipeline` and the label
+  "<parent> › <node>". Sub-runs emit no `run.*` bus events; the parent does.
+* **API.** `GET /api/runs` hides sub-runs unless `top_level=false`;
+  `GET /api/runs/{id}` lists the direct sub-runs as `children`. Prime's
+  `list_runs` hides them too (`top_level`, default `true`) and `get_run` names
+  each node's sub-run ([projects-api.md](projects-api.md)).
 
 ## Node options, templates and expressions
 

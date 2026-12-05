@@ -41,8 +41,22 @@ pub(super) fn clip_value(v: &Value, max: usize) -> Value {
     }
 }
 
-/// Compact run state for the model.
-pub(super) fn run_report(run: &Run) -> Value {
+/// One line for a sub-pipeline node: "dev → sub-run <id> (dev-loop, running: review#2)".
+pub(super) fn subrun_line(node: &str, sub: &forge_engine::model::SubRunInfo) -> String {
+    let status = serde_json::to_value(sub.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+    let mut state = if sub.active.is_empty() { status } else { format!("{status}: {}", sub.active.join(", ")) };
+    if sub.awaiting_human {
+        state.push_str(", waiting for a human");
+    }
+    let mut line = format!("{node} → sub-run {} ({}, {state})", sub.run_id, sub.pipeline);
+    if !sub.attempts.is_empty() {
+        line.push_str(&format!("; earlier attempts: {}", sub.attempts.join(", ")));
+    }
+    line
+}
+
+/// Compact run state for the model; `children` are the run's direct sub-runs, oldest first.
+pub(super) fn run_report(run: &Run, children: &[RunSummary]) -> Value {
     let nodes: Vec<Value> = run
         .executions
         .values()
@@ -61,10 +75,13 @@ pub(super) fn run_report(run: &Run) -> Value {
             if let Some(w) = e.agent.as_ref().and_then(|a| a.worker.clone()) {
                 n["worker"] = json!(w);
             }
+            if let Some(sub) = &e.subrun {
+                n["sub_run"] = json!(subrun_line(&e.node_id, sub));
+            }
             n
         })
         .collect();
-    json!({
+    let mut report = json!({
         "run_id": run.id,
         "pipeline": run.pipeline_name,
         "label": run.label,
@@ -74,7 +91,20 @@ pub(super) fn run_report(run: &Run) -> Value {
         "ended_at": run.ended_at,
         "outputs": clip_value(&run.outputs, 4000),
         "nodes": nodes,
-    })
+    });
+    if let Some(p) = &run.parent {
+        report["parent"] = json!({"run_id": p.run_id, "node": p.exec_id, "depth": p.depth});
+    }
+    if !children.is_empty() {
+        report["sub_runs"] = children
+            .iter()
+            .map(|c| {
+                json!({"run_id": c.id, "pipeline": c.pipeline_name, "label": c.label, "status": c.status,
+                       "node": c.parent.as_ref().map(|p| p.exec_id.clone()), "error": c.error})
+            })
+            .collect();
+    }
+    report
 }
 
 pub(super) fn log_line(b: &LogBody) -> Option<String> {

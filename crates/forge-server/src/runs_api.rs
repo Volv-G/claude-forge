@@ -41,12 +41,22 @@ async fn validate(State(s): State<AppState>, Json(b): Json<ValidateBody>) -> Jso
 struct RunsQuery {
     #[serde(default)]
     project: Option<String>,
+    /// Only runs without a parent (the default); `false` lists sub-runs too.
+    #[serde(default = "yes")]
+    top_level: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 async fn list_runs(State(s): State<AppState>, Query(q): Query<RunsQuery>) -> Json<Value> {
     let mut runs = s.engine.list_runs();
     if let Some(p) = q.project.as_deref().filter(|p| !p.is_empty()) {
         runs.retain(|r| r.project_id.as_deref() == Some(p));
+    }
+    if q.top_level {
+        runs.retain(|r| r.parent.is_none());
     }
     Json(serde_json::to_value(runs).unwrap_or_default())
 }
@@ -104,8 +114,11 @@ async fn start_run(
     Ok((StatusCode::CREATED, Json(serde_json::to_value(run).unwrap_or_default())))
 }
 
+/// The run, plus `children`: its direct sub-runs, oldest first.
 async fn get_run(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    Ok(Json(serde_json::to_value(s.engine.get_run(&id)?).unwrap_or_default()))
+    let mut v = serde_json::to_value(s.engine.get_run(&id)?).unwrap_or_default();
+    v["children"] = serde_json::to_value(s.engine.child_runs(&id)).unwrap_or_default();
+    Ok(Json(v))
 }
 
 async fn cancel_run(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {

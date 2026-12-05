@@ -311,7 +311,19 @@ POST   /api/runs  gains optional `project` (project id): project pipelines resol
                   `worktree_env`, role nodes use their worker's memory for that worktree. Run and RunSummary
                   carry `worktree`.
 GET    /api/runs?project={id}                -> only that project's runs
+GET    /api/runs?top_level=false             -> sub-runs too. Default `top_level=true`: only runs without a
+                                                `parent` (the child runs of sub-pipeline nodes are hidden)
+GET    /api/runs/{id}                        -> Run + `children: RunSummary[]` (its direct sub-runs, oldest first)
 ```
+
+Sub-runs (docs/graph-model.md, "Sub-pipelines"): Run and RunSummary carry `parent?: { run_id, exec_id, depth,
+chain }` and `origin: "subpipeline"`; the parent's execution has `kind: "subpipeline"` and `subrun: { run_id,
+pipeline, status, active?, awaiting_human?, cost_usd, attempts? }`.
+
+MCP (Prime): `list_runs {limit?, top_level?}` hides sub-runs by default (`top_level: true`); a run with sub-runs
+has `sub_runs: "2 sub-runs"`, and with `top_level: false` a sub-run has `parent: {run_id, node}`. `get_run`
+gives a sub-pipeline node `sub_run: "dev → sub-run <id> (dev-loop, running: review#2)"`, lists the run's
+direct sub-runs as `sub_runs: [{run_id, pipeline, label, status, node, error}]`, and a sub-run's `parent`.
 
 PipelineListItem / PipelineDetail are the existing shapes from `/api/pipelines`.
 

@@ -87,3 +87,23 @@ pub async fn login(app: &Router, user: &str) -> String {
 pub fn basic(user: &str, pw: &str) -> String {
     format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pw}")))
 }
+
+/// In project `demo` (created by the caller): a finished run whose `sub` node ran the project's `inner`
+/// pipeline (a project copy). Returns (parent run id, child run id).
+pub async fn finished_parent_with_sub_run(c: &Ctx) -> (String, String) {
+    let inner = "name: inner\nnodes:\n  t: { task: { shell: bash, script: 'echo hi' } }\n";
+    c.engine.projects().save_pipeline("demo", "inner", inner).unwrap();
+    let outer = "name: outer\nnodes:\n  sub: { pipeline: inner }\n";
+    let req = forge_engine::StartRunRequest { yaml: Some(outer.into()), project: Some("demo".into()), ..Default::default() };
+    let run = c.engine.start_run(req).unwrap();
+    for _ in 0..400 {
+        let r = c.engine.get_run(&run.id).unwrap();
+        if r.status != forge_engine::RunStatus::Running {
+            assert_eq!(r.status, forge_engine::RunStatus::Succeeded, "{r:?}");
+            let child = r.executions["sub#1"].subrun.as_ref().expect("subrun").run_id.clone();
+            return (run.id, child);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the parent run did not finish");
+}

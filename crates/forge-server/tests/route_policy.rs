@@ -33,6 +33,8 @@ const ROUTES: &[Row] = &[
     ("GET", "/pipelines/{name}", [401, 404, 404, 404]),
     ("POST", "/validate", [401, 403, 422, 422]),
     ("GET", "/runs", [401, 200, 200, 200]),
+    ("GET", "/runs?top_level=false", [401, 200, 200, 200]),
+    ("GET", "/runs?top_level=maybe", [401, 400, 400, 400]),
     ("POST", "/runs", [401, 403, 400, 400]),
     ("GET", "/runs/{id}", [401, 404, 404, 404]),
     ("GET", "/runs/{id}/events", [401, 404, 404, 404]),

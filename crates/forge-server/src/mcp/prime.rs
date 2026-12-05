@@ -65,7 +65,10 @@ impl Ctx {
             "start_run" => self.start_run(a),
             "run_worker" => self.run_worker(a),
             "consolidate_now" => self.consolidate_now(a),
-            "list_runs" => self.list_runs(a.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize),
+            "list_runs" => self.list_runs(
+                a.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize,
+                a.get("top_level").and_then(Value::as_bool).unwrap_or(true),
+            ),
             "get_run" => self.get_run(req_str(a, "run_id")?),
             "wait_for_run" => self.wait_for_run(req_str(a, "run_id")?, a.get("timeout_secs").and_then(Value::as_u64).unwrap_or(120)).await,
             "get_logs" => self.get_logs(req_str(a, "run_id")?, req_str(a, "node_id")?, a.get("tail").and_then(Value::as_u64).unwrap_or(60) as usize),
@@ -551,17 +554,26 @@ impl Ctx {
         self.start_run(&json!({"pipeline": forge_engine::knowledge::CONSOLIDATE_PIPELINE_NAME, "arguments": arguments, "label": format!("consolidate knowledge ({scope})")}))
     }
 
-    fn list_runs(&self, limit: usize) -> ToolOut {
+    /// `top_level` (the default) hides sub-runs; a run with sub-runs says how many.
+    fn list_runs(&self, limit: usize, top_level: bool) -> ToolOut {
         let runs: Vec<Value> = self
             .s
             .engine
             .list_runs()
             .into_iter()
-            .filter(|r| r.project_id.as_deref() == Some(&self.project))
+            .filter(|r| r.project_id.as_deref() == Some(&self.project) && (!top_level || r.parent.is_none()))
             .take(limit.clamp(1, 100))
             .map(|r| {
-                json!({"run_id": r.id, "pipeline": r.pipeline_name, "label": r.label, "status": r.status, "worktree": r.worktree,
-                       "origin": r.origin, "created_at": r.created_at, "ended_at": r.ended_at, "error": r.error})
+                let mut v = json!({"run_id": r.id, "pipeline": r.pipeline_name, "label": r.label, "status": r.status, "worktree": r.worktree,
+                       "origin": r.origin, "created_at": r.created_at, "ended_at": r.ended_at, "error": r.error});
+                if let Some(p) = &r.parent {
+                    v["parent"] = json!({"run_id": p.run_id, "node": p.exec_id});
+                }
+                let n = self.s.engine.child_runs(&r.id).len();
+                if n > 0 {
+                    v["sub_runs"] = json!(format!("{n} sub-run{}", if n == 1 { "" } else { "s" }));
+                }
+                v
             })
             .collect();
         Ok(json!({"runs": runs}))
@@ -591,7 +603,8 @@ impl Ctx {
     }
 
     fn get_run(&self, run_id: &str) -> ToolOut {
-        Ok(run_report(&self.run(run_id)?))
+        let run = self.run(run_id)?;
+        Ok(run_report(&run, &self.s.engine.child_runs(run_id)))
     }
 
     async fn wait_for_run(&self, run_id: &str, timeout_secs: u64) -> ToolOut {
@@ -599,7 +612,7 @@ impl Ctx {
         loop {
             let run = self.run(run_id)?;
             if run.status != RunStatus::Running || Instant::now() >= deadline {
-                let mut report = run_report(&run);
+                let mut report = run_report(&run, &self.s.engine.child_runs(run_id));
                 if run.status == RunStatus::Running {
                     report["note"] = json!("still running (wait timed out)");
                 }

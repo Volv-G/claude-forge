@@ -161,8 +161,13 @@ impl ToolSet for ProjectTools {
                 }),
                 &["role", "prompt"],
             ),
-            tool("list_runs", "List this project's recent runs.", json!({"limit": {"type": "integer"}}), &[]),
-            tool("get_run", "Status, outputs and per-node results of a run.", json!({"run_id": s("run id")}), &["run_id"]),
+            tool(
+                "list_runs",
+                "List this project's recent runs. Sub-runs (the child runs of sub-pipeline nodes) are hidden unless `top_level` is false; a parent says how many it has.",
+                json!({"limit": {"type": "integer"}, "top_level": {"type": "boolean", "description": "only runs without a parent (default true); false lists sub-runs too"}}),
+                &[],
+            ),
+            tool("get_run", "Status, outputs and per-node results of a run, and its sub-runs.", json!({"run_id": s("run id")}), &["run_id"]),
             tool(
                 "wait_for_run",
                 "Wait until a run finishes (or the timeout passes) and return its state. Use only for short runs.",

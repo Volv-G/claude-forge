@@ -357,3 +357,47 @@ async fn prime_accepts_old_tool_and_param_names() {
     assert!(err && v.as_str().unwrap().contains("not found"), "{v}");
     let _ = std::fs::remove_dir_all(&c.data);
 }
+
+/// `list_runs` hides sub-runs by default (`top_level: true`) and counts them on the parent;
+/// `get_run` names the sub-run on its node and lists the run's sub-runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prime_run_tools_show_sub_runs() {
+    let c = setup("mcp-subruns", &[], ServerOptions::default());
+    let ws = c.data.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    c.engine.projects().create("Demo", None, &ws, None).unwrap();
+    let token = c.chat.token("demo");
+    let (parent, child) = finished_parent_with_sub_run(&c).await;
+
+    let (v, err) = call_tool(&c, &token, "list_runs", json!({})).await;
+    assert!(!err, "{v}");
+    let runs = v["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{v}");
+    assert_eq!(runs[0]["run_id"], json!(parent));
+    assert_eq!(runs[0]["sub_runs"], json!("1 sub-run"));
+    assert!(runs[0].get("parent").is_none(), "{v}");
+
+    let (v, err) = call_tool(&c, &token, "list_runs", json!({"top_level": false})).await;
+    assert!(!err, "{v}");
+    let runs = v["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2, "{v}");
+    let c_entry = runs.iter().find(|r| r["run_id"] == json!(child)).expect("child listed");
+    assert_eq!(c_entry["parent"], json!({"run_id": parent, "node": "sub#1"}));
+    assert_eq!(c_entry["origin"], json!("subpipeline"));
+
+    let (v, err) = call_tool(&c, &token, "get_run", json!({"run_id": parent})).await;
+    assert!(!err, "{v}");
+    let node = v["nodes"].as_array().unwrap().iter().find(|n| n["id"] == json!("sub#1")).expect("sub node");
+    assert_eq!(node["kind"], json!("subpipeline"));
+    assert_eq!(node["sub_run"], json!(format!("sub → sub-run {child} (inner, succeeded)")));
+    assert_eq!(v["sub_runs"][0]["run_id"], json!(child));
+    assert_eq!(v["sub_runs"][0]["pipeline"], json!("inner"));
+    assert_eq!(v["sub_runs"][0]["node"], json!("sub#1"));
+    assert!(v.get("parent").is_none(), "{v}");
+
+    let (v, err) = call_tool(&c, &token, "get_run", json!({"run_id": child})).await;
+    assert!(!err, "{v}");
+    assert_eq!(v["parent"], json!({"run_id": parent, "node": "sub#1", "depth": 1}));
+    assert!(v.get("sub_runs").is_none(), "{v}");
+    let _ = std::fs::remove_dir_all(&c.data);
+}
