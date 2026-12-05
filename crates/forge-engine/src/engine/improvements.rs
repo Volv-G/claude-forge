@@ -89,6 +89,24 @@ impl Engine {
         *self.inner.advisor.write().unwrap() = a;
     }
 
+    /// Choose the model advisor from the server option (`rules`, `claude` or `http:<url>`): `timeout` overrides the
+    /// advisor's default (none for rules, 3 s for a local model, 20 s for Claude). Needs a Tokio runtime.
+    pub fn configure_advisor(&self, spec: &str, timeout: Option<std::time::Duration>, allow_remote: bool) -> anyhow::Result<()> {
+        use crate::advisor::{AdvisorSpec, ClaudeAdvisor, HttpAdvisor, RulesAdvisor};
+        let spec = AdvisorSpec::parse(spec).map_err(anyhow::Error::msg)?;
+        let timeout = timeout.or(spec.default_timeout());
+        let advisor: Arc<dyn crate::advisor::ModelAdvisor> = match &spec {
+            AdvisorSpec::Rules => Arc::new(RulesAdvisor),
+            AdvisorSpec::Claude => {
+                let rt = self.inner.runtimes.read().unwrap().get(crate::runtime::DEFAULT_RUNTIME).cloned().ok_or_else(|| anyhow::anyhow!("the claude advisor needs the Claude Code runtime, which isn't available"))?;
+                Arc::new(ClaudeAdvisor::new(rt))
+            }
+            AdvisorSpec::Http(url) => Arc::new(HttpAdvisor::new(url, allow_remote, timeout.unwrap_or(std::time::Duration::from_secs(3)))?),
+        };
+        self.set_advisor(advisor, timeout);
+        Ok(())
+    }
+
     /// The reports and proposals of every scope.
     pub fn improvements(&self) -> &Arc<ReportStore> {
         &self.inner.improvements

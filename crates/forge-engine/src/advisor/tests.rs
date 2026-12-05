@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 fn allowed() -> Vec<String> {
@@ -65,7 +66,7 @@ impl ModelAdvisor for Fixed {
         if self.fail {
             anyhow::bail!("boom");
         }
-        Ok(Advice { difficulty: self.difficulty, model: self.model.into(), effort: None, confidence: 0.9, reason: "because".into() })
+        Ok(Advice { difficulty: self.difficulty, model: self.model.into(), effort: None, confidence: 0.9, reason: "because".into(), cost_usd: 0.0 })
     }
 }
 
@@ -150,7 +151,7 @@ async fn auto_applies_the_advice_bounded_by_allowed_models_and_the_floor() {
             "effort"
         }
         fn advise(&self, _: &AdviceRequest) -> anyhow::Result<Advice> {
-            Ok(Advice { difficulty: 1, model: "haiku".into(), effort: Some("high".into()), confidence: 1.0, reason: String::new() })
+            Ok(Advice { difficulty: 1, model: "haiku".into(), effort: Some("high".into()), confidence: 1.0, reason: String::new(), cost_usd: 0.0 })
         }
     }
     let v = advisor(Arc::new(WithEffort), None, &d).decide(ask(SelectionMode::Auto, request())).await;
@@ -289,5 +290,182 @@ async fn the_history_ring_collects_outcomes_is_seeded_from_the_log_and_the_log_r
     assert_eq!(fresh.log().tail("demo").len(), before - 1);
     // a bad project id is refused, not written
     assert!(fresh.log().append("../evil", &old).is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+// ---- the Claude and HTTP advisors (step B5) ----
+
+use crate::runtime::{AgentError, AgentIo, AgentRequest, AgentResult, AgentRuntime};
+use futures::future::BoxFuture;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+#[test]
+fn answers_are_parsed_leniently_and_bounded_by_the_allowed_models() {
+    let req = request();
+    let a = parse_advice(&json!({"difficulty": 4, "model": "opus", "effort": "high", "confidence": 0.9, "reason": "hard"}), &req).unwrap();
+    assert_eq!((a.difficulty, a.model.as_str(), a.effort.as_deref(), a.reason.as_str()), (4, "opus", Some("high"), "hard"));
+    // a model that isn't allowed is derived from the difficulty; a missing difficulty from the model
+    assert_eq!(parse_advice(&json!({"difficulty": 1, "model": "gpt-5"}), &req).unwrap().model, "haiku");
+    assert_eq!(parse_advice(&json!({"model": "opus"}), &req).unwrap().difficulty, 5);
+    // out-of-range difficulty is clamped, a null effort is none, confidence is clamped
+    let a = parse_advice(&json!({"difficulty": 9, "effort": "null", "confidence": 7}), &req).unwrap();
+    assert_eq!((a.difficulty, a.model.as_str(), a.effort, a.confidence), (5, "opus", None, 1.0));
+    assert!(parse_advice(&json!({"reason": "?"}), &req).is_err());
+    assert!(parse_advice(&json!({"model": "gpt-5"}), &req).is_err());
+    // JSON inside prose or a code fence
+    assert_eq!(extract_json("Sure:\n```json\n{\"a\": 1}\n```").unwrap()["a"], 1);
+    assert!(extract_json("no json here").is_none());
+}
+
+#[test]
+fn the_advisor_option_and_its_default_timeouts() {
+    assert_eq!(AdvisorSpec::parse("rules"), Ok(AdvisorSpec::Rules));
+    assert_eq!(AdvisorSpec::parse("claude"), Ok(AdvisorSpec::Claude));
+    assert_eq!(AdvisorSpec::parse("http:http://127.0.0.1:11434"), Ok(AdvisorSpec::Http("http://127.0.0.1:11434".into())));
+    assert!(AdvisorSpec::parse("http:").is_err() && AdvisorSpec::parse("gpt").is_err());
+    assert_eq!(AdvisorSpec::Rules.default_timeout(), None);
+    assert_eq!(AdvisorSpec::Http("x".into()).default_timeout(), Some(Duration::from_secs(3)));
+    assert_eq!(AdvisorSpec::Claude.default_timeout(), Some(Duration::from_secs(20)));
+}
+
+#[test]
+fn the_http_advisor_only_talks_to_this_machine_unless_told_otherwise() {
+    for ok in ["http://127.0.0.1:8080", "http://localhost:11434/", "http://[::1]:1234", "http://127.5.5.5", "https://LOCALHOST"] {
+        assert!(is_loopback_url(ok), "{ok}");
+        assert!(HttpAdvisor::new(ok, false, Duration::from_secs(1)).is_ok(), "{ok}");
+    }
+    for bad in ["http://example.com", "http://10.0.0.5:8080", "http://127.0.0.1.evil.com", "http://user@127.0.0.1", "ftp://127.0.0.1", "127.0.0.1", "http://"] {
+        assert!(!is_loopback_url(bad), "{bad}");
+        assert!(HttpAdvisor::new(bad, false, Duration::from_secs(1)).is_err(), "{bad}");
+    }
+    let e = HttpAdvisor::new("http://example.com", false, Duration::from_secs(1)).err().unwrap().to_string();
+    assert!(e.contains("--model-advisor-allow-remote"), "{e}");
+    assert!(HttpAdvisor::new("http://example.com", true, Duration::from_secs(1)).is_ok());
+}
+
+/// A one-shot HTTP server on a free loopback port: reads a request, answers with `status` and `body` after `delay`,
+/// and hands back the request it saw.
+fn serve_once(status: u16, body: String, delay: Duration) -> (String, std::thread::JoinHandle<String>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let h = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = s.read(&mut chunk).unwrap_or(0);
+            buf.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&buf).to_string();
+            if let Some(i) = text.find("\r\n\r\n") {
+                let len = text[..i].to_lowercase().split("content-length:").nth(1).and_then(|r| r.split("\r\n").next()).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                if buf.len() >= i + 4 + len {
+                    break;
+                }
+            }
+            if n == 0 {
+                break;
+            }
+        }
+        std::thread::sleep(delay);
+        let _ = s.write_all(format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+        String::from_utf8_lossy(&buf).to_string()
+    });
+    (url, h)
+}
+
+fn chat(content: &str) -> String {
+    json!({"choices": [{"message": {"role": "assistant", "content": content}}]}).to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_http_advisor_posts_a_chat_completion_and_reads_the_json_answer() {
+    let (url, seen) = serve_once(200, chat("{\"difficulty\": 4, \"model\": \"opus\", \"confidence\": 0.7, \"reason\": \"big\"}"), Duration::ZERO);
+    let adv = Arc::new(HttpAdvisor::new(&url, false, Duration::from_secs(5)).unwrap());
+    let req = request();
+    let a = tokio::task::spawn_blocking(move || adv.advise(&req)).await.unwrap().unwrap();
+    assert_eq!((a.difficulty, a.model.as_str(), a.reason.as_str()), (4, "opus", "big"));
+    let request_text = seen.join().unwrap();
+    assert!(request_text.starts_with("POST /v1/chat/completions "), "{request_text}");
+    assert!(request_text.contains("\"response_format\"") && request_text.contains("fix the failing test"), "{request_text}");
+    // through the advisor hub in auto mode
+    let (url, _) = serve_once(200, chat("```json\n{\"difficulty\": 1}\n```"), Duration::ZERO);
+    let d = dir("http");
+    let adv = advisor(Arc::new(HttpAdvisor::new(&url, false, Duration::from_secs(5)).unwrap()), Some(Duration::from_secs(3)), &d);
+    let v = adv.decide(ask(SelectionMode::Auto, request())).await;
+    assert_eq!((v.model.as_deref(), v.source), (Some("haiku"), ModelSource::Advisor));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_http_advisor_fails_cleanly_on_bad_answers_errors_and_slow_servers() {
+    let run = |url: String, timeout: Duration| async move {
+        let adv = HttpAdvisor::new(&url, false, timeout).unwrap();
+        tokio::task::spawn_blocking(move || adv.advise(&request())).await.unwrap()
+    };
+    let (u, _) = serve_once(200, "not json".into(), Duration::ZERO);
+    assert!(run(u, Duration::from_secs(5)).await.unwrap_err().to_string().contains("JSON"));
+    let (u, _) = serve_once(200, chat("I think sonnet."), Duration::ZERO);
+    assert!(run(u, Duration::from_secs(5)).await.unwrap_err().to_string().contains("not JSON"));
+    let (u, _) = serve_once(500, "{}".into(), Duration::ZERO);
+    assert!(run(u, Duration::from_secs(5)).await.is_err());
+    let (u, _) = serve_once(200, chat("{\"difficulty\": 2}"), Duration::from_millis(1500));
+    let started = Instant::now();
+    assert!(run(u, Duration::from_millis(200)).await.is_err());
+    assert!(started.elapsed() < Duration::from_millis(1300), "the request timeout frees the thread");
+    // nobody listens
+    let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    assert!(run(format!("http://{free}"), Duration::from_secs(1)).await.is_err());
+}
+
+/// A runtime that records the request and answers as configured.
+struct FakeClaude {
+    seen: Arc<std::sync::Mutex<Vec<AgentRequest>>>,
+    answer: Result<AgentResult, String>,
+}
+
+impl AgentRuntime for FakeClaude {
+    fn name(&self) -> &'static str {
+        "fake"
+    }
+    fn describe(&self) -> String {
+        "fake".into()
+    }
+    fn run<'a>(&'a self, req: AgentRequest, _io: AgentIo) -> BoxFuture<'a, Result<AgentResult, AgentError>> {
+        self.seen.lock().unwrap().push(req);
+        let a = self.answer.clone();
+        Box::pin(async move { a.map_err(AgentError::Failed) })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_claude_advisor_asks_haiku_without_tools_and_records_its_cost() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ok = AgentResult { structured_output: Some(json!({"difficulty": 2, "model": "sonnet", "effort": null, "confidence": 0.8, "reason": "short"})), cost_usd: 0.004, ..Default::default() };
+    let adv = Arc::new(ClaudeAdvisor::new(Arc::new(FakeClaude { seen: seen.clone(), answer: Ok(ok) })));
+    let a = { let adv = adv.clone(); tokio::task::spawn_blocking(move || adv.advise(&request())).await.unwrap().unwrap() };
+    assert_eq!((a.model.as_str(), a.difficulty, a.cost_usd), ("sonnet", 2, 0.004));
+    let r = seen.lock().unwrap().remove(0);
+    assert_eq!((r.model.as_deref(), r.max_turns), (Some("haiku"), Some(1)));
+    assert!(r.output_schema.is_some() && r.resume.is_none());
+    assert!(["Bash", "Edit", "Write", "Read"].iter().all(|t| r.disallowed_tools.iter().any(|d| d == t)), "no tools");
+    assert!(r.prompt.contains("fix the failing test") && r.system_prompt.as_deref().unwrap().contains("Reply with JSON only"));
+    // the cost lands in the decision log
+    let d = dir("claude");
+    let hub = advisor(adv, Some(Duration::from_secs(5)), &d);
+    let v = hub.decide(ask(SelectionMode::Auto, request())).await;
+    assert_eq!(v.model.as_deref(), Some("sonnet"));
+    let logged = hub.log().tail("demo");
+    assert!((logged[0].1.advisor_cost_usd - 0.004).abs() < 1e-9);
+    // an answer only in the text (no structured output) still works; a failed turn or runtime error falls back
+    let text = AgentResult { result: Some("```json\n{\"difficulty\": 5}\n```".into()), ..Default::default() };
+    let t = Arc::new(ClaudeAdvisor::new(Arc::new(FakeClaude { seen: seen.clone(), answer: Ok(text) })));
+    assert_eq!(tokio::task::spawn_blocking(move || t.advise(&request())).await.unwrap().unwrap().model, "opus");
+    let failed = AgentResult { is_error: true, result: Some("rate limited".into()), ..Default::default() };
+    let f = Arc::new(ClaudeAdvisor::new(Arc::new(FakeClaude { seen: seen.clone(), answer: Ok(failed) })));
+    let v = advisor(f, None, &d).decide(ask(SelectionMode::Auto, request())).await;
+    assert_eq!((v.model.as_deref(), v.source), (Some("sonnet"), ModelSource::Default));
+    let e = Arc::new(ClaudeAdvisor::new(Arc::new(FakeClaude { seen, answer: Err("no binary".into()) })));
+    assert!(tokio::task::spawn_blocking(move || e.advise(&request())).await.unwrap().is_err());
     let _ = std::fs::remove_dir_all(&d);
 }

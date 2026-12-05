@@ -207,7 +207,7 @@ impl crate::advisor::ModelAdvisor for Fixed {
     fn advise(&self, _: &crate::advisor::AdviceRequest) -> anyhow::Result<crate::advisor::Advice> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         std::thread::sleep(self.delay);
-        Ok(crate::advisor::Advice { difficulty: 3, model: self.model.into(), effort: None, confidence: 0.8, reason: "test".into() })
+        Ok(crate::advisor::Advice { difficulty: 3, model: self.model.into(), effort: None, confidence: 0.8, reason: "test".into(), cost_usd: 0.0 })
     }
 }
 

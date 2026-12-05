@@ -62,6 +62,16 @@ enum Command {
         /// CARGO_TARGET_DIR of the self-deploy build (default: %USERPROFILE%\forge-target-deploy).
         #[arg(long, env = "FORGE_DEPLOY_TARGET_DIR")]
         deploy_target_dir: Option<PathBuf>,
+        /// Who decides the model of a turn whose model is `auto`: `rules` (deterministic, default), `claude` (one
+        /// haiku call without tools) or `http:<url>` (a local OpenAI-compatible endpoint, e.g. http://127.0.0.1:11434).
+        #[arg(long, default_value = "rules", env = "FORGE_MODEL_ADVISOR")]
+        model_advisor: String,
+        /// How long a turn waits for the advisor in `auto` mode, in seconds (default: none for rules, 3 for http, 20 for claude).
+        #[arg(long)]
+        model_advisor_timeout: Option<f64>,
+        /// Allow an `http:` advisor that is not on this machine (task text is sent to it).
+        #[arg(long)]
+        model_advisor_allow_remote: bool,
     },
     /// Used by the deploy pipeline: copy a build into the staging folder and write its manifest.
     DeployStage {
@@ -283,7 +293,7 @@ async fn main() -> Result<()> {
             }
         }
         Command::User { action, data_dir } => user_command(action, data_dir.unwrap_or_else(|| home().join(".claude-forge"))),
-        Command::Serve { engine, host, port, ui_dir, require_auth, secure_cookies, workspace_roots, inline_role, prime_role, session_dirs, dev_cors, self_deploy, deploy_target_dir } => {
+        Command::Serve { engine, host, port, ui_dir, require_auth, secure_cookies, workspace_roots, inline_role, prime_role, session_dirs, dev_cors, self_deploy, deploy_target_dir, model_advisor, model_advisor_timeout, model_advisor_allow_remote } => {
             let config = engine.config(None)?;
             for d in &config.pipeline_dirs {
                 tracing::info!("pipelines: {}", d.display());
@@ -309,6 +319,8 @@ async fn main() -> Result<()> {
                 staging_dir: None,
                 deploy_target_dir: deploy_target_dir.filter(|p| !p.as_os_str().is_empty()),
             };
+            let timeout = model_advisor_timeout.filter(|s| *s > 0.0).map(std::time::Duration::from_secs_f64);
+            engine.configure_advisor(&model_advisor, timeout, model_advisor_allow_remote)?;
             forge_server::serve(engine, addr, opts).await
         }
         Command::DeployStage { src, exe, staging, project } => {

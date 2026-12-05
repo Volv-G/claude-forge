@@ -976,6 +976,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "ureq",
  "uuid",
  "windows-sys 0.59.0",
 ]

@@ -8,9 +8,13 @@
 //! same model (shadow mode, no waiting); `auto` applies the advice, waiting for it up to the advisor's timeout.
 //! A failing, slow or malformed advisor never fails a turn: the fallback is the `off` resolution.
 
+mod claude;
 mod history;
+mod http;
 mod rules;
 
+pub use claude::ClaudeAdvisor;
+pub use http::{is_loopback_url, HttpAdvisor};
 pub use history::{Decision, DecisionLog, History, PastOutcome};
 pub use rules::RulesAdvisor;
 
@@ -58,6 +62,63 @@ pub struct Advice {
     pub effort: Option<String>,
     pub confidence: f32,
     pub reason: String,
+    /// What the advice itself cost (the Claude advisor's call).
+    #[serde(default)]
+    pub cost_usd: f64,
+}
+
+/// The JSON object in a model's text answer (it may be wrapped in a code fence or prose).
+pub(crate) fn extract_json(text: &str) -> Option<serde_json::Value> {
+    let (a, b) = (text.find('{')?, text.rfind('}')?);
+    serde_json::from_str(text.get(a..=b)?).ok()
+}
+
+/// Turn a model's answer into advice for `req`: the difficulty is clamped to 1-5; a model that is missing or not
+/// allowed is derived from the difficulty; a missing difficulty from the model.
+pub(crate) fn parse_advice(v: &serde_json::Value, req: &AdviceRequest) -> anyhow::Result<Advice> {
+    let allowed = &req.allowed;
+    let named = v.get("model").and_then(|m| m.as_str()).map(str::trim).filter(|m| allowed.iter().any(|a| a == m)).map(String::from);
+    let difficulty = v.get("difficulty").and_then(|d| d.as_f64()).map(|d| d.round().clamp(1.0, 5.0) as u8).or_else(|| named.as_deref().and_then(|m| level_of(allowed, m)));
+    let difficulty = difficulty.ok_or_else(|| anyhow::anyhow!("the answer has neither a difficulty nor an allowed model"))?;
+    let model = named.or_else(|| model_for(allowed, difficulty)).ok_or_else(|| anyhow::anyhow!("no model to choose from"))?;
+    let effort = v.get("effort").and_then(|e| e.as_str()).map(str::trim).filter(|e| !e.is_empty() && *e != "null").map(String::from);
+    Ok(Advice {
+        difficulty,
+        model,
+        effort,
+        confidence: v.get("confidence").and_then(|c| c.as_f64()).unwrap_or(0.5).clamp(0.0, 1.0) as f32,
+        reason: v.get("reason").and_then(|r| r.as_str()).unwrap_or("").chars().take(300).collect(),
+        cost_usd: 0.0,
+    })
+}
+
+/// Which advisor a server runs (`--model-advisor`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdvisorSpec {
+    Rules,
+    Claude,
+    Http(String),
+}
+
+impl AdvisorSpec {
+    pub fn parse(s: &str) -> Result<AdvisorSpec, String> {
+        match s.trim() {
+            "rules" => Ok(AdvisorSpec::Rules),
+            "claude" => Ok(AdvisorSpec::Claude),
+            h if h.starts_with("http:") && h.len() > 5 => Ok(AdvisorSpec::Http(h[5..].to_string())),
+            o => Err(format!("unknown model advisor `{o}` (rules, claude or http:<url>, e.g. http://127.0.0.1:11434)")),
+        }
+    }
+
+    /// The timeout when none is given: none for rules, 3 s for a local HTTP model, 20 s for Claude (the CLI
+    /// starts a process and makes an API round trip).
+    pub fn default_timeout(&self) -> Option<Duration> {
+        match self {
+            AdvisorSpec::Rules => None,
+            AdvisorSpec::Http(_) => Some(Duration::from_secs(3)),
+            AdvisorSpec::Claude => Some(Duration::from_secs(20)),
+        }
+    }
 }
 
 pub trait ModelAdvisor: Send + Sync {
@@ -200,7 +261,7 @@ impl Advisor {
             applied: history::Applied { model: applied.0.clone(), effort: applied.1.clone(), source: applied.2 },
             switched,
             latency_ms,
-            advisor_cost_usd: 0.0,
+            advisor_cost_usd: advice.map_or(0.0, |a| a.cost_usd),
             fallback,
         };
         self.history.record(&ask.subject_key, &d);

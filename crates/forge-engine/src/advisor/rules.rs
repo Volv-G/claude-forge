@@ -49,6 +49,6 @@ impl ModelAdvisor for RulesAdvisor {
         }
         let difficulty = d.clamp(1, 5) as u8;
         let model = model_for(&req.allowed, difficulty).ok_or_else(|| anyhow::anyhow!("no model to choose from"))?;
-        Ok(Advice { difficulty, model, effort: None, confidence: 0.6, reason: why.join("; ") })
+        Ok(Advice { difficulty, model, effort: None, confidence: 0.6, reason: why.join("; "), cost_usd: 0.0 })
     }
 }
