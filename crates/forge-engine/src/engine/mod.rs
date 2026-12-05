@@ -49,6 +49,7 @@ mod drive;
 mod task;
 mod agent;
 mod approval;
+mod advice;
 mod improvements;
 mod agent_mcp;
 #[cfg(test)]
@@ -159,6 +160,8 @@ struct Inner {
     pins: Arc<crate::pins::Pins>,
     events: Arc<crate::events::Events>,
     improvements: Arc<crate::insights::ReportStore>,
+    /// The model advisor and its history (replaceable: tests and the server's `--model-advisor` option).
+    advisor: RwLock<Arc<crate::advisor::Advisor>>,
     /// Excerpts handed out per run (the analysis agent's limit).
     excerpts: Mutex<HashMap<String, u32>>,
 }
@@ -207,7 +210,10 @@ impl Engine {
         let run_questions = RunQuestions::install(questions.clone(), projects.clone(), registry.clone(), events.clone());
         let pins = crate::pins::Pins::new(projects.clone(), events.clone(), config.data_dir.clone());
         let improvements = Arc::new(crate::insights::ReportStore::new(projects.clone(), config.data_dir.clone()));
+        let advisor = Arc::new(crate::advisor::Advisor::new(Arc::new(crate::advisor::RulesAdvisor), None, crate::advisor::DecisionLog::new(config.data_dir.clone())));
+        advisor.seed(&projects.list().into_iter().map(|p| p.id).collect::<Vec<_>>());
         let inner = Arc::new(Inner {
+            advisor: RwLock::new(advisor),
             improvements,
             excerpts: Mutex::new(HashMap::new()),
             pins,
@@ -795,6 +801,7 @@ impl Engine {
             library,
             extra_env,
             insights_projects,
+            advisor: self.inner.advisor.read().unwrap().clone(),
         });
         let inner = self.inner.clone();
         let run_id = id.clone();

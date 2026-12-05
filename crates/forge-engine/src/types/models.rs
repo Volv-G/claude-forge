@@ -91,6 +91,9 @@ pub struct ModelChoice {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// A floor for the model optimizer: it never chooses a model below this one (its place in `allowed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<String>,
 }
 
 /// The optimizer's mode for a project (section 7).
@@ -166,6 +169,8 @@ pub struct ModelResolution {
     pub source: ModelSource,
     /// The effort was dropped because the model doesn't support it.
     pub effort_dropped: bool,
+    /// The model was `auto` (resolved to the middle allowed model for now): the advisor may decide.
+    pub auto: bool,
 }
 
 #[cfg(test)]

@@ -36,6 +36,8 @@ pub(super) struct RunCtx {
     pub(super) extra_env: Vec<(String, String)>,
     /// `FORGE_INSIGHTS_PROJECTS` of the run's tasks: the projects its scope allows (see `insights::scope`).
     pub(super) insights_projects: String,
+    /// The model advisor (docs/design/self-improvement.md section 7).
+    pub(super) advisor: Arc<crate::advisor::Advisor>,
 }
 
 #[derive(Debug, Clone)]

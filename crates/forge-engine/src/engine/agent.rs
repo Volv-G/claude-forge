@@ -487,20 +487,28 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
         return Outcome::failed(Value::Null, format!("agent cwd `{}` is not a directory", req.cwd.display()));
     }
 
+    let mut models = lease.as_ref().map(|l| l.models.clone()).unwrap_or_else(|| {
+        let source = if req.model.is_some() { crate::types::models::ModelSource::Node } else { crate::types::models::ModelSource::Default };
+        crate::types::models::ModelResolution { model: req.model.clone(), effort: req.effort.clone(), source, effort_dropped: false, auto: req.model.as_deref() == Some(crate::types::models::AUTO_MODEL) }
+    });
+    // A model of `auto` asks the advisor (shadow mode never waits; `auto` mode waits up to its timeout).
+    let mut advice: Option<(String, String)> = None;
+    if models.auto {
+        let (m, a) = super::advice::advise_model(ctx, exec_id, worker.as_deref(), &mut req, models, lease.as_ref().is_some_and(|l| l.resumed)).await;
+        models = m;
+        advice = a;
+    }
     let _permit = acquire(&ctx.slots.agent, &sink, "agent").await;
     if cancel.is_cancelled() {
         drop(lease);
         return Outcome::cancelled();
     }
 
-    let models = lease.as_ref().map(|l| l.models.clone()).unwrap_or_else(|| {
-        let source = if req.model.is_some() { crate::types::models::ModelSource::Node } else { crate::types::models::ModelSource::Default };
-        crate::types::models::ModelResolution { model: req.model.clone(), effort: req.effort.clone(), source, effort_dropped: false }
-    });
     sink.update_agent(|info| {
         info.effort = models.effort.clone();
         info.effort_dropped = models.effort_dropped;
         info.model_source = Some(models.source);
+        info.advice_id = advice.as_ref().map(|(id, _)| id.clone());
         info.runtime = runtime_name.clone();
         info.num_turns = 0;
         info.cost_usd = 0.0;
@@ -521,6 +529,10 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
     let enforce = worker.is_some();
     let resumed = session.lease.as_ref().is_some_and(|l| l.resumed);
     let Attempts { result, final_turn, cost } = run_with_turn_enforcement(ctx, exec_id, &sink, &runtime, req, &cancel, enforce, has_schema, resumed).await;
+    if let Some((id, key)) = &advice {
+        let retries = final_turn.as_ref().map(|t| t.retries).unwrap_or(0);
+        ctx.advisor.outcome(key, id, result.as_ref().is_ok_and(|r| !r.is_error), retries, cost);
+    }
     if let Some(t) = &final_turn {
         sink.update_agent(|info| info.last_turn = Some(t.clone()));
         if let Some(l) = &session.lease {

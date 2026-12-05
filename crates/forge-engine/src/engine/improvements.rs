@@ -81,6 +81,14 @@ impl Engine {
         self.get_run(run_id).ok().and_then(|r| r.insights_scope)
     }
 
+    /// Use another model advisor (and its timeout; `None` = no limit) for the turns started from now on. The history
+    /// starts afresh and is seeded from the decision logs.
+    pub fn set_advisor(&self, advisor: Arc<dyn crate::advisor::ModelAdvisor>, timeout: Option<std::time::Duration>) {
+        let a = Arc::new(crate::advisor::Advisor::new(advisor, timeout, crate::advisor::DecisionLog::new(self.inner.config.data_dir.clone())));
+        a.seed(&self.inner.projects.list().into_iter().map(|p| p.id).collect::<Vec<_>>());
+        *self.inner.advisor.write().unwrap() = a;
+    }
+
     /// The reports and proposals of every scope.
     pub fn improvements(&self) -> &Arc<ReportStore> {
         &self.inner.improvements

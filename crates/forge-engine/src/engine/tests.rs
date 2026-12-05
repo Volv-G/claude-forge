@@ -192,3 +192,105 @@ async fn the_self_improve_scope_is_resolved_by_the_engine_and_the_optimizer_is_r
     assert_eq!(finished(&engine, &run.id).await.outputs["p"], json!("other"));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// An advisor that always answers with one model, after `delay`, counting its calls.
+struct Fixed {
+    model: &'static str,
+    delay: Duration,
+    calls: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl crate::advisor::ModelAdvisor for Fixed {
+    fn name(&self) -> &str {
+        "fixed"
+    }
+    fn advise(&self, _: &crate::advisor::AdviceRequest) -> anyhow::Result<crate::advisor::Advice> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(self.delay);
+        Ok(crate::advisor::Advice { difficulty: 3, model: self.model.into(), effort: None, confidence: 0.8, reason: "test".into() })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_models_ask_the_advisor_pinned_ones_never_and_shadow_mode_never_waits() {
+    use crate::types::models::SelectionMode;
+    let root = std::env::temp_dir().join(format!("forge-advisor-engine-{}-{}", std::process::id(), rand::random::<u32>()));
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let engine = Engine::new(EngineConfig { data_dir: root.join("data"), pipeline_dirs: vec![], component_dirs: vec![], claude_bin: None, max_parallel_agents: 1, max_parallel_tasks: 2, strip_api_key: true, default_workspace: ws.clone() }).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    engine.register_runtime("claude-code", Arc::new(Recorder(seen.clone())));
+    engine.projects().create("Demo", None, &ws, None).unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    engine.set_advisor(Arc::new(Fixed { model: "opus", delay: Duration::ZERO, calls: calls.clone() }), None);
+    let mode = |m: SelectionMode| {
+        engine.projects().update("demo", |p| p.models.selection = m).unwrap();
+    };
+    let worker = |model: &str| {
+        engine.projects().define_worker("demo", crate::projects::WorkerDefaults { worker_type: Some("coder".into()), model: Some(model.into()), ..Default::default() }, "coder").unwrap();
+    };
+    let go = |yaml: &str| engine.start_run(StartRunRequest { yaml: Some(yaml.into()), project: Some("demo".into()), ..Default::default() }).unwrap();
+    let worker_yaml = "name: w\nnodes:\n  a: { agent: { prompt: hi, role: coder } }\n";
+    let node_yaml = "name: n\nnodes:\n  a: { agent: { prompt: hi, model: auto } }\n";
+    let model_of_run = |seen: &Arc<Mutex<Vec<AgentRequest>>>| seen.lock().unwrap().remove(0).model;
+
+    // `off` (the default): auto is the middle allowed model and the advisor isn't asked.
+    worker("auto");
+    let r = finished(&engine, &go(worker_yaml).id).await;
+    assert_eq!(model_of_run(&seen).as_deref(), Some("sonnet"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(r.executions["a#1"].agent.as_ref().unwrap().advice_id.is_none());
+
+    // `auto`: the advice is applied, linked to the execution, recorded in the log.
+    mode(SelectionMode::Auto);
+    let r = finished(&engine, &go(worker_yaml).id).await;
+    assert_eq!(model_of_run(&seen).as_deref(), Some("opus"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let info = r.executions["a#1"].agent.clone().unwrap();
+    assert_eq!((info.model_source, info.advice_id.is_some()), (Some(crate::types::models::ModelSource::Advisor), true));
+    let logged = std::fs::read_to_string(root.join("data/projects/demo/model_decisions.jsonl")).unwrap();
+    assert!(logged.contains(info.advice_id.as_deref().unwrap()) && logged.contains("\"mode\":\"auto\""), "{logged}");
+    // the pipeline node with `model: auto` and no role asks too
+    finished(&engine, &go(node_yaml).id).await;
+    assert_eq!(model_of_run(&seen).as_deref(), Some("opus"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // a pinned model is never changed and never asked about
+    worker("sonnet");
+    finished(&engine, &go(worker_yaml).id).await;
+    assert_eq!(model_of_run(&seen).as_deref(), Some("sonnet"));
+    worker("haiku");
+    finished(&engine, &go(worker_yaml).id).await;
+    assert_eq!(model_of_run(&seen).as_deref(), Some("haiku"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "pinned models don't ask");
+
+    // the floor of the type: never below it
+    engine.set_advisor(Arc::new(Fixed { model: "haiku", delay: Duration::ZERO, calls: calls.clone() }), None);
+    engine.projects().apply_patch("demo", crate::projects::ProjectPatch { models: Some(json!({"type_defaults": {"coder": {"min": "sonnet"}}})), ..Default::default() }, None).unwrap();
+    worker("auto");
+    finished(&engine, &go(worker_yaml).id).await;
+    assert_eq!(model_of_run(&seen).as_deref(), Some("sonnet"));
+
+    // a slow advisor in `auto` mode times out: the `off` model, and the turn still runs
+    engine.set_advisor(Arc::new(Fixed { model: "opus", delay: Duration::from_millis(1500), calls: calls.clone() }), Some(Duration::from_millis(100)));
+    let started = std::time::Instant::now();
+    finished(&engine, &go(worker_yaml).id).await;
+    assert_eq!(model_of_run(&seen).as_deref(), Some("sonnet"));
+    assert!(started.elapsed() < Duration::from_millis(1400), "the turn waited for the slow advisor");
+
+    // shadow mode: the same slow advisor, the turn starts at once with the `off` model; the decision arrives later
+    mode(SelectionMode::Advise);
+    engine.set_advisor(Arc::new(Fixed { model: "opus", delay: Duration::from_millis(800), calls: calls.clone() }), None);
+    let started = std::time::Instant::now();
+    let run = go(worker_yaml);
+    for _ in 0..200 {
+        if !seen.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(started.elapsed() < Duration::from_millis(700), "shadow mode delayed the turn: {:?}", started.elapsed());
+    assert_eq!(model_of_run(&seen).as_deref(), Some("sonnet"));
+    finished(&engine, &run.id).await;
+    let _ = std::fs::remove_dir_all(&root);
+}

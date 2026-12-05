@@ -48,12 +48,13 @@ pub fn model_of(w: &Worker, p: &Project, node_model: Option<&str>, node_effort: 
         Some((m, s)) => (Some(m), s),
         None => (None, ModelSource::Default),
     };
-    if model.as_deref() == Some(AUTO_MODEL) {
+    let auto = model.as_deref() == Some(AUTO_MODEL);
+    if auto {
         let a = &p.models.allowed;
         model = a.get(a.len() / 2).cloned();
     }
     let dropped = matches!((&model, &effort), (Some(m), Some(e)) if !crate::types::models::effort_supported(m, e));
-    ModelResolution { model, effort: if dropped { None } else { effort }, source, effort_dropped: dropped }
+    ModelResolution { model, effort: if dropped { None } else { effort }, source, effort_dropped: dropped, auto }
 }
 
 fn strs(v: &[&str]) -> Vec<String> {
@@ -215,7 +216,7 @@ mod tests {
         let r = resolved(&w, &p, None, None);
         assert_eq!((r.model.as_deref(), r.effort.as_deref(), r.source), (Some("sonnet"), None, S::Type));
         // project default for the type beats the type
-        p.models.type_defaults.insert("coder".into(), ModelChoice { model: Some("opus".into()), effort: Some("high".into()) });
+        p.models.type_defaults.insert("coder".into(), ModelChoice { model: Some("opus".into()), effort: Some("high".into()), min: None });
         let r = resolved(&w, &p, None, None);
         assert_eq!((r.model.as_deref(), r.effort.as_deref(), r.source), (Some("opus"), Some("high"), S::ProjectTypeDefault));
         // other types are unaffected
@@ -246,7 +247,7 @@ mod tests {
         assert_eq!((r.model.as_deref(), r.effort, r.effort_dropped), (Some("haiku"), None, true));
         // a project default of haiku plus the worker's own effort: dropped at resolution
         w.model = None;
-        p.models.type_defaults.insert("coder".into(), crate::types::models::ModelChoice { model: Some("haiku".into()), effort: None });
+        p.models.type_defaults.insert("coder".into(), crate::types::models::ModelChoice { model: Some("haiku".into()), effort: None, min: None });
         assert!(resolved(&w, &p, None, None).effort_dropped);
         // no model resolved (Claude's default): the effort stays
         let mut c = worker(&p, crate::projects::WorkerDefaults { role: "r".into(), ..Default::default() });

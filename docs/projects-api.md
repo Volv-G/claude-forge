@@ -81,7 +81,7 @@ interface Project {
   worktrees_dir?: string;                 // absolute root for NEW worktrees (<dir>/<project>/<worker>/<name>); PATCH "" clears; see docs/worktrees.md
   worker_context?: string;                // rules added to EVERY worker's prompt (max 4000 chars). Readable by all signed-in users and in run logs: no secrets. PATCH "" clears; MCP update_project takes it too
   models?: {                              // model settings; omitted while at the defaults
-    type_defaults?: Record<string, { model?: string; effort?: string }>;  // per built-in type; beats the type's shipped model, loses to the role's own and a node's
+    type_defaults?: Record<string, { model?: string; effort?: string; min?: string }>;  // per built-in type; beats the type's shipped model, loses to the role's own and a node's; `min` is the cheapest model the optimizer may choose for roles of the type
     selection: "off" | "advise" | "auto"; // the model optimizer's mode (docs/design/self-improvement.md section 7)
     allowed: string[];                    // models the optimizer may choose from, cheapest first (default haiku, sonnet, opus)
   };

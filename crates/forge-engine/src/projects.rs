@@ -341,7 +341,7 @@ pub fn apply_models_patch(cur: &crate::types::models::ModelSettings, v: &serde_j
                 continue;
             }
             let c = c.as_object().ok_or_else(|| format!("models.type_defaults.{ty} must be an object {{model?, effort?}}"))?;
-            if let Some(k) = c.keys().find(|k| *k != "model" && *k != "effort") {
+            if let Some(k) = c.keys().find(|k| *k != "model" && *k != "effort" && *k != "min") {
                 return Err(format!("models.type_defaults.{ty}: unknown field `{k}`"));
             }
             let field = |name: &str| -> std::result::Result<Option<&str>, String> {
@@ -360,13 +360,17 @@ pub fn apply_models_patch(cur: &crate::types::models::ModelSettings, v: &serde_j
                 Some(e) => normalize_effort(e).map_err(|e| format!("models.type_defaults.{ty}: {e}"))?,
                 None => None,
             };
+            let min = match field("min")? {
+                Some(m) => normalize_model(m, false).map_err(|e| format!("models.type_defaults.{ty}.min: {e}"))?,
+                None => None,
+            };
             // The pair is checked against the effective model (the type's shipped one when none is set).
             let eff_model = model.clone().or_else(|| crate::worker_types::worker_type(ty).and_then(|t| t.model).map(str::to_string));
             check_pair(eff_model.as_deref(), effort.as_deref()).map_err(|e| format!("models.type_defaults.{ty}: {e}"))?;
-            if model.is_none() && effort.is_none() {
+            if model.is_none() && effort.is_none() && min.is_none() {
                 out.type_defaults.shift_remove(ty);
             } else {
-                out.type_defaults.insert(ty.clone(), ModelChoice { model, effort });
+                out.type_defaults.insert(ty.clone(), ModelChoice { model, effort, min });
             }
         }
     }

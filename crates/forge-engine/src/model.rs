@@ -142,6 +142,9 @@ pub struct AgentInfo {
     /// Which level chose the model (node, worker, project default, type, default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_source: Option<crate::types::models::ModelSource>,
+    /// The decision of the model advisor behind this turn's model (`projects/<id>/model_decisions.jsonl`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
