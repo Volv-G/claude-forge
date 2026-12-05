@@ -25,7 +25,7 @@ export interface ModelChoice {
 
 /** The project's model settings (Project.models; absent while at the defaults). */
 export interface ProjectModels {
-  /** Per built-in role (API: worker type), the project's default. */
+  /** Per built-in type, the project's default. */
   type_defaults?: Record<string, ModelChoice>;
   /** The model optimizer's mode. */
   selection: "off" | "advise" | "auto";

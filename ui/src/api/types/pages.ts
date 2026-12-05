@@ -1,4 +1,4 @@
-export type EventSourceKind = "schedule" | "webhook" | "run" | "page" | "question" | "pin" | "backlog" | "manual" | "system";
+export type EventSourceKind = "schedule" | "webhook" | "run" | "page" | "question" | "pin" | "backlog" | "improvement" | "manual" | "system";
 export type Target = "prime" | { worker: string; worktree?: string };
 
 /** An event on a project's event bus (docs/events.md). */

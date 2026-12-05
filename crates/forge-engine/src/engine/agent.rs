@@ -493,7 +493,8 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
     // Every agent node can ask the human: its own MCP endpoint (loopback, per-execution
     // token) that exposes only `ask_human`.
     let investigator = enrich_with_knowledge(ctx, &sink, &mut req, worker.as_deref()).await;
-    session.mcp_config = register_human_mcp(ctx, exec_id, &mut req, investigator, worker.is_some());
+    let optimizer = ctx.run.project_id.as_deref().zip(worker.as_deref()).is_some_and(|(p, w)| ctx.projects.get(p).is_some_and(|p| p.workers.get(w).is_some_and(|w| w.kind.as_deref() == Some(crate::types::knowledge::KIND_OPTIMIZER))));
+    session.mcp_config = register_human_mcp(ctx, exec_id, &mut req, investigator, optimizer, worker.is_some());
     let has_schema = req.output_schema.is_some();
     // Workers are held to ending their turns with end_turn (see docs/turns.md).
     let enforce = worker.is_some();

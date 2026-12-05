@@ -36,7 +36,8 @@ impl rpc::ToolHost for HumanHost {
     fn tools(&self) -> Vec<Value> {
         let (s, run_id, exec_id) = (&self.s, &self.run_id, &self.exec_id);
         let investigator = s.engine.exec_identity(run_id, exec_id).ok().is_some_and(|i| i.project.as_deref().is_some_and(|p| s.engine.knowledge().is_investigator(p, i.worker.as_deref())));
-        human_surface(investigator, crate::backlog_api::is_backlog_run(s, run_id)).defs()
+        let optimizer = s.engine.exec_identity(run_id, exec_id).ok().is_some_and(|i| crate::insights_api::is_optimizer(s, i.project.as_deref(), i.worker.as_deref()));
+        human_surface(investigator, crate::backlog_api::is_backlog_run(s, run_id), optimizer).defs()
     }
 
     async fn call(&self, name: &str, args: &Value) -> ToolOut {
@@ -50,6 +51,8 @@ impl rpc::ToolHost for HumanHost {
             crate::backlog_api::note(s, run_id, args).await
         } else if name == "end_turn" {
             s.engine.end_turn_exec(run_id, exec_id, args).map(end_turn_ack).map_err(|e| e.to_string())
+        } else if let Some(r) = crate::insights_api::mcp_call(s, run_id, exec_id, name, args) {
+            r
         } else if let Some(r) = crate::pins_api::mcp_call(s, crate::pins_api::Who::Exec { run_id, exec_id }, name, args).await {
             r
         } else if let Some(r) = crate::knowledge_api::mcp_call(s, project.as_deref(), crate::knowledge_api::Who::Exec { run_id, exec_id }, name, args).await {
@@ -70,9 +73,16 @@ impl rpc::ToolHost for HumanHost {
     }
 }
 
-/// The tools of a pipeline agent's endpoint; investigators also get the knowledge write tools.
-pub(crate) fn human_surface(investigator: bool, backlog: bool) -> Surface {
-    let mut sets: Vec<Box<dyn ToolSet>> = vec![Box::new(QuestionTools), Box::new(PageTools), Box::new(crate::pins_api::PinTools { overseer: false }), Box::new(crate::knowledge_api::KnowledgeTools { writer: investigator })];
+/// The tools of a pipeline agent's endpoint; investigators also get the knowledge write tools, optimizers the improvement tools and
+/// the item run of a backlog its note tool.
+pub(crate) fn human_surface(investigator: bool, backlog: bool, optimizer: bool) -> Surface {
+    let mut sets: Vec<Box<dyn ToolSet>> = vec![
+        Box::new(QuestionTools),
+        Box::new(PageTools),
+        Box::new(crate::pins_api::PinTools { overseer: false }),
+        Box::new(crate::knowledge_api::KnowledgeTools { writer: investigator }),
+        Box::new(crate::insights_api::ImprovementTools { optimizer }),
+    ];
     if backlog {
         sets.push(Box::new(crate::backlog_api::BacklogNoteTool));
     }

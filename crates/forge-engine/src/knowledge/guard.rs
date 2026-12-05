@@ -36,6 +36,11 @@ pub fn find_secret(text: &str) -> Option<&'static str> {
     patterns().iter().find(|(_, re)| re.is_match(text)).map(|(n, _)| *n)
 }
 
+/// `text` with every secret replaced by `[redacted]`.
+pub fn redact(text: &str) -> String {
+    patterns().iter().fold(text.to_string(), |t, (_, re)| re.replace_all(&t, "[redacted]").into_owned())
+}
+
 /// Lowercase, alphanumerics only, single spaces: for comparing titles.
 pub fn normalize_title(t: &str) -> String {
     t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")

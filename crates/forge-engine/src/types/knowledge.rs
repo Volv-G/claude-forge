@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 /// `Worker::kind` of the only role that writes knowledge.
 pub const KIND_INVESTIGATOR: &str = "investigator";
+/// The kind of the worker that analyses usage and proposes improvements (docs/design/self-improvement.md).
+pub const KIND_OPTIMIZER: &str = "optimizer";
 
 /// Per-project settings (`Project::knowledge`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

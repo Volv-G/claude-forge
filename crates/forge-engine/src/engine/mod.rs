@@ -49,12 +49,13 @@ mod drive;
 mod task;
 mod agent;
 mod approval;
+mod improvements;
 mod agent_mcp;
 #[cfg(test)]
 mod tests;
 
 pub use handle::{ExecSink};
-pub use agent_mcp::{HUMAN_MCP_SERVER, HUMAN_TOOL, KNOWLEDGE_TOOLS, INVESTIGATOR_TOOLS};
+pub use agent_mcp::{HUMAN_MCP_SERVER, HUMAN_TOOL, KNOWLEDGE_TOOLS, INVESTIGATOR_TOOLS, OPTIMIZER_TOOLS};
 use handle::*;
 use sched::*;
 use drive::*;
@@ -153,6 +154,9 @@ struct Inner {
     knowledge: Arc<crate::knowledge::Knowledge>,
     pins: Arc<crate::pins::Pins>,
     events: Arc<crate::events::Events>,
+    improvements: Arc<crate::insights::ReportStore>,
+    /// Excerpts handed out per run (the analysis agent's limit).
+    excerpts: Mutex<HashMap<String, u32>>,
 }
 
 /// Pipelines shipped inside the binary, `(name, yaml)`: the knowledge pipelines and the
@@ -194,7 +198,10 @@ impl Engine {
         let worktrees = crate::worktrees::WorktreeManager::new(projects.clone(), config.data_dir.clone(), registry.clone());
         let run_questions = RunQuestions::install(questions.clone(), projects.clone(), registry.clone(), events.clone());
         let pins = crate::pins::Pins::new(projects.clone(), events.clone(), config.data_dir.clone());
+        let improvements = Arc::new(crate::insights::ReportStore::new(projects.clone(), config.data_dir.clone()));
         let inner = Arc::new(Inner {
+            improvements,
+            excerpts: Mutex::new(HashMap::new()),
             pins,
             events,
             knowledge,
@@ -213,6 +220,7 @@ impl Engine {
             sessions: Arc::new(ExecSessions::default()),
         });
         let engine = Engine { inner };
+        engine.install_improvement_observer();
         engine.load_existing_runs();
         Ok(engine)
     }

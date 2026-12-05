@@ -267,7 +267,8 @@ pub fn normalize_kind(kind: Option<&str>) -> std::result::Result<Option<String>,
     match kind.map(str::trim).filter(|k| !k.is_empty()) {
         None => Ok(None),
         Some(crate::types::knowledge::KIND_INVESTIGATOR) => Ok(Some(crate::types::knowledge::KIND_INVESTIGATOR.to_string())),
-        Some(other) => Err(format!("unknown role kind `{other}` (the only kind is `investigator`; omit it for a plain role)")),
+        Some(crate::types::knowledge::KIND_OPTIMIZER) => Ok(Some(crate::types::knowledge::KIND_OPTIMIZER.to_string())),
+        Some(other) => Err(format!("unknown role kind `{other}` (the kinds are `investigator` and `optimizer`; omit it for a plain role)")),
     }
 }
 

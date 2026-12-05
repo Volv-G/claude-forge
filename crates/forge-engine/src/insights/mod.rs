@@ -6,10 +6,14 @@
 //! `tests/layering.rs`).
 
 pub mod aggregate;
+pub mod apply;
+pub mod excerpt;
 pub mod findings;
+pub mod reports;
 
 pub use aggregate::{aggregate, parse_window, Options, Report};
 pub use findings::{detect, findings, Finding, FindingKind, FindingsReport};
+pub use reports::{Change, ImprovementReport, Proposal, ProposalStatus, ReportStore};
 
 #[cfg(test)]
 mod tests;

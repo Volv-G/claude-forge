@@ -23,6 +23,9 @@ pub(super) fn worker_system_prompt(role: &str, node_prompt: Option<String>) -> S
 /// Added for investigator workers.
 pub const INVESTIGATOR_TOOLS: &[&str] = &["remember", "promote", "update_note", "consolidation_candidates", "merge_notes", "archive_note", "confirm_note", "write_wiki_page", "submit_global_changes"];
 
+/// Added for optimizer workers (the analysis agent of the self-improvement loop).
+pub const OPTIMIZER_TOOLS: &[&str] = &["submit_improvement_report", "get_excerpt", "get_definition"];
+
 /// Workers must end every turn with `end_turn` (see docs/turns.md).
 pub(super) fn turn_guidance(worker: bool) -> &'static str {
     if worker {
@@ -43,7 +46,7 @@ pub(super) fn knowledge_guidance(investigator: bool) -> &'static str {
 /// Give an agent request its own `forge-human` MCP server (config file, token,
 /// allowed tool, guidance). Returns the config file to delete when the session
 /// ends; `None` when the server has no MCP endpoint (CLI/tests).
-pub(super) fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentRequest, investigator: bool, worker: bool) -> Option<PathBuf> {
+pub(super) fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentRequest, investigator: bool, optimizer: bool, worker: bool) -> Option<PathBuf> {
     let base = ctx.sessions.mcp_base()?;
     let token = ctx.sessions.issue_token(&ctx.run.id, exec_id);
     let cfg = json!({"mcpServers": {HUMAN_MCP_SERVER: {
@@ -65,7 +68,8 @@ pub(super) fn register_human_mcp(ctx: &RunCtx, exec_id: &str, req: &mut AgentReq
         req.allowed_tools.push(end_turn);
     }
     let writer_tools: &[&str] = if investigator { INVESTIGATOR_TOOLS } else { &[] };
-    for t in KNOWLEDGE_TOOLS.iter().chain(writer_tools) {
+    let optimizer_tools: &[&str] = if optimizer { OPTIMIZER_TOOLS } else { &[] };
+    for t in KNOWLEDGE_TOOLS.iter().chain(writer_tools).chain(optimizer_tools) {
         let full = format!("mcp__{HUMAN_MCP_SERVER}__{t}");
         if !req.allowed_tools.contains(&full) {
             req.allowed_tools.push(full);

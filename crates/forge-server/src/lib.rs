@@ -19,6 +19,7 @@ pub mod deploy;
 mod backlog_api;
 mod backlog_tools;
 mod error;
+mod insights_api;
 mod knowledge_api;
 mod mcp;
 mod overseer_api;
