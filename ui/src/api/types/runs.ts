@@ -295,6 +295,8 @@ export interface RunSummary {
   /** Number of task/agent executions per ExecStatus. */
   counts: Partial<Record<ExecStatus, number>>;
   cost_usd: number;
+  /** The nodes running now (node ids); absent when none is. */
+  active?: string[];
 }
 
 export type LogBody =

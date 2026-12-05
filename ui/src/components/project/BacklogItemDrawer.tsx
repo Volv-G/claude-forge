@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api/client";
-import type { BacklogItem, BacklogItemInput, BacklogItemPatch, ProjectDetail } from "../../api/types";
-import { itemProblem } from "../../util/backlog";
+import type { BacklogItem, BacklogItemInput, BacklogItemPatch, ProjectDetail, RunSummary } from "../../api/types";
+import { activeText, attemptRuns, itemProblem, runStatusText, runTone } from "../../util/backlog";
+import { fmtCost, fmtRelative } from "../../util/format";
+import { runHref } from "../../util/routes";
 import { EMPTY, formOf, inputOf, patchOf, type ItemForm, type Kind, type PlaceKind } from "../../util/backlogForm";
 
 
@@ -13,6 +15,7 @@ export function BacklogItemDrawer({
   projectId,
   item,
   otherIds,
+  runs = {},
   onClose,
   onAdd,
   onSave,
@@ -21,6 +24,8 @@ export function BacklogItemDrawer({
   /** The item to edit; none: a new one. */
   item: BacklogItem | null;
   otherIds: string[];
+  /** The live summaries of the inner runs, by id. */
+  runs?: Record<string, RunSummary>;
   onClose: () => void;
   onAdd: (input: BacklogItemInput) => Promise<void>;
   onSave: (id: string, patch: BacklogItemPatch) => Promise<void>;
@@ -40,6 +45,7 @@ export function BacklogItemDrawer({
   }, [onClose]);
   const set = (patch: Partial<ItemForm>) => setF((cur) => ({ ...cur, ...patch }));
   const running = item?.status === "running" || item?.status === "merging";
+  const attempts = item ? attemptRuns(item) : [];
   const roles = Object.keys(detail?.project.workers ?? {});
   const submit = async () => {
     setErr(null);
@@ -60,11 +66,39 @@ export function BacklogItemDrawer({
       <div className="bl-drawer-head">
         <span className="strong">{item ? `Edit #${item.id}` : "Add item"}</span>
         <div className="spacer" />
+        {attempts[0]?.latest && (
+          <a className="btn small" href={runHref(attempts[0].run_id)} title="Open the run of the latest attempt">
+            Open run
+          </a>
+        )}
         <button className="btn ghost small" onClick={onClose} aria-label="Close">
           ✕
         </button>
       </div>
       <div className="bl-drawer-body">
+        {attempts.length > 0 && (
+          <>
+            <label className="small muted">Runs</label>
+            <ul className="bl-attempts" aria-label="Runs of this item">
+              {attempts.map((a) => {
+                const live = runs[a.run_id];
+                const at = activeText(live);
+                return (
+                  <li key={a.n}>
+                    <a href={runHref(a.run_id)} title={`Run ${a.run_id}`}>
+                      attempt {a.n}
+                    </a>
+                    <span className={`pill ${runTone(live?.status ?? (a.status as RunSummary["status"]))}`}>{live ? runStatusText(live) : a.status}</span>
+                    {at && <span className="tag">at {at}</span>}
+                    {a.latest && <span className="muted tiny">latest</span>}
+                    <span className="muted tiny">{fmtRelative(a.started_at)}</span>
+                    {(live?.cost_usd ?? a.cost_usd) > 0 && <span className="muted tiny">{fmtCost(live?.cost_usd ?? a.cost_usd)}</span>}
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )}
         <label className="small muted">Title</label>
         <input autoFocus aria-label="Item title" value={f.title} maxLength={200} onChange={(e) => set({ title: e.target.value })} />
         {!item && (

@@ -1,6 +1,6 @@
 import type { RunSummary, WorktreeInfo } from "../api/types";
-import type { Backlog, BacklogDerivedState, BacklogItem, BacklogItemAction, BacklogPlace, BacklogWork, FailurePolicy, ItemStatus, MergePolicy } from "../api/types";
-import { backlogHref } from "./routes.ts";
+import type { Backlog, BacklogAttempt, BacklogDerivedState, BacklogItem, BacklogItemAction, BacklogPlace, BacklogWork, FailurePolicy, ItemStatus, MergePolicy } from "../api/types";
+import { backlogHref, runHref } from "./routes.ts";
 
 export { backlogHref };
 
@@ -274,4 +274,28 @@ export function backlogCrumb(ref: { project: string; backlog: string; item: stri
 /** The attempt of `item` that ran `runId`, if the backlog knows it. */
 export function attemptOfRun(b: Backlog | null, item: string, runId: string): number | null {
   return b?.items[item]?.attempts.find((a) => a.run_id === runId)?.n ?? null;
+}
+
+/** The live status of a run in one word: `running`, `paused`, `succeeded`, ... */
+export const runStatusText = (r: RunSummary): string => (r.paused && r.status === "running" ? "paused" : r.status);
+
+/** The nodes of a running run that are working now: `review`, `review + tests`; empty when it isn't running or the summary doesn't say. */
+export function activeText(r: RunSummary | undefined): string {
+  if (!r || r.status !== "running" || !r.active?.length) return "";
+  return r.active.join(" + ");
+}
+
+/** The attempts that started a run, newest first: the drawer's list of runs. */
+export function attemptRuns(i: BacklogItem): (BacklogAttempt & { run_id: string; latest: boolean })[] {
+  const last = i.attempts[i.attempts.length - 1];
+  return i.attempts
+    .filter((a): a is BacklogAttempt & { run_id: string } => !!a.run_id)
+    .map((a) => ({ ...a, latest: a === last }))
+    .reverse();
+}
+
+/** What double-clicking an item opens: the run of its latest attempt, or the item itself before it has one. */
+export function openTarget(i: BacklogItem): { kind: "run"; href: string } | { kind: "item" } {
+  const run = currentRun(i);
+  return run ? { kind: "run", href: runHref(run) } : { kind: "item" };
 }

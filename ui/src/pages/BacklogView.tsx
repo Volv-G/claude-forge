@@ -16,6 +16,7 @@ import { useAction } from "../state/useAction";
 import { usePolling } from "../state/usePolling";
 import {
   STATUS_LABEL,
+  activeText,
   attemptText,
   canReorder,
   concurrencyText,
@@ -25,12 +26,14 @@ import {
   depsText,
   groupItems,
   itemActions,
+  openTarget,
   placeText,
   policyText,
   progressOf,
   progressText,
   reorderedIds,
   runLine,
+  runStatusText,
   runTone,
   worktreeChip,
   stateLabel,
@@ -41,6 +44,7 @@ import {
 import { projectCrumbs } from "../util/crumbs";
 import { fmtCost, fmtRelative } from "../util/format";
 import { projectHref, runHref } from "../util/routes";
+import { navigate } from "../util/nav";
 import "../components/project/backlog.css";
 
 /** One backlog: its header, the brief and the items grouped by what they are doing (docs/design/backlog.md, section 11). */
@@ -188,8 +192,16 @@ export function BacklogView({ projectId, id }: { projectId: string; id: string }
         {tab === "graph" && (
           <BacklogGraph
             items={items}
+            runs={runs}
             selectedId={drawer?.item?.id ?? null}
             onSelect={(sel) => setDrawer(sel && backlog.items[sel] ? { item: backlog.items[sel] } : null)}
+            onOpen={(sel) => {
+              const item = backlog.items[sel];
+              if (!item) return;
+              const target = openTarget(item);
+              if (target.kind === "run") navigate(target.href);
+              else setDrawer({ item });
+            }}
             onConnect={
               canWrite
                 ? (dep, item) => void run(async () => (await api.editBacklogItem(projectId, id, item, { deps: { add: [{ item: dep, on_fail: "wait" }] } }, rev), await reload()))
@@ -231,6 +243,7 @@ export function BacklogView({ projectId, id }: { projectId: string; id: string }
           key={drawer.item?.id ?? "new"}
           projectId={projectId}
           item={drawer.item ? (backlog.items[drawer.item.id] ?? drawer.item) : null}
+          runs={runs}
           otherIds={items.map((i) => i.id).filter((i) => i !== drawer.item?.id)}
           onClose={() => setDrawer(null)}
           onAdd={async (input) => {
@@ -287,6 +300,7 @@ function ItemRow({
   const run = currentRun(item);
   const deps = depsText(item);
   const attempt = attemptText(item);
+  const at = item.status === "running" ? activeText(runSummary) : "";
   const waiting = item.status === "waiting_for_human" || item.status === "merge_conflict";
   return (
     <div
@@ -308,9 +322,20 @@ function ItemRow({
           {item.title}
         </button>
         <span className={`pill ${statusTone(item.status)}`}>{STATUS_LABEL[item.status]}</span>
+        {at && (
+          <span className="tag bl-at" title="The node of the inner pipeline working now">
+            at {at}
+          </span>
+        )}
         {item.lane && <LabelChip label={item.lane} />}
         {attempt && <span className="muted tiny">{attempt}</span>}
         <div className="spacer" />
+        {run && (
+          <a className="btn small bl-openrun" href={runHref(run)} title={`Open the run of the latest attempt (${run.slice(0, 8)})`}>
+            Open run
+            {runSummary && <span className={`pill ${runTone(runSummary.status)}`}>{runStatusText(runSummary)}</span>}
+          </a>
+        )}
         {canWrite && (
           <RowMenu
             label={`Actions for ${item.title}`}

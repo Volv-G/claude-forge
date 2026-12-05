@@ -255,6 +255,8 @@ export interface FlowGraphProps {
   selectedId: string | null;
   now?: number;
   onSelect: (id: string | null) => void;
+  /** Double-clicking a node; when given, double-clicking no longer zooms in. */
+  onOpen?: (id: string) => void;
   /** Show/hide a node's unwired built-in outputs. */
   onToggleExpand?: (id: string) => void;
   /** Dragging from an output port to an input port: `from` is the node the arrow starts at. */
@@ -265,7 +267,7 @@ function stateSig(s?: NodeState): string {
   return s ? `${s.count}|${s.status}|${s.started_at}|${s.ended_at}|${s.attempt}|${s.note}|${s.worker}` : "";
 }
 
-function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, onToggleExpand, onConnect }: FlowGraphProps) {
+function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, onOpen, onToggleExpand, onConnect }: FlowGraphProps) {
   // Reuse each node object until its state, selection or position changes: React Flow
   // re-adopts every node whose object changed, and doing that needlessly made it
   // intermittently treat nodes as unmeasured (hidden nodes, missing edges). Nodes have
@@ -364,6 +366,8 @@ function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, on
         maxZoom={2}
         proOptions={{ hideAttribution: true }}
         onNodeClick={(_, n) => onSelect(n.id)}
+        onNodeDoubleClick={onOpen ? (_, n) => onOpen(n.id) : undefined}
+        zoomOnDoubleClick={!onOpen}
         onPaneClick={() => onSelect(null)}
       >
         <Background gap={18} size={1} />

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { BacklogItem } from "../src/api/types/index.ts";
+import type { BacklogItem, RunSummary } from "../src/api/types/index.ts";
 import { backlogLayout, backlogNodeStates, depWireId, graphKey, graphStatus } from "../src/util/backlogGraph.ts";
 
 function item(id: string, deps: string[] = [], extra: Partial<BacklogItem> = {}): BacklogItem {
@@ -45,4 +45,19 @@ test("statuses are drawn with the run graph's colours", () => {
   assert.equal(states.get("b")?.count, 0, "an item that never started is drawn dim");
   assert.equal(states.get("b")?.note, "blocked");
   assert.equal(states.get("c")?.ended_at, undefined);
+});
+
+test("a running item's node shows the node its run is at", () => {
+  const items = [
+    item("c", [], { status: "running", attempts: [{ n: 1, run_id: "r1", started_at: "s" }] as BacklogItem["attempts"], max_attempts: 1 }),
+    item("d", [], { status: "succeeded", attempts: [{ n: 1, run_id: "r2", started_at: "s", ended_at: "e" }] as BacklogItem["attempts"], max_attempts: 1 }),
+  ];
+  const runs = {
+    r1: { id: "r1", status: "running", active: ["review"] },
+    r2: { id: "r2", status: "running", active: ["tests"] },
+  } as unknown as Record<string, RunSummary>;
+  const states = backlogNodeStates(items, runs);
+  assert.equal(states.get("c")?.note, "at review · attempt 1/1");
+  assert.equal(states.get("d")?.note, "attempt 1/1", "only a running item says where it is");
+  assert.equal(backlogNodeStates(items).get("c")?.note, "attempt 1/1");
 });
