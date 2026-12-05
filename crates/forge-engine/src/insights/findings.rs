@@ -44,6 +44,8 @@ pub enum FindingKind {
     ModelFitDown,
     PromptLength,
     WorkerSplit,
+    /// An applied proposal made its metric clearly worse (found by the measurement step).
+    ConsiderReverting,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

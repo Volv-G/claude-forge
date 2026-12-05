@@ -10,6 +10,7 @@ pub mod apply;
 pub mod digest;
 pub mod excerpt;
 pub mod findings;
+pub mod measure;
 pub mod reports;
 pub mod scope;
 

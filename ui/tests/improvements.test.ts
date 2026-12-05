@@ -68,4 +68,5 @@ test("measurement cards", () => {
   assert.equal(measurementText(null), "not measured yet");
   assert.equal(measurementText({ measured_at: "", summary: { insufficient: true } }), "insufficient data");
   assert.equal(measurementText({ measured_at: "", summary: { before: 2.5, after: 1.25, before_n: 8, after_n: 6 } }), "2.5 → 1.25 (n = 8 → 6)");
+  assert.equal(measurementText({ measured_at: "", summary: { before: 2, after: 3, verdict: "worse" } }), "2 → 3 — worse");
 });

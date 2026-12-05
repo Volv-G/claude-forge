@@ -47,14 +47,35 @@ fn emit(json: &[u8], out: Option<PathBuf>) -> Result<()> {
 
 /// `forge insights findings`: run the detectors over a report written by `aggregate`.
 /// `digest_out` also gets the clipped report for the analysis agent (at most 30 KB); `max_findings` caps the list.
-pub fn findings_command(report: &Path, out: Option<PathBuf>, digest_out: Option<PathBuf>, max_findings: usize) -> Result<()> {
+pub fn findings_command(report: &Path, out: Option<PathBuf>, digest_out: Option<PathBuf>, max_findings: usize, extra: Option<PathBuf>) -> Result<()> {
     let text = std::fs::read_to_string(report).with_context(|| format!("reading {}", report.display()))?;
     let report: forge_engine::insights::Report = serde_json::from_str(&text).with_context(|| format!("{} is not a usage report", report.display()))?;
     if let Some(path) = digest_out {
         emit(&serde_json::to_vec_pretty(&forge_engine::insights::digest::digest(&report, forge_engine::insights::digest::DIGEST_BYTES))?, Some(path))?;
     }
     let mut found = forge_engine::insights::findings(&report);
+    // Findings of other steps (the measurement's "consider reverting"): they come first, as the user can act on them at once.
+    if let Some(path) = extra {
+        let more: Vec<forge_engine::insights::Finding> = serde_json::from_str(&std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?)?;
+        found.findings.splice(0..0, more);
+    }
     found.findings.truncate(max_findings);
+    emit(&serde_json::to_vec_pretty(&found)?, out)
+}
+
+/// `forge insights measure`: measure the applied proposals of the projects (and, with `include_overseer`, of the
+/// all-projects scope), store the results in their reports and write the "consider reverting" findings.
+pub fn measure_command(data_dir: &Path, out: Option<PathBuf>, projects: Option<String>, include_overseer: bool) -> Result<()> {
+    let projects = resolve_projects(std::env::var(PROJECTS_ENV).ok().as_deref(), projects.as_deref())?;
+    let store = forge_engine::insights::ReportStore::new(std::sync::Arc::new(forge_engine::projects::ProjectStore::open(data_dir)?), data_dir);
+    let now = Utc::now();
+    let mut found = Vec::new();
+    for p in &projects {
+        found.extend(forge_engine::insights::measure::measure_scope(&store, data_dir, p, now));
+    }
+    if include_overseer {
+        found.extend(forge_engine::insights::measure::measure_scope(&store, data_dir, forge_engine::insights::reports::SCOPE_ALL, now));
+    }
     emit(&serde_json::to_vec_pretty(&found)?, out)
 }
 
@@ -94,12 +115,12 @@ mod tests {
         let (rp, fp) = (dir.join("report.json"), dir.join("findings.json"));
         std::fs::write(&rp, serde_json::to_vec(&report).unwrap()).unwrap();
         let dp = dir.join("digest.json");
-        findings_command(&rp, Some(fp.clone()), Some(dp.clone()), 40).unwrap();
+        findings_command(&rp, Some(fp.clone()), Some(dp.clone()), 40, None).unwrap();
         assert!(std::fs::read_to_string(&dp).unwrap().contains("\"headline\""));
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&fp).unwrap()).unwrap();
         assert_eq!(v["findings"], serde_json::json!([]));
         std::fs::write(&rp, "{}").unwrap();
-        assert!(findings_command(&rp, None, None, 40).unwrap_err().to_string().contains("not a usage report"));
+        assert!(findings_command(&rp, None, None, 40, None).unwrap_err().to_string().contains("not a usage report"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

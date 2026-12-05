@@ -36,18 +36,34 @@ nodes:
       scope: pipeline.scope
     outputs:
       - { name: report_path, type: string }
-  detect:
+  measure:
     task:
       shell: bash
-      env: { REPORT_PATH: "{{ inputs.report_path }}" }
+      env: { REPORT_PATH: "{{ inputs.report_path }}", SCOPE: "{{ inputs.scope }}" }
       script: |
         set -e
         dir="$(dirname "$REPORT_PATH")"
-        "$FORGE_EXE" insights findings --report "$REPORT_PATH" --out "$dir/findings.json" --digest-out "$dir/digest.json" --max-findings 40
+        extra=""; [ "$SCOPE" = "all" ] && extra="--include-overseer"
+        "$FORGE_EXE" insights measure --out "$dir/measured.json" $extra
+        printf '%s' "$dir/measured.json" > "$FORGE_OUTPUT_MEASURED_PATH"
+    inputs:
+      report_path: aggregate.report_path
+      scope: pipeline.scope
+    outputs:
+      - { name: measured_path, type: string }
+  detect:
+    task:
+      shell: bash
+      env: { REPORT_PATH: "{{ inputs.report_path }}", MEASURED: "{{ inputs.measured_path }}" }
+      script: |
+        set -e
+        dir="$(dirname "$REPORT_PATH")"
+        "$FORGE_EXE" insights findings --report "$REPORT_PATH" --extra "$MEASURED" --out "$dir/findings.json" --digest-out "$dir/digest.json" --max-findings 40
         cp "$dir/findings.json" "$FORGE_OUTPUT_FINDINGS"
         cp "$dir/digest.json" "$FORGE_OUTPUT_DIGEST"
     inputs:
       report_path: aggregate.report_path
+      measured_path: measure.measured_path
     outputs:
       - { name: findings, type: object }
       - { name: digest, type: object }

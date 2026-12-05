@@ -127,7 +127,8 @@ export function measurementText(m: Proposal["measurement"]): string {
   if (s.insufficient === true) return "insufficient data";
   const f = (v: unknown) => (typeof v === "number" ? String(Math.round(v * 100) / 100) : v === undefined ? "?" : String(v));
   const samples = s.before_n !== undefined || s.after_n !== undefined ? ` (n = ${f(s.before_n)} → ${f(s.after_n)})` : "";
-  return `${f(s.before)} → ${f(s.after)}${samples}`;
+  const verdict = typeof s.verdict === "string" ? ` — ${s.verdict}` : "";
+  return `${f(s.before)} → ${f(s.after)}${samples}${verdict}`;
 }
 
 /** The headline of a report as `label: value` pairs (numbers rounded; nested values skipped). */

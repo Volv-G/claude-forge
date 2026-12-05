@@ -140,6 +140,22 @@ enum InsightsAction {
         /// At most this many findings (the most valuable first).
         #[arg(long, default_value_t = 40)]
         max_findings: usize,
+        /// A JSON list of findings from another step (`measure`), put first.
+        #[arg(long)]
+        extra: Option<PathBuf>,
+    },
+    /// Measure the applied proposals (before and after) and write the "consider reverting" findings (JSON). In a pipeline the
+    /// projects come from FORGE_INSIGHTS_PROJECTS, set by the engine.
+    Measure {
+        /// Write the findings here (default: print them).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Comma-separated project ids. Only for an admin running this by hand; refused when FORGE_INSIGHTS_PROJECTS is set.
+        #[arg(long)]
+        projects: Option<String>,
+        /// Also measure the proposals of the all-projects scope.
+        #[arg(long)]
+        include_overseer: bool,
     },
 }
 
@@ -262,7 +278,8 @@ async fn main() -> Result<()> {
             let data_dir = data_dir.unwrap_or_else(|| home().join(".claude-forge"));
             match action {
                 InsightsAction::Aggregate { since, out, projects, include_overseer } => insights_cmd::aggregate_command(&data_dir, &since, out, projects, include_overseer),
-                InsightsAction::Findings { report, out, digest_out, max_findings } => insights_cmd::findings_command(&report, out, digest_out, max_findings),
+                InsightsAction::Findings { report, out, digest_out, max_findings, extra } => insights_cmd::findings_command(&report, out, digest_out, max_findings, extra),
+                InsightsAction::Measure { out, projects, include_overseer } => insights_cmd::measure_command(&data_dir, out, projects, include_overseer),
             }
         }
         Command::User { action, data_dir } => user_command(action, data_dir.unwrap_or_else(|| home().join(".claude-forge"))),

@@ -153,6 +153,9 @@ impl Engine {
                 Some(_) => {}
                 None => return Err(format!("{id}: project `{project}` not found")),
             }
+            if !p.expected.metric.is_empty() && !crate::insights::measure::known_metric(&p.expected.metric) {
+                return Err(format!("{id}: unknown metric `{}` in `expected` (cost_usd, wall_ms, model_ms, tool_ms, wait_ms, turns, retries, unfinished, tool_errors, repeated_reads, repeated_read_tokens, long_outputs, input_tokens, output_tokens, max_context, cache_hit_ratio, reprompt_share, failure_rate)", p.expected.metric));
+            }
             let finding = p.finding.unwrap_or_else(|| findings.first().map_or(1, |f| f.rank));
             if !findings.iter().any(|f| f.rank == finding) {
                 return Err(format!("{id}: finding {finding} doesn't exist in this report"));

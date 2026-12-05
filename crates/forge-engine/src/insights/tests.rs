@@ -350,3 +350,80 @@ fn an_empty_or_missing_data_dir_gives_an_empty_report() {
     let back: Report = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
     assert_eq!(back.headline, r.headline);
 }
+
+fn applied_proposal(applied_at: DateTime<Utc>, subject: &str, metric: &str, direction: &str) -> super::reports::Proposal {
+    serde_json::from_value(json!({
+        "id": "P1", "finding": 1, "project": "demo", "title": "use opus", "rationale": "", "risk": "",
+        "change": {"kind": "advice", "text": "x"},
+        "expected": {"subject": subject, "metric": metric, "direction": direction, "estimate": "-20%"},
+        "status": "applied", "captured": {"kind": "none"}, "applied_at": applied_at,
+    }))
+    .unwrap()
+}
+
+/// `n` executions of node `code` starting at `from`, one hour apart, each costing `cost`.
+fn node_runs(d: &Data, prefix: &str, from: DateTime<Utc>, n: i64, cost: f64) {
+    for i in 0..n {
+        let start = from + Duration::hours(i);
+        let e = json!({"id": "code#1", "node_id": "code", "activation": 1, "name": "code", "kind": "agent", "status": "succeeded", "started_at": start.to_rfc3339(), "ended_at": (start + Duration::minutes(5)).to_rfc3339(),
+            "agent": {"runtime": "claude-code", "num_turns": 2, "cost_usd": cost, "worker": "coder", "model": "opus"}});
+        let run = json!({"id": format!("{prefix}{i}"), "pipeline_name": "dev-loop", "spec": {}, "arguments": {}, "workspace": "/w", "status": "succeeded", "created_at": start.to_rfc3339(), "project_id": "demo", "executions": {"code#1": e}});
+        d.write(&format!("runs/{prefix}{i}/run.json"), &run.to_string());
+    }
+}
+
+#[test]
+fn a_proposal_is_measured_before_and_after_and_too_little_data_is_not_a_result() {
+    use super::measure::*;
+    let d = Data::new();
+    let applied = Utc.with_ymd_and_hms(2026, 12, 10, 0, 0, 0).unwrap();
+    let now = applied + Duration::days(8);
+    node_runs(&d, "b", applied - Duration::days(3), 6, 1.0);
+    node_runs(&d, "a", applied + Duration::days(1), 6, 2.0);
+    // the cost per execution of the node doubled: worse, and by more than 20%
+    let p = applied_proposal(applied, "dev-loop/code", "cost_usd", "down");
+    let s = measure(&d.0, &p, now).unwrap();
+    assert_eq!((s["before"].as_f64(), s["after"].as_f64(), s["before_n"].as_u64(), s["after_n"].as_u64()), (Some(1.0), Some(2.0), Some(6), Some(6)));
+    assert_eq!((s["verdict"].as_str(), s["change_pct"].as_f64(), s["final"].as_bool()), (Some("worse"), Some(100.0), Some(true)));
+    assert!(s.get("insufficient").is_none());
+    // the same data for a metric that should go up: improved
+    assert_eq!(measure(&d.0, &applied_proposal(applied, "dev-loop/code", "cost_usd", "up"), now).unwrap()["verdict"], "improved");
+    // by role too
+    let by_role = measure(&d.0, &applied_proposal(applied, "demo/coder", "turns", "down"), now).unwrap();
+    assert_eq!(by_role["verdict"], "unchanged");
+    // too few executions after the apply: insufficient, and not final until the week is over
+    let early = measure(&d.0, &p, applied + Duration::days(1) + Duration::hours(2)).unwrap();
+    assert_eq!((early["insufficient"].as_bool(), early["after_n"].as_u64(), early["final"].as_bool()), (Some(true), Some(3), Some(false)));
+    assert_eq!(super::measure::measure(&d.0, &applied_proposal(applied, "dev-loop/nope", "cost_usd", "down"), now).unwrap()["insufficient"], true);
+    assert!(known_metric("retries") && known_metric("cache_hit_ratio") && !known_metric("vibes"));
+    assert_eq!(verdict(10.0, 10.5, "down"), "unchanged");
+    assert_eq!(verdict(0.0, 0.0, "down"), "unchanged");
+}
+
+#[test]
+fn a_clearly_worse_applied_proposal_becomes_a_consider_reverting_finding() {
+    use super::measure::*;
+    let d = Data::new();
+    let applied = Utc::now() - Duration::days(8);
+    node_runs(&d, "b", applied - Duration::days(3), 6, 1.0);
+    node_runs(&d, "a", applied + Duration::days(1), 6, 2.0);
+    d.write("projects/demo/project.json", &json!({"id": "demo", "name": "demo", "workspace": "/w", "created_at": "2026-01-01T00:00:00Z"}).to_string());
+    let projects = std::sync::Arc::new(crate::projects::ProjectStore::open(&d.0).unwrap());
+    let store = super::reports::ReportStore::new(projects, &d.0);
+    let mut p = applied_proposal(applied, "dev-loop/code", "cost_usd", "down");
+    let mut ok = applied_proposal(applied, "dev-loop/code", "turns", "down");
+    ok.id = "P2".into();
+    p.expected.estimate = "-20%".into();
+    let report = super::reports::ImprovementReport { id: "r1".into(), scope: "demo".into(), window: (applied, applied), run_id: "x".into(), created_at: applied, cost_usd: 0.0, headline: Value::Null, findings: vec![], proposals: vec![p, ok], question: None };
+    store.save_new(&report).unwrap();
+    let found = measure_scope(&store, &d.0, "demo", Utc::now());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].kind, found[0].subject.as_str()), (super::findings::FindingKind::ConsiderReverting, "r1/P1"));
+    assert_eq!(found[0].evidence, ["#/projects/demo/improvements?report=r1"]);
+    // the measurements are stored in the report
+    let stored = store.get("demo", "r1").unwrap();
+    assert_eq!(stored.proposals[0].measurement.as_ref().unwrap().summary["verdict"], "worse");
+    assert_eq!(stored.proposals[1].measurement.as_ref().unwrap().summary["verdict"], "unchanged");
+    // a final measurement is kept, and still reported while the proposal stays applied
+    assert_eq!(measure_scope(&store, &d.0, "demo", Utc::now()).len(), 1);
+}

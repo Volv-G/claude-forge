@@ -466,3 +466,31 @@ async fn only_the_prime_role_starts_an_all_projects_analysis_through_the_api() {
     assert_eq!(v["insights_scope"], "project");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stored_proposal_is_approved_once_through_the_route() {
+    let e = env().await;
+    let out = e.submit(base_report(json!([{"title": "opus", "change": {"kind": "role_model", "role": "coder", "model": "opus"}}]))).unwrap();
+    let rid = out["report_id"].as_str().unwrap().to_string();
+    let post = |action: &str| {
+        let req = Request::builder().method("POST").uri(format!("/api/projects/demo/improvements/{rid}/proposals/P1/{action}")).header(header::CONTENT_TYPE, "application/json").body(Body::from("{}")).unwrap();
+        let app = e.app.clone();
+        async move {
+            let res = app.oneshot(req).await.unwrap();
+            let status = res.status();
+            let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+        }
+    };
+    let (st, v) = post("approve").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["status"], "applied");
+    assert_eq!(e.engine().projects().get("demo").unwrap().workers["coder"].model.as_deref(), Some("opus"));
+    // the second approval finds it decided
+    let (st, v) = post("approve").await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(post("reject").await.0, StatusCode::CONFLICT);
+    assert_eq!(post("explode").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(post("revert").await.1["status"], "reverted");
+    e.finish();
+}

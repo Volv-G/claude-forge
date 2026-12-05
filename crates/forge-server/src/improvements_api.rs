@@ -40,8 +40,8 @@ async fn get_in(s: AppState, scope: String, report: String) -> ApiResult<Json<Va
 }
 
 /// Approve, reject or revert one proposal. Claim-once: a proposal somebody else decided first is a 409.
+/// (The callers have checked the prime role: the project route before it looks the project up, the overseer's in its scope.)
 async fn decide_in(s: AppState, p: Principal, scope: String, report: String, proposal: String, action: String) -> ApiResult<Json<Value>> {
-    require(&s, &p, Need::Prime, "deciding improvements requires")?;
     let by = p.username.clone();
     let e = s.engine.clone();
     let out = s
