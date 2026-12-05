@@ -27,6 +27,8 @@ crate::util::wire::string_enum! {
         Event = "event",
         /// A backlog item (docs/design/backlog.md).
         Backlog = "backlog",
+        /// A sub-pipeline node of another run (docs/design/subpipelines.md).
+        Subpipeline = "subpipeline",
     }
 }
 
@@ -230,6 +232,42 @@ pub struct Execution {
     /// Runtime only: when the current `ask_human` wait began.
     #[serde(default, skip)]
     pub human_since: Option<DateTime<Utc>>,
+    /// A sub-pipeline execution: the child run of this activation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subrun: Option<SubRunInfo>,
+}
+
+/// The child run of a sub-pipeline execution, mirrored on the parent's execution.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubRunInfo {
+    pub run_id: String,
+    /// The pipeline the child runs.
+    pub pipeline: String,
+    pub status: RunStatus,
+    /// Names of the child's running nodes (at most a few), e.g. `["review#2", "tests#2"]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active: Vec<String>,
+    /// An execution of the child waits for a human.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_human: bool,
+    #[serde(default)]
+    pub cost_usd: f64,
+    /// Child run ids of earlier attempts (retries), oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempts: Vec<String>,
+}
+
+/// Where a child run (started by a sub-pipeline node) comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunParent {
+    pub run_id: String,
+    /// The parent's sub-pipeline execution (`<node>#<activation>`).
+    pub exec_id: String,
+    /// How deep the child nests: 1 for a child of a top-level run.
+    pub depth: u8,
+    /// Pipeline names of the ancestors, outermost first (the parent's own pipeline last).
+    #[serde(default)]
+    pub chain: Vec<String>,
 }
 
 /// What an execution waited for.
@@ -285,6 +323,7 @@ impl Execution {
             awaiting_human: false,
             waits: vec![],
             human_since: None,
+            subrun: None,
         }
     }
 }
@@ -332,6 +371,9 @@ pub struct Run {
     /// `self-improve` runs: whose data they analyse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insights_scope: Option<InsightsScope>,
+    /// A child run: the run and sub-pipeline execution that started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<RunParent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -362,6 +404,9 @@ pub struct RunSummary {
     /// The nodes running now (node ids in execution order, without repeats); left out when none is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active: Vec<String>,
+    /// A child run: the run and sub-pipeline execution that started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<RunParent>,
 }
 
 impl Run {
@@ -398,6 +443,7 @@ impl Run {
             counts,
             cost_usd: cost,
             active,
+            parent: self.parent.clone(),
         }
     }
 }
@@ -579,6 +625,36 @@ mod tests {
             run.executions.insert(e.id.clone(), e);
         }
         assert_eq!(run.summary().active, vec!["review".to_string(), "tests".to_string()]);
+    }
+
+    #[test]
+    fn sub_run_fields_are_additive_on_the_wire() {
+        let base = serde_json::json!({
+            "id": "r", "pipeline_name": "p", "spec": {}, "arguments": {}, "workspace": ".", "status": "running",
+            "created_at": "2026-01-01T00:00:00Z", "executions": {"n#1": {"id": "n#1", "node_id": "n", "name": "n", "kind": "subpipeline", "status": "running"}},
+        });
+        // Runs recorded before sub-pipelines parse; the new fields stay out of the JSON when unset.
+        let mut run: Run = serde_json::from_value(base).unwrap();
+        assert!(run.parent.is_none() && run.executions["n#1"].subrun.is_none());
+        let text = serde_json::to_string(&run).unwrap();
+        assert!(!text.contains("parent") && !text.contains("subrun"), "{text}");
+        assert!(!serde_json::to_string(&run.summary()).unwrap().contains("parent"));
+        // Set, they round-trip, and the summary carries the parent.
+        run.origin = Some(RunOrigin::Subpipeline);
+        run.parent = Some(RunParent { run_id: "top".into(), exec_id: "dev#1".into(), depth: 1, chain: vec!["feature".into()] });
+        run.executions.get_mut("n#1").unwrap().subrun = Some(SubRunInfo {
+            run_id: "child".into(),
+            pipeline: "dev-loop".into(),
+            status: RunStatus::Running,
+            active: vec!["review#2".into()],
+            awaiting_human: true,
+            cost_usd: 0.5,
+            attempts: vec!["child-0".into()],
+        });
+        let back: Run = serde_json::from_str(&serde_json::to_string(&run).unwrap()).unwrap();
+        assert_eq!(back, run);
+        assert_eq!(serde_json::to_value(&run).unwrap()["origin"], "subpipeline");
+        assert_eq!(run.summary().parent, run.parent);
     }
 
     #[test]

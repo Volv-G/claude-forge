@@ -276,6 +276,8 @@ impl RunHandle {
 /// All runs the engine knows (running and finished), oldest first.
 pub struct RunRegistry {
     runs: RwLock<IndexMap<String, Arc<RunHandle>>>,
+    /// Child run ids by parent run id, oldest first (sub-pipelines).
+    children: RwLock<HashMap<String, Vec<String>>>,
     store: Store,
     persister: Persister,
 }
@@ -283,7 +285,7 @@ pub struct RunRegistry {
 impl RunRegistry {
     pub fn new(store: Store) -> Self {
         let persister = Persister::new(store.clone());
-        RunRegistry { runs: RwLock::new(IndexMap::new()), store, persister }
+        RunRegistry { runs: RwLock::new(IndexMap::new()), children: RwLock::new(HashMap::new()), store, persister }
     }
 
     /// The persister every run of this registry writes through.
@@ -292,7 +294,25 @@ impl RunRegistry {
     }
 
     pub(crate) fn insert(&self, handle: Arc<RunHandle>) {
+        let parent = handle.state.lock().unwrap().parent.as_ref().map(|p| p.run_id.clone());
+        if let Some(parent) = parent {
+            let mut children = self.children.write().unwrap();
+            let ids = children.entry(parent).or_default();
+            if !ids.contains(&handle.id) {
+                ids.push(handle.id.clone());
+            }
+        }
         self.runs.write().unwrap().insert(handle.id.clone(), handle);
+    }
+
+    /// Ids of the direct child runs of a run (its sub-runs), oldest first.
+    pub fn children(&self, run_id: &str) -> Vec<String> {
+        self.children.read().unwrap().get(run_id).cloned().unwrap_or_default()
+    }
+
+    /// Summaries of the direct child runs of a run, oldest first.
+    pub fn child_summaries(&self, run_id: &str) -> Vec<RunSummary> {
+        self.children(run_id).iter().filter_map(|id| self.find(id)).map(|h| h.state.lock().unwrap().summary()).collect()
     }
 
     /// The handle of a run, if it exists.
@@ -459,7 +479,14 @@ mod tests {
     }
 
     fn add_run(f: &Fixture, id: &str, project: Option<&str>, worktree: Option<&str>) -> Arc<RunHandle> {
-        let run = Run {
+        let (global, _) = broadcast::channel(16);
+        let h = RunHandle::new(new_run(id, project, worktree), f.registry.persister(), global);
+        f.registry.insert(h.clone());
+        h
+    }
+
+    fn new_run(id: &str, project: Option<&str>, worktree: Option<&str>) -> Run {
+        Run {
             id: id.into(),
             pipeline_name: "p".into(),
             label: None,
@@ -480,11 +507,8 @@ mod tests {
             outputs: Value::Null,
             executions: IndexMap::new(),
             insights_scope: None,
-        };
-        let (global, _) = broadcast::channel(16);
-        let h = RunHandle::new(run, f.registry.persister(), global);
-        f.registry.insert(h.clone());
-        h
+            parent: None,
+        }
     }
 
     fn drain(rx: &mut broadcast::Receiver<EventEnvelope>) -> Vec<RunEvent> {
@@ -622,5 +646,30 @@ mod tests {
         let ids: Vec<String> = f.registry.active_for_project("p").into_iter().map(|r| r.id).collect();
         assert_eq!(ids, vec!["b".to_string(), "a".to_string()], "newest first");
         assert!(f.registry.active_for_project("nope").is_empty());
+    }
+
+    #[test]
+    fn children_are_indexed_by_parent_run_oldest_first() {
+        let f = fixture("children");
+        add_run(&f, "top", Some("p"), None);
+        let child = |id: &str, parent: &str| {
+            let mut run = new_run(id, Some("p"), None);
+            run.parent = Some(RunParent { run_id: parent.into(), exec_id: "dev#1".into(), depth: 1, chain: vec!["feature".into()] });
+            let (global, _) = broadcast::channel(16);
+            f.registry.insert(RunHandle::new(run, f.registry.persister(), global));
+        };
+        child("c1", "top");
+        child("c2", "top");
+        child("g1", "c1");
+        assert_eq!(f.registry.children("top"), ["c1", "c2"]);
+        assert_eq!(f.registry.children("c1"), ["g1"]);
+        assert!(f.registry.children("c2").is_empty());
+        let summaries = f.registry.child_summaries("top");
+        assert_eq!(summaries.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["c1", "c2"]);
+        assert_eq!(summaries[0].parent.as_ref().map(|p| p.run_id.as_str()), Some("top"));
+        // Inserting a handle again doesn't list it twice.
+        let again = f.registry.find("c1").unwrap();
+        f.registry.insert(again);
+        assert_eq!(f.registry.children("top"), ["c1", "c2"]);
     }
 }

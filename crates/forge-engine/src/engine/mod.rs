@@ -119,6 +119,13 @@ pub struct StartRunRequest {
     /// user). Set by the server, never from the body.
     #[serde(skip)]
     pub insights_all: bool,
+    /// A child run: the snapshot of `pipeline` its parent resolved, used instead of looking the
+    /// name up again (preconditions still apply by name). Set by the engine, never from the body.
+    #[serde(skip)]
+    pub resolved: Option<ComponentSpec>,
+    /// A child run: the run and sub-pipeline execution starting it. Set by the engine, never from the body.
+    #[serde(skip)]
+    pub parent: Option<RunParent>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -601,6 +608,11 @@ impl Engine {
         self.inner.registry.read_log(run_id, exec_id)
     }
 
+    /// The direct child runs (sub-runs) of a run, oldest first.
+    pub fn child_runs(&self, run_id: &str) -> Vec<RunSummary> {
+        self.inner.registry.child_summaries(run_id)
+    }
+
     pub fn cancel_run(&self, run_id: &str, actor: &str) -> Result<RunSummary, EngineError> {
         self.inner.registry.cancel_run(run_id, actor)
     }
@@ -647,7 +659,12 @@ impl Engine {
             Some(p) => Arc::new(self.project_library(&p.id)),
             None => Arc::new(self.library()),
         };
+        if let Some(parent) = &req.parent {
+            check_child_nesting(parent, req.pipeline.as_deref().unwrap_or_default()).map_err(invalid)?;
+        }
         let (pipeline_name, spec) = match (&req.pipeline, &req.yaml) {
+            // A child run: its parent's snapshot, still named, so the by-name checks below apply.
+            (Some(name), None) if req.resolved.is_some() => (name.clone(), req.resolved.clone().unwrap()),
             (Some(name), None) => {
                 let detail = library
                     .pipeline(name)
@@ -664,6 +681,9 @@ impl Engine {
             }
             _ => return Err(invalid("give exactly one of `pipeline` or `yaml`")),
         };
+        if req.parent.is_some() && req.pipeline.is_none() {
+            return Err(invalid("a sub-run starts a pipeline by name"));
+        }
 
         let diagnostics = validate_component(&spec, library.as_ref());
         if diagnostics.iter().any(is_blocking) {
@@ -683,7 +703,8 @@ impl Engine {
             arguments.insert(k.clone(), coerce(v.clone(), spec.body.inputs.iter().find(|i| &i.name == k).map(|i| i.ty)));
         }
         crate::knowledge::check_run_preconditions(&pipeline_name, req.yaml.is_some(), &arguments, project.as_ref()).map_err(invalid)?;
-        let insights_scope = crate::insights::scope::resolve_scope(&pipeline_name, req.yaml.is_some(), &arguments, project.as_ref(), req.insights_all).map_err(invalid)?;
+        // `scope: all` stays a run of its own: never a sub-run, whoever started the parent.
+        let insights_scope = crate::insights::scope::resolve_scope(&pipeline_name, req.yaml.is_some(), &arguments, project.as_ref(), req.insights_all && req.parent.is_none()).map_err(invalid)?;
         // The all-projects analysis runs without a project and has its analyst built in (see `run_agent`).
         if project.is_none() && insights_scope != Some(crate::model::InsightsScope::All) && uses_workers(&spec, library.as_ref()) {
             return Err(invalid("`role:` agent nodes only work in a project run (pass `project`)"));
@@ -710,9 +731,10 @@ impl Engine {
             workspace,
             label: req.label.clone().filter(|l| !l.trim().is_empty()),
             created_by: req.created_by.clone(),
-            origin: req.origin.clone().unwrap_or(RunOrigin::User),
+            origin: req.origin.clone().unwrap_or(if req.parent.is_some() { RunOrigin::Subpipeline } else { RunOrigin::User }),
             trigger: req.trigger.clone(),
             insights_scope,
+            parent: req.parent.clone(),
         })
     }
 
@@ -746,7 +768,7 @@ impl Engine {
 
     /// Build, register and spawn a planned run (needs a tokio runtime).
     pub fn launch(&self, plan: RunPlan) -> Run {
-        let RunPlan { project, library, pipeline_name, spec, arguments, worktree, workspace, label, created_by, origin, trigger, insights_scope } = plan;
+        let RunPlan { project, library, pipeline_name, spec, arguments, worktree, workspace, label, created_by, origin, trigger, insights_scope, parent } = plan;
         let id = format!("{}-{:04x}", Utc::now().format("%Y%m%d-%H%M%S"), rand::random::<u16>());
         let mut root = Execution::new(ROOT_EXECUTION_ID.into(), None, ROOT_EXECUTION_ID.into(), pipeline_name.clone(), ExecKind::Pipeline);
         root.status = ExecStatus::Running;
@@ -776,6 +798,7 @@ impl Engine {
             outputs: Value::Null,
             executions,
             insights_scope,
+            parent,
         };
         let handle = RunHandle::new(run.clone(), self.inner.registry.persister(), self.inner.global.clone());
         handle.persist_snapshot();
@@ -840,11 +863,26 @@ pub struct RunPlan {
     origin: RunOrigin,
     trigger: Option<crate::events::TriggerCause>,
     insights_scope: Option<crate::model::InsightsScope>,
+    parent: Option<RunParent>,
 }
 
 fn dunce_canonicalize(p: &Path) -> PathBuf {
     // Strip the `\\?\` verbatim prefix Windows adds; tools choke on it.
     crate::util::paths::clean_verbatim(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
+}
+
+/// The runtime guard for a sub-run of `name`: no pipeline may reach itself and nesting stays
+/// within the validated depth. Validation alone isn't enough: a parent snapshots only the
+/// pipelines it references directly, and a project copy can change before a grandchild starts.
+fn check_child_nesting(parent: &RunParent, name: &str) -> std::result::Result<(), String> {
+    let trail = || parent.chain.iter().map(String::as_str).chain(std::iter::once(name)).collect::<Vec<_>>().join(" → ");
+    if parent.chain.iter().any(|n| n == name) {
+        return Err(format!("pipeline cycle: {}", trail()));
+    }
+    if parent.depth as usize > forge_pipeline::validate::MAX_PIPELINE_DEPTH {
+        return Err(format!("pipelines nest deeper than {} levels: {}", forge_pipeline::validate::MAX_PIPELINE_DEPTH, trail()));
+    }
+    Ok(())
 }
 
 /// Light coercion of user-provided argument values toward the declared type

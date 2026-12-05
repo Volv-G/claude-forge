@@ -341,3 +341,87 @@ async fn the_configured_effort_is_checked_against_the_model_the_advisor_picks_an
     assert!(projects.define_worker("demo", crate::projects::WorkerDefaults { worker_type: Some("reviewer".into()), model: Some("auto".into()), ..Default::default() }, "reviewer").is_ok());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// An engine with one project `demo` whose own pipelines live in the returned folder.
+fn subrun_engine(tag: &str) -> (Engine, std::path::PathBuf, std::path::PathBuf) {
+    let root = std::env::temp_dir().join(format!("forge-subrun-{tag}-{}-{}", std::process::id(), rand::random::<u32>()));
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let engine = Engine::new(EngineConfig { data_dir: root.join("data"), pipeline_dirs: vec![], component_dirs: vec![], claude_bin: None, max_parallel_agents: 1, max_parallel_tasks: 2, strip_api_key: true, default_workspace: ws.clone() }).unwrap();
+    engine.projects().create("Demo", None, &ws, None).unwrap();
+    let pipes = engine.projects().pipelines_dir("demo");
+    std::fs::create_dir_all(&pipes).unwrap();
+    (engine, root, pipes)
+}
+
+fn child_request(engine: &Engine, name: &str, chain: &[&str], arguments: Value) -> StartRunRequest {
+    StartRunRequest {
+        pipeline: Some(name.into()),
+        project: Some("demo".into()),
+        arguments: arguments.as_object().cloned().unwrap_or_default(),
+        resolved: engine.project_library("demo").pipeline(name).and_then(|d| d.spec),
+        parent: Some(RunParent { run_id: "parent-run".into(), exec_id: "n#1".into(), depth: chain.len() as u8, chain: chain.iter().map(|s| s.to_string()).collect() }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn preconditions_apply_to_sub_runs_by_name() {
+    let (engine, root, pipes) = subrun_engine("pre");
+    // `investigate` needs an investigator role: the snapshot doesn't bypass the check by name.
+    let req = child_request(&engine, "investigate", &["outer"], json!({"question": "why?", "worker": "nobody"}));
+    assert!(req.resolved.is_some());
+    let e = engine.plan_run(&req).err().expect("refused").to_string();
+    assert!(e.contains("no investigator role `nobody`"), "{e}");
+    // `self-improve` with `scope: all` is never a sub-run, even for an authorised caller without a project.
+    std::fs::write(pipes.join("self-improve.yaml"), SELF_IMPROVE_STUB).unwrap();
+    let mut req = child_request(&engine, "self-improve", &["outer"], json!({"scope": "all"}));
+    (req.project, req.insights_all) = (None, true);
+    req.resolved = engine.project_library("demo").pipeline("self-improve").and_then(|d| d.spec);
+    let e = engine.plan_run(&req).err().expect("refused").to_string();
+    assert!(e.contains("project-less run by the overseer or a prime-role user"), "{e}");
+    // A sub-run names its pipeline: inline YAML isn't one.
+    let req = StartRunRequest { yaml: Some("name: x\nnodes:\n  a: { task: { command: [echo, hi] } }\n".into()), parent: child_request(&engine, "x", &["outer"], json!({})).parent, project: Some("demo".into()), ..Default::default() };
+    assert!(engine.plan_run(&req).err().expect("refused").to_string().contains("by name"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_pipeline_cycle_created_after_validation_is_refused_at_start() {
+    let (engine, root, pipes) = subrun_engine("cycle");
+    std::fs::write(pipes.join("a.yaml"), "name: a\nnodes:\n  n: { pipeline: b }\n").unwrap();
+    std::fs::write(pipes.join("b.yaml"), "name: b\nnodes:\n  t: { task: { command: [echo, hi] } }\n").unwrap();
+    // `a` is valid, and its snapshot of `b` starts as a sub-run.
+    let snapshot_a = engine.project_library("demo").pipeline("a").and_then(|d| d.spec).unwrap();
+    assert!(engine.plan_run(&child_request(&engine, "b", &["a"], json!({}))).is_ok());
+    // Now `b` is changed to reference `a`, after `a`'s run started: `b`'s run would start `a` again.
+    std::fs::write(pipes.join("b.yaml"), "name: b\nnodes:\n  n: { pipeline: a }\n").unwrap();
+    let mut req = child_request(&engine, "a", &["a", "b"], json!({}));
+    req.resolved = Some(snapshot_a);
+    let e = engine.plan_run(&req).err().expect("refused").to_string();
+    assert!(e.contains("pipeline cycle: a → b → a"), "{e}");
+    // The depth guard: a sub-run nesting deeper than the limit.
+    let mut req = child_request(&engine, "b", &["p1", "p2", "p3", "p4", "p5"], json!({}));
+    req.resolved = Some(parse_component("name: b\nnodes:\n  t: { task: { command: [echo, hi] } }\n").unwrap());
+    let e = engine.plan_run(&req).err().expect("refused").to_string();
+    assert!(e.contains("nest deeper than 4 levels: p1 → p2 → p3 → p4 → p5 → b"), "{e}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_run_uses_its_parents_snapshot_and_records_its_parent() {
+    let (engine, root, pipes) = subrun_engine("snapshot");
+    std::fs::write(pipes.join("inner.yaml"), "name: inner\nnodes:\n  t: { task: { shell: bash, script: printf now } }\noutput_values:\n  v: t.stdout\n").unwrap();
+    let mut req = child_request(&engine, "inner", &["outer"], json!({}));
+    req.resolved = Some(parse_component("name: inner\nnodes:\n  t: { task: { shell: bash, script: printf snap } }\noutput_values:\n  v: t.stdout\n").unwrap());
+    let run = engine.start_run(req).unwrap();
+    assert_eq!(run.pipeline_name, "inner");
+    assert_eq!(run.origin, Some(RunOrigin::Subpipeline));
+    assert_eq!(run.parent.as_ref().map(|p| (p.run_id.as_str(), p.exec_id.as_str(), p.depth)), Some(("parent-run", "n#1", 1)));
+    let r = finished(&engine, &run.id).await;
+    assert_eq!(r.outputs["v"], json!("snap"), "the parent's snapshot runs, not the current copy");
+    let children = engine.child_runs("parent-run");
+    assert_eq!(children.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), [run.id.as_str()]);
+    assert_eq!(children[0].parent, run.parent);
+    let _ = std::fs::remove_dir_all(&root);
+}

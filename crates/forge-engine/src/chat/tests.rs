@@ -20,6 +20,7 @@ fn runs_cost_sums_only_the_projects_runs() {
         counts: IndexMap::new(),
         cost_usd: cost,
         active: Vec::new(),
+        parent: None,
     };
     let runs = vec![run(Some("a"), 1.25), run(Some("a"), 2.0), run(Some("b"), 100.0), run(None, 7.0)];
     assert!((super::runs_cost(&runs, "a") - 3.25).abs() < 1e-9);

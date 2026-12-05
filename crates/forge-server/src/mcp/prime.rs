@@ -391,6 +391,8 @@ impl Ctx {
             origin: Some("prime".into()),
             trigger: self.s.triggers.prime_cause(&self.project),
             insights_all: false,
+            resolved: None,
+            parent: None,
         };
         let run = self.s.engine.start_run(req).map_err(|e| e.to_string())?;
         self.s.chat.log_run_started(&self.project, &run.id, &run.pipeline_name, run.label.clone());
@@ -470,6 +472,8 @@ impl Ctx {
             origin: Some("prime".into()),
             trigger: self.s.triggers.prime_cause(&self.project),
             insights_all: false,
+            resolved: None,
+            parent: None,
         };
         let run = self.s.engine.start_run(req).map_err(|e| match e {
             forge_engine::EngineError::Invalid { message, diagnostics } if !diagnostics.is_empty() => format!(
