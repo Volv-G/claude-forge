@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { BacklogItem, BacklogItemAction } from "../api/types";
+import type { BacklogItem, BacklogItemAction, RunSummary, WorktreeInfo } from "../api/types";
+import { BacklogGraph } from "../components/project/BacklogGraph";
 import { BacklogItemDrawer } from "../components/project/BacklogItemDrawer";
+import { BacklogLedger } from "../components/project/BacklogLedger";
 import { BacklogSettingsModal } from "../components/project/BacklogSettingsModal";
 import { ProgressBar } from "../components/project/BacklogsSection";
 import { LabelChip } from "../components/Labels";
@@ -11,6 +13,7 @@ import { useAuth } from "../state/auth";
 import { useBacklog } from "../state/backlogState";
 import { useProjectName } from "../state/projectNames";
 import { useAction } from "../state/useAction";
+import { usePolling } from "../state/usePolling";
 import {
   STATUS_LABEL,
   attemptText,
@@ -27,6 +30,9 @@ import {
   progressOf,
   progressText,
   reorderedIds,
+  runLine,
+  runTone,
+  worktreeChip,
   stateLabel,
   stateTone,
   statusTone,
@@ -48,10 +54,19 @@ export function BacklogView({ projectId, id }: { projectId: string; id: string }
   const [editBrief, setEditBrief] = useState<string | null>(null);
   const [briefOpen, setBriefOpen] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
+  const [tab, setTab] = useState<"list" | "graph" | "ledger">("list");
+  const [runs, setRuns] = useState<Record<string, RunSummary>>({});
+  const [trees, setTrees] = useState<Record<string, WorktreeInfo>>({});
   const canWrite = can("operator");
   const items = useMemo(() => Object.values(backlog?.items ?? {}), [backlog]);
   const groups = useMemo(() => groupItems(items), [items]);
   const crumbs = projectCrumbs(projectId, project?.name, false, { label: "Backlogs", href: projectHref(projectId) });
+
+  // The live status of the inner runs and the worktrees of the items, polled while the page is open.
+  const anyRun = items.some((i) => i.attempts.length > 0);
+  const anyTree = items.some((i) => i.worktree);
+  usePolling(() => api.runs(), { onData: (rs) => setRuns(Object.fromEntries(rs.filter((r) => r.project_id === projectId).map((r) => [r.id, r]))), intervalMs: 4000, enabled: anyRun }, [projectId, anyRun]);
+  usePolling(() => api.worktrees(projectId), { onData: (r) => setTrees(Object.fromEntries(r.worktrees.map((w) => [w.id, w]))), intervalMs: 8000, enabled: anyTree }, [projectId, anyTree]);
 
   if (!backlog) {
     return (
@@ -162,29 +177,53 @@ export function BacklogView({ projectId, id }: { projectId: string; id: string }
             ))}
         </section>
 
-        {items.length === 0 && <div className="muted">No items yet. Add one, or ask Prime to plan the work into this backlog.</div>}
-        {groups.map((g) => (
-          <section className="bl-group" key={g.key} aria-label={g.label}>
-            <h2 className="bl-group-h">
-              {g.label} <span className="muted">{g.items.length}</span>
-            </h2>
-            {g.items.map((item) => (
-              <ItemRow
-                key={item.id}
-                projectId={projectId}
-                item={item}
-                canWrite={canWrite}
-                draggable={canWrite && canReorder(item)}
-                dragging={dragging === item.id}
-                onDragStart={() => setDragging(item.id)}
-                onDragEnd={() => setDragging(null)}
-                onDrop={() => drop(item.id)}
-                onOpen={() => setDrawer({ item })}
-                onAction={(a) => (a === "edit" ? setDrawer({ item }) : void act(item, a))}
-              />
-            ))}
-          </section>
-        ))}
+        <div className="bl-tabs" role="tablist" aria-label="View">
+          {(["list", "graph", "ledger"] as const).map((t) => (
+            <button key={t} role="tab" aria-selected={tab === t} className="bl-tab" onClick={() => setTab(t)}>
+              {t === "list" ? "List" : t === "graph" ? "Graph" : "Ledger"}
+            </button>
+          ))}
+        </div>
+
+        {tab === "graph" && (
+          <BacklogGraph
+            items={items}
+            selectedId={drawer?.item?.id ?? null}
+            onSelect={(sel) => setDrawer(sel && backlog.items[sel] ? { item: backlog.items[sel] } : null)}
+            onConnect={
+              canWrite
+                ? (dep, item) => void run(async () => (await api.editBacklogItem(projectId, id, item, { deps: { add: [{ item: dep, on_fail: "wait" }] } }, rev), await reload()))
+                : undefined
+            }
+          />
+        )}
+        {tab === "ledger" && <BacklogLedger backlog={backlog} />}
+        {tab === "list" && items.length === 0 && <div className="muted">No items yet. Add one, or ask Prime to plan the work into this backlog.</div>}
+        {tab === "list" &&
+          groups.map((g) => (
+            <section className="bl-group" key={g.key} aria-label={g.label}>
+              <h2 className="bl-group-h">
+                {g.label} <span className="muted">{g.items.length}</span>
+              </h2>
+              {g.items.map((item) => (
+                <ItemRow
+                  key={item.id}
+                  projectId={projectId}
+                  item={item}
+                  runSummary={(currentRun(item) && runs[currentRun(item)!]) || undefined}
+                  worktree={item.worktree ? trees[item.worktree] : undefined}
+                  canWrite={canWrite}
+                  draggable={canWrite && canReorder(item)}
+                  dragging={dragging === item.id}
+                  onDragStart={() => setDragging(item.id)}
+                  onDragEnd={() => setDragging(null)}
+                  onDrop={() => drop(item.id)}
+                  onOpen={() => setDrawer({ item })}
+                  onAction={(a) => (a === "edit" ? setDrawer({ item }) : void act(item, a))}
+                />
+              ))}
+            </section>
+          ))}
       </div>
 
       {drawer && (
@@ -221,6 +260,8 @@ export function BacklogView({ projectId, id }: { projectId: string; id: string }
 function ItemRow({
   projectId,
   item,
+  runSummary,
+  worktree,
   canWrite,
   draggable,
   dragging,
@@ -232,6 +273,8 @@ function ItemRow({
 }: {
   projectId: string;
   item: BacklogItem;
+  runSummary?: RunSummary;
+  worktree?: WorktreeInfo;
   canWrite: boolean;
   draggable: boolean;
   dragging: boolean;
@@ -284,13 +327,13 @@ function ItemRow({
         {item.on_failure != null && <span>on failure: {policyText(item.on_failure)}</span>}
         {item.merge != null && <span>merge: {policyText(item.merge)}</span>}
         {run && (
-          <a href={runHref(run)} title="The run of the latest attempt">
-            run {run.slice(0, 8)}
+          <a className={`bl-runline ${runSummary ? runTone(runSummary.status) : ""}`} href={runHref(run)} title="The run of the latest attempt">
+            {runSummary ? runLine(runSummary, fmtCost) : `run ${run.slice(0, 8)}`}
           </a>
         )}
         {item.worktree && (
-          <a className="tag" href={`${projectHref(projectId)}?section=workers`} title={`Worktree ${item.worktree}`}>
-            {item.worktree}
+          <a className="tag" href={`${projectHref(projectId)}?section=workers`} title={worktreeChip(item.worktree, worktree).title}>
+            {worktreeChip(item.worktree, worktree).text}
           </a>
         )}
         {item.attempts.length > 0 && item.attempts[item.attempts.length - 1].ended_at && <span>{fmtRelative(item.attempts[item.attempts.length - 1].ended_at)}</span>}

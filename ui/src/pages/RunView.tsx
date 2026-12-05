@@ -19,6 +19,7 @@ import { NodeInspector } from "../graph/PipelineGraphView";
 import { PinToggle } from "../components/PinToggle";
 import { useScopePins } from "../state/useScopePins";
 import { runPin, runRef } from "../util/pins";
+import { attemptOfRun, backlogCrumb, backlogOfRun } from "../util/backlog";
 
 function totalCost(run: Run): number {
   let c = 0;
@@ -47,6 +48,22 @@ export function RunView({
   const canControl = useAuth().can("operator");
   const run = state.run;
   const projName = useProjectName(run?.project_id);
+  // An inner run of a backlog item links back to its backlog (with the attempt it is).
+  const inner = run ? backlogOfRun(run) : null;
+  const [attempt, setAttempt] = useState<number | null>(null);
+  const innerKey = inner ? `${inner.project}/${inner.backlog}/${inner.item}` : "";
+  useEffect(() => {
+    setAttempt(null);
+    if (!inner) return;
+    let alive = true;
+    api
+      .backlog(inner.project, inner.backlog)
+      .then((b) => alive && setAttempt(attemptOfRun(b, inner.item, runId)))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [innerKey, runId]); // eslint-disable-line react-hooks/exhaustive-deps
   const questions = useRunQuestions(runId, run);
   const { run: runAction } = useAction(alertError);
   const act = (fn: () => Promise<unknown>, confirmText?: string) => runAction(fn, { confirmText, clearError: false });
@@ -100,7 +117,7 @@ export function RunView({
         className="run-header"
         crumbs={
           run.project_id
-            ? projectCrumbs(run.project_id, projName?.name, projName?.deleted, { label: "Runs", href: "#/runs" })
+            ? [...projectCrumbs(run.project_id, projName?.name, projName?.deleted, { label: "Runs", href: "#/runs" }), ...(inner ? [backlogCrumb(inner, attempt)] : [])]
             : backCrumb("Runs", "#/runs")
         }
         title={run.label || run.pipeline_name}

@@ -1,3 +1,4 @@
+import type { RunSummary, WorktreeInfo } from "../api/types";
 import type { Backlog, BacklogDerivedState, BacklogItem, BacklogItemAction, BacklogPlace, BacklogWork, FailurePolicy, ItemStatus, MergePolicy } from "../api/types";
 import { backlogHref } from "./routes.ts";
 
@@ -220,4 +221,57 @@ export function itemProblem(f: { title: string; kind: "pipeline" | "role"; pipel
   if (f.kind === "pipeline" && !f.pipeline.trim()) return "Name a pipeline.";
   if (f.kind === "role" && (!f.role.trim() || !f.prompt.trim())) return "Name a role and write what it should do.";
   return null;
+}
+
+/** The inner run of an item as one row line: `run 1a2b3c4d · running, 3 of 5 done · $0.42`. */
+export function runLine(r: RunSummary, fmt: (n: number) => string): string {
+  const counts = r.counts ?? {};
+  const total = Object.values(counts).reduce((s, v) => s + (v ?? 0), 0);
+  const progress = r.status === "running" && total > 0 ? `, ${(counts.succeeded ?? 0) + (counts.skipped ?? 0)} of ${total} steps` : "";
+  return `run ${r.id.slice(0, 8)} · ${r.paused && r.status === "running" ? "paused" : r.status}${progress}${r.cost_usd > 0 ? ` · ${fmt(r.cost_usd)}` : ""}`;
+}
+
+/** The `st-*` class of a run status. */
+export const runTone = (s: RunSummary["status"]): string => (s === "running" ? "st-running" : s === "succeeded" ? "st-succeeded" : s === "failed" ? "st-failed" : "st-cancelled");
+
+/** The worktree chip: its id with commits ahead and changed files, `coder/api ↑3 ✎2`; the id alone when its status is unknown. */
+export function worktreeChip(id: string, wt?: WorktreeInfo): { text: string; title: string } {
+  if (!wt) return { text: id, title: `Worktree ${id}` };
+  if (!wt.exists) return { text: `${id} (gone)`, title: `Worktree ${id}: the folder no longer exists` };
+  const bits = [wt.ahead ? `↑${wt.ahead}` : null, wt.dirty ? `✎${wt.dirty}` : null].filter(Boolean);
+  const title = [`Worktree ${id} (${wt.branch} from ${wt.base})`, wt.ahead != null ? `${wt.ahead} commit${wt.ahead === 1 ? "" : "s"} ahead` : null, wt.behind ? `${wt.behind} behind` : null, wt.dirty ? `${wt.dirty} changed file${wt.dirty === 1 ? "" : "s"}` : wt.dirty === 0 ? "clean" : null].filter(Boolean).join(", ");
+  return { text: bits.length ? `${id} ${bits.join(" ")}` : id, title };
+}
+
+export interface LedgerRow {
+  key: string;
+  at: string;
+  item: string;
+  title: string;
+  text: string;
+  kind: "note" | ItemStatus | "entry";
+}
+
+/** The ledger as rows, newest first. Entries older than the newest 200 keep only their title. */
+export function ledgerRows(b: Backlog): LedgerRow[] {
+  return b.ledger
+    .map((e, n) => ({ key: `${n}`, at: e.at, item: e.item, title: e.title, text: e.summary || (e.status ? STATUS_LABEL[e.status] : ""), kind: (e.note ? "note" : (e.status ?? "entry")) as LedgerRow["kind"] }))
+    .reverse();
+}
+
+/** The backlog and item a run belongs to: its origin is `backlog` and its label `<backlog>/<item>`. */
+export function backlogOfRun(run: { origin?: string | null; label?: string | null; project_id?: string | null }): { project: string; backlog: string; item: string } | null {
+  if (run.origin !== "backlog" || !run.label || !run.project_id) return null;
+  const at = run.label.indexOf("/");
+  return at > 0 ? { project: run.project_id, backlog: run.label.slice(0, at), item: run.label.slice(at + 1) } : null;
+}
+
+/** `backlog main / #auth-api (attempt 2)`: the crumb of an inner run that leads back to its backlog. */
+export function backlogCrumb(ref: { project: string; backlog: string; item: string }, attempt: number | null): { label: string; href: string; title: string } {
+  return { label: `backlog ${ref.backlog} / #${ref.item}${attempt ? ` (attempt ${attempt})` : ""}`, href: backlogHref(ref.project, ref.backlog), title: `Item ${ref.item} of backlog ${ref.backlog}` };
+}
+
+/** The attempt of `item` that ran `runId`, if the backlog knows it. */
+export function attemptOfRun(b: Backlog | null, item: string, runId: string): number | null {
+  return b?.items[item]?.attempts.find((a) => a.run_id === runId)?.n ?? null;
 }

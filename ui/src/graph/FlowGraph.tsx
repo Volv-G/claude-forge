@@ -62,6 +62,8 @@ const KIND_ICON: Record<string, string> = {
 const NowContext = createContext(0);
 /** Show/hide a node's unwired built-in outputs. */
 const ToggleContext = createContext<(id: string) => void>(() => {});
+/** Whether ports can be dragged onto each other (backlog graph: drag a dependency). */
+const ConnectContext = createContext(false);
 
 type GData = { pn: PNode; state?: NodeState; selected: boolean };
 type GNode = Node<GData, "g">;
@@ -80,6 +82,7 @@ const GraphNodeView = memo(function GraphNodeView({ data }: NodeProps<GNode>) {
   const { pn, state, selected } = data;
   const now = useContext(NowContext);
   const toggle = useContext(ToggleContext);
+  const connectable = useContext(ConnectContext);
   const dim = state?.status === "skipped" || state?.status === "superseded";
   const never = state !== undefined && state.count === 0;
   const st = state?.status ?? undefined;
@@ -95,7 +98,7 @@ const GraphNodeView = memo(function GraphNodeView({ data }: NodeProps<GNode>) {
         id={id}
         type={isIn ? "target" : "source"}
         position={pos.side}
-        isConnectable={false}
+        isConnectable={connectable}
         className={`h ${special ? "h-special" : ""} ${name === "negative" ? "h-negative" : ""}`}
         style={style}
         title={special ? (isIn ? "enabled (input): falsy skips the node" : "enabled (output): true if it ran") : undefined}
@@ -254,13 +257,15 @@ export interface FlowGraphProps {
   onSelect: (id: string | null) => void;
   /** Show/hide a node's unwired built-in outputs. */
   onToggleExpand?: (id: string) => void;
+  /** Dragging from an output port to an input port: `from` is the node the arrow starts at. */
+  onConnect?: (from: string, to: string) => void;
 }
 
 function stateSig(s?: NodeState): string {
   return s ? `${s.count}|${s.status}|${s.started_at}|${s.ended_at}|${s.attempt}|${s.note}|${s.worker}` : "";
 }
 
-function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, onToggleExpand }: FlowGraphProps) {
+function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, onToggleExpand, onConnect }: FlowGraphProps) {
   // Reuse each node object until its state, selection or position changes: React Flow
   // re-adopts every node whose object changed, and doing that needlessly made it
   // intermittently treat nodes as unmeasured (hidden nodes, missing edges). Nodes have
@@ -272,18 +277,18 @@ function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, on
       const position = layout.positions.get(pn.id) ?? { x: 0, y: 0 };
       const state = nodeState?.get(pn.id);
       const selected = pn.id === selectedId;
-      const sig = `${layout.key}|${position.x},${position.y}|${selected}|${stateSig(state)}`;
+      const sig = `${layout.key}|${position.x},${position.y}|${selected}|${stateSig(state)}|${!!onConnect}`;
       const prev = nodeCache.current.get(pn.id);
       const node: GNode =
         prev && prev.sig === sig
           ? prev.node
-          : { id: pn.id, type: "g", position, width: pn.w, height: pn.h, data: { pn, state, selected }, draggable: false, connectable: false };
+          : { id: pn.id, type: "g", position, width: pn.w, height: pn.h, data: { pn, state, selected }, draggable: false, connectable: !!onConnect };
       next.set(pn.id, { node, sig });
       return node;
     });
     nodeCache.current = next;
     return list;
-  }, [layout, nodeState, selectedId]);
+  }, [layout, nodeState, selectedId, onConnect]);
 
   const edgeCache = useRef(new Map<string, { edge: WireEdge; sig: string }>());
   const edges = useMemo(() => {
@@ -341,6 +346,7 @@ function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, on
 
   return (
     <NowContext.Provider value={now}>
+      <ConnectContext.Provider value={!!onConnect}>
       <ToggleContext.Provider value={onToggleExpand ?? noop}>
       <div ref={wrapRef} className="flow-fill">
       <ReactFlow
@@ -349,7 +355,8 @@ function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, on
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         nodesDraggable={false}
-        nodesConnectable={false}
+        nodesConnectable={!!onConnect}
+        onConnect={(c) => c.source && c.target && c.source !== c.target && onConnect?.(c.source, c.target)}
         elementsSelectable={false}
         fitView
         fitViewOptions={FIT_VIEW}
@@ -364,6 +371,7 @@ function Graph({ layout, nodeState, wireState, selectedId, now = 0, onSelect, on
       </ReactFlow>
       </div>
       </ToggleContext.Provider>
+      </ConnectContext.Provider>
     </NowContext.Provider>
   );
 }

@@ -111,7 +111,7 @@ function sizeOf(shape: NodeShape, inputs: PPort[], outputs: PPort[], hidden: num
   }
 }
 
-function buildNode(id: string, shape: NodeShape, title: string, inputs: PPort[], outputs: PPort[], sub?: string, node?: GraphNode, hidden = 0, subMuted = false, expanded = false): PNode {
+export function buildNode(id: string, shape: NodeShape, title: string, inputs: PPort[], outputs: PPort[], sub?: string, node?: GraphNode, hidden = 0, subMuted = false, expanded = false): PNode {
   const { w, h } = sizeOf(shape, inputs, outputs, hidden);
   const ports = new Map<string, PortPos>();
   if (shape === "legacy") {
@@ -183,7 +183,7 @@ export function findBackEdges(ids: string[], edges: Array<{ id: string; from: st
   return back;
 }
 
-function place(nodes: PNode[], wires: PWire[]): { positions: Map<string, { x: number; y: number }>; bottom: number; routes: Map<string, Array<{ x: number; y: number }>> } {
+export function place(nodes: PNode[], wires: PWire[]): { positions: Map<string, { x: number; y: number }>; bottom: number; routes: Map<string, Array<{ x: number; y: number }>> } {
   const g = new dagre.graphlib.Graph();
   g.setGraph({ rankdir: "LR", nodesep: 56, ranksep: 115, marginx: 24, marginy: 24 });
   g.setDefaultEdgeLabel(() => ({}));
@@ -215,7 +215,7 @@ function place(nodes: PNode[], wires: PWire[]): { positions: Map<string, { x: nu
   return { positions, bottom, routes };
 }
 
-function assignLanes(wires: PWire[], positions: Map<string, { x: number; y: number }>): void {
+export function assignLanes(wires: PWire[], positions: Map<string, { x: number; y: number }>): void {
   // Back edges that start further right get the inner lanes, so routes nest.
   const backs = wires.filter((w) => w.back);
   backs.sort((a, b) => (positions.get(b.from)?.x ?? 0) - (positions.get(a.from)?.x ?? 0));
