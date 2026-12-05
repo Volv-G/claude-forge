@@ -305,7 +305,8 @@ They ship the same way as `investigate` and `consolidate`. Generic versions of `
 
 **`dev-loop`** is the same graph as this project's version, with these changes:
 
-- the `test_command` default is `""`, so the existing `find_cmd` agent picks one;
+- the `test_command` default is `""`, so the existing `find_cmd` agent picks one; an optional `build_command` (default `""`, no separate build step) is added;
+- code writing and building are separate: the coder only writes code (no full builds or tests; at most a fast check such as `cargo check -p <crate>`). After it, in parallel, the reviewer runs and a deterministic `build` task (the `build_command`) runs, followed by the deterministic `tests` task (the `test_command`, only when the build is green). A red build or red tests loop back to the coder through `work` with the output tail (`build_red.report`, `tests_red.report`), like review comments. The loop ends when the review approves and build and tests pass on the same version; the review never waits for a build;
 - no cargo or ui paths;
 - `worker: coder` and `worker: reviewer`, which are created from types if missing (5.2).
 

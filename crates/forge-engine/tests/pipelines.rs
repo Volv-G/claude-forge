@@ -487,7 +487,7 @@ async fn graph_view_is_served() {
 // bash tasks). work(any) -> code -> review/test -> needs_fix/tests_red (if) -> done.
 // ---------------------------------------------------------------------------
 
-const DEV_NODES: [(&str, &str); 8] = [
+const DEV_NODES: [(&str, &str); 10] = [
     (
         "work",
         r#"  work:
@@ -495,6 +495,7 @@ const DEV_NODES: [(&str, &str); 8] = [
     inputs:
       start: pipeline.task
       review: needs_fix.comments
+      build: build_red.report
       tests: tests_red.report
 "#,
     ),
@@ -531,8 +532,36 @@ const DEV_NODES: [(&str, &str); 8] = [
         sleep 2.5
         if [ "$v" = pass ]; then echo true > "$FORGE_OUTPUT_PASSED"; echo green > "$FORGE_OUTPUT_REPORT"
         else echo false > "$FORGE_OUTPUT_PASSED"; echo "red v$n" > "$FORGE_OUTPUT_REPORT"; fi
-    inputs: { summary: code.stdout, verdicts: pipeline.test_verdicts }
+    inputs: { summary: code.stdout, verdicts: pipeline.test_verdicts, enabled: build_red.negative }
     outputs: [{ name: passed, type: boolean }, { name: report, type: string }]
+"#,
+    ),
+    (
+        "build",
+        r#"  build:
+    task:
+      shell: bash
+      env: { SUMMARY: "{{ inputs.summary }}", VERDICTS: "{{ inputs.verdicts }}" }
+      script: |
+        n=${SUMMARY#v}; IFS=, read -ra A <<< "$VERDICTS"; v=${A[$((n-1))]:-${A[${#A[@]}-1]}}
+        sleep 1.5
+        if [ "$v" = pass ]; then echo true > "$FORGE_OUTPUT_PASSED"; echo built > "$FORGE_OUTPUT_REPORT"
+        else echo false > "$FORGE_OUTPUT_PASSED"; echo "build error v$n" > "$FORGE_OUTPUT_REPORT"; fi
+    inputs: { summary: code.stdout, verdicts: pipeline.build_verdicts }
+    outputs: [{ name: passed, type: boolean }, { name: report, type: string }]
+"#,
+    ),
+    (
+        "build_red",
+        r#"  build_red:
+    if:
+      shell: bash
+      env: { PASSED: "{{ inputs.passed }}", REPORT: "{{ inputs.report }}" }
+      script: |
+        if [ "$PASSED" = "true" ]; then echo false > "$FORGE_OUTPUT_PRIMARY"; else echo true > "$FORGE_OUTPUT_PRIMARY"; fi
+        printf '%s' "$REPORT" > "$FORGE_OUTPUT_REPORT"
+    inputs: { passed: build.passed, report: build.report }
+    outputs: [{ name: primary, type: boolean }, { name: report, type: string }]
 "#,
     ),
     (
@@ -580,7 +609,7 @@ const DEV_NODES: [(&str, &str); 8] = [
 
 fn dev_loop(order: &[usize]) -> String {
     let mut y = String::from(
-        "name: dev-loop-scripted\ninputs:\n  - { name: task, default: build }\n  - { name: review_verdicts, default: pass }\n  - { name: test_verdicts, default: pass }\nnodes:\n",
+        "name: dev-loop-scripted\ninputs:\n  - { name: task, default: build }\n  - { name: review_verdicts, default: pass }\n  - { name: test_verdicts, default: pass }\n  - { name: build_verdicts, default: pass }\nnodes:\n",
     );
     for &i in order {
         y.push_str(DEV_NODES[i].1);
@@ -592,10 +621,14 @@ fn dev_loop(order: &[usize]) -> String {
 /// Run one scenario with the nodes declared in several orders; the results
 /// (outputs and the status of every activation) must be identical.
 async fn dev_scenario(engine: &Engine, review: &str, tests: &str) -> Run {
-    let orders: [Vec<usize>; 3] = [(0..8).collect(), (0..8).rev().collect(), vec![3, 6, 0, 5, 2, 7, 4, 1]];
+    dev_scenario_with_build(engine, review, tests, "pass").await
+}
+
+async fn dev_scenario_with_build(engine: &Engine, review: &str, tests: &str, build: &str) -> Run {
+    let orders: [Vec<usize>; 3] = [(0..10).collect(), (0..10).rev().collect(), vec![3, 8, 0, 5, 2, 9, 4, 7, 6, 1]];
     let mut first: Option<(Run, Vec<(String, ExecStatus)>)> = None;
     for order in orders {
-        let run = run_yaml(engine, &dev_loop(&order), args(&[("review_verdicts", json!(review)), ("test_verdicts", json!(tests))])).await;
+        let run = run_yaml(engine, &dev_loop(&order), args(&[("review_verdicts", json!(review)), ("test_verdicts", json!(tests)), ("build_verdicts", json!(build))])).await;
         let mut statuses: Vec<(String, ExecStatus)> = run.executions.iter().filter(|(k, _)| *k != "root").map(|(k, e)| (k.clone(), e.status)).collect();
         statuses.sort_by(|a, b| a.0.cmp(&b.0));
         match &first {
@@ -633,8 +666,8 @@ async fn dev_loop_review_fails_then_everything_passes() {
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
     assert_eq!(run.outputs["rounds"], json!(2), "{}", dump(&run));
     assert_eq!(run.outputs["done"], json!(true));
-    // The tester's in-flight run on the old version was superseded (and its result discarded).
-    assert_eq!(status(&run, "test#1"), ExecStatus::Superseded, "{}", dump(&run));
+    // The in-flight build of the old version was superseded (its result discarded) and the tests never ran on it.
+    assert_eq!(status(&run, "build#1"), ExecStatus::Superseded, "{}", dump(&run));
     assert_eq!(count(&run, "tests_red", ExecStatus::Succeeded), 1, "only the second round's test result is judged\n{}", dump(&run));
     // Both arms checked the coder's second version; the coder ran exactly twice.
     assert_eq!(count(&run, "code", ExecStatus::Succeeded), 2);
@@ -649,11 +682,11 @@ async fn dev_loop_both_fail_in_the_same_round() {
     let engine = engine("dev3");
     let run = dev_scenario(&engine, "fail,pass", "fail,pass").await;
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
-    // The review failure starts round 2 (the tester's stale run is superseded and its
+    // The review failure starts round 2 (the stale build is superseded and its
     // report does not start a third round); round 2 passes on both arms.
     assert_eq!(run.outputs["rounds"], json!(2), "{}", dump(&run));
     assert_eq!(run.outputs["done"], json!(true));
-    assert_eq!(status(&run, "test#1"), ExecStatus::Superseded);
+    assert_eq!(status(&run, "build#1"), ExecStatus::Superseded);
     assert_eq!(count(&run, "code", ExecStatus::Succeeded), 2);
     assert!(!run.executions.contains_key("work#3"), "{}", dump(&run));
 }
@@ -825,4 +858,27 @@ async fn tasks_can_call_back_into_forge() {
     assert!(out.contains("exe-ok"), "{out}");
     let dir = out.lines().next().unwrap().replace(char::from(92), "/").to_lowercase();
     assert!(dir.contains("selfenv"), "{out}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_loop_build_fails_then_everything_passes() {
+    let engine = engine("dev6");
+    let run = dev_scenario_with_build(&engine, "pass", "pass", "fail,pass").await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+    assert_eq!(run.outputs["rounds"], json!(2), "{}", dump(&run));
+    assert_eq!(run.outputs["done"], json!(true));
+    // A red build loops back to the coder with its report; the tests never ran on the broken version.
+    assert_eq!(run.executions["work#2"].outputs["source"], json!("build"), "{}", dump(&run));
+    assert_eq!(count(&run, "test", ExecStatus::Succeeded), 1, "{}", dump(&run));
+    assert_eq!(count(&run, "code", ExecStatus::Succeeded), 2);
+    assert_eq!(count(&run, "build", ExecStatus::Succeeded), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_loop_build_always_failing_never_runs_tests() {
+    let engine = engine("dev7");
+    let run = dev_scenario_with_build(&engine, "pass", "pass", "fail").await;
+    assert_eq!(run.status, RunStatus::Failed, "{}", dump(&run));
+    assert_eq!(count(&run, "test", ExecStatus::Succeeded), 0, "{}", dump(&run));
+    assert_eq!(count(&run, "done", ExecStatus::Succeeded), 0);
 }

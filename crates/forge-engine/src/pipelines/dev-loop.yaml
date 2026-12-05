@@ -1,15 +1,22 @@
 name: dev-loop
 description: >
-  Coder implements; a review arm (reviewer agent) and a test arm (the test
-  command, run as a plain task, no agent) check every change in parallel and
-  each loops back into the same coder through `work` until the reviewer
-  approves and the tests pass on the same version. An agent only picks the
-  test command when none is given.
+  Coder only writes code (no full builds or tests). Then, in parallel, a
+  reviewer agent checks the change and a deterministic build task (plain task,
+  no agent) compiles it; when the build is green the test command runs (also a
+  plain task). Review comments, build failures and test failures each loop back
+  into the same coder through `work` (with the output tail) until the reviewer
+  approves and build and tests pass on the same version. The review never waits
+  for the build. An agent only picks the test command when none is given; an
+  empty build command skips the build step.
 inputs:
   - { name: task, type: string, description: "What to build or fix" }
   - name: test_command
     type: string
     description: "Shell command (bash) that exits 0 when tests pass; empty = let an agent pick one"
+    default: ""
+  - name: build_command
+    type: string
+    description: "Optional shell command (bash) that compiles the project and exits 0 on success (e.g. `cargo build --workspace --tests`, `npm run build`); empty = no separate build step"
     default: ""
 nodes:
   given_cmd:
@@ -49,6 +56,7 @@ nodes:
     inputs:
       start: pipeline.task
       review: needs_fix.comments
+      build: build_red.report
       tests: tests_red.report
   code:
     agent:
@@ -58,8 +66,12 @@ nodes:
         Round {{ inputs.round }}. Input from `{{ inputs.source }}`:
         {{ inputs.feedback }}
         If the input is from `start`, it is the task itself: implement it. Otherwise it is
-        feedback from the reviewer (`review`) or the test run (`tests`, the tail of its output): address it.
-        Before finishing, run (bash): {{ inputs.test_command }}
+        feedback from the reviewer (`review`), the build (`build`, the tail of its output) or the
+        test run (`tests`, the tail of its output): address it.
+        Only write code. Do NOT run full builds or the test suite: the pipeline builds and runs the
+        tests right after you finish and sends you any failure. At most run a fast check when you
+        need one (for example `cargo check -p <crate>`, or a type check of the package you touched).
+        (For reference, the tests are run with: {{ inputs.test_command }})
     inputs:
       task: pipeline.task
       feedback: work.value
@@ -74,7 +86,7 @@ nodes:
         {{ inputs.task }}
         The coder says: {{ inputs.summary }}
         Approve only if they are correct, complete and focused. If not, list concrete fixes.
-        (The tests are run separately; you may run them too with: {{ inputs.test_command }})
+        (The build and the tests are run separately; you may run the tests too with: {{ inputs.test_command }})
     inputs:
       task: pipeline.task
       summary: code.result
@@ -82,6 +94,44 @@ nodes:
     outputs:
       - { name: approved, type: boolean }
       - { name: comments, type: string }
+  build:
+    display_name: "build"
+    task:
+      shell: bash
+      allow_failure: true
+      env: { CMD: "{{ inputs.cmd }}" }
+      script: |
+        if [ -z "$(printf '%s' "$CMD" | tr -d '[:space:]')" ]; then
+          echo true > "$FORGE_OUTPUT_PASSED"; echo "no build command; skipped" > "$FORGE_OUTPUT_REPORT"; echo "no build command; skipped"; exit 0
+        fi
+        mkdir -p "${USERPROFILE:-$HOME}/forge-test-logs"; out="${USERPROFILE:-$HOME}/forge-test-logs/$(date +%Y%m%d-%H%M%S)-build-$$.log"
+        ( eval "$CMD" ) > "$out" 2>&1
+        code=$?
+        if [ $code -eq 0 ]; then echo true > "$FORGE_OUTPUT_PASSED"; else echo false > "$FORGE_OUTPUT_PASSED"; fi
+        { echo "build exit code $code; last lines of output:"; tail -n 120 "$out"; } > "$FORGE_OUTPUT_REPORT"
+        tail -n 30 "$out"
+        rm -f "$out"
+        exit $code
+    inputs:
+      cmd: { from: pipeline.build_command, required: false, default: "" }
+      after: code.result
+    outputs:
+      - { name: passed, type: boolean }
+      - { name: report, type: string }
+  build_red:
+    display_name: "build: red?"
+    if:
+      shell: bash
+      env: { PASSED: "{{ inputs.passed }}", REPORT: "{{ inputs.report }}" }
+      script: |
+        if [ "$PASSED" = "true" ]; then echo false > "$FORGE_OUTPUT_PRIMARY"; else echo true > "$FORGE_OUTPUT_PRIMARY"; fi
+        printf '%s' "$REPORT" > "$FORGE_OUTPUT_REPORT"
+    inputs:
+      passed: build.passed
+      report: build.report
+    outputs:
+      - { name: primary, type: boolean }
+      - { name: report, type: string }
   tests:
     display_name: "run tests"
     task:
@@ -99,7 +149,7 @@ nodes:
         exit $code
     inputs:
       cmd: cmd.value
-      after: code.result
+      enabled: build_red.negative
     outputs:
       - { name: passed, type: boolean }
       - { name: report, type: string }
@@ -145,4 +195,5 @@ output_values:
   done: done.primary
   rounds: work.count
   review: review.comments
+  build: build.report
   tests: tests.report

@@ -161,14 +161,14 @@ pipeline.task -> work(any) -> code -+-> review -> approved?(if) -neg-> fix_revie
      `null`. A node that did run earlier but is stuck on inputs that never
      line up again is left as it is.
 6. **Stale arrivals and superseding** (the dev-loop rule: the coder never edits
-   under a running tester).
+   under a running build or tester).
    * An `any` node **drops** arrivals whose stamp for that same node is older
      than its current count: they do not fire it and do not use a
      `max_activations` slot.
    * When an `any` node fires, activations still **running** on an older count
      of it are cancelled (the process or agent is killed like a cancel) and end
      with status `superseded`; their outputs are discarded. Example: the review
-     fails first, so `work` fires again; the tester's in-flight run on the old
+     fails first, so `work` fires again; the build's in-flight run on the old
      version is superseded, and both arms then check the coder's next version.
 7. **Determinism.** Scheduling does not depend on the order nodes are written
    in. Each round plans every node against one snapshot of the state, in a
