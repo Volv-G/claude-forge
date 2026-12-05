@@ -242,6 +242,9 @@ pub(crate) async fn update_project(
     let current = s.engine.projects().get(&id).ok_or_else(|| not_found(&id))?;
     let archive_change = b.archived.filter(|a| *a != current.archived_at.is_some());
     let edit_change = b.prime_can_edit.filter(|e| *e != current.prime.can_edit);
+    if archive_change == Some(true) {
+        crate::backlog_api::refuse_archive(&s, &id).map_err(|m| err(StatusCode::CONFLICT, m))?;
+    }
     let prime_busy = archive_change == Some(true) && s.chat.status(&id).busy;
     let patch = forge_engine::projects::ProjectPatch {
         name: b.name,

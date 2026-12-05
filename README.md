@@ -154,6 +154,10 @@ the defaults (account name, folders) to your machine.
 
 A short, shared list of what matters right now: a pull request under review, the message where something was decided, the failing run, a page or note, a file in the workspace. Each project has one (the "Pinned" section of the project panel, also visible to Prime), and the overseer has one for cross-project items. Pin from the panel, from a chat message's ⋯ menu, from the run view, or let Prime and workers pin with the `pin` tools. GitHub links get a title and state through `gh` when it is installed and logged in. See [docs/design/pins.md](docs/design/pins.md).
 
+## Backlogs
+
+For work of several tasks, Prime (or you) can keep a **backlog**: a persisted, editable graph of work items with dependencies, lanes and limits. Forge starts each item as an ordinary run (a pipeline such as `dev-loop`, or one turn of a role's worker, in the main workspace or its own worktree) when it may, carries what finished items reported to the ones that follow, and survives restarts and self-deploys, which a single long run cannot. Items can be added, edited, reordered, cancelled and retried while it runs; failures can be retried, skipped, stop the backlog or ask you; worktrees are merged on success or after you say so. The project panel lists the backlogs; a backlog opens as a list, a graph (drag from one item to another to add a dependency) and a ledger of what finished. Budget, items at once, lanes, open worktrees and "leave room for interactive work" are settings. See [docs/design/backlog.md](docs/design/backlog.md) and the REST routes in [docs/projects-api.md](docs/projects-api.md).
+
 ## Security
 
 Forge runs commands and agents on the host. Treat access to it like shell access.

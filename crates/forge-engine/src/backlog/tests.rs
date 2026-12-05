@@ -1127,3 +1127,54 @@ fn a_role_is_called_role_on_the_wire_and_worker_is_still_read() {
     let input: ItemInput = serde_json::from_value(serde_json::json!({"title": "t", "worker": "coder", "prompt": "p"})).unwrap();
     assert_eq!(input.role.as_deref(), Some("coder"));
 }
+
+// -- step 11: limits -------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_budget_sees_money_as_it_is_spent_and_pauses_while_items_run() {
+    let fx = fixture("budget");
+    let mut d = driver(&fx, "main", vec![pipeline_item("a", "slow", &[]), pipeline_item("b", "ok", &["a"])]);
+    d.b.settings.budget_usd = Some(1.0);
+    d.settle();
+    assert_eq!((status(&d, "a"), d.b.state), (ItemStatus::Running, BacklogState::Active));
+    let run = d.b.items["a"].attempts[0].run_id.clone().unwrap();
+    // Costs of other runs don't count; costs of ours do, but only the sum crossing the budget matters.
+    assert!(!d.note_exec_cost("not-ours", "x#1", 50.0));
+    assert!(d.note_exec_cost(&run, "x#1", 0.6));
+    d.settle();
+    assert_eq!(d.b.state, BacklogState::Active, "0.60 of 1.00");
+    assert!(d.note_exec_cost(&run, "y#1", 0.5));
+    d.settle();
+    assert_eq!(d.b.state, BacklogState::Paused, "1.10 of 1.00: paused");
+    assert_eq!(status(&d, "a"), ItemStatus::Running, "running items finish");
+    assert!(fx.mgr.shared.store.read_log("demo", "main", 50).iter().any(|l| l.op == "paused" && l.detail == "budget"));
+    // The item ends: its cost moves into the attempt (counted once) and nothing new starts while paused.
+    run_over(&fx, &d, "a").await;
+    d.reconcile();
+    d.settle();
+    assert_eq!(status(&d, "a"), ItemStatus::Succeeded);
+    assert_eq!(d.live_spent(), 0.0);
+    assert!(d.b.spent() < 0.01, "the run itself cost nothing: the live figures were estimates of the run");
+    assert_ne!(status(&d, "b"), ItemStatus::Running);
+    // Raising the budget and resuming lets it go on.
+    d.mutate(Op::Update(BacklogPatch { settings: Some(serde_json::json!({"budget_usd": 50})), ..Default::default() }), None, "u").unwrap();
+    d.mutate(Op::Resume, None, "u").unwrap();
+    d.settle();
+    assert_eq!(status(&d, "b"), ItemStatus::Running);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_budget_costs_need_no_replanning() {
+    let fx = fixture("no-budget");
+    let mut d = driver(&fx, "main", vec![pipeline_item("a", "slow", &[])]);
+    d.settle();
+    let run = d.b.items["a"].attempts[0].run_id.clone().unwrap();
+    assert!(!d.note_exec_cost(&run, "x#1", 3.0));
+    run_over(&fx, &d, "a").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_engine_reports_its_free_agent_slots() {
+    let fx = fixture("slots");
+    assert_eq!(fx.engine.free_agent_slots(), 1, "max_parallel_agents is 1 and nothing runs");
+}

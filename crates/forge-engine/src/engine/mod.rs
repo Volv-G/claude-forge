@@ -355,6 +355,12 @@ impl Engine {
         }
     }
 
+    /// Agent slots nobody holds right now (`--max-agents` minus the running agent nodes): a read-only
+    /// look for callers that want to leave room for interactive work (a backlog's `yield_to_interactive`).
+    pub fn free_agent_slots(&self) -> usize {
+        self.inner.agent_slots.available_permits()
+    }
+
     pub fn config(&self) -> &EngineConfig {
         &self.inner.config
     }

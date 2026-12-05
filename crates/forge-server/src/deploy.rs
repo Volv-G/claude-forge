@@ -148,8 +148,9 @@ pub fn safe_path_arg(p: &Path) -> Result<String, String> {
 /// Decide whether a deploy may start. `primes` lists (project id, Prime busy)
 /// for all projects; `this_project` (the caller, whose Prime is of course busy
 /// with this very turn) is ignored. A deploy already in flight always refuses;
-/// other work refuses unless `force`.
-pub fn check_allowed(runs: &[RunSummary], primes: &[(String, bool)], this_project: &str, force: bool) -> Result<(), String> {
+/// other work refuses unless `force`. `backlogs` describes the active backlogs: they are named in the refusal (the
+/// runs of their items are what refuses; a backlog between two items just carries on after the restart).
+pub fn check_allowed(runs: &[RunSummary], primes: &[(String, bool)], this_project: &str, force: bool, backlogs: &[String]) -> Result<(), String> {
     let active: Vec<&RunSummary> = runs.iter().filter(|r| r.status == RunStatus::Running).collect();
     if active.iter().any(|r| r.pipeline_name == DEPLOY_PIPELINE_NAME) {
         return Err("a deploy is already in progress".into());
@@ -172,6 +173,9 @@ pub fn check_allowed(runs: &[RunSummary], primes: &[(String, bool)], this_projec
     }
     for p in &busy {
         why.push_str(&format!("\n- the Prime of project `{p}` (working on a turn)"));
+    }
+    for b in backlogs {
+        why.push_str(&format!("\n- {b}: pause it first (backlog_control with state pause); it carries on after the restart"));
     }
     why.push_str("\nWait for them to finish (or cancel them), or call deploy_forge again with force: true if the user accepts losing that work.");
     Err(why)
@@ -375,15 +379,18 @@ mod tests {
     fn guard() {
         let busy_run = run("r1", "dev-loop", RunStatus::Running);
         let done = run("r2", "dev-loop", RunStatus::Succeeded);
-        assert!(check_allowed(&[done.clone()], &[("demo".into(), true)], "demo", false).is_ok());
-        let e = check_allowed(&[busy_run.clone(), done.clone()], &[], "demo", false).unwrap_err();
+        assert!(check_allowed(&[done.clone()], &[("demo".into(), true)], "demo", false, &[]).is_ok());
+        let e = check_allowed(&[busy_run.clone(), done.clone()], &[], "demo", false, &[]).unwrap_err();
         assert!(e.contains("r1") && e.contains("force: true") && !e.contains("r2"), "{e}");
-        let e = check_allowed(&[], &[("demo".into(), true), ("other".into(), true)], "demo", false).unwrap_err();
+        let e = check_allowed(&[], &[("demo".into(), true), ("other".into(), true)], "demo", false, &[]).unwrap_err();
         assert!(e.contains("`other`") && !e.contains("`demo`"), "{e}");
-        assert!(check_allowed(&[busy_run.clone()], &[("other".into(), true)], "demo", true).is_ok());
+        assert!(check_allowed(&[busy_run.clone()], &[("other".into(), true)], "demo", true, &[]).is_ok());
         // a deploy in flight refuses even with force
         let dep = run("r3", DEPLOY_PIPELINE_NAME, RunStatus::Running);
-        assert!(check_allowed(&[dep], &[], "demo", true).unwrap_err().contains("already"));
+        assert!(check_allowed(&[dep], &[], "demo", true, &[]).unwrap_err().contains("already"));
+        // active backlogs are named, with what to do about them
+        let e = check_allowed(&[busy_run.clone()], &[], "demo", false, &["backlog `main` of project `demo` (1 running, 2 queued)".to_string()]).unwrap_err();
+        assert!(e.contains("backlog `main`") && e.contains("backlog_control") && e.contains("r1"), "{e}");
     }
 
     #[test]

@@ -263,3 +263,30 @@ async fn events(State(s): State<AppState>, Path((id, b)): Path<(String, String)>
     let (first, rx) = snapshot(&s, &id, &b).ok_or_else(|| err(StatusCode::NOT_FOUND, format!("backlog `{b}` not found in project `{id}`")))?;
     Ok(crate::support::snapshot_stream(first, rx, move || snapshot(&s, &id, &b)))
 }
+
+fn counts_line(r: &forge_engine::backlog::BacklogSummary) -> String {
+    let n = |keys: &[&str]| keys.iter().map(|k| r.counts.get(*k).copied().unwrap_or(0)).sum::<usize>();
+    format!("{} running, {} queued", n(&["running", "merging"]), n(&["queued", "blocked"]))
+}
+
+/// The active backlogs of all projects, one line each (for the deploy guard to name).
+pub(crate) fn active_backlogs(s: &AppState) -> Vec<String> {
+    s.engine
+        .projects()
+        .list()
+        .iter()
+        .flat_map(|p| s.backlogs.list(&p.id).into_iter().filter(|r| r.state == forge_engine::backlog::DerivedState::Active).map(|r| format!("backlog `{}` of project `{}` ({})", r.id, p.id, counts_line(&r))).collect::<Vec<_>>())
+        .collect()
+}
+
+/// Archiving is refused while a backlog of the project has unfinished work (and isn't stopped): its items
+/// could neither run nor be managed in an archived project.
+pub(crate) fn refuse_archive(s: &AppState, project: &str) -> Result<(), String> {
+    use forge_engine::backlog::DerivedState;
+    let open: Vec<String> = s.backlogs.list(project).into_iter().filter(|r| matches!(r.state, DerivedState::Active | DerivedState::Paused)).map(|r| format!("`{}` ({})", r.id, counts_line(&r))).collect();
+    if open.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("the project has unfinished backlogs: {}. Stop them (or let them finish) first.", open.join(", ")))
+    }
+}

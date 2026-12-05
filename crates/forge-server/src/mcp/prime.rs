@@ -361,7 +361,7 @@ impl Ctx {
         let projects = self.s.engine.projects().list();
         let primes: Vec<(String, bool)> =
             projects.iter().filter(|p| p.archived_at.is_none()).map(|p| (p.id.clone(), self.s.chat.status(&p.id).busy)).collect();
-        crate::deploy::check_allowed(&self.s.engine.list_runs(), &primes, &self.project, force)?;
+        crate::deploy::check_allowed(&self.s.engine.list_runs(), &primes, &self.project, force, &crate::backlog_api::active_backlogs(&self.s))?;
         let project = projects.iter().find(|p| p.id == self.project).ok_or("project not found")?;
         let data_dir = self.s.engine.config().data_dir.clone();
         let src = crate::deploy::deploy_dir(&data_dir).join("src");

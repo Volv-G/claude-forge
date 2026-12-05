@@ -494,6 +494,9 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
             let id = project_of(a, "id")?;
             exists(s, &id)?;
             let archive = name == "archive_project";
+            if archive {
+                crate::backlog_api::refuse_archive(s, &id)?;
+            }
             let prime_busy = archive && s.chat.status(&id).busy;
             s.engine.archive_project(&id, archive, prime_busy).map_err(|e| e.message().to_string())?;
             s.chat.notice(&id, if archive { "Project archived by overseer" } else { "Project restored by overseer" }, "info", None);

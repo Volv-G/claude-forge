@@ -213,6 +213,10 @@ See [docs/pages.md](docs/pages.md).
 
 `pins.rs` (a store: `pins.json` per project and `overseer/pins.json`, limits, dedup, guards, `pin.added`/`pin.removed` events), `pins/parse.rs` (typed refs and the GitHub URL parser), `pins/github.rs` (optional `gh` enrichment). `pin_resolve.rs` is the upper layer that checks targets against chats, runs, pages, notes and questions and builds the `PinView`s and the pinned block of Prime's and the overseer's prompts. `forge-server/pins_api.rs` has the REST handlers and the `pin`/`unpin`/`list_pins`/`get_pin` MCP tools. See [docs/design/pins.md](docs/design/pins.md).
 
+### Backlogs
+
+`backlog/` is a layer above the engine, `worker_runs` and `chat` (nothing below imports it; `tests/layering.rs`). `model.rs` and `store.rs` (a JSON snapshot and an audit log per backlog under `projects/<id>/backlogs/`), `sched.rs` (the pure planner: `plan(&Backlog, &Env) -> Vec<Effect>`, unit-tested as a table), `driver.rs` (one task per live backlog and its only writer: commands, run events, a 60 s reconciliation against the run registry, effects applied until the plan is empty, then persist and publish), `manager.rs` (`BacklogManager`: the drivers, mutations with `expected_rev`, notices to Prime coalesced per 30 s, the project-prompt lines) and `context.rs` (templates and the context block of an item). Items run as ordinary runs with origin `backlog`; failure and merge decisions are questions of asker kind `backlog`; progress goes on the event bus as `backlog.*`. `forge-server/backlog_api.rs` (REST, SSE, `backlog_note`) and `backlog_tools.rs` (Prime and overseer tools); UI in `pages/BacklogView.tsx` and `components/project/Backlog*`. See [docs/design/backlog.md](docs/design/backlog.md).
+
 ### Knowledge base
 
 `knowledge/`: Markdown notes are the source of truth (`files.rs`, atomic writes),
@@ -245,7 +249,7 @@ See [docs/knowledge.md](docs/knowledge.md).
 
 Leaves: `types/`, `error.rs`, `util/`, `text.rs`, `git.rs`, `process.rs`. Then the stores
 (`projects`, `questions`, `store`, `pages`, `deliveries`, `events`), `knowledge/` (imports only types, util, git, projects,
-questions), the `engine/`, and on top `chat/`, `overseer`, `triggers/` and `worker_runs`, which may import the engine
+questions), the `engine/`, and on top `chat/`, `overseer`, `triggers/`, `worker_runs` and `backlog/`, which may import the engine
 and not the other way round. `crates/forge-engine/tests/layering.rs` guards this.
 
 ### The UI layout
@@ -277,6 +281,7 @@ Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
     triggers.json, triggers/<id>.jsonl   triggers and their history
     events.jsonl (+ events.N.jsonl rotations)   the event bus log (events.rs)
     pages/<page>/                 page.json, v<N>.tsx, state.json
+    backlogs/<id>.json, <id>.log.jsonl   backlogs: the snapshot (items, ledger, rev) and the audit log
     images/                       uploaded chat images
     knowledge/                    project notes (notes/<id>.md) + search index
     worktrees/<role>/<name>/    git worktrees (or under the project's worktrees_dir)

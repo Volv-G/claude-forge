@@ -48,6 +48,9 @@ pub(super) struct Driver {
     dirty: bool,
     /// `done` was logged for the current drained state.
     done_logged: bool,
+    /// Cost reported so far by the agent executions of the running attempts (run -> execution -> USD),
+    /// so the budget sees money as it is spent, not when an attempt ends.
+    live_cost: std::collections::HashMap<String, std::collections::HashMap<String, f64>>,
     /// What was last published about each item and the backlog (the bus events follow the changes).
     published: BTreeMap<String, ItemStatus>,
     published_state: (BacklogState, DerivedState),
@@ -64,7 +67,7 @@ impl Driver {
         let (events, _) = broadcast::channel(256);
         let published = b.items.values().map(|i| (i.id.clone(), i.status)).collect();
         let published_state = (b.state, b.derived_state());
-        Driver { shared, view: Arc::new(RwLock::new(b.clone())), b, global, events, log: Vec::new(), changed: BTreeSet::new(), dirty: false, done_logged: false, published, published_state, started: Vec::new(), state_note: Default::default() }
+        Driver { shared, view: Arc::new(RwLock::new(b.clone())), b, global, events, log: Vec::new(), changed: BTreeSet::new(), dirty: false, done_logged: false, live_cost: Default::default(), published, published_state, started: Vec::new(), state_note: Default::default() }
     }
 
     pub(super) fn view(&self) -> Arc<RwLock<Backlog>> {
@@ -117,6 +120,13 @@ impl Driver {
                         self.on_run(&s.id);
                         self.settle();
                     }
+                    Ok(GlobalEvent::Execution { run_id, execution, .. }) => {
+                        if let Some(cost) = execution.agent.as_ref().map(|a| a.cost_usd).filter(|c| *c > 0.0) {
+                            if self.note_exec_cost(&run_id, &execution.id, cost) {
+                                self.settle();
+                            }
+                        }
+                    }
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         tracing::warn!("backlog {}/{}: lagged {n} run events; reconciling", self.b.project, self.b.id);
@@ -145,7 +155,7 @@ impl Driver {
             for _ in 0..MAX_ROUNDS {
                 let busy_checkouts = occupancy.iter().filter(|((p, b), _)| *p == key.0 && *b != key.1).flat_map(|(_, m)| m.clone()).collect();
                 let (worktrees_open, worktrees_existing) = self.worktree_facts();
-                let env = Env { free_agent_slots: usize::MAX, busy_checkouts, worktrees_open, worktrees_existing, spent: self.b.spent() };
+                let env = Env { free_agent_slots: self.engine().free_agent_slots(), busy_checkouts, worktrees_open, worktrees_existing, spent: self.b.spent() + self.live_spent() };
                 let effects = sched::plan(&self.b, &env);
                 let mut any = false;
                 for e in effects {
@@ -174,6 +184,21 @@ impl Driver {
         let infos = self.engine().worktree_infos(&self.b.project, None).unwrap_or_default();
         let open = infos.iter().filter(|w| w.labels.iter().any(|l| l.starts_with(BACKLOG_LABEL))).count();
         (open, infos.into_iter().map(|w| w.id).collect())
+    }
+
+    /// What the running attempts' executions have cost so far.
+    pub(super) fn live_spent(&self) -> f64 {
+        self.live_cost.values().flat_map(|m| m.values()).sum::<f64>() + 0.0
+    }
+
+    /// An execution of one of our running runs reports its cost. True when it matters (a budget is set), so
+    /// the caller plans again: crossing the budget pauses the backlog while the items keep running.
+    pub(super) fn note_exec_cost(&mut self, run_id: &str, exec: &str, cost: f64) -> bool {
+        if self.item_of_run(run_id).is_none() {
+            return false;
+        }
+        self.live_cost.entry(run_id.to_string()).or_default().insert(exec.to_string(), cost);
+        self.b.settings.budget_usd.is_some()
     }
 
     fn own_checkouts(&self) -> BTreeMap<String, String> {
@@ -587,6 +612,10 @@ impl Driver {
 
     /// Record how the current attempt ended and move the item on: success, cancel, retry or failure.
     fn end_attempt(&mut self, id: &str, ended: Ended) {
+        // The cost of its executions is in the attempt now.
+        if let Some(run) = self.b.items.get(id).and_then(|i| i.last_attempt()).and_then(|a| a.run_id.clone()) {
+            self.live_cost.remove(&run);
+        }
         let default_merge = self.b.settings.merge;
         let Some(i) = self.b.items.get_mut(id) else { return };
         let was_interrupted = i.attempts.len() >= 2 && i.attempts[i.attempts.len() - 2].status == AttemptStatus::Interrupted;
