@@ -1177,7 +1177,7 @@ impl Driver {
         if let Some(w) = p.work {
             match &w {
                 Work::Pipeline { name, .. } if name.trim().is_empty() => return Err(Invalid("the pipeline name is empty".into())),
-                Work::Worker { worker, prompt, .. } if !crate::projects::valid_name(worker) || prompt.trim().is_empty() => return Err(Invalid("a worker item needs a valid worker name and a prompt".into())),
+                Work::Worker { worker, prompt, .. } if !crate::projects::valid_name(worker) || prompt.trim().is_empty() => return Err(Invalid("an item for a role needs a valid role name and a prompt".into())),
                 _ => {}
             }
             // The default `success_when` follows the pipeline, an explicit one stays.

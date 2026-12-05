@@ -23,7 +23,7 @@ pub struct ItemInput {
     pub arguments: Map<String, Value>,
     /// See `Work::Pipeline::context_input`.
     pub context_input: Option<String>,
-    /// The role of a worker item (a type name or a role of the project); `worker` is accepted too.
+    /// The role of an item that gives a prompt to a role (a type name or a role of the project); `worker` is accepted too.
     #[serde(alias = "worker")]
     pub role: Option<String>,
     pub prompt: Option<String>,
@@ -387,7 +387,7 @@ impl ItemInput {
                     return Err(Invalid(format!("item `{id}`: invalid role name `{role}`")));
                 }
                 let Some(prompt) = self.prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-                    return Err(Invalid(format!("item `{id}`: a worker item needs a `prompt`")));
+                    return Err(Invalid(format!("item `{id}`: an item for a role needs a `prompt`")));
                 };
                 if let Some(kind) = crate::knowledge::guard::find_secret(prompt) {
                     return Err(Invalid(format!("the prompt looks like it contains a secret ({kind}); backlogs are readable by every viewer of the project")));

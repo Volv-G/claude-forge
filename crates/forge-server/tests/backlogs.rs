@@ -66,6 +66,7 @@ async fn backlog_rest_flow() {
     assert_eq!(as_op("POST", format!("{one}/items"), Some(json!({"items": [{"title": "D", "pipeline": "p", "deps": ["zz"]}]}))).await.status, StatusCode::BAD_REQUEST);
     assert_eq!(as_op("PATCH", format!("{one}/items/zz"), Some(json!({"priority": 1}))).await.status, StatusCode::NOT_FOUND);
     assert_eq!(as_op("POST", format!("{one}/items/c/retry"), Some(json!({}))).await.status, StatusCode::CONFLICT, "c is not failed");
+    assert_eq!(as_op("POST", format!("{one}/items/c/retry"), None).await.status, StatusCode::CONFLICT, "the body of an action is optional");
     assert_eq!(as_op("POST", format!("{one}/items/a/explode"), Some(json!({}))).await.status, StatusCode::NOT_FOUND);
     let stale = as_op("PATCH", format!("{one}/items/c"), Some(json!({"priority": 1, "expected_rev": 0}))).await;
     assert_eq!(stale.status, StatusCode::CONFLICT, "{:?}", stale.body);

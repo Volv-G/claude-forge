@@ -115,7 +115,7 @@ pub enum Work {
         context_input: Option<String>,
     },
     Worker {
-        #[serde(alias = "role")]
+        #[serde(rename = "role", alias = "worker")]
         worker: String,
         prompt: String,
         /// Declared outputs; empty means one string output `summary`.
@@ -130,7 +130,7 @@ pub enum Place {
     #[default]
     Main,
     NewWorktree {
-        #[serde(alias = "role")]
+        #[serde(rename = "role", alias = "worker")]
         worker: String,
         #[serde(default)]
         name: Option<String>,

@@ -357,9 +357,9 @@ GET    /api/projects/{id}/backlogs/{b}/events           SSE: `snapshot`, then `e
 GET    /api/projects/{id}/backlogs/{b}/log?limit=       the audit log {rev,ts,actor,op,item,detail}
 ```
 
-`ItemInput`: `{id?, title, pipeline + arguments | worker + prompt + outputs, place?, deps?, lane?, priority?, on_failure?, merge?,
+`ItemInput`: `{id?, title, pipeline + arguments | role + prompt + outputs (`worker` is accepted for `role`), place?, deps?, lane?, priority?, on_failure?, merge?,
 success_when?, max_attempts?, context_input?}`; arguments and prompts are templates (`{{ items.<id>.outputs.x }}`), `place` is `main`,
-`{new_worktree: {worker, name?}}` or `{worktree: {id}}`. `merge` and `keep` decide an item that waits for the merge decision.
+`{new_worktree: {role, name?}}` or `{worktree: {id}}`. `merge` and `keep` decide an item that waits for the merge decision.
 
 ### Pins
 

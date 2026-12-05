@@ -219,7 +219,9 @@ async fn remove_item(State(s): State<AppState>, Extension(p): Extension<Principa
     mutate(&s, &p, &id, &b, Op::Remove { item, force: q.force }, q.expected_rev).await
 }
 
-async fn item_action(State(s): State<AppState>, Extension(p): Extension<Principal>, Path((id, b, item, action)): Path<(String, String, String, String)>, Json(raw): Json<Value>) -> ApiResult<Json<Value>> {
+async fn item_action(State(s): State<AppState>, Extension(p): Extension<Principal>, Path((id, b, item, action)): Path<(String, String, String, String)>, bytes: axum::body::Bytes) -> ApiResult<Json<Value>> {
+    // The body is optional: `{"expected_rev": n}` or nothing.
+    let raw: Value = if bytes.is_empty() { json!({}) } else { serde_json::from_slice(&bytes).map_err(|e| err(StatusCode::BAD_REQUEST, format!("invalid request: {e}")))? };
     project_ok(&s, &id, true)?;
     let op = match action.as_str() {
         "cancel" => Op::Cancel(item),
