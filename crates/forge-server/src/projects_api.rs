@@ -479,8 +479,12 @@ pub(crate) async fn patch_worker(
         return Err(err(StatusCode::BAD_REQUEST, "give `labels`, `kind`, `model` and/or `effort`"));
     }
     let bad = |e: String| err(StatusCode::BAD_REQUEST, e);
+    let auto_ok = {
+        let w = &pr.workers[&name];
+        forge_engine::types::models::auto_allowed_for(w.worker_type.as_deref(), w.kind.as_deref())
+    };
     let model = match &b.model {
-        Some(m) => Some(forge_engine::types::models::normalize_model(m, true).map_err(bad)?),
+        Some(m) => Some(forge_engine::types::models::normalize_model(m, auto_ok).map_err(bad)?),
         None => None,
     };
     let effort = match &b.effort {

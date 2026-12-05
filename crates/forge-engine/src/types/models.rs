@@ -61,6 +61,13 @@ pub fn normalize_model(v: &str, allow_auto: bool) -> Result<Option<String>, Stri
     Err(format!("unknown model `{v}` (allowed: {})", allowed_models()))
 }
 
+/// May a role of this type or kind have the model `auto`? Knowledge writing (investigator) and the self-analysis
+/// (optimizer) stay on fixed models (docs/design/self-improvement.md 7.1).
+pub fn auto_allowed_for(type_id: Option<&str>, kind: Option<&str>) -> bool {
+    use crate::types::knowledge::{KIND_INVESTIGATOR, KIND_OPTIMIZER};
+    ![type_id, kind].into_iter().flatten().any(|k| k == KIND_INVESTIGATOR || k == KIND_OPTIMIZER)
+}
+
 /// Normalise an effort value: trimmed; empty = `None`.
 pub fn normalize_effort(v: &str) -> Result<Option<String>, String> {
     let v = v.trim();
@@ -169,6 +176,8 @@ pub struct ModelResolution {
     pub source: ModelSource,
     /// The effort was dropped because the model doesn't support it.
     pub effort_dropped: bool,
+    /// The effort that was configured, before it was dropped for this model (the advisor may pick a model that supports it).
+    pub configured_effort: Option<String>,
     /// The model was `auto` (resolved to the middle allowed model for now): the advisor may decide.
     pub auto: bool,
 }

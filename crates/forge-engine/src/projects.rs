@@ -353,7 +353,7 @@ pub fn apply_models_patch(cur: &crate::types::models::ModelSettings, v: &serde_j
             };
             let model = match field("model")? {
                 // `auto` stays off for the investigator: knowledge writing runs on a fixed model (design 7.1).
-                Some(m) => normalize_model(m, ty != crate::types::knowledge::KIND_INVESTIGATOR).map_err(|e| format!("models.type_defaults.{ty}: {e}"))?,
+                Some(m) => normalize_model(m, crate::types::models::auto_allowed_for(Some(ty), None)).map_err(|e| format!("models.type_defaults.{ty}: {e}"))?,
                 None => None,
             };
             let effort = match field("effort")? {
@@ -902,6 +902,10 @@ impl ProjectStore {
                     err = Some(e);
                     return;
                 }
+            }
+            if def.model.as_deref() == Some(crate::types::models::AUTO_MODEL) && !crate::types::models::auto_allowed_for(new_type.as_deref(), w.kind.as_deref()) {
+                err = Some(anyhow::anyhow!("model `auto` is not allowed for an investigator or an optimizer: knowledge writing and self-analysis stay on fixed models"));
+                return;
             }
             w.worker_type = new_type;
             w.role = def.role;

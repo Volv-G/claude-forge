@@ -489,7 +489,7 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
 
     let mut models = lease.as_ref().map(|l| l.models.clone()).unwrap_or_else(|| {
         let source = if req.model.is_some() { crate::types::models::ModelSource::Node } else { crate::types::models::ModelSource::Default };
-        crate::types::models::ModelResolution { model: req.model.clone(), effort: req.effort.clone(), source, effort_dropped: false, auto: req.model.as_deref() == Some(crate::types::models::AUTO_MODEL) }
+        crate::types::models::ModelResolution { model: req.model.clone(), effort: req.effort.clone(), configured_effort: req.effort.clone(), source, effort_dropped: false, auto: req.model.as_deref() == Some(crate::types::models::AUTO_MODEL) }
     });
     // A model of `auto` asks the advisor (shadow mode never waits; `auto` mode waits up to its timeout).
     let mut advice: Option<(String, String)> = None;

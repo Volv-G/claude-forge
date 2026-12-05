@@ -258,6 +258,10 @@ and not the other way round. `crates/forge-engine/tests/layering.rs` guards this
 the project panel parts, the chat panel: `ChatPanel`, `Transcript`, `Composer`), `ui/src/util/` (pure helpers such as
 `chatReducer.ts`), `ui/src/state/`, `ui/src/pages/`.
 
+### Self-improvement and model selection
+
+Two modules beside the stores (layering in `tests/layering.rs`): `insights/` reads run files and chat transcripts directly (aggregation, deterministic detectors, reports and proposals with claim-once apply/revert through the store writers, measurement, excerpts for the analysis agent) and `advisor/` decides the model of an `auto` turn (trait `ModelAdvisor`; rules, Claude and local-HTTP implementations; decision log `projects/<id>/model_decisions.jsonl` and an in-memory history ring). The engine part is `engine/improvements.rs` (reports, the batched question, events) and `engine/advice.rs` (the advisor call of an agent node); the built-in `self-improve` pipeline calls `forge insights aggregate|measure|findings`. See [docs/design/self-improvement.md](docs/design/self-improvement.md).
+
 ## 3. Data on disk
 
 Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).

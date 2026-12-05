@@ -294,3 +294,50 @@ async fn auto_models_ask_the_advisor_pinned_ones_never_and_shadow_mode_never_wai
     finished(&engine, &run.id).await;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_configured_effort_is_checked_against_the_model_the_advisor_picks_and_auto_is_refused_for_fixed_roles() {
+    use crate::types::models::SelectionMode;
+    let root = std::env::temp_dir().join(format!("forge-advisor-effort-{}-{}", std::process::id(), rand::random::<u32>()));
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let engine = Engine::new(EngineConfig { data_dir: root.join("data"), pipeline_dirs: vec![], component_dirs: vec![], claude_bin: None, max_parallel_agents: 1, max_parallel_tasks: 2, strip_api_key: true, default_workspace: ws.clone() }).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    engine.register_runtime("claude-code", Arc::new(Recorder(seen.clone())));
+    let projects = engine.projects().clone();
+    projects.create("Demo", None, &ws, None).unwrap();
+    // `haiku` is in the middle of the allowed list and supports no effort; opus does.
+    projects.apply_patch("demo", crate::projects::ProjectPatch { models: Some(json!({"allowed": ["opus", "haiku", "sonnet"]})), ..Default::default() }, None).unwrap();
+    projects.define_worker("demo", crate::projects::WorkerDefaults { worker_type: Some("coder".into()), model: Some("auto".into()), effort: Some("high".into()), ..Default::default() }, "coder").unwrap();
+    let go = || engine.start_run(StartRunRequest { yaml: Some("name: w\nnodes:\n  a: { agent: { prompt: hi, role: coder } }\n".into()), project: Some("demo".into()), ..Default::default() }).unwrap();
+    // off: the middle model haiku can't take the effort: dropped, and said so
+    let r = finished(&engine, &go().id).await;
+    let req = seen.lock().unwrap().remove(0);
+    assert_eq!((req.model.as_deref(), req.effort.as_deref()), (Some("haiku"), None));
+    assert!(r.executions["a#1"].agent.as_ref().unwrap().effort_dropped);
+    // auto: the advisor picks opus, which supports it: the configured effort is applied again
+    projects.update("demo", |p| p.models.selection = SelectionMode::Auto).unwrap();
+    engine.set_advisor(Arc::new(Fixed { model: "opus", delay: Duration::ZERO, calls: Arc::new(std::sync::atomic::AtomicU32::new(0)) }), None);
+    let r = finished(&engine, &go().id).await;
+    let req = seen.lock().unwrap().remove(0);
+    assert_eq!((req.model.as_deref(), req.effort.as_deref()), (Some("opus"), Some("high")));
+    let info = r.executions["a#1"].agent.clone().unwrap();
+    assert_eq!((info.effort.as_deref(), info.effort_dropped), (Some("high"), false));
+    // a pick that can't take it drops it again
+    engine.set_advisor(Arc::new(Fixed { model: "haiku", delay: Duration::ZERO, calls: Arc::new(std::sync::atomic::AtomicU32::new(0)) }), None);
+    let r = finished(&engine, &go().id).await;
+    assert_eq!(seen.lock().unwrap().remove(0).effort, None);
+    assert!(r.executions["a#1"].agent.as_ref().unwrap().effort_dropped);
+
+    // `auto` is refused where knowledge writing and self-analysis must stay on fixed models
+    for ty in ["investigator", "optimizer"] {
+        let e = projects.define_worker("demo", crate::projects::WorkerDefaults { worker_type: Some(ty.into()), model: Some("auto".into()), ..Default::default() }, ty).unwrap_err().to_string();
+        assert!(e.contains("not allowed for an investigator or an optimizer"), "{ty}: {e}");
+        let e = crate::projects::apply_models_patch(&projects.get("demo").unwrap().models, &json!({"type_defaults": {ty: {"model": "auto"}}})).unwrap_err();
+        assert!(e.contains("not allowed"), "{ty}: {e}");
+    }
+    let e = projects.define_worker("demo", crate::projects::WorkerDefaults { role: "r".into(), kind: Some("optimizer".into()), model: Some("auto".into()), ..Default::default() }, "scout").unwrap_err().to_string();
+    assert!(e.contains("not allowed"), "{e}");
+    assert!(projects.define_worker("demo", crate::projects::WorkerDefaults { worker_type: Some("reviewer".into()), model: Some("auto".into()), ..Default::default() }, "reviewer").is_ok());
+    let _ = std::fs::remove_dir_all(&root);
+}

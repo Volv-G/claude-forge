@@ -158,6 +158,12 @@ A short, shared list of what matters right now: a pull request under review, the
 
 For work of several tasks, Prime (or you) can keep a **backlog**: a persisted, editable graph of work items with dependencies, lanes and limits. Forge starts each item as an ordinary run (a pipeline such as `dev-loop`, or one turn of a role's worker, in the main workspace or its own worktree) when it may, carries what finished items reported to the ones that follow, and survives restarts and self-deploys, which a single long run cannot. Items can be added, edited, reordered, cancelled and retried while it runs; failures can be retried, skipped, stop the backlog or ask you; worktrees are merged on success or after you say so. The project panel lists the backlogs; a backlog opens as a list, a graph (drag from one item to another to add a dependency) and a ledger of what finished. Budget, items at once, lanes, open worktrees and "leave room for interactive work" are settings. See [docs/design/backlog.md](docs/design/backlog.md) and the REST routes in [docs/projects-api.md](docs/projects-api.md).
 
+## Self-improvement and model selection
+
+Every role, project default and pipeline node can set a **model** and an **effort**; the project panel and the `GET /api/models` list show what is allowed. Set a model to `auto` to let Forge choose among the project's allowed models per turn (`off` by default; `advise` records the choice without using it; `auto` applies it). A pinned model is never changed. The advisor is a deterministic rule set, a one-shot Claude call, or a local OpenAI-compatible endpoint (server options `--model-advisor rules|claude|http:<url>`, `--model-advisor-timeout`), and every decision is logged and later evaluated against the outcomes.
+
+The built-in `self-improve` pipeline (schedule it weekly) analyses recorded runs and chats, finds waste (repeated reads, long outputs, re-prompts, slow tests, model fit) and proposes changes to role instructions, models, pipelines and settings. **Only you approve a proposal**; applied proposals can be reverted and are measured before and after. See [docs/design/self-improvement.md](docs/design/self-improvement.md).
+
 ## Security
 
 Forge runs commands and agents on the host. Treat access to it like shell access.

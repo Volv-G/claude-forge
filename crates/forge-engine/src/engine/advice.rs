@@ -46,7 +46,8 @@ pub(super) async fn advise_model(ctx: &RunCtx, exec_id: &str, worker: Option<&st
             floor,
         },
         fallback_model: fallback,
-        effort: models.effort.clone(),
+        // The configured effort, not the one dropped for the middle model: the advisor may pick a model that supports it.
+        effort: models.configured_effort.clone().or(models.effort.clone()),
         run_id: Some(ctx.run.id.clone()),
         exec_id: Some(exec_id.to_string()),
     };
@@ -54,7 +55,7 @@ pub(super) async fn advise_model(ctx: &RunCtx, exec_id: &str, worker: Option<&st
     let dropped = matches!((&v.model, &v.effort), (Some(m), Some(e)) if !crate::types::models::effort_supported(m, e));
     models.model = v.model;
     models.effort = if dropped { None } else { v.effort };
-    models.effort_dropped |= dropped;
+    models.effort_dropped = dropped;
     models.source = v.source;
     models.auto = false;
     req.model = models.model.clone();

@@ -54,7 +54,7 @@ pub fn model_of(w: &Worker, p: &Project, node_model: Option<&str>, node_effort: 
         model = a.get(a.len() / 2).cloned();
     }
     let dropped = matches!((&model, &effort), (Some(m), Some(e)) if !crate::types::models::effort_supported(m, e));
-    ModelResolution { model, effort: if dropped { None } else { effort }, source, effort_dropped: dropped, auto }
+    ModelResolution { model, configured_effort: effort.clone(), effort: if dropped { None } else { effort }, source, effort_dropped: dropped, auto }
 }
 
 fn strs(v: &[&str]) -> Vec<String> {
