@@ -28,13 +28,15 @@ interface Props {
   pinning?: { pins: ScopePins; canPin: boolean; /** `&msg=<seq>` of the link that opened this execution. */ focusSeq: number | null };
 }
 
+/** Stands in for the project's pins when the run has none to offer. */
+const NO_PINS: ScopePins = { pins: [], pin: async () => {}, unpin: async () => {} };
+
 function isEmpty(v: unknown): boolean {
   return v === null || v === undefined || (typeof v === "object" && Object.keys(v as object).length === 0);
 }
 
 export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activations = [], onPick, now, canControl, pinning }: Props) {
-  const emptyPins: ScopePins = { pins: [], pin: async () => {}, unpin: async () => {} };
-  const logPinsCtx = useLogPins(pinning?.pins ?? emptyPins, run.id, exec.id, !!pinning?.canPin, pinning?.focusSeq ?? null);
+  const logPinsCtx = useLogPins(pinning?.pins ?? NO_PINS, run.id, exec.id, !!pinning?.canPin, pinning?.focusSeq ?? null);
   useEffect(() => {
     if (!loaded) loadLogs(exec.id);
   }, [exec.id, loaded, loadLogs]);

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import { api, subscribeRun } from "../api/client";
+import { announcePinsChanged } from "../util/pins";
 import { initialRunState, runReducer } from "../util/runReducer";
 
 export { initialRunState, pickNewer, runReducer } from "../util/runReducer";
@@ -14,6 +15,12 @@ export function useRunStream(runId: string) {
     dispatch({ type: "reset" });
     statusRef.current = null;
     let alive = true;
+    // Prime and workers pin while a run works, and the run stream is what an open run view hears: a burst of
+    // events tells the pin lists (run header, log lines) to reload, at most once a second.
+    let pinTimer: ReturnType<typeof setTimeout> | undefined;
+    const pinsMayHaveChanged = () => {
+      if (!pinTimer) pinTimer = setTimeout(() => ((pinTimer = undefined), alive && announcePinsChanged()), 1000);
+    };
     // Load once over HTTP so the page renders even if SSE is slow / blocked.
     api
       .run(runId)
@@ -23,11 +30,16 @@ export function useRunStream(runId: string) {
       .catch(() => {});
     const unsubscribe = subscribeRun(runId, {
       onSnapshot: (snapshot) => alive && dispatch({ type: "snapshot", snapshot }),
-      onEvent: (envelope) => alive && dispatch({ type: "event", envelope }),
+      onEvent: (envelope) => {
+        if (!alive) return;
+        dispatch({ type: "event", envelope });
+        pinsMayHaveChanged();
+      },
       onConnection: (connected) => alive && dispatch({ type: "connection", connected }),
     });
     return () => {
       alive = false;
+      clearTimeout(pinTimer);
       unsubscribe();
     };
   }, [runId]);
