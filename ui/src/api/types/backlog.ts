@@ -21,6 +21,8 @@ export interface BacklogSettings {
   keep_open: boolean;
   notify: "all" | "failures" | "none";
   yield_to_interactive: boolean;
+  /** A merge that hits rebase conflicts lets the item's role resolve them once before asking (default true). */
+  auto_resolve_conflicts?: boolean;
 }
 
 export type BacklogWork =
@@ -60,6 +62,8 @@ export interface BacklogItem {
   status: ItemStatus;
   blocked_by?: string | null;
   attempts: BacklogAttempt[];
+  /** Automatic resolutions of merge conflicts (worker runs in the item's worktree); `n` is the attempt being merged. */
+  resolutions?: BacklogAttempt[];
   outputs?: unknown;
   summary?: string | null;
   worktree?: string | null;

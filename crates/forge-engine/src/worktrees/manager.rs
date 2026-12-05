@@ -233,7 +233,7 @@ impl WorktreeManager {
                 )));
             }
             return Err(conflict(format!(
-                "rebasing `{}` onto `{}` hit conflicts in: {}. The rebase was aborted; nothing was changed. Have the worker rebase/merge `{}` in its worktree and resolve them, then merge again.",
+                "rebasing `{}` onto `{}` {REBASE_CONFLICTS} {}. The rebase was aborted; nothing was changed. Have the worker rebase/merge `{}` in its worktree and resolve them, then merge again.",
                 wt.branch,
                 wt.base,
                 conflicts.join(", "),

@@ -201,7 +201,7 @@ impl Driver {
     /// An execution of one of our running runs reports its cost. True when it matters (a budget is set), so
     /// the caller plans again: crossing the budget pauses the backlog while the items keep running.
     pub(super) fn note_exec_cost(&mut self, run_id: &str, exec: &str, cost: f64) -> bool {
-        if self.item_of_run(run_id).is_none() {
+        if self.item_of_run(run_id).is_none() && self.item_of_resolution(run_id).is_none() {
             return false;
         }
         self.live_cost.entry(run_id.to_string()).or_default().insert(exec.to_string(), cost);
@@ -565,7 +565,12 @@ impl Driver {
     /// A run ended (an event, or a look at the registry). Idempotent: an attempt that already
     /// ended is not touched again, so a late or duplicate event changes nothing.
     pub(super) fn on_run(&mut self, run_id: &str) {
-        let Some(id) = self.item_of_run(run_id) else { return };
+        let Some(id) = self.item_of_run(run_id) else {
+            if let Some(id) = self.item_of_resolution(run_id) {
+                self.on_resolution_run(&id, run_id);
+            }
+            return;
+        };
         match self.engine().get_run(run_id) {
             Ok(run) if run.status.is_terminal() => {
                 let ended = self.ended_from_run(&id, &run);
@@ -583,7 +588,12 @@ impl Driver {
             self.on_run(&r);
         }
         self.reconcile_questions();
-        let merging: Vec<String> = self.b.items.values().filter(|i| i.status == ItemStatus::Merging).map(|i| i.id.clone()).collect();
+        // Automatic conflict resolutions whose run ended unseen; the ones still running keep their item.
+        let resolving: Vec<String> = self.b.items.values().filter(|i| i.status == ItemStatus::Merging).filter_map(|i| i.running_resolution().and_then(|r| r.run_id.clone())).collect();
+        for r in resolving {
+            self.on_run(&r);
+        }
+        let merging: Vec<String> = self.b.items.values().filter(|i| i.status == ItemStatus::Merging && i.running_resolution().is_none()).map(|i| i.id.clone()).collect();
         for id in merging {
             self.resume_merge(&id);
         }
@@ -880,6 +890,12 @@ impl Driver {
     /// Merge the item's worktree into its base (rebase + fast-forward, removing the worktree).
     /// The item ends `Succeeded`, or `MergeConflict` with the reason when the merge is refused.
     fn do_merge(&mut self, id: &str) {
+        self.merge_once(id, true);
+    }
+
+    /// The merge itself. With `may_resolve`, rebase conflicts start the one automatic resolution
+    /// of this merge (when the backlog allows it) instead of asking the user right away.
+    fn merge_once(&mut self, id: &str, may_resolve: bool) {
         let Some(wt) = self.b.items.get(id).and_then(|i| i.worktree.clone()) else { return };
         if let Some(i) = self.b.items.get_mut(id) {
             i.status = ItemStatus::Merging;
@@ -887,14 +903,124 @@ impl Driver {
         // Written before the merge, so a crash in the middle leaves a `Merging` item to re-check.
         self.touch(id);
         self.persist();
-        let (engine, project) = (self.engine().clone(), self.b.project.clone());
-        match blocking(move || engine.merge_worktree(&project, &wt, false)) {
+        let (engine, project, wt2) = (self.engine().clone(), self.b.project.clone(), wt.clone());
+        match blocking(move || engine.merge_worktree(&project, &wt2, false)) {
             Ok(report) => {
                 self.record("system", "item.merged", Some(id), &format!("{} commit(s) of {} into {}", report.commits, report.branch, report.base));
                 self.finish_success(id);
             }
-            Err(e) => self.merge_failed(id, &e.to_string()),
+            Err(e) => {
+                let error = e.to_string();
+                if may_resolve && self.b.settings.auto_resolve_conflicts && crate::worktrees::is_rebase_conflict(&e) && self.start_resolution(id, &wt, &error) {
+                    return;
+                }
+                self.merge_failed(id, &error)
+            }
         }
+    }
+
+    /// The role that resolves the conflicts of an item: the role of a worker item, else the one
+    /// the worktree was made for.
+    fn resolver_role(item: &Item, wt: &str) -> String {
+        match (&item.work, &item.place) {
+            (Work::Worker { worker, .. }, _) | (_, Place::NewWorktree { worker, .. }) => worker.clone(),
+            _ => wt.split('/').next().unwrap_or(wt).to_string(),
+        }
+    }
+
+    /// Start the automatic resolution of a merge that hit rebase conflicts: a worker run of the
+    /// item's role in its worktree. The item stays `Merging` (its checkout stays occupied) until
+    /// the run ends ([`Self::on_resolution_run`]). False when it could not start (the caller asks).
+    fn start_resolution(&mut self, id: &str, wt: &str, error: &str) -> bool {
+        if self.b.settings.budget_usd.is_some_and(|max| self.b.spent() + self.live_spent() >= max) {
+            self.record("system", "item.resolve_skipped", Some(id), "the budget is spent");
+            return false;
+        }
+        let Some(item) = self.b.items.get(id).cloned() else { return false };
+        let base = self.engine().worktree_infos(&self.b.project, None).ok().and_then(|l| l.into_iter().find(|w| w.id == wt)).map(|w| w.base).or_else(|| self.b.settings.base.clone()).unwrap_or_else(|| "the base branch".into());
+        let role = Self::resolver_role(&item, wt);
+        let prompt = resolution_prompt(&item, &base, error);
+        let started = start_worker_run_with_outputs(
+            self.engine(),
+            WorkerRunSpec {
+                project: &self.b.project,
+                worker: &role,
+                worktree: Some(wt),
+                prompt,
+                label: Some(format!("{}/{}", self.b.id, id)),
+                cause: None,
+                created_by: Some(format!("backlog:{} (merge conflict of #{id})", self.b.id)),
+                outputs: Vec::new(),
+                origin: Some(RunOrigin::Backlog),
+                create_from_type: true,
+            },
+            &|_, _| {},
+        );
+        let run = match started {
+            Ok(run) => run,
+            Err(e) => {
+                self.record("system", "item.resolve_failed", Some(id), &format!("could not start the automatic resolution: {e:#}"));
+                return false;
+            }
+        };
+        let n = item.attempts.len() as u32;
+        if let Some(i) = self.b.items.get_mut(id) {
+            i.resolutions.push(Attempt { n, run_id: Some(run.id.clone()), started_at: Utc::now(), ended_at: None, status: AttemptStatus::Running, error: None, cost_usd: 0.0 });
+            i.blocked_by = Some(format!("resolving merge conflicts (role {role}, run {})", run.id));
+        }
+        self.record("system", "item.resolving", Some(id), &format!("role {role}, run {}: {}", run.id, clip(error, 300)));
+        self.touch(id);
+        if run.status.is_terminal() {
+            self.on_resolution_run(id, &run.id);
+        }
+        true
+    }
+
+    /// The item whose running conflict resolution is `run_id`.
+    fn item_of_resolution(&self, run_id: &str) -> Option<String> {
+        self.b.items.values().find(|i| i.status == ItemStatus::Merging && i.running_resolution().is_some_and(|r| r.run_id.as_deref() == Some(run_id))).map(|i| i.id.clone())
+    }
+
+    /// The run of an automatic resolution ended (or a look at the registry): record it and retry the
+    /// merge once, without another resolution. A failed or cancelled run hands over to the user.
+    fn on_resolution_run(&mut self, id: &str, run_id: &str) {
+        let (status, error, cost) = match self.engine().get_run(run_id) {
+            Ok(run) if run.status.is_terminal() => {
+                let cost: f64 = run.executions.values().filter_map(|e| e.agent.as_ref()).map(|a| a.cost_usd).sum();
+                match run.status {
+                    RunStatus::Succeeded => (AttemptStatus::Succeeded, None, cost),
+                    RunStatus::Cancelled => (AttemptStatus::Cancelled, Some(run.error.clone().unwrap_or_else(|| "the run was cancelled".into())), cost),
+                    _ => (AttemptStatus::Failed, Some(run.error.clone().unwrap_or_else(|| "the run failed".into())), cost),
+                }
+            }
+            Ok(_) => return,
+            Err(e) => (AttemptStatus::Failed, Some(format!("run {run_id}: {e}")), 0.0),
+        };
+        self.end_resolution(id, status, error.clone(), cost);
+        match status {
+            AttemptStatus::Succeeded => self.merge_once(id, false),
+            _ => self.merge_failed(id, &format!("the merge hit rebase conflicts and the automatic resolution (run {run_id}) did not succeed: {}", error.unwrap_or_default())),
+        }
+    }
+
+    /// Record how the running resolution of an item ended, in the item and the ledger.
+    fn end_resolution(&mut self, id: &str, status: AttemptStatus, error: Option<String>, cost_usd: f64) {
+        let Some(i) = self.b.items.get_mut(id) else { return };
+        let Some(r) = i.resolutions.last_mut().filter(|r| r.status == AttemptStatus::Running) else { return };
+        (r.status, r.ended_at, r.error, r.cost_usd) = (status, Some(Utc::now()), error.clone(), cost_usd);
+        let run = r.run_id.clone().unwrap_or_default();
+        // Cut short (cancelled): what the run reported so far is what it cost.
+        let live = self.live_cost.remove(&run).map(|m| m.values().sum::<f64>()).unwrap_or(0.0);
+        r.cost_usd = if cost_usd > 0.0 { cost_usd } else { live };
+        i.blocked_by = None;
+        let title = i.title.clone();
+        let summary = match status {
+            AttemptStatus::Succeeded => format!("merge conflicts resolved automatically (run {run}); merging again"),
+            _ => format!("automatic resolution of merge conflicts did not succeed (run {run}): {}", error.as_deref().unwrap_or("no reason recorded")),
+        };
+        self.b.push_ledger(LedgerEntry { item: id.into(), title, status: None, summary: summary.clone(), at: Utc::now(), note: false });
+        self.record("system", "item.resolved", Some(id), &summary);
+        self.touch(id);
     }
 
     fn merge_failed(&mut self, id: &str, error: &str) {
@@ -1017,6 +1143,7 @@ impl Driver {
                 status: ItemStatus::Queued,
                 blocked_by: None,
                 attempts: Vec::new(),
+                resolutions: Vec::new(),
                 outputs: Value::Null,
                 summary: None,
                 worktree: None,
@@ -1142,6 +1269,14 @@ impl Driver {
             let _ = self.engine().cancel_run(&run, &format!("backlog:{} ({actor})", self.b.id));
             // This driver won't be around to see the run end.
             self.end_attempt(&id, Ended { status: AttemptStatus::Cancelled, error: Some("the backlog was stopped".into()), cost_usd: 0.0, outputs: Value::Null });
+            ids.push(id);
+        }
+        // Automatic conflict resolutions stop too; the merge waits for the user.
+        let resolving: Vec<(String, String)> = self.b.items.values().filter(|i| i.status == ItemStatus::Merging).filter_map(|i| i.running_resolution().and_then(|r| r.run_id.clone()).map(|r| (i.id.clone(), r))).collect();
+        for (id, run) in resolving {
+            let _ = self.engine().cancel_run(&run, &format!("backlog:{} ({actor})", self.b.id));
+            self.end_resolution(&id, AttemptStatus::Cancelled, Some("the backlog was stopped".into()), 0.0);
+            self.merge_failed(&id, &format!("the merge hit rebase conflicts; the automatic resolution (run {run}) was cancelled because the backlog was stopped"));
             ids.push(id);
         }
         self.b.state = BacklogState::Stopped;
@@ -1317,6 +1452,15 @@ impl Driver {
         let it = self.item(id)?;
         match it.status {
             s if s.is_terminal() => return Err(Conflict(format!("item `{id}` is already {}", status_word(s)))),
+            ItemStatus::Merging if it.running_resolution().is_some() => {
+                // Cancelling the automatic conflict resolution cancels the item.
+                let run = it.running_resolution().and_then(|r| r.run_id.clone()).unwrap_or_default();
+                let _ = self.engine().cancel_run(&run, &format!("backlog:{} ({actor})", self.b.id));
+                self.end_resolution(id, AttemptStatus::Cancelled, Some(format!("cancelled by {actor}")), 0.0);
+                let (title, i) = (self.b.items[id].title.clone(), self.b.items.get_mut(id).expect("checked"));
+                (i.status, i.blocked_by) = (ItemStatus::Cancelled, None);
+                self.b.push_ledger(LedgerEntry { item: id.into(), title, status: Some(ItemStatus::Cancelled), summary: "cancelled while resolving merge conflicts".into(), at: Utc::now(), note: false });
+            }
             ItemStatus::Merging => return Err(Conflict(format!("item `{id}` is being merged"))),
             ItemStatus::Running => {
                 // The item becomes `Cancelled` when its run ends.
@@ -1406,6 +1550,23 @@ fn summarize(outputs: &Value) -> String {
         Value::Object(m) if m.is_empty() => String::new(),
         v => clip(&v.to_string(), MAX_SUMMARY_BYTES),
     }
+}
+
+/// What the role is asked to do when merging the item's worktree hit rebase conflicts.
+fn resolution_prompt(item: &Item, base: &str, error: &str) -> String {
+    format!(
+        "Merging the work of backlog item #{id} ({title}) into `{base}` failed: rebasing this worktree's branch onto `{base}` hit conflicts.\n\
+         Forge said: {error}\n\n\
+         Resolve it here, in this worktree:\n\
+         1. Run `git rebase {base}`.\n\
+         2. Resolve every conflict keeping the intent of both sides: the changes that landed on `{base}` and this item's own work. Don't drop either side's behaviour.\n\
+         3. Run the targeted tests of the parts the conflicting files belong to (not the whole suite) and fix what the combination broke.\n\
+         4. Finish the rebase (`git rebase --continue`) and leave the tree clean: no uncommitted changes, no rebase in progress. Don't merge into `{base}` yourself and don't push.\n\n\
+         Forge merges again when you are done. If you can't resolve it, run `git rebase --abort` and end your turn with status blocked and the reason.",
+        id = item.id,
+        title = item.title,
+        error = clip(error, 600),
+    )
 }
 
 fn unique_id(title: &str, taken: &BTreeSet<String>) -> String {

@@ -528,7 +528,9 @@ the user. Use one for 3+ tasks or when order and parallelism matter; for a singl
   defaults to `outputs.done`, otherwise set it.
 - With `merge: ask` an item that worked in a worktree waits for the user's decision (merge / keep / abandon)
   and its dependents wait with it, so later items branch from a base that has its work; `on_success`
-  merges at once. Failed items follow `on_failure`; `ask` puts the question to the user.
+  merges at once. A merge that hits rebase conflicts first lets the item's role resolve them once in its
+  worktree (a run counted in the budget; setting `auto_resolve_conflicts: false` turns that off); if that
+  doesn't work, the user is asked. Failed items follow `on_failure`; `ask` puts the question to the user.
 - `backlog_get(id?, detail?)` is compact by default (counts, running/ready/blocked/waiting items, cost,
   the last ledger lines); `detail: "full"` has everything. `backlog_edit(item, ...fields, deps?)`,
   `backlog_item(item, action: cancel|retry|skip|merge|keep|remove)`,

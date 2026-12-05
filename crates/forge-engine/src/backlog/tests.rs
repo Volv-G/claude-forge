@@ -1178,3 +1178,180 @@ async fn the_engine_reports_its_free_agent_slots() {
     let fx = fixture("slots");
     assert_eq!(fx.engine.free_agent_slots(), 1, "max_parallel_agents is 1 and nothing runs");
 }
+
+// -- automatic resolution of merge conflicts ---------------------------------------------------
+
+/// What the fake agent does when asked to resolve a merge conflict.
+#[derive(Clone, Copy, PartialEq)]
+enum Resolver {
+    /// Rebase onto `main`, keep both sides of `base.txt`, finish the rebase.
+    Resolve,
+    /// Reply without touching anything (the conflict stays).
+    Shrug,
+    /// The turn fails.
+    Fail,
+    /// Wait until cancelled.
+    Hang,
+}
+
+/// An agent runtime that plays [`Resolver`] in the request's working directory, at a cost of 0.25.
+struct FakeResolver {
+    how: Resolver,
+    seen: Mutex<Vec<(PathBuf, String)>>,
+}
+
+impl crate::runtime::AgentRuntime for FakeResolver {
+    fn name(&self) -> &'static str {
+        "fake-resolver"
+    }
+    fn describe(&self) -> String {
+        "fake-resolver".into()
+    }
+    fn run<'a>(&'a self, req: crate::runtime::AgentRequest, io: crate::runtime::AgentIo) -> futures::future::BoxFuture<'a, Result<crate::runtime::AgentResult, crate::runtime::AgentError>> {
+        Box::pin(async move {
+            self.seen.lock().unwrap().push((req.cwd.clone(), req.prompt.clone()));
+            match self.how {
+                Resolver::Fail => return Err(crate::runtime::AgentError::Failed("no luck".into())),
+                Resolver::Shrug => {}
+                Resolver::Hang => {
+                    io.cancel.cancelled().await;
+                    return Err(crate::runtime::AgentError::Cancelled);
+                }
+                Resolver::Resolve => {
+                    let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&req.cwd).args(args).env("GIT_EDITOR", "true").output().expect("git");
+                    assert!(!run(&["rebase", "main"]).status.success(), "the rebase conflicts");
+                    std::fs::write(req.cwd.join("base.txt"), "hi\nmain\n").unwrap();
+                    assert!(run(&["add", "base.txt"]).status.success());
+                    let o = run(&["-c", "core.editor=true", "rebase", "--continue"]);
+                    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+                }
+            }
+            // Runtimes report the cost on the execution as they go.
+            io.sink.update_agent(|a| a.cost_usd += 0.25);
+            let text = "done".to_string();
+            io.sink.log(crate::model::LogBody::AgentResult { subtype: "success".into(), is_error: false, num_turns: 1, cost_usd: 0.25, cumulative_cost_usd: Some(0.25), result: Some(text.clone()), structured_output: None, turn: None, usage: None });
+            Ok(crate::runtime::AgentResult { session_id: Some("s".into()), subtype: "success".into(), result: Some(text), cost_usd: 0.25, cumulative_cost_usd: 0.25, num_turns: 1, ..Default::default() })
+        })
+    }
+}
+
+/// A backlog with one worktree item (`commit` of `base.txt`, merged on success) whose merge will
+/// conflict: `main` changes `base.txt` while the item runs. Returns the driver after the item started.
+fn conflicting(fx: &Fx, how: Resolver) -> (Driver, Arc<FakeResolver>) {
+    fx.engine.set_mcp_base("http://127.0.0.1:1".into());
+    let fake = Arc::new(FakeResolver { how, seen: Mutex::new(Vec::new()) });
+    fx.engine.register_runtime("claude-code", fake.clone());
+    let mut d = driver(fx, "main", vec![wt_item("a", "commit", "base.txt", &[], MergePolicy::OnSuccess)]);
+    d.settle();
+    assert_eq!(status(&d, "a"), ItemStatus::Running);
+    let ws = fx.root.join("ws");
+    std::fs::write(ws.join("base.txt"), "main\n").unwrap();
+    git(&ws, &["commit", "-qam", "main changes base.txt"]);
+    (d, fake)
+}
+
+/// Reconcile and settle until `done` holds (runs end on their own; the driver isn't told).
+async fn until(d: &mut Driver, done: impl Fn(&Driver) -> bool) {
+    for _ in 0..400 {
+        d.reconcile();
+        d.settle();
+        if done(d) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("not done: {:?}", d.b.items.values().map(|i| (&i.id, i.status, &i.blocked_by, &i.resolutions)).collect::<Vec<_>>());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebase_conflict_is_resolved_by_the_role_and_merged() {
+    let fx = fixture_in("resolve", true);
+    let (mut d, fake) = conflicting(&fx, Resolver::Resolve);
+    d.b.settings.budget_usd = Some(10.0);
+    until(&mut d, |d| d.b.items["a"].running_resolution().is_some() || d.b.items["a"].status.is_terminal()).await;
+    // While the role resolves, the item is merging (its checkout stays taken) and says why.
+    assert_eq!(status(&d, "a"), ItemStatus::Merging);
+    assert!(d.b.items["a"].blocked_by.as_deref().unwrap().contains("resolving merge conflicts"));
+    until(&mut d, |d| d.b.items["a"].status.is_terminal()).await;
+    let a = &d.b.items["a"];
+    assert_eq!((a.status, a.attempts.len(), a.resolutions.len()), (ItemStatus::Succeeded, 1, 1));
+    let r = &a.resolutions[0];
+    assert_eq!((r.n, r.status), (1, AttemptStatus::Succeeded));
+    let run = fx.engine.get_run(r.run_id.as_deref().unwrap()).unwrap();
+    assert_eq!((run.origin, run.label.as_deref()), (Some(crate::model::RunOrigin::Backlog), Some("main/a")));
+    // Both sides landed in main; the worktree is gone.
+    let ws = fx.root.join("ws");
+    assert_eq!(std::fs::read_to_string(ws.join("base.txt")).unwrap().replace("\r\n", "\n"), "hi\nmain\n");
+    assert!(worktree_ids(&fx).is_empty());
+    // The role worked in the worktree, told what to do.
+    let seen = fake.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].0.ends_with("main-a"), "{:?}", seen[0].0);
+    assert!(seen[0].1.contains("git rebase main") && seen[0].1.contains("#a") && seen[0].1.contains("both sides"), "{}", seen[0].1);
+    // The ledger and the budget know about it; nobody was asked.
+    assert!(d.b.ledger.iter().any(|l| l.item == "a" && l.status.is_none() && l.summary.contains("resolved automatically")), "{:?}", d.b.ledger);
+    assert!(d.b.ledger.iter().any(|l| l.item == "a" && l.status == Some(ItemStatus::Succeeded)));
+    assert!((r.cost_usd - 0.25).abs() < 1e-9 && (d.b.spent() - 0.25).abs() < 1e-9, "{} {}", r.cost_usd, d.b.spent());
+    assert!(fx.engine.questions().open_all().is_empty());
+    let log = fx.mgr.shared.store.read_log("demo", "main", 100);
+    assert!(log.iter().any(|l| l.op == "item.resolving") && log.iter().any(|l| l.op == "item.resolved"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_that_stays_asks_after_one_automatic_attempt() {
+    for (tag, how) in [("resolve-shrug", Resolver::Shrug), ("resolve-fail", Resolver::Fail)] {
+        let fx = fixture_in(tag, true);
+        let (mut d, fake) = conflicting(&fx, how);
+        until(&mut d, |d| d.b.items["a"].status == ItemStatus::MergeConflict).await;
+        let a = &d.b.items["a"];
+        assert_eq!(a.resolutions.len(), 1, "one automatic attempt per merge");
+        let expect = if how == Resolver::Shrug { AttemptStatus::Succeeded } else { AttemptStatus::Failed };
+        assert_eq!(a.resolutions[0].status, expect);
+        assert!(a.question.is_some());
+        let q = open_question(&fx);
+        assert_eq!(q.options, ["retry merge", "leave for manual", "skip"]);
+        assert!(d.b.ledger.iter().any(|l| l.item == "a" && l.status.is_none()), "{:?}", d.b.ledger);
+        assert_eq!(fake.seen.lock().unwrap().len(), 1);
+        assert!(worktree_ids(&fx).contains(&"coder/main-a".to_string()), "the worktree is kept");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_auto_resolve_a_conflict_asks_at_once() {
+    let fx = fixture_in("resolve-off", true);
+    let (mut d, fake) = conflicting(&fx, Resolver::Resolve);
+    d.mutate(Op::Update(BacklogPatch { settings: Some(serde_json::json!({"auto_resolve_conflicts": false})), ..Default::default() }), None, "u").unwrap();
+    until(&mut d, |d| d.b.items["a"].status == ItemStatus::MergeConflict).await;
+    assert!(d.b.items["a"].resolutions.is_empty());
+    assert!(fake.seen.lock().unwrap().is_empty());
+    assert!(d.b.items["a"].question.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_or_stopping_ends_the_automatic_resolution() {
+    assert!(BacklogSettings::default().auto_resolve_conflicts, "on by default");
+    // Cancel: the run is cancelled and so is the item.
+    let fx = fixture_in("resolve-cancel", true);
+    let (mut d, _fake) = conflicting(&fx, Resolver::Hang);
+    until(&mut d, |d| d.b.items["a"].running_resolution().is_some()).await;
+    let run = d.b.items["a"].resolutions[0].run_id.clone().unwrap();
+    d.mutate(Op::Cancel("a".into()), None, "u").unwrap();
+    let a = &d.b.items["a"];
+    assert_eq!((a.status, a.resolutions[0].status), (ItemStatus::Cancelled, AttemptStatus::Cancelled));
+    assert!(d.b.ledger.iter().any(|l| l.item == "a" && l.status == Some(ItemStatus::Cancelled)));
+    for _ in 0..200 {
+        if fx.engine.run_status(&run).is_some_and(|s| s.is_terminal()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(fx.engine.run_status(&run), Some(crate::model::RunStatus::Cancelled));
+    // Stop: the merge waits for the user.
+    let fx = fixture_in("resolve-stop", true);
+    let (mut d, _fake) = conflicting(&fx, Resolver::Hang);
+    until(&mut d, |d| d.b.items["a"].running_resolution().is_some()).await;
+    d.mutate(Op::Stop, None, "u").unwrap();
+    let a = &d.b.items["a"];
+    assert_eq!((a.status, a.resolutions[0].status), (ItemStatus::MergeConflict, AttemptStatus::Cancelled));
+    assert!(a.question.is_some());
+}

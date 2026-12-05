@@ -20,6 +20,7 @@ export function BacklogSettingsModal({ backlog, onClose, onSave }: { backlog: Ba
   const [keepOpen, setKeepOpen] = useState(s.keep_open);
   const [notify, setNotify] = useState<string>(s.notify);
   const [yieldTo, setYieldTo] = useState(s.yield_to_interactive);
+  const [autoResolve, setAutoResolve] = useState(s.auto_resolve_conflicts ?? true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const submit = async () => {
@@ -36,6 +37,7 @@ export function BacklogSettingsModal({ backlog, onClose, onSave }: { backlog: Ba
         keep_open: keepOpen,
         notify: notify as BacklogSettings["notify"],
         yield_to_interactive: yieldTo,
+        auto_resolve_conflicts: autoResolve,
       });
       onClose();
     } catch (e) {
@@ -97,6 +99,9 @@ export function BacklogSettingsModal({ backlog, onClose, onSave }: { backlog: Ba
       </label>
       <label className="small">
         <input type="checkbox" checked={yieldTo} onChange={(e) => setYieldTo(e.target.checked)} /> Don't start items while the agent slots are full
+      </label>
+      <label className="small">
+        <input type="checkbox" checked={autoResolve} onChange={(e) => setAutoResolve(e.target.checked)} /> When a merge conflicts, let the item's role try to resolve it once before asking me
       </label>
       {err && <div className="callout error small">{err}</div>}
       <div className="pv-row">

@@ -83,6 +83,9 @@ pub struct BacklogSettings {
     pub keep_open: bool,
     pub notify: NotifyLevel,
     pub yield_to_interactive: bool,
+    /// When merging a worktree hits rebase conflicts, let the item's role resolve them once
+    /// (a worker run in the worktree) before asking the user (docs/design/backlog.md, 6.3).
+    pub auto_resolve_conflicts: bool,
 }
 
 impl Default for BacklogSettings {
@@ -98,6 +101,7 @@ impl Default for BacklogSettings {
             keep_open: true,
             notify: NotifyLevel::All,
             yield_to_interactive: true,
+            auto_resolve_conflicts: true,
         }
     }
 }
@@ -258,6 +262,10 @@ pub struct Item {
     pub blocked_by: Option<String>,
     #[serde(default)]
     pub attempts: Vec<Attempt>,
+    /// Automatic resolutions of merge conflicts (worker runs in the item's worktree); `n` is the
+    /// attempt whose work was being merged. Their cost counts toward the budget.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolutions: Vec<Attempt>,
     #[serde(default)]
     pub outputs: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -285,8 +293,14 @@ impl Item {
         self.attempts.iter().filter(|a| a.status != AttemptStatus::Interrupted).count() as u32
     }
 
+    /// The cost of the attempts and of the automatic conflict resolutions.
     pub fn cost_usd(&self) -> f64 {
-        self.attempts.iter().map(|a| a.cost_usd).sum::<f64>() + 0.0 // an empty sum is -0.0
+        self.attempts.iter().chain(&self.resolutions).map(|a| a.cost_usd).sum::<f64>() + 0.0 // an empty sum is -0.0
+    }
+
+    /// The automatic conflict resolution that is running, if any.
+    pub fn running_resolution(&self) -> Option<&Attempt> {
+        self.resolutions.last().filter(|r| r.status == AttemptStatus::Running)
     }
 }
 

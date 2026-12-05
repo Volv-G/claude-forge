@@ -22,6 +22,15 @@ fn invalid(m: impl Into<String>) -> EngineError {
 fn conflict(m: impl Into<String>) -> EngineError {
     EngineError::Conflict(m.into())
 }
+/// The words of the error `merge_worktree` returns when the rebase hit conflicts.
+const REBASE_CONFLICTS: &str = "hit conflicts in:";
+
+/// The merge of a worktree was refused because rebasing its branch onto the base hit conflicts
+/// (not for another reason such as a dirty checkout): the worker can resolve it in the worktree.
+pub fn is_rebase_conflict(e: &EngineError) -> bool {
+    matches!(e, EngineError::Conflict(m) if m.contains(REBASE_CONFLICTS))
+}
+
 fn internal(e: anyhow::Error) -> EngineError {
     EngineError::Invalid { message: format!("{e:#}"), diagnostics: vec![] }
 }

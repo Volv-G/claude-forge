@@ -38,7 +38,7 @@ impl crate::mcp::ToolSet for BacklogTools {
         let id = st("backlog id (default `main`)");
         let project = st("project id");
         let rev = json!({"type": "integer", "description": "fail with a conflict when the backlog is no longer at this revision"});
-        let settings = json!({"type": "object", "description": "settings to change: max_concurrency, lanes ({lane: n}), on_failure, merge, base, budget_usd, max_worktrees, keep_open, notify (all|failures|none), yield_to_interactive"});
+        let settings = json!({"type": "object", "description": "settings to change: max_concurrency, lanes ({lane: n}), on_failure, merge, base, budget_usd, max_worktrees, keep_open, notify (all|failures|none), yield_to_interactive, auto_resolve_conflicts (default true: a merge that hits rebase conflicts lets the item's role resolve them once before asking)"});
         if self.overseer {
             return vec![
                 tool(

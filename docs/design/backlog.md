@@ -85,6 +85,7 @@ pub struct BacklogSettings {
     pub keep_open: bool,             // true (default): when empty, wait for new items (Idle) instead of Done
     pub notify: NotifyLevel,         // All (default, coalesced) | Failures | None
     pub yield_to_interactive: bool,  // default true: don't start while the agent slots are full (section 10)
+    pub auto_resolve_conflicts: bool,// default true: a merge that hits rebase conflicts lets the item's role resolve them once (6.3)
 }
 
 pub struct Item {
@@ -102,6 +103,7 @@ pub struct Item {
     pub max_attempts: u32,           // default 1 (interrupted attempts don't count, section 6.5)
     pub status: ItemStatus,
     pub attempts: Vec<Attempt>,      // {n, run_id, started_at, ended_at, status, error, cost_usd}
+    pub resolutions: Vec<Attempt>,   // automatic conflict resolutions (6.3); n = the attempt whose merge they fixed
     pub outputs: Value,              // the last successful attempt's run outputs
     pub summary: Option<String>,     // ≤ 1 KB, see section 7
     pub worktree: Option<String>,    // set when the backlog created/assigned one
@@ -290,8 +292,29 @@ The driver follows `GlobalEvent::Run` for its inner run ids (a run-id → item m
 | policy | effect |
 |---|---|
 | `Never` | the worktree stays; Prime or the user merges or removes it |
-| `OnSuccess` | `Merging` → `engine.merge_worktree(id, keep: false)`. Conflicts or a refusal (dirty, base checked out with changes) → `MergeConflict` + ask (retry merge / leave for manual / skip). |
+| `OnSuccess` | `Merging` → `engine.merge_worktree(id, keep: false)`. Rebase conflicts → one automatic resolution first (below). Unresolved conflicts or a refusal (dirty, base checked out with changes) → `MergeConflict` + ask (retry merge / leave for manual / skip). |
 | `Ask` (default) | a non-blocking question "merge `<branch>` (N commits) into `<base>`?" with options merge / keep / abandon; the item is `WaitingForHuman`, and dependents wait |
+
+**Automatic conflict resolution** (`auto_resolve_conflicts`, default true). When a merge (any of the
+policies above, or the `merge` operation) is refused because rebasing the branch onto its base hit conflicts,
+the driver first tries once to have them resolved, before it asks:
+
+- It starts a one-node worker run (`worker_runs::start_worker_run_with_outputs`, origin `backlog`, label
+  `<backlog>/<item>`) of the item's role in the item's worktree. The role is the one of a role item, else the
+  one of `NewWorktree`, else the owner of the worktree. The prompt asks it to rebase onto the base branch,
+  resolve the conflicts keeping the intent of both sides, run the targeted tests of the touched parts, finish
+  the rebase and leave the tree clean (no merge into the base, no push).
+- The item stays `Merging`, so its checkout stays taken, and `blocked_by` says that the role is resolving.
+  The run is recorded in `item.resolutions`. The driver doesn't wait for it: the run's end arrives like an
+  attempt's (event, or reconciliation).
+- Its cost counts toward `budget_usd` (live, like an attempt's), and no resolution starts once the budget is spent.
+- When the run ends, a ledger entry without a status records the outcome. A successful run retries the merge
+  once, without another resolution. If that merge still fails, or the run failed or was cancelled, the
+  existing flow follows: `MergeConflict` and the question (retry merge / leave for manual / skip).
+- At most one automatic attempt per merge. A later `retry merge` is a new merge and may try once more.
+- Refusals that aren't rebase conflicts (a dirty checkout of the base, nothing to merge) go to the question at once.
+- Cancelling the item cancels the run and the item. Stopping the backlog cancels the run, and the item becomes
+  `MergeConflict` with the question.
 
 **Dependents and merging:** with `OnSuccess`/`Ask`, an item counts as *satisfied* for its dependents only after the merge, so later items branch from a base that contains its work. With `Never`, it is satisfied on success, and the user is responsible for the base.
 

@@ -17,6 +17,7 @@ fn item(id: &str) -> Item {
         status: ItemStatus::Queued,
         blocked_by: None,
         attempts: vec![],
+        resolutions: vec![],
         outputs: serde_json::Value::Null,
         summary: None,
         worktree: None,

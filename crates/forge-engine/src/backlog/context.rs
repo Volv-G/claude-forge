@@ -77,7 +77,8 @@ fn ledger_text(b: &Backlog, skip_item: Option<&str>, max: usize) -> String {
         .map(|e| {
             let what = if e.note { "note".to_string() } else { e.status.map(|s| format!("{s:?}").to_lowercase()).unwrap_or_default() };
             let text = if e.summary.is_empty() { String::new() } else { format!(": {}", e.summary) };
-            format!("#{} {} ({what}){text}", e.item, e.title)
+            let what = if what.is_empty() { String::new() } else { format!(" ({what})") };
+            format!("#{} {}{what}{text}", e.item, e.title)
         })
         .collect::<Vec<_>>()
         .join("\n")

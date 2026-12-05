@@ -361,6 +361,12 @@ GET    /api/projects/{id}/backlogs/{b}/log?limit=       the audit log {rev,ts,ac
 success_when?, max_attempts?, context_input?}`; arguments and prompts are templates (`{{ items.<id>.outputs.x }}`), `place` is `main`,
 `{new_worktree: {role, name?}}` or `{worktree: {id}}`. `merge` and `keep` decide an item that waits for the merge decision.
 
+`settings` (in POST and PATCH; PATCH replaces only the keys given): `max_concurrency`, `lanes` (`{lane: n}`), `on_failure`, `merge`,
+`base`, `budget_usd`, `max_worktrees`, `keep_open`, `notify` (`all|failures|none`), `yield_to_interactive`, `auto_resolve_conflicts`
+(default true: when a merge hits rebase conflicts, a worker run of the item's role in its worktree tries once to resolve them before
+the item becomes `merge_conflict` and the user is asked; the run is listed in the item's `resolutions` and its cost counts toward
+`budget_usd`).
+
 ### Pins
 
 Pinned resources (see [design/pins.md](design/pins.md)): a short shared list per project, and one for the overseer.
