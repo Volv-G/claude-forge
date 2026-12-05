@@ -1,5 +1,6 @@
 //! Pipelines and reusable components loaded from directories of YAML/JSON files.
 
+use forge_pipeline::library::{ORIGIN_BUILTIN, ORIGIN_LIBRARY, ORIGIN_PROJECT};
 use forge_pipeline::validate::{validate_component, ComponentLibrary, Diagnostic};
 use forge_pipeline::view::{graph_view, GraphView};
 use forge_pipeline::{parse_component, ComponentSpec, InputSpec};
@@ -18,9 +19,15 @@ pub struct FileLibrary {
     pub component_dirs: Vec<PathBuf>,
     /// Also offer these built-in pipelines, `(name, yaml)`; a file of the same name wins.
     pub builtin: &'static [(&'static str, &'static str)],
+    /// How many of the leading `pipeline_dirs` are a project's own (their pipelines are
+    /// "project copies" in diagnostics; see [`ComponentLibrary::origin`]).
+    pub project_dirs: usize,
     pipelines: OnceLock<Vec<Entry>>,
     components: OnceLock<Vec<Entry>>,
 }
+
+/// The path recorded for built-in pipelines.
+const BUILTIN_PATH: &str = "(built in)";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PipelineEntry {
@@ -65,7 +72,13 @@ fn file_stem(p: &Path) -> String {
 
 impl FileLibrary {
     pub fn new(pipeline_dirs: Vec<PathBuf>, component_dirs: Vec<PathBuf>, builtin: &'static [(&'static str, &'static str)]) -> Self {
-        FileLibrary { pipeline_dirs, component_dirs, builtin, pipelines: OnceLock::new(), components: OnceLock::new() }
+        FileLibrary { pipeline_dirs, component_dirs, builtin, project_dirs: 0, pipelines: OnceLock::new(), components: OnceLock::new() }
+    }
+
+    /// Mark the first `n` pipeline directories as the project's own.
+    pub fn with_project_dirs(mut self, n: usize) -> Self {
+        self.project_dirs = n;
+        self
     }
 
     fn load(path: &Path) -> (String, Result<ComponentSpec, String>) {
@@ -99,7 +112,7 @@ impl FileLibrary {
             let mut out = Self::entries(&self.pipeline_dirs);
             for (name, yaml) in self.builtin {
                 if !out.iter().any(|(n, ..)| n == name) {
-                    out.push((name.to_string(), PathBuf::from("(built in)"), yaml.to_string(), parse_component(yaml)));
+                    out.push((name.to_string(), PathBuf::from(BUILTIN_PATH), yaml.to_string(), parse_component(yaml)));
                 }
             }
             out
@@ -155,5 +168,46 @@ impl ComponentLibrary for FileLibrary {
             .chain(self.pipeline_entries())
             .find(|(n, ..)| n == name)
             .and_then(|(_, _, _, spec)| spec.clone().ok())
+    }
+
+    /// The same lookup as `get`: components, then pipelines (directories in order, then built-ins).
+    fn origin(&self, name: &str) -> Option<&'static str> {
+        if self.component_entries().iter().any(|(n, ..)| n == name) {
+            return Some(ORIGIN_LIBRARY);
+        }
+        let (_, path, ..) = self.pipeline_entries().iter().find(|(n, ..)| n == name)?;
+        Some(if path.as_os_str() == BUILTIN_PATH {
+            ORIGIN_BUILTIN
+        } else if self.pipeline_dirs.iter().take(self.project_dirs).any(|d| path.starts_with(d)) {
+            ORIGIN_PROJECT
+        } else {
+            ORIGIN_LIBRARY
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_names_the_copy() {
+        let root = std::env::temp_dir().join(format!("forge-lib-origin-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let (project, shared) = (root.join("project"), root.join("shared"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        let pipeline = "nodes:\n  a: { task: { script: x } }\n";
+        std::fs::write(project.join("mine.yaml"), pipeline).unwrap();
+        std::fs::write(shared.join("theirs.yaml"), pipeline).unwrap();
+        std::fs::write(shared.join("mine.yaml"), pipeline).unwrap(); // shadowed by the project copy
+        static BUILTIN: &[(&str, &str)] = &[("core", "nodes:\n  a: { task: { script: x } }\n"), ("theirs", "nodes:\n  a: { task: { script: y } }\n")];
+        let lib = FileLibrary::new(vec![project.clone(), shared.clone()], vec![], BUILTIN).with_project_dirs(1);
+        assert_eq!(lib.origin("mine"), Some(ORIGIN_PROJECT));
+        assert_eq!(lib.origin("theirs"), Some(ORIGIN_LIBRARY));
+        assert_eq!(lib.origin("core"), Some(ORIGIN_BUILTIN));
+        assert_eq!(lib.origin("nope"), None);
+        // Without project directories nothing is a project copy.
+        assert_eq!(FileLibrary::new(vec![project, shared], vec![], BUILTIN).origin("mine"), Some(ORIGIN_LIBRARY));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

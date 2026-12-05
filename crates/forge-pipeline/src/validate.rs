@@ -1,7 +1,7 @@
 //! Static validation of pipelines (graph model v2).
 
 use crate::expr::PathSeg;
-use crate::graph::{resolve_node, InputSource, NodeImpl, ResolvedNode};
+use crate::graph::{pipeline_label, resolve_node, InputSource, NodeImpl, ResolvedNode};
 use crate::spec::{is_valid_node_id, ComponentSpec, ImplRef, InputSpec, NodeKind};
 use crate::template::Template;
 use crate::wire::{parse_wire, PIPELINE};
@@ -28,7 +28,23 @@ pub fn is_blocking(_: &Diagnostic) -> bool {
     true
 }
 
+/// How deep pipelines may nest through `pipeline:` nodes (a child run has depth 1).
+pub const MAX_PIPELINE_DEPTH: usize = 4;
+
+/// Where validation is in a chain of sub-pipelines.
+struct Nesting {
+    /// Pipeline names, outermost first (the root only when it has a name).
+    chain: Vec<String>,
+    /// Nesting level of the graph being validated (the root is 0).
+    depth: usize,
+}
+
 pub fn validate_component(spec: &ComponentSpec, lib: &dyn ComponentLibrary) -> Vec<Diagnostic> {
+    let mut nesting = Nesting { chain: spec.name.iter().cloned().collect(), depth: 0 };
+    validate_nested(spec, lib, &mut nesting)
+}
+
+fn validate_nested(spec: &ComponentSpec, lib: &dyn ComponentLibrary, nesting: &mut Nesting) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let mut seen = BTreeSet::new();
     for i in &spec.body.inputs {
@@ -44,9 +60,9 @@ pub fn validate_component(spec: &ComponentSpec, lib: &dyn ComponentLibrary) -> V
     }
     match spec.body.implementation() {
         Err(e) => push(&mut diags, "", e),
-        Ok(ImplRef::Graph { nodes, output_values }) => validate_graph(nodes, output_values, &spec.body.inputs, lib, &mut diags),
+        Ok(ImplRef::Graph { nodes, output_values }) => validate_graph(nodes, output_values, &spec.body.inputs, lib, nesting, &mut diags),
         Ok(_) => match spec.as_graph() {
-            Ok((nodes, output_values)) => validate_graph(&nodes, &output_values, &spec.body.inputs, lib, &mut diags),
+            Ok((nodes, output_values)) => validate_graph(&nodes, &output_values, &spec.body.inputs, lib, nesting, &mut diags),
             Err(e) => push(&mut diags, "", e),
         },
     }
@@ -75,7 +91,8 @@ fn impl_templates(imp: &NodeImpl) -> Vec<(&'static str, String)> {
             out.extend(a.worker.clone().map(|s| ("role", s)));
             out.extend(a.env.values().cloned().map(|s| ("env", s)));
         }
-        NodeImpl::Any(_) => {}
+        // Sub-pipeline inputs are wires or literals, never templates.
+        NodeImpl::Any(_) | NodeImpl::Pipeline { .. } => {}
     }
     out
 }
@@ -139,6 +156,56 @@ fn check_impl(diags: &mut Vec<Diagnostic>, path: &str, rn: &ResolvedNode) {
                 push(diags, path, "`max_activations` must be at least 1");
             }
         }
+        NodeImpl::Pipeline { .. } => {} // checked by `check_subpipeline`
+    }
+}
+
+/// Sub-pipeline nodes: no cycles, bounded depth, refused targets, and the
+/// referenced pipeline must itself be valid.
+fn check_subpipeline(diags: &mut Vec<Diagnostic>, path: &str, id: &str, rn: &ResolvedNode, lib: &dyn ComponentLibrary, nesting: &mut Nesting) {
+    let Some((name, spec)) = rn.pipeline() else { return };
+    let trail = |nesting: &Nesting| nesting.chain.iter().map(String::as_str).chain(std::iter::once(name)).collect::<Vec<_>>().join(" → ");
+    if nesting.chain.iter().any(|n| n == name) {
+        push(diags, path, format!("pipeline cycle: {}", trail(nesting)));
+        return;
+    }
+    if nesting.depth + 1 > MAX_PIPELINE_DEPTH {
+        push(diags, path, format!("pipelines nest deeper than {MAX_PIPELINE_DEPTH} levels: {}", trail(nesting)));
+        return;
+    }
+    if let (true, Some(input)) = (name == "self-improve", rn.input("scope")) {
+        // `scope: all` must stay a project-less run that the overseer or a prime-role user starts.
+        // Unset (unwired or `null`) means the inner default.
+        let scope = match &input.source {
+            InputSource::Literal(Value::Null) | InputSource::Unwired => input.default.clone(),
+            InputSource::Literal(v) => Some(v.clone()),
+            InputSource::Wire(_) => None,
+        };
+        if scope.as_ref().and_then(Value::as_str) != Some("project") {
+            push(diags, path, "`self-improve` can only run as a sub-pipeline with `scope` set to the literal `project` (`scope: all` must stay a run of its own)");
+        }
+    }
+    let label = pipeline_label(name, lib);
+    nesting.chain.push(name.to_string());
+    nesting.depth += 1;
+    let inner = validate_nested(spec, lib, nesting);
+    nesting.depth -= 1;
+    nesting.chain.pop();
+    for d in inner.iter().filter(|d| is_blocking(d)) {
+        let at = if d.path == "/" { String::new() } else { format!("{}: ", d.path) };
+        push(diags, path, format!("{label} (node `{id}`) is invalid: {at}{}", d.message));
+    }
+}
+
+/// The error for a wire that reads an output its source node doesn't have.
+fn missing_output(src_id: &str, src: &ResolvedNode, output: &str, reader: &str, lib: &dyn ComponentLibrary) -> String {
+    match src.pipeline() {
+        // Name the copy, so the user knows whether to fix their project copy or the built-in.
+        Some((name, _)) => format!("output `{output}` of {} doesn't exist (read by {reader})", pipeline_label(name, lib)),
+        None => {
+            let outs: Vec<&str> = src.outputs.iter().map(|o| o.name.as_str()).collect();
+            format!("node `{src_id}` has no output `{output}` (outputs: {})", outs.join(", "))
+        }
     }
 }
 
@@ -147,6 +214,7 @@ fn validate_graph(
     output_values: &IndexMap<String, Value>,
     pipeline_inputs: &[InputSpec],
     lib: &dyn ComponentLibrary,
+    nesting: &mut Nesting,
     diags: &mut Vec<Diagnostic>,
 ) {
     if nodes.is_empty() {
@@ -165,6 +233,7 @@ fn validate_graph(
             Err(e) => push(diags, &npath, e),
             Ok(rn) => {
                 check_impl(diags, &npath, &rn);
+                check_subpipeline(diags, &npath, id, &rn, lib, nesting);
                 match &node.component {
                     // Component bodies are checked against the component's own inputs.
                     Some(name) => {
@@ -198,8 +267,8 @@ fn validate_graph(
                 None => push(diags, &ipath, format!("unknown node `{}` in wire `{}.{}`", w.node, w.node, w.output)),
                 Some(src) => {
                     if !src.has_output(&w.output) {
-                        let outs: Vec<&str> = src.outputs.iter().map(|o| o.name.as_str()).collect();
-                        push(diags, &ipath, format!("node `{}` has no output `{}` (outputs: {})", w.node, w.output, outs.join(", ")));
+                        let reader = format!("`nodes.{id}.inputs.{}`", input.name);
+                        push(diags, &ipath, missing_output(&w.node, src, &w.output, &reader, lib));
                     }
                     edges.entry(id.to_string()).or_default().insert(w.node.clone());
                 }
@@ -220,7 +289,11 @@ fn validate_graph(
                 None if nodes.contains_key(&w.node) => {}
                 None => push(diags, &path, format!("unknown node `{}`", w.node)),
                 Some(src) if !src.has_output(&w.output) => {
-                    push(diags, &path, format!("node `{}` has no output `{}`", w.node, w.output));
+                    let msg = match src.pipeline() {
+                        Some(_) => missing_output(&w.node, src, &w.output, &format!("`output_values.{name}`"), lib),
+                        None => format!("node `{}` has no output `{}`", w.node, w.output),
+                    };
+                    push(diags, &path, msg);
                 }
                 _ => {}
             },
@@ -403,5 +476,104 @@ nodes:
         assert!(d.iter().any(|m| m.contains("missing required input `command`")), "{d:?}");
         assert!(d.iter().any(|m| m.contains("no input `bogus`")), "{d:?}");
         assert!(!d.iter().any(|m| m.contains("nodes/c")), "{d:?}");
+    }
+
+    /// A library of pipelines that all report the same copy.
+    struct Lib(HashMap<String, ComponentSpec>, &'static str);
+    impl ComponentLibrary for Lib {
+        fn get(&self, name: &str) -> Option<ComponentSpec> {
+            self.0.get(name).cloned()
+        }
+        fn origin(&self, name: &str) -> Option<&'static str> {
+            self.0.contains_key(name).then_some(self.1)
+        }
+    }
+
+    fn lib(origin: &'static str, entries: &[(&str, &str)]) -> Lib {
+        Lib(entries.iter().map(|(n, y)| (n.to_string(), parse_component(y).unwrap())).collect(), origin)
+    }
+
+    fn messages(spec: &str, lib: &Lib) -> Vec<String> {
+        validate_component(&parse_component(spec).unwrap(), lib).into_iter().map(|d| format!("{}: {}", d.path, d.message)).collect()
+    }
+
+    const DEV: &str = r#"
+name: dev
+inputs:
+  - { name: task, type: string }
+  - { name: test_command, type: string, default: "cargo test" }
+outputs:
+  - { name: done, type: boolean }
+nodes:
+  work: { task: { script: x }, inputs: { t: pipeline.task } }
+output_values:
+  done: work.exit_code
+  rounds: work.stdout
+"#;
+
+    #[test]
+    fn pipeline_nodes() {
+        let broken_inner = "name: broken\nnodes:\n  a: { task: { script: x }, inputs: { v: zzz.out } }\noutput_values: { o: a.stdout }\n";
+        let self_improve = "name: self-improve\ninputs: [{ name: scope, type: string, default: project }]\nnodes:\n  a: { task: { script: x } }\noutput_values: { o: a.stdout }\n";
+        let entries = [("dev", DEV), ("broken", broken_inner), ("self-improve", self_improve)];
+        // (outer pipeline, origin, expected diagnostic or "" for valid)
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "inputs: [{ name: t }, { name: tc, optional: true }]\nnodes:\n  d: { pipeline: dev, inputs: { task: pipeline.t, test_command: { from: pipeline.tc, required: false } } }\noutput_values: { done: d.done, rounds: d.rounds, run: d.run_id, cost: d.cost_usd }\n",
+                "built-in",
+                "",
+            ),
+            ("nodes:\n  d: { pipeline: dev, inputs: { task: { value: x }, build_command: y } }\n", "project copy", "nodes/d: pipeline `dev` (project copy) has no input `build_command`"),
+            ("nodes:\n  d: { pipeline: dev }\n", "built-in", "nodes/d: missing required input `task` of pipeline `dev` (built-in)"),
+            (
+                "nodes:\n  d: { pipeline: dev, inputs: { task: { value: x } } }\noutput_values: { r: d.reviews }\n",
+                "built-in",
+                "output_values/r: output `reviews` of pipeline `dev` (built-in) doesn't exist (read by `output_values.r`)",
+            ),
+            (
+                "nodes:\n  d: { pipeline: dev, inputs: { task: { value: x } } }\n  e: { task: { script: x }, inputs: { v: d.nope } }\n",
+                "library",
+                "nodes/e/inputs/v: output `nope` of pipeline `dev` (library) doesn't exist (read by `nodes.e.inputs.v`)",
+            ),
+            ("nodes:\n  d: { pipeline: broken }\n", "built-in", "nodes/d: pipeline `broken` (built-in) (node `d`) is invalid: nodes/a/inputs/v: unknown node `zzz`"),
+            ("nodes:\n  d: { pipeline: nope }\n", "built-in", "nodes/d: unknown pipeline `nope`"),
+            ("nodes:\n  s: { pipeline: self-improve }\n", "built-in", ""),
+            ("nodes:\n  s: { pipeline: self-improve, inputs: { scope: { value: project } } }\n", "built-in", ""),
+            ("nodes:\n  s: { pipeline: self-improve, inputs: { scope: { value: all } } }\n", "built-in", "nodes/s: `self-improve` can only run as a sub-pipeline with `scope` set to the literal `project`"),
+            ("inputs: [{ name: s }]\nnodes:\n  s: { pipeline: self-improve, inputs: { scope: pipeline.s } }\n", "built-in", "nodes/s: `self-improve` can only run"),
+        ];
+        for (spec, origin, want) in cases {
+            let d = messages(spec, &lib(origin, &entries));
+            if want.is_empty() {
+                assert!(d.is_empty(), "{spec}: {d:?}");
+            } else {
+                assert!(d.iter().any(|m| m.starts_with(want)), "{spec}: want {want:?}, got {d:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pipeline_cycles_and_depth() {
+        let refers = |name: &str, to: &str| format!("name: {name}\nnodes:\n  n: {{ pipeline: {to} }}\noutput_values: {{ r: n.run_id }}\n");
+        // a -> b -> a: reported with the path where it closes, and on the outer node.
+        let (a, b) = (refers("a", "b"), refers("b", "a"));
+        let l = lib("built-in", &[("a", &a), ("b", &b)]);
+        let d = messages(&a, &l);
+        assert!(d.iter().any(|m| m.contains("pipeline cycle: a → b → a")), "{d:?}");
+        // A pipeline referring to itself.
+        let selfref = refers("me", "me");
+        let d = messages(&selfref, &lib("built-in", &[("me", &selfref)]));
+        assert_eq!(d, ["nodes/n: pipeline cycle: me → me"]);
+        // Depth: p0 -> p1 -> ... -> p4 is fine (4 levels); p0 -> ... -> p5 is not.
+        let leaf = "nodes:\n  a: { task: { script: x } }\noutput_values: { o: a.stdout }\n";
+        let chain = |n: usize| {
+            let mut entries: Vec<(String, String)> = (0..n).map(|i| (format!("p{i}"), refers(&format!("p{i}"), &format!("p{}", i + 1)))).collect();
+            entries.push((format!("p{n}"), leaf.to_string()));
+            let refs: Vec<(&str, &str)> = entries.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+            messages(&entries[0].1, &lib("built-in", &refs))
+        };
+        assert!(chain(4).is_empty(), "{:?}", chain(4));
+        let d = chain(5);
+        assert!(d.iter().any(|m| m.contains("pipelines nest deeper than 4 levels: p0 → p1 → p2 → p3 → p4 → p5")), "{d:?}");
     }
 }

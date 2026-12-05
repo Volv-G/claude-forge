@@ -220,7 +220,7 @@ pub(super) fn finish_run(ctx: &RunCtx, status: ExecStatus, outputs: Value, out_e
                 let failed: Vec<String> = r
                     .executions
                     .values()
-                    .filter(|e| e.status == ExecStatus::Failed && matches!(e.kind, ExecKind::Task | ExecKind::Agent | ExecKind::If | ExecKind::Any))
+                    .filter(|e| e.status == ExecStatus::Failed && matches!(e.kind, ExecKind::Task | ExecKind::Agent | ExecKind::If | ExecKind::Any | ExecKind::Subpipeline))
                     .map(|e| e.id.clone())
                     .collect();
                 Some(if failed.is_empty() { "run failed".into() } else { format!("failed: {}", failed.join(", ")) })
@@ -363,6 +363,7 @@ pub(super) fn run_impl(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<ResolvedNode>,
             NodeImpl::Task(t) | NodeImpl::If(t) => run_task(&ctx, &exec_id, t, &rn.declared_outputs, scope, cancel).await,
             NodeImpl::Agent(a) => run_agent(&ctx, &exec_id, a, &rn.declared_outputs, scope, cancel).await,
             NodeImpl::Any(_) => Outcome::failed(Value::Null, "an `any` node has nothing to run"),
+            NodeImpl::Pipeline { name, .. } => Outcome::failed(Value::Null, format!("sub-pipeline nodes can't run yet (pipeline `{name}`)")),
         }
     }
     .boxed()

@@ -472,12 +472,12 @@ impl Engine {
     pub fn project_library(&self, project: &str) -> FileLibrary {
         let mut pipeline_dirs = vec![self.inner.projects.pipelines_dir(project)];
         pipeline_dirs.extend(self.inner.config.pipeline_dirs.iter().cloned());
-        FileLibrary::new(pipeline_dirs, self.inner.config.component_dirs.clone(), BUILTIN_PIPELINES)
+        FileLibrary::new(pipeline_dirs, self.inner.config.component_dirs.clone(), BUILTIN_PIPELINES).with_project_dirs(1)
     }
 
     /// Only the project's own pipelines.
     pub fn project_pipelines(&self, project: &str) -> FileLibrary {
-        FileLibrary::new(vec![self.inner.projects.pipelines_dir(project)], self.inner.config.component_dirs.clone(), &[])
+        FileLibrary::new(vec![self.inner.projects.pipelines_dir(project)], self.inner.config.component_dirs.clone(), &[]).with_project_dirs(1)
     }
 
     /// Validate pipeline text as it would be validated inside `project`.

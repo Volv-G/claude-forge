@@ -39,6 +39,9 @@ pub struct GraphNode {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component: Option<String>,
+    /// Sub-pipeline nodes: the referenced pipeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub inputs: Vec<GraphPort>,
@@ -116,12 +119,18 @@ fn node_view(id: &str, rn: &ResolvedNode) -> GraphNode {
         NodeImpl::Task(t) | NodeImpl::If(t) => (serde_json::to_value(t).unwrap_or(Value::Null), None),
         NodeImpl::Agent(a) => (serde_json::to_value(a).unwrap_or(Value::Null), None),
         NodeImpl::Any(a) => (serde_json::to_value(a).unwrap_or(Value::Null), Some(a.max_activations)),
+        // The inner pipeline's description and interface.
+        NodeImpl::Pipeline { spec, .. } => (
+            serde_json::json!({ "description": spec.description, "inputs": spec.body.inputs, "outputs": rn.declared_outputs }),
+            None,
+        ),
     };
     GraphNode {
         id: id.to_string(),
         kind: rn.kind,
         name: rn.display_name.clone().unwrap_or_else(|| id.to_string()),
         component: rn.component.clone(),
+        pipeline: rn.pipeline().map(|(name, _)| name.to_string()),
         description: rn.description.clone(),
         inputs,
         outputs,
@@ -209,5 +218,24 @@ output_values: { last: check.ok, lit: 5 }
     fn unresolvable_node_is_an_error() {
         let spec = parse_component("nodes:\n  a: { component: nope }\n").unwrap();
         assert!(graph_view(&spec, &EmptyLibrary).unwrap_err().contains("unknown component"));
+    }
+
+    #[test]
+    fn pipeline_node_names_the_inner_pipeline() {
+        let mut lib: std::collections::HashMap<String, ComponentSpec> = std::collections::HashMap::new();
+        lib.insert(
+            "inner".into(),
+            parse_component("description: the inner one\ninputs: [{ name: task, type: string }]\nnodes:\n  a: { task: { script: x } }\noutput_values: { done: a.exit_code }\n").unwrap(),
+        );
+        let spec = parse_component("nodes:\n  dev: { pipeline: inner, inputs: { task: pipeline.t } }\n").unwrap();
+        let g = graph_view(&spec, &lib).unwrap();
+        let dev = &g.nodes[0];
+        assert_eq!((dev.kind, dev.pipeline.as_deref()), (NodeKind::Pipeline, Some("inner")));
+        assert_eq!(dev.config["description"], "the inner one");
+        assert_eq!(dev.config["inputs"][0]["name"], "task");
+        assert_eq!(dev.config["outputs"][0]["name"], "done");
+        assert_eq!(dev.outputs.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["done", "run_id", "status", "cost_usd", "enabled"]);
+        let json = serde_json::to_value(dev).unwrap();
+        assert_eq!((json["kind"].as_str(), json["pipeline"].as_str()), (Some("pipeline"), Some("inner")));
     }
 }

@@ -110,6 +110,8 @@ pub enum ExecKind {
     Agent,
     If,
     Any,
+    /// A sub-pipeline node: runs another pipeline as a child run.
+    Subpipeline,
     /// Executions recorded by the pre-v2 graph model (graph/loop/iteration).
     #[serde(other)]
     Legacy,
@@ -122,6 +124,7 @@ impl From<forge_pipeline::NodeKind> for ExecKind {
             forge_pipeline::NodeKind::Agent => ExecKind::Agent,
             forge_pipeline::NodeKind::If => ExecKind::If,
             forge_pipeline::NodeKind::Any => ExecKind::Any,
+            forge_pipeline::NodeKind::Pipeline => ExecKind::Subpipeline,
         }
     }
 }

@@ -4,8 +4,9 @@
 //! A pipeline is a graph of *nodes*. Every node has named inputs and outputs;
 //! data moves only along *wires* (`<node>.<output>` plus an optional JSON path,
 //! or `pipeline.<input>`). Node kinds: `task`, `agent`, `component`, `if` (a
-//! script with a primary/negative output) and `any` (fires each time one of its
-//! inputs receives a value; the only way to close a cycle, i.e. a loop).
+//! script with a primary/negative output), `any` (fires each time one of its
+//! inputs receives a value; the only way to close a cycle, i.e. a loop) and
+//! `pipeline` (a sub-pipeline: runs another pipeline by name as a child run).
 
 use indexmap::IndexMap;
 use serde::de::Error as _;
@@ -276,6 +277,10 @@ pub struct NodeSpec {
     /// Name of a library component. Mutually exclusive with an inline implementation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component: Option<String>,
+    /// Name of a pipeline to run as a sub-pipeline (a child run per activation).
+    /// Mutually exclusive with `component` and an inline implementation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskImpl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -287,7 +292,7 @@ pub struct NodeSpec {
     /// Input name -> wire (or literal). `enabled` is the special skip input.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub inputs: IndexMap<String, InputWire>,
-    /// Component nodes: the component's inputs (same as `inputs`).
+    /// Component and pipeline nodes: the inner inputs (same as `inputs`).
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub arguments: IndexMap<String, InputWire>,
     /// Declared outputs (task/agent/if nodes).
@@ -306,6 +311,7 @@ pub struct NodeSpec {
 /// The implementation a graph node names (see [`NodeSpec::implementation`]).
 pub enum NodeImplRef<'a> {
     Component(&'a str),
+    Pipeline(&'a str),
     Task(&'a TaskImpl),
     Agent(&'a AgentImpl),
     If(&'a TaskImpl),
@@ -313,8 +319,8 @@ pub enum NodeImplRef<'a> {
 }
 
 impl NodeSpec {
-    /// The one implementation of this node: a library component or exactly one
-    /// inline `task`/`agent`/`if`/`any`. The error says what is wrong.
+    /// The one implementation of this node: a library component, a pipeline, or
+    /// exactly one inline `task`/`agent`/`if`/`any`. The error says what is wrong.
     pub fn implementation(&self) -> Result<NodeImplRef<'_>, String> {
         let mut inline: Vec<NodeImplRef<'_>> = Vec::new();
         if let Some(t) = &self.task {
@@ -329,17 +335,24 @@ impl NodeSpec {
         if let Some(a) = &self.any {
             inline.push(NodeImplRef::Any(a));
         }
-        match &self.component {
-            Some(name) => {
+        match (&self.component, &self.pipeline) {
+            (Some(_), Some(_)) => Err("a node takes either `component` or `pipeline`, not both".into()),
+            (Some(name), None) => {
                 if !inline.is_empty() {
                     return Err("a node takes either `component` or an inline implementation, not both".into());
                 }
                 Ok(NodeImplRef::Component(name))
             }
-            None => match inline.len() {
-                0 => Err("no implementation: give one of `task`, `agent`, `if`, `any` or `component`".into()),
+            (None, Some(name)) => {
+                if !inline.is_empty() {
+                    return Err("a node takes either `pipeline` or an inline implementation, not both".into());
+                }
+                Ok(NodeImplRef::Pipeline(name))
+            }
+            (None, None) => match inline.len() {
+                0 => Err("no implementation: give one of `task`, `agent`, `if`, `any`, `component` or `pipeline`".into()),
                 1 => Ok(inline.pop().unwrap()),
-                _ => Err("more than one implementation given; use exactly one of `task`, `agent`, `if`, `any`, `component`".into()),
+                _ => Err("more than one implementation given; use exactly one of `task`, `agent`, `if`, `any`, `component`, `pipeline`".into()),
             },
         }
     }
@@ -353,7 +366,12 @@ pub enum NodeKind {
     Agent,
     If,
     Any,
+    /// A sub-pipeline: runs another pipeline by name, as a child run per activation.
+    Pipeline,
 }
+
+/// Outputs of a sub-pipeline node that an inner pipeline can't use as output names.
+pub const SUBPIPELINE_RESERVED_OUTPUTS: &[&str] = &["run_id", "status", "cost_usd", "enabled"];
 
 pub enum ImplRef<'a> {
     Task(&'a TaskImpl),
@@ -379,6 +397,8 @@ pub fn builtin_outputs(kind: NodeKind) -> &'static [(&'static str, ValueType)] {
             ("enabled", ValueType::Boolean),
         ],
         NodeKind::Any => &[("value", ValueType::Any), ("source", ValueType::String), ("count", ValueType::Integer), ("exhausted", ValueType::Boolean), ("enabled", ValueType::Boolean)],
+        // The child run of this activation, its final status and its total agent cost.
+        NodeKind::Pipeline => &[("run_id", ValueType::String), ("status", ValueType::String), ("cost_usd", ValueType::Number), ("enabled", ValueType::Boolean)],
     }
 }
 
