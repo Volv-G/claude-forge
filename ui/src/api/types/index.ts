@@ -1,5 +1,6 @@
 // The API types by domain; `import … from "../api/types"` gets all of them.
 export * from "./auth";
+export * from "./backlog";
 export * from "./chat";
 export * from "./knowledge";
 export * from "./overseer";

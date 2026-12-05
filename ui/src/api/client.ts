@@ -1,6 +1,14 @@
 import type { Activity } from "../util/activity";
 import type {
   AgentActivity,
+  Backlog,
+  BacklogChange,
+  BacklogItemAction,
+  BacklogItemInput,
+  BacklogItemPatch,
+  BacklogLogLine,
+  BacklogOutcome,
+  BacklogSummary,
   PinScope,
   PinView,
   ChatEvent,
@@ -114,6 +122,8 @@ const pinsPath = (scope: PinScope) => (scope === "overseer" ? "api/overseer/pins
 
 const enc = encodeURIComponent;
 
+const backlogPath = (project: string, id: string) => `api/projects/${enc(project)}/backlogs/${enc(id)}`;
+
 export const api = {
   me: () => request<Me>("GET", "api/auth/me"),
   login: (username: string, password: string) =>
@@ -185,6 +195,26 @@ export const api = {
     request<PinView>("PATCH", `${pinsPath(scope)}/${enc(id)}`, body),
   /** Ask GitHub (through gh on the server) for a pin's title and state; at most once per 10 minutes per pin. */
   refreshPin: (scope: PinScope, id: string) => request<PinView>("POST", `${pinsPath(scope)}/${enc(id)}/refresh`, {}),
+
+  backlogs: (project: string) => request<BacklogSummary[]>("GET", `api/projects/${enc(project)}/backlogs`),
+  backlog: (project: string, id: string) => request<Backlog>("GET", `${backlogPath(project, id)}`),
+  createBacklog: (project: string, body: { id?: string; title: string; brief?: string; settings?: Record<string, unknown> }) =>
+    request<Backlog>("POST", `api/projects/${enc(project)}/backlogs`, body),
+  /** Title, brief, settings and the state (`active`, `paused`, `stopped`). */
+  patchBacklog: (project: string, id: string, body: { title?: string; brief?: string; settings?: Record<string, unknown>; state?: string; expected_rev?: number }) =>
+    request<Backlog>("PATCH", backlogPath(project, id), body),
+  deleteBacklog: (project: string, id: string) => request<{ deleted: string }>("DELETE", backlogPath(project, id)),
+  addBacklogItems: (project: string, id: string, items: BacklogItemInput[], expectedRev?: number) =>
+    request<BacklogOutcome>("POST", `${backlogPath(project, id)}/items`, { items, expected_rev: expectedRev }),
+  editBacklogItem: (project: string, id: string, item: string, patch: BacklogItemPatch, expectedRev?: number) =>
+    request<BacklogOutcome>("PATCH", `${backlogPath(project, id)}/items/${enc(item)}`, { ...patch, expected_rev: expectedRev }),
+  removeBacklogItem: (project: string, id: string, item: string, force = false) =>
+    request<BacklogOutcome>("DELETE", `${backlogPath(project, id)}/items/${enc(item)}${force ? "?force=true" : ""}`),
+  backlogItemAction: (project: string, id: string, item: string, action: BacklogItemAction) =>
+    request<BacklogOutcome>("POST", `${backlogPath(project, id)}/items/${enc(item)}/${action}`, {}),
+  reorderBacklog: (project: string, id: string, order: string[], expectedRev?: number) =>
+    request<BacklogOutcome>("POST", `${backlogPath(project, id)}/reorder`, { order, expected_rev: expectedRev }),
+  backlogLog: (project: string, id: string, limit = 200) => request<BacklogLogLine[]>("GET", `${backlogPath(project, id)}/log?limit=${limit}`),
   unpin: (scope: PinScope, id: string) => request<{ ok: boolean }>("DELETE", `${pinsPath(scope)}/${enc(id)}`),
   pages: (id: string) => request<{ pages: PageSummary[] }>("GET", `api/projects/${enc(id)}/pages`),
   page: (id: string, page: string) => request<PageDetail>("GET", `api/projects/${enc(id)}/pages/${enc(page)}`),
@@ -450,4 +480,25 @@ export function subscribePage(projectId: string, pageId: string, h: PageStreamHa
     };
   }
   return subscribeSse(`api/projects/${enc(projectId)}/pages/${enc(pageId)}/stream`, { events });
+}
+
+export interface BacklogStreamHandlers {
+  onSnapshot: (b: Backlog) => void;
+  onChange: (c: BacklogChange) => void;
+  onConnection: (connected: boolean) => void;
+}
+
+/** Subscribe to a backlog's SSE stream (a snapshot, then one event per change). Returns an unsubscribe function. */
+export function subscribeBacklog(project: string, id: string, h: BacklogStreamHandlers): () => void {
+  if (MOCK) return () => {};
+  return subscribeSse(`${backlogPath(project, id)}/events`, {
+    onConnection: h.onConnection,
+    events: {
+      snapshot: jsonEvent<Backlog>("bad backlog snapshot", (d) => {
+        h.onSnapshot(d);
+        h.onConnection(true);
+      }),
+      event: jsonEvent<BacklogChange>("bad backlog event", h.onChange),
+    },
+  });
 }

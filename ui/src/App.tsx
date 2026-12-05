@@ -10,6 +10,7 @@ import { Login } from "./pages/Login";
 import { Users } from "./pages/Users";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { OverseerPage } from "./pages/OverseerPage";
+import { BacklogView } from "./pages/BacklogView";
 import { KnowledgePage } from "./pages/KnowledgePage";
 import { AgentView } from "./components/AgentView";
 import { ActivityIndicator } from "./components/ActivityIndicator";
@@ -83,6 +84,9 @@ function Shell() {
         break;
       case "knowledge":
         page = <KnowledgePage key={path} projectId={route.projectId} initialNote={route.note} />;
+        break;
+      case "backlog":
+        page = <BacklogView key={path} projectId={route.projectId} id={route.backlog} />;
         break;
       case "newRun":
         page = <NewRun initialPipeline={route.pipeline} projectId={route.projectId} />;

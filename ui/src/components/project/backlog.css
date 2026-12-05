@@ -1,0 +1,158 @@
+/* Backlogs: the project panel rows and the backlog view (docs/design/backlog.md, section 11). */
+.bl-row {
+  display: block;
+  padding: 6px 4px;
+  border-radius: 6px;
+  color: inherit;
+  text-decoration: none;
+}
+.bl-row:hover {
+  background: var(--hover, rgba(127, 127, 127, 0.1));
+}
+.bl-row-top,
+.bl-row-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bl-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bl-row-sub {
+  margin-top: 4px;
+  flex-wrap: wrap;
+}
+.bl-bar {
+  display: flex;
+  height: 6px;
+  min-width: 80px;
+  flex: 1;
+  border-radius: 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.bl-seg {
+  display: block;
+  height: 100%;
+  background: var(--st);
+}
+.bl-page {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bl-brief {
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.bl-brief-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bl-brief-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.bl-brief-text {
+  white-space: pre-wrap;
+  margin: 6px 0 2px;
+  font: inherit;
+}
+.bl-brief-edit textarea {
+  width: 100%;
+}
+.bl-group-h {
+  font-size: 13px;
+  margin: 8px 0 4px;
+}
+.bl-item {
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+}
+.bl-item.dragging {
+  opacity: 0.45;
+}
+.bl-item[draggable="true"] {
+  cursor: grab;
+}
+.bl-item-top,
+.bl-item-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bl-item-title {
+  text-align: left;
+}
+.bl-grip {
+  color: var(--muted, #888);
+  user-select: none;
+}
+.bl-item-sub {
+  margin-top: 2px;
+}
+.bl-item-note {
+  margin-top: 4px;
+  color: var(--muted, #888);
+}
+.bl-item-summary {
+  margin-top: 4px;
+  white-space: pre-wrap;
+}
+.bl-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.bl-two input,
+.bl-two select {
+  width: 100%;
+}
+/* The drawer slides in from the right; on phones it is the whole screen. */
+.bl-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(440px, 100vw);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg, #fff);
+  border-left: 1px solid var(--border, rgba(127, 127, 127, 0.4));
+  box-shadow: -6px 0 20px rgba(0, 0, 0, 0.18);
+}
+.bl-drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+}
+.bl-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  overflow: auto;
+}
+@media (max-width: 767px) {
+  .bl-drawer {
+    width: 100vw;
+    border-left: 0;
+  }
+  .bl-two {
+    grid-template-columns: 1fr;
+  }
+}

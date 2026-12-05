@@ -6,6 +6,7 @@ import type { Question } from "../api/types";
 import { navigate } from "../util/nav";
 import { isSendEnter } from "../util/enterKey";
 import { Markdown } from "./Markdown";
+import { backlogHref } from "../util/routes";
 import "./question.css";
 
 /** Who asked, for people: `Prime`, `worker coder`, `agent <node>`, `backlog:<backlog>/<item>`. */
@@ -175,6 +176,14 @@ function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase;
           from run{" "}
           <button className="link" onClick={() => navigate(`#/runs/${encodeURIComponent(q.asker.run_id!)}`)}>
             {q.asker.run_id}
+          </button>
+        </div>
+      )}
+      {q.asker.kind === "backlog" && q.project && q.asker.backlog && (
+        <div className="muted small">
+          in the backlog{" "}
+          <button className="link" onClick={() => navigate(backlogHref(q.project!, q.asker.backlog!.split("/")[0]))}>
+            {q.asker.backlog.split("/")[0]}
           </button>
         </div>
       )}
