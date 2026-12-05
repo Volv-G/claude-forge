@@ -185,6 +185,11 @@ pub fn plan(b: &Backlog, env: &Env) -> Vec<Effect> {
     effects
 }
 
+/// The item is queued and everything it depends on is satisfied (limits may still hold it back).
+pub fn item_ready(b: &Backlog, item: &Item) -> bool {
+    item.status == ItemStatus::Queued && matches!(dep_verdict(b, item), DepVerdict::Ready)
+}
+
 /// A dependency cycle among the items' explicit dependencies, as the ids along it.
 pub fn find_cycle<'a>(deps: &BTreeMap<&'a str, Vec<&'a str>>) -> Option<Vec<String>> {
     #[derive(Clone, Copy, PartialEq)]

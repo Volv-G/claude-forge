@@ -9,6 +9,7 @@ use super::model::*;
 use super::context::{referenced_items, Rendered};
 use super::sched::{self, Effect, Env};
 use crate::engine::Engine;
+use crate::events::{Actor, ActorKind, EventSource, EventSourceKind, ForgeEvent};
 use crate::questions::{Asker, NewQuestion, Question, QuestionStatus};
 use crate::model::{Run, RunOrigin, RunStatus};
 use crate::worker_runs::{start_worker_run_with_outputs, WorkerRunSpec};
@@ -47,6 +48,13 @@ pub(super) struct Driver {
     dirty: bool,
     /// `done` was logged for the current drained state.
     done_logged: bool,
+    /// What was last published about each item and the backlog (the bus events follow the changes).
+    published: BTreeMap<String, ItemStatus>,
+    published_state: (BacklogState, DerivedState),
+    /// Items that started since the last persist.
+    started: Vec<String>,
+    /// Why and by whom the state last changed (for `backlog.paused` / `.resumed`).
+    state_note: (String, String),
 }
 
 impl Driver {
@@ -54,7 +62,9 @@ impl Driver {
     pub(super) fn new(shared: Arc<Shared>, b: Backlog) -> Driver {
         let global = shared.engine.subscribe_global();
         let (events, _) = broadcast::channel(256);
-        Driver { shared, view: Arc::new(RwLock::new(b.clone())), b, global, events, log: Vec::new(), changed: BTreeSet::new(), dirty: false, done_logged: false }
+        let published = b.items.values().map(|i| (i.id.clone(), i.status)).collect();
+        let published_state = (b.state, b.derived_state());
+        Driver { shared, view: Arc::new(RwLock::new(b.clone())), b, global, events, log: Vec::new(), changed: BTreeSet::new(), dirty: false, done_logged: false, published, published_state, started: Vec::new(), state_note: Default::default() }
     }
 
     pub(super) fn view(&self) -> Arc<RwLock<Backlog>> {
@@ -225,6 +235,9 @@ impl Driver {
     }
 
     fn record(&mut self, actor: &str, op: &str, item: Option<&str>, detail: &str) {
+        if op == "paused" || op == "resumed" {
+            self.state_note = (detail.to_string(), actor.to_string());
+        }
         self.log.push(LogLine { rev: 0, ts: Utc::now(), actor: actor.into(), op: op.into(), item: item.map(String::from), detail: detail.into() });
         self.dirty = true;
     }
@@ -248,9 +261,83 @@ impl Driver {
         }
         self.log.clear();
         *self.view.write().unwrap() = self.b.clone();
-        let items = std::mem::take(&mut self.changed).into_iter().collect();
-        let _ = self.events.send(BacklogEvent { project, backlog: id, rev: self.b.rev, items });
+        let changed: Vec<String> = std::mem::take(&mut self.changed).into_iter().collect();
+        self.publish(&changed);
+        let _ = self.events.send(BacklogEvent { project, backlog: id, rev: self.b.rev, items: changed, state: Box::new(self.b.clone()) });
         self.dirty = false;
+    }
+
+    // -- the event bus ----------------------------------------------------------------------
+
+    /// Tell the event bus what changed (docs/events.md: `backlog.*`): items that reached a state
+    /// worth reporting, and the backlog going idle, done, paused or resumed. Only changes since
+    /// the last publish count, so nothing is reported twice.
+    fn publish(&mut self, changed: &[String]) {
+        for id in std::mem::take(&mut self.started) {
+            self.emit_item("backlog.item.started", &id, json!({}));
+        }
+        for id in changed {
+            let Some(item) = self.b.items.get(id) else {
+                self.published.remove(id);
+                continue;
+            };
+            let status = item.status;
+            if self.published.insert(id.clone(), status) == Some(status) {
+                continue;
+            }
+            match status {
+                ItemStatus::Succeeded => self.emit_item("backlog.item.succeeded", id, json!({})),
+                ItemStatus::Failed => self.emit_item("backlog.item.failed", id, json!({})),
+                ItemStatus::Cancelled => self.emit_item("backlog.item.cancelled", id, json!({})),
+                ItemStatus::Skipped => self.emit_item("backlog.item.skipped", id, json!({})),
+                ItemStatus::WaitingForHuman | ItemStatus::MergeConflict => {
+                    let reason = if status == ItemStatus::MergeConflict || item.last_attempt().is_some_and(|a| a.status == AttemptStatus::Succeeded) { "merge" } else { "failure" };
+                    let data = json!({"question_id": item.question, "reason": reason});
+                    self.emit_item("backlog.item.waiting", id, data);
+                }
+                _ => {}
+            }
+        }
+        let now = (self.b.state, self.b.derived_state());
+        let before = std::mem::replace(&mut self.published_state, now);
+        let (reason, by) = std::mem::take(&mut self.state_note);
+        let by = if by.is_empty() { "system".to_string() } else { by };
+        let ty = match (before, now) {
+            ((s0, _), (BacklogState::Paused, _)) if s0 != BacklogState::Paused => Some("backlog.paused"),
+            ((BacklogState::Paused, _), (BacklogState::Active, _)) => Some("backlog.resumed"),
+            ((_, d0), (BacklogState::Active, d)) if d != d0 && d == DerivedState::Idle => Some("backlog.idle"),
+            ((_, d0), (BacklogState::Active, d)) if d != d0 && d == DerivedState::Done => Some("backlog.done"),
+            _ => None,
+        };
+        if let Some(ty) = ty {
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            for i in self.b.items.values() {
+                *counts.entry(serde_json::to_value(i.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()).or_default() += 1;
+            }
+            let actor = if by == "system" { Actor::system() } else { Actor::new(ActorKind::User, by) };
+            self.emit(ty, actor, json!({"backlog": self.b.id, "reason": reason, "counts": counts, "cost_usd": self.b.spent()}));
+        }
+    }
+
+    fn emit_item(&self, ty: &str, id: &str, extra: Value) {
+        let Some(i) = self.b.items.get(id) else { return };
+        let a = i.last_attempt();
+        let mut data = json!({
+            "backlog": self.b.id, "item": i.id, "title": i.title, "attempt": i.attempts.len(),
+            "run_id": a.and_then(|a| a.run_id.clone()), "worktree": i.worktree,
+            "summary": i.summary.as_deref().map(|s| clip(s, MAX_SUMMARY_BYTES)),
+            "error": a.and_then(|a| a.error.as_deref()).map(|e| clip(e, MAX_SUMMARY_BYTES)),
+            "cost_usd": i.cost_usd(),
+        });
+        if let (Some(d), Some(x)) = (data.as_object_mut(), extra.as_object()) {
+            d.extend(x.clone());
+        }
+        self.emit(ty, Actor::system(), data);
+    }
+
+    fn emit(&self, ty: &str, actor: Actor, data: Value) {
+        let source = EventSource::new(EventSourceKind::Backlog, Some(self.b.id.clone()));
+        self.engine().events().emit(ForgeEvent::new(&self.b.project, source, ty, data).with_actor(actor));
     }
 
     // -- starting ---------------------------------------------------------------------------
@@ -273,6 +360,7 @@ impl Driver {
         match launched {
             Ok(run) => {
                 self.record("system", "item.started", Some(id), &format!("attempt {n}, run {}", run.id));
+                self.started.push(id.to_string());
                 // The run record is registered before this returns, so even a run that is
                 // already over is found right away instead of waiting for an event.
                 if run.status.is_terminal() {

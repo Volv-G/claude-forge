@@ -138,6 +138,18 @@ const ROUTES: &[Row] = &[
     ("POST", "/projects/{id}/chat/reset", [401, 403, 403, 400]),
     ("POST", "/projects/{id}/chat/compact", [401, 403, 403, 404]),
     ("POST", "/projects/{id}/prime/session", [401, 403, 403, 404]),
+    ("GET", "/projects/{id}/backlogs", [401, 404, 404, 404]),
+    ("POST", "/projects/{id}/backlogs", [401, 403, 404, 404]),
+    ("GET", "/projects/{id}/backlogs/{b}", [401, 404, 404, 404]),
+    ("PATCH", "/projects/{id}/backlogs/{b}", [401, 403, 404, 404]),
+    ("DELETE", "/projects/{id}/backlogs/{b}", [401, 403, 404, 404]),
+    ("POST", "/projects/{id}/backlogs/{b}/items", [401, 403, 404, 404]),
+    ("PATCH", "/projects/{id}/backlogs/{b}/items/{item}", [401, 403, 404, 404]),
+    ("DELETE", "/projects/{id}/backlogs/{b}/items/{item}", [401, 403, 404, 404]),
+    ("POST", "/projects/{id}/backlogs/{b}/items/{item}/{action}", [401, 403, 404, 404]),
+    ("POST", "/projects/{id}/backlogs/{b}/reorder", [401, 403, 404, 404]),
+    ("GET", "/projects/{id}/backlogs/{b}/events", [401, 404, 404, 404]),
+    ("GET", "/projects/{id}/backlogs/{b}/log", [401, 404, 404, 404]),
 ];
 
 /// Status only: some routes answer with a never-ending SSE stream.
@@ -216,7 +228,7 @@ fn table_covers_every_api_route() {
             }
         }
     }
-    assert_eq!(paths.len(), 91, "number of /api routes changed: update route_policy.rs");
+    assert_eq!(paths.len(), 99, "number of /api routes changed: update route_policy.rs");
     for p in &paths {
         assert!(ROUTES.iter().any(|(_, rp, _)| rp == p), "route {p} has no row in ROUTES");
     }

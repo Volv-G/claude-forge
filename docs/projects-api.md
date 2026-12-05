@@ -335,6 +335,32 @@ GET    /api/projects/{id}/pages/{page}/stream            (SSE: state, source, sh
 Public, outside `/api` and session auth (authorized by the secret in the URL, CORS `null` origin only):
 `GET /p/{project}/{page}/{secret}` (sandboxed HTML), `…/source`, `…/state`, `…/stream` (SSE), `POST …/events`.
 
+### Backlogs
+
+A live, editable graph of work items driven by Forge (see [design/backlog.md](design/backlog.md)). Reads need viewer, writes operator;
+archived projects refuse writes (409). Errors: 400 validation (unknown dependency, cycle, template error, secret in text), 404, 409
+(`expected_rev` mismatch, illegal state, limits). Every write returns `{rev, items}` (the new revision and the items it touched);
+`expected_rev` in the body (or the query of DELETE) makes it fail with 409 when the backlog changed meanwhile.
+
+```
+GET    /api/projects/{id}/backlogs                      -> [{id,title,state,counts,cost_usd,rev}]
+POST   /api/projects/{id}/backlogs {id?,title,brief?,settings?}  -> Backlog + warnings   (201; id defaults to `main`)
+GET    /api/projects/{id}/backlogs/{b}                  -> Backlog + derived_state, spent_usd and per item `ready`
+PATCH  /api/projects/{id}/backlogs/{b} {title?,brief?,settings?,state?: active|paused|stopped,expected_rev?}
+DELETE /api/projects/{id}/backlogs/{b}                  stopped or finished, nothing running
+POST   /api/projects/{id}/backlogs/{b}/items {items:[ItemInput],expected_rev?}
+PATCH  /api/projects/{id}/backlogs/{b}/items/{item} {title?,priority?,position?,lane?,on_failure?,merge?,success_when?,max_attempts?,work?,place?,deps?:{set?,add?,remove?},expected_rev?}
+DELETE /api/projects/{id}/backlogs/{b}/items/{item}?force=&expected_rev=
+POST   /api/projects/{id}/backlogs/{b}/items/{item}/{cancel|retry|skip|merge|keep}
+POST   /api/projects/{id}/backlogs/{b}/reorder {order:[item ids],expected_rev?}
+GET    /api/projects/{id}/backlogs/{b}/events           SSE: `snapshot`, then `event` {project,backlog,rev,items,state} per change
+GET    /api/projects/{id}/backlogs/{b}/log?limit=       the audit log {rev,ts,actor,op,item,detail}
+```
+
+`ItemInput`: `{id?, title, pipeline + arguments | worker + prompt + outputs, place?, deps?, lane?, priority?, on_failure?, merge?,
+success_when?, max_attempts?, context_input?}`; arguments and prompts are templates (`{{ items.<id>.outputs.x }}`), `place` is `main`,
+`{new_worktree: {worker, name?}}` or `{worktree: {id}}`. `merge` and `keep` decide an item that waits for the merge decision.
+
 ### Pins
 
 Pinned resources (see [design/pins.md](design/pins.md)): a short shared list per project, and one for the overseer.

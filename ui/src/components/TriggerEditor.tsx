@@ -19,7 +19,7 @@ const TARGET_KINDS: [TargetKind, string][] = [
   ["prime", "Message Prime"],
   ["worker", "Message a worker"],
 ];
-const EVENT_SOURCES = ["", "schedule", "webhook", "run", "page", "question", "manual", "system"];
+const EVENT_SOURCES = ["", "schedule", "webhook", "run", "page", "question", "pin", "backlog", "manual", "system"];
 
 const TEMPLATE_HELP = "Templates: {{ event.type }}, {{ event.data.<path> }}, {{ event.actor.name }}; webhooks also {{ body.<path> }}, {{ headers.<name> }}, {{ query.<name> }}.";
 

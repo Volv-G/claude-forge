@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventSourceKind {
+    Backlog,
     Schedule,
     Webhook,
     Run,
@@ -27,6 +28,7 @@ impl EventSourceKind {
             Self::Page => "page",
             Self::Question => "question",
             Self::Pin => "pin",
+            Self::Backlog => "backlog",
             Self::Manual => "manual",
             Self::System => "system",
         }

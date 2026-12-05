@@ -123,6 +123,7 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         .merge(pages_api::routes())
         .merge(knowledge_api::routes())
         .merge(triggers_api::routes())
+        .merge(backlog_api::routes())
         .merge(pins_api::routes())
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state.clone());

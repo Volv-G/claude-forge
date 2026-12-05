@@ -111,6 +111,8 @@ pub struct BacklogEvent {
     pub backlog: String,
     pub rev: u64,
     pub items: Vec<String>,
+    /// The backlog as it is after the change.
+    pub state: Box<Backlog>,
 }
 
 /// One row of the list of a project's backlogs.

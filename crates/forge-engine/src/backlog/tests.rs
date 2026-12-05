@@ -978,3 +978,56 @@ async fn worker_notes_join_the_ledger_and_secrets_are_refused() {
     let b = arg(&fx, &d, "b", 0, "task");
     assert!(b.contains("#a a (note): the config loader moved to src/cfg"), "{b}");
 }
+
+// -- step 7: events and a stopped backlog -------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_event_bus_hears_item_and_backlog_transitions() {
+    let fx = fixture("bus");
+    let mut d = driver(&fx, "main", vec![pipeline_item("a", "ok", &[]), pipeline_item("b", "bad", &["a"])]);
+    drive(&fx, &mut d, |d| d.b.items["b"].status == ItemStatus::Failed).await;
+    d.mutate(Op::Pause, None, "ann").unwrap();
+    d.settle();
+    d.mutate(Op::Resume, None, "ann").unwrap();
+    d.settle();
+    let evs = fx.engine.events().recent("demo", 100, &Default::default());
+    let kinds: Vec<(String, Option<String>)> = evs.iter().filter(|e| e.r#type.starts_with("backlog.")).map(|e| (e.r#type.clone(), e.data["item"].as_str().map(String::from))).collect();
+    let has = |t: &str, i: Option<&str>| kinds.iter().any(|(k, n)| k == t && n.as_deref() == i);
+    assert!(has("backlog.item.started", Some("a")) && has("backlog.item.succeeded", Some("a")), "{kinds:?}");
+    assert!(has("backlog.item.started", Some("b")) && has("backlog.item.failed", Some("b")), "{kinds:?}");
+    assert!(has("backlog.paused", None) && has("backlog.resumed", None), "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|(k, _)| k == "backlog.item.succeeded").count(), 1, "nothing is reported twice: {kinds:?}");
+    let ev = evs.iter().find(|e| e.r#type == "backlog.item.failed").unwrap();
+    assert_eq!((ev.source.kind, ev.source.id.as_deref()), (crate::events::EventSourceKind::Backlog, Some("main")));
+    assert!(ev.data["error"].is_string() && ev.data["attempt"] == 1 && ev.data["backlog"] == "main", "{}", ev.data);
+    let paused = evs.iter().find(|e| e.r#type == "backlog.paused").unwrap();
+    assert_eq!((paused.actor.as_ref().unwrap().name.as_str(), paused.data["counts"]["failed"].as_u64()), ("ann", Some(1)));
+    // Idle is reported when the work runs out.
+    assert!(kinds.iter().any(|(k, _)| k == "backlog.idle"), "{kinds:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_given_while_the_backlog_was_stopped_is_applied_on_resume() {
+    let fx = fixture("answer-stopped");
+    fx.mgr.create("demo", None, "Main", Some(BacklogSettings { on_failure: FailurePolicy::Ask, ..Default::default() }), None, "me").unwrap();
+    fx.mgr.add_items("demo", "main", vec![pipeline_item("a", "bad", &[])], None, "me").await.unwrap();
+    for _ in 0..400 {
+        if fx.mgr.get("demo", "main").is_some_and(|b| b.items["a"].question.is_some()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let q = open_question(&fx);
+    // The driver is gone while the user answers.
+    fx.mgr.mutate("demo", "main", Op::Stop, None, "me").await.unwrap();
+    answer(&fx, &q.id, "skip");
+    assert_eq!(fx.mgr.get("demo", "main").unwrap().items["a"].status, ItemStatus::WaitingForHuman);
+    fx.mgr.mutate("demo", "main", Op::Resume, None, "me").await.unwrap();
+    for _ in 0..400 {
+        if fx.mgr.get("demo", "main").unwrap().items["a"].status == ItemStatus::Skipped {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the answer was not applied: {:?}", fx.mgr.get("demo", "main").unwrap().items["a"]);
+}
