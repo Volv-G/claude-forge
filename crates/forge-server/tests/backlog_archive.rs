@@ -9,6 +9,22 @@ use forge_server::ServerOptions;
 use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_drained_paused_backlog_does_not_block_archiving() {
+    let c = setup("backlog-archive-drained", &[("boss", Role::Admin)], ServerOptions { require_auth: true, ..Default::default() });
+    let ws = c.data.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let id = c.engine.projects().create("Demo", None, &ws, None).unwrap().id;
+    let boss = basic("boss", "boss-password");
+    let hdr = [("authorization", boss.as_str())];
+    let base = format!("/api/projects/{id}/backlogs");
+    assert_eq!(call(&c.app, "POST", &base, &hdr, Some(json!({"title": "Main"}))).await.status, StatusCode::CREATED);
+    assert_eq!(call(&c.app, "PATCH", &format!("{base}/main"), &hdr, Some(json!({"state": "paused"}))).await.status, StatusCode::OK);
+    let r = call(&c.app, "PATCH", &format!("/api/projects/{id}"), &hdr, Some(json!({"archived": true}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let _ = std::fs::remove_dir_all(&c.data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn archiving_waits_for_unfinished_backlogs() {
     let c = setup("backlog-archive", &[("boss", Role::Admin)], ServerOptions { require_auth: true, ..Default::default() });
     let ws = c.data.join("ws");

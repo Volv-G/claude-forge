@@ -152,14 +152,21 @@ impl Driver {
         {
             let shared = self.shared.clone();
             let mut occupancy = shared.occupancy.lock().unwrap();
+            // Items started in earlier rounds of this pass don't show in the engine's free slots yet.
+            let mut started = 0usize;
             for _ in 0..MAX_ROUNDS {
                 let busy_checkouts = occupancy.iter().filter(|((p, b), _)| *p == key.0 && *b != key.1).flat_map(|(_, m)| m.clone()).collect();
                 let (worktrees_open, worktrees_existing) = self.worktree_facts();
-                let env = Env { free_agent_slots: self.engine().free_agent_slots(), busy_checkouts, worktrees_open, worktrees_existing, spent: self.b.spent() + self.live_spent() };
+                let env = Env { free_agent_slots: self.engine().free_agent_slots().saturating_sub(started), busy_checkouts, worktrees_open, worktrees_existing, spent: self.b.spent() + self.live_spent() };
                 let effects = sched::plan(&self.b, &env);
                 let mut any = false;
                 for e in effects {
+                    let start = if let sched::Effect::Start { item, .. } = &e { Some(item.clone()) } else { None };
                     any |= self.apply(e);
+                    // A start that failed while planning (no such pipeline, ...) took no slot.
+                    if start.is_some_and(|id| self.b.items.get(&id).is_some_and(|i| i.status.occupies_checkout())) {
+                        started += 1;
+                    }
                 }
                 if !any {
                     break;

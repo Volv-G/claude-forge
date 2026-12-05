@@ -197,6 +197,18 @@ fn budget_pauses_and_slots_yield() {
 }
 
 #[test]
+fn slots_taken_by_earlier_rounds_are_not_offered_again() {
+    // Two items could start (max_concurrency 2) but only one slot was free; after round 1 started "a"
+    // the driver offers the remaining slots (free minus started) and "b" must wait.
+    let mut b = backlog(&[("a", Queued, &[]), ("b", Queued, &[])]);
+    b.settings.yield_to_interactive = true;
+    b.settings.max_concurrency = 2;
+    assert_eq!(plan(&b, &Env { free_agent_slots: 1, ..Env::default() }), vec![start("a")]);
+    b.items.get_mut("a").unwrap().status = Running;
+    assert_eq!(plan(&b, &Env { free_agent_slots: 0, ..Env::default() }), vec![]);
+}
+
+#[test]
 fn the_worktree_limit_blocks_new_worktrees() {
     let mut b = backlog(&[("a", Queued, &[]), ("b", Queued, &[])]);
     for i in b.items.values_mut() {

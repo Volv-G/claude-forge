@@ -283,7 +283,13 @@ pub(crate) fn active_backlogs(s: &AppState) -> Vec<String> {
 /// could neither run nor be managed in an archived project.
 pub(crate) fn refuse_archive(s: &AppState, project: &str) -> Result<(), String> {
     use forge_engine::backlog::DerivedState;
-    let open: Vec<String> = s.backlogs.list(project).into_iter().filter(|r| matches!(r.state, DerivedState::Active | DerivedState::Paused)).map(|r| format!("`{}` ({})", r.id, counts_line(&r))).collect();
+    let open: Vec<String> = s.backlogs.list(project).into_iter().filter(|r| match r.state {
+            DerivedState::Active => true,
+            // A paused backlog whose items are all finished has nothing left to run.
+            DerivedState::Paused => s.backlogs.get(project, &r.id).is_some_and(|b| !b.is_drained()),
+            _ => false,
+        })
+        .map(|r| format!("`{}` ({})", r.id, counts_line(&r))).collect();
     if open.is_empty() {
         Ok(())
     } else {
