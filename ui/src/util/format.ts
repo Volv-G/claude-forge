@@ -121,3 +121,13 @@ export function useNow(active: boolean, ms = 1000): number {
 export function copyText(text: string) {
   void navigator.clipboard?.writeText(text).catch(() => {});
 }
+
+/** Time a tool call took: call → result, or call → `now` while it is still running. "–" when unknown. */
+export function toolElapsed(useTs?: string, resultTs?: string, now: number = Date.now()): string {
+  if (!useTs) return "";
+  const a = Date.parse(useTs);
+  const b = resultTs ? Date.parse(resultTs) : now;
+  if (!isFinite(a) || !isFinite(b)) return "";
+  // Clock skew between call and `now` must not show a negative counter.
+  return fmtDuration(Math.max(0, b - a));
+}

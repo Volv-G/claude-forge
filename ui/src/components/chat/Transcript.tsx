@@ -11,6 +11,7 @@ import { groupNotices, worstLevel } from "../../util/notices";
 import type { ChatItem, NoticeEntry } from "../../util/notices";
 import type { ChatTarget } from "../../util/chatTarget";
 import { StatusPill } from "../common";
+import { Stamp, ToolTime } from "../Stamp";
 import { Markdown } from "../Markdown";
 import { QuestionEntry } from "../QuestionEntry";
 import { ChatPinsContext, PinMark } from "./ChatPins";
@@ -58,6 +59,8 @@ const ToolRow = memo(function ToolRow({ use, result }: { use: ToolUse; result?: 
         <span className="chat-tool-icon">{state === "pending" ? "◐" : state === "error" ? "✕" : "✓"}</span>
         <span className="mono chat-tool-name">{toolName(use.name)}</span>
         {summary && <span className="chat-tool-sum muted">{summary}</span>}
+        <ToolTime use={use} result={result} />
+        <Stamp ts={use.ts} />
       </button>
       {open && (
         <div className="chat-tool-body">
@@ -65,7 +68,9 @@ const ToolRow = memo(function ToolRow({ use, result }: { use: ToolUse; result?: 
           <pre className="mono">{JSON.stringify(use.input, null, 2)}</pre>
           {result && (
             <>
-              <div className="muted tiny">{result.is_error ? "error" : "result"}</div>
+              <div className="muted tiny">
+                {result.is_error ? "error" : "result"} <Stamp ts={result.ts} />
+              </div>
               <pre className="mono">{result.content || "(empty)"}</pre>
             </>
           )}
@@ -75,13 +80,14 @@ const ToolRow = memo(function ToolRow({ use, result }: { use: ToolUse; result?: 
   );
 });
 
-function Thinking({ text }: { text: string }) {
+function Thinking({ text, ts }: { text: string; ts: string }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="chat-thinking">
       <button className="link small" onClick={() => setOpen(!open)}>
         {open ? "▾" : "▸"} thinking
-      </button>
+      </button>{" "}
+      <Stamp ts={ts} />
       {open && <div className="chat-thinking-body">{text}</div>}
     </div>
   );
@@ -255,12 +261,13 @@ function Entry({
           <PinMark seq={entry.seq} />
           <Icon name={target.kind === "overseer" ? "overseer" : "prime"} size={24} />
           <div className="chat-prime-body">
+            <Stamp ts={entry.ts} className="muted tiny chat-prime-time" />
             <Markdown text={entry.text} />
           </div>
         </div>
       );
     case "agent_thinking":
-      return <Thinking text={entry.text} />;
+      return <Thinking text={entry.text} ts={entry.ts} />;
     case "tool_use":
       return <ToolRow use={entry} result={results.get(entry.id)} />;
     case "tool_result":
@@ -275,14 +282,18 @@ function Entry({
     case "agent_result":
       return (
         <div className={`chat-turn ${entry.is_error ? "error" : ""}`}>
-          {entry.is_error ? `turn ended: ${entry.subtype}` : "turn"} · {entry.num_turns} steps · {fmtCost(entry.cost_usd)} <TurnChip turn={entry.turn} />
+          {entry.is_error ? `turn ended: ${entry.subtype}` : "turn"} · {entry.num_turns} steps · {fmtCost(entry.cost_usd)} <TurnChip turn={entry.turn} /> <Stamp ts={entry.ts} />
           {entry.is_error && entry.result && <div className="err-line">{entry.result}</div>}
         </div>
       );
     case "system":
     case "stderr":
     case "stdout":
-      return <div className={`chat-sys mono ${entry.kind}`}>{entry.text}</div>;
+      return (
+        <div className={`chat-sys mono ${entry.kind}`}>
+          <Stamp ts={entry.ts} /> {entry.text}
+        </div>
+      );
     case "agent_init":
       return null;
   }
@@ -309,7 +320,7 @@ export function Transcript({ entries, runs, target }: { entries: LogEntry[]; run
   const renderEntry = (e: LogEntry) =>
     hasOrphan(e, uses) && e.kind === "tool_result" ? (
       <div key={e.seq} className={`chat-sys mono ${e.is_error ? "stderr" : ""}`}>
-        {e.content}
+        <Stamp ts={e.ts} /> {e.content}
       </div>
     ) : (
       <Entry key={e.seq} entry={e} results={results} runs={runs} target={target} />

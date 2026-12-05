@@ -1419,3 +1419,15 @@ a.tag.turn-chip {
 .pin-toggle.on {
   border-color: var(--accent, #4c8dff);
 }
+
+.chat-tool-head .tool-time,
+.chat-tool-head .stamp,
+.tr-tool-head .tool-time,
+.tr-tool-head .stamp {
+  margin-left: 8px;
+  white-space: nowrap;
+}
+.chat-prime-time {
+  display: block;
+  margin-bottom: 2px;
+}

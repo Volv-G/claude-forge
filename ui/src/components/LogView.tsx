@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Execution, LogEntry } from "../api/types";
 import { JsonView } from "./common";
+import { Stamp, ToolTime } from "./Stamp";
 import { fmtCost } from "../util/format";
 import { ChatPinsContext, MessageActions, PinMark, focusMessage } from "./chat/ChatPins";
 import type { ChatPins } from "./chat/ChatPins";
@@ -69,7 +70,9 @@ function ToolCall({ use, result }: { use: ToolUse; result?: ToolResult }) {
         <span className="caret">{open ? "▾" : "▸"}</span>
         <span className="tr-tool-name">{use.name}</span>
         <span className="tr-tool-summary mono">{summary}</span>
+        <ToolTime use={use} result={result} />
         <span className="tr-tool-state">{pending ? "…" : result!.is_error ? "error" : "ok"}</span>
+        <Stamp ts={use.ts} />
       </div>
       {open && (
         <div className="tr-tool-body">
@@ -77,7 +80,9 @@ function ToolCall({ use, result }: { use: ToolUse; result?: ToolResult }) {
           <JsonView value={use.input} />
           {result && (
             <>
-              <div className="tr-label">result</div>
+              <div className="tr-label">
+                result <Stamp ts={result.ts} />
+              </div>
               <pre className="tr-result">{result.content || "(empty)"}</pre>
             </>
           )}
@@ -112,7 +117,7 @@ function AgentTranscript({ entries }: { entries: LogEntry[] }) {
             return (
               <div key={e.seq} className="tr-msg user" data-msg={e.seq} data-pinnable>
                 <PinMark seq={e.seq} />
-                <div className="tr-role">user</div>
+                <div className="tr-role">user <Stamp ts={e.ts} /></div>
                 <MarkdownLite text={e.text} />
               </div>
             );
@@ -120,13 +125,14 @@ function AgentTranscript({ entries }: { entries: LogEntry[] }) {
             return (
               <div key={e.seq} className="tr-msg assistant" data-msg={e.seq} data-pinnable>
                 <PinMark seq={e.seq} />
-                <div className="tr-role">agent</div>
+                <div className="tr-role">agent <Stamp ts={e.ts} /></div>
                 <MarkdownLite text={e.text} />
               </div>
             );
           case "agent_thinking":
             return (
               <div key={e.seq} data-msg={e.seq}>
+                <Stamp ts={e.ts} />
                 <Thinking text={e.text} />
               </div>
             );
@@ -140,13 +146,14 @@ function AgentTranscript({ entries }: { entries: LogEntry[] }) {
             // Rendered with its tool_use; show orphans only.
             return used.has(e.tool_use_id) ? null : (
               <div key={e.seq} data-msg={e.seq} className={`tr-orphan ${e.is_error ? "error" : ""}`}>
+                <Stamp ts={e.ts} />
                 <pre>{e.content}</pre>
               </div>
             );
           case "agent_init":
             return (
               <div key={e.seq} className="tr-sys" data-msg={e.seq}>
-                session <span className="mono">{e.session_id}</span>
+                <Stamp ts={e.ts} /> session <span className="mono">{e.session_id}</span>
                 {e.model ? ` · ${e.model}` : ""}
                 {e.cwd ? ` · ${e.cwd}` : ""}
               </div>
@@ -157,7 +164,7 @@ function AgentTranscript({ entries }: { entries: LogEntry[] }) {
                 <div className="tr-result-head">
                   <strong>{e.is_error ? "✕" : "✓"} {e.subtype}</strong>
                   <span>
-                    {e.num_turns} turns · {fmtCost(e.cost_usd)}
+                    <Stamp ts={e.ts} /> {e.num_turns} turns · {fmtCost(e.cost_usd)}
                   </span>
                 </div>
                 {e.structured_output !== null && e.structured_output !== undefined ? (
@@ -172,7 +179,7 @@ function AgentTranscript({ entries }: { entries: LogEntry[] }) {
           case "system":
             return (
               <div key={e.seq} data-msg={e.seq} className={`log-line ${e.kind}`}>
-                {e.text}
+                <Stamp ts={e.ts} /> {e.text}
               </div>
             );
         }
@@ -188,11 +195,11 @@ function PlainLog({ entries }: { entries: LogEntry[] }) {
         <Fragment key={e.seq}>
           {"text" in e ? (
             <div className={`log-line ${e.kind}`} data-msg={e.seq}>
-              {e.text}
+              <Stamp ts={e.ts} /> {e.text}
             </div>
           ) : (
             <div className="log-line system" data-msg={e.seq}>
-              {JSON.stringify(e)}
+              <Stamp ts={e.ts} /> {JSON.stringify(e)}
             </div>
           )}
         </Fragment>
