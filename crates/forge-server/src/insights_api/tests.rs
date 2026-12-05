@@ -396,3 +396,73 @@ async fn an_applied_proposal_notifies_prime_and_a_finished_run_forgets_its_excer
     assert!(seen, "Prime's chat gets a notice");
     e.finish();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_prime_role_starts_an_all_projects_analysis_through_the_api() {
+    use crate::auth::{Auth, Role};
+    use base64::Engine as _;
+    let dir = std::env::temp_dir().join(format!("forge-insights-route-{}", rand::random::<u32>()));
+    let (pipes, ws) = (dir.join("pipes"), dir.join("ws"));
+    std::fs::create_dir_all(&pipes).unwrap();
+    std::fs::create_dir_all(&ws).unwrap();
+    // Stand-in for the shipped pipeline (which calls the `forge` binary): same name, so the same rules apply.
+    std::fs::write(pipes.join("self-improve.yaml"), "name: self-improve\ninputs:\n  - { name: scope, type: string, default: project }\nnodes:\n  show:\n    task: { shell: bash, script: echo ok }\n").unwrap();
+    let engine = Engine::new(EngineConfig {
+        data_dir: dir.join("data"),
+        pipeline_dirs: vec![pipes],
+        component_dirs: vec![],
+        claude_bin: None,
+        max_parallel_agents: 1,
+        max_parallel_tasks: 1,
+        strip_api_key: true,
+        default_workspace: ws.clone(),
+    })
+    .unwrap();
+    engine.projects().create("Demo", None, &ws, None).unwrap();
+    let auth = Auth::new(&dir.join("data"), true, false);
+    auth.users.add("admin", "pw-admin-123", Role::Admin).unwrap();
+    auth.users.add("op", "pw-operator-123", Role::Operator).unwrap();
+    let opts = crate::ServerOptions { require_auth: true, ..Default::default() };
+    let chat = forge_engine::chat::ChatManager::new(engine.clone());
+    let app = crate::router_with(engine.clone(), auth, opts, chat);
+    async fn post(app: &axum::Router, user: (&str, &str), body: Value) -> (StatusCode, Value) {
+        let basic = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", user.0, user.1));
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/runs")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Basic {basic}"))
+            .header("x-forge-csrf", "1")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+    }
+    let (op, admin) = (("op", "pw-operator-123"), ("admin", "pw-admin-123"));
+    let all = |project: Option<&str>| {
+        let mut b = json!({"pipeline": "self-improve", "arguments": {"scope": "all"}});
+        if let Some(p) = project {
+            b["project"] = json!(p);
+        }
+        b
+    };
+    // a user below the prime role: forbidden, with or without a project
+    assert_eq!(post(&app, op, all(None)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(post(&app, op, all(Some("demo"))).await.0, StatusCode::FORBIDDEN);
+    // the prime role inside a project: the engine refuses (400)
+    let (st, v) = post(&app, admin, all(Some("demo"))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v.to_string().contains("project-less run"), "{v}");
+    // the prime role without a project: started, and the engine recorded the scope
+    let (st, v) = post(&app, admin, all(None)).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(v["insights_scope"], "all");
+    assert_eq!(engine.get_run(v["id"].as_str().unwrap()).unwrap().insights_scope, Some(forge_engine::model::InsightsScope::All));
+    // an ordinary user may still analyse their own project
+    let (st, v) = post(&app, op, json!({"pipeline": "self-improve", "project": "demo"})).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(v["insights_scope"], "project");
+    let _ = std::fs::remove_dir_all(&dir);
+}

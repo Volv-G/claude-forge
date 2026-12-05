@@ -49,6 +49,7 @@ fn run(id: &str, project: &str, worktree: Option<&str>, execs: Vec<Execution>) -
         error: None,
         outputs: Value::Null,
         executions: execs.into_iter().map(|e| (e.id.clone(), e)).collect(),
+        insights_scope: None,
     }
 }
 

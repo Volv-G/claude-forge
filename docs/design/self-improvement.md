@@ -464,7 +464,7 @@ B's manual configuration comes first, then A, then the optimizer. Every step end
    - the Prime prompt paragraph and trigger example;
    - `list_improvements`/`get_improvement_report` for Prime and overseer;
    - an engine test with a fake runtime.
-9. **A6 UI:** reports page, findings and evidence links, proposal diffs, approve/reject/revert.
+9. **A6 UI:** reports page, findings and evidence links, proposal diffs, approve/reject/revert. It also adds the overseer tool that starts the all-projects analysis (`insights_all` is the flag it sets), so the weekly `scope: all` run can be scheduled.
 10. **A7 Measurement:** `Expected` filters, before/after windows (default 7 days or ≥5 executions each side), measurement cards, "consider reverting" findings.
 
 **B: optimizer**
