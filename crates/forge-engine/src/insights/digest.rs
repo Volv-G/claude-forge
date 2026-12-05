@@ -27,6 +27,7 @@ fn shrink(r: &Report, n: usize) -> Value {
     for l in ["repeated_reads", "long_outputs", "node_rounds", "slow_tasks", "prompt_sizes", "context_stats", "roles"] {
         take(l, &v[l], &mut out);
     }
+    out["model_selection"] = v["model_selection"].clone();
     if !omitted.is_empty() {
         out["omitted"] = Value::Object(omitted);
     }
@@ -75,6 +76,7 @@ mod tests {
             prompt_sizes: vec![],
             context_stats: vec![],
             roles: vec![],
+            model_selection: Default::default(),
         }
     }
 

@@ -280,6 +280,9 @@ pub struct Report {
     pub prompt_sizes: Vec<PromptSize>,
     pub context_stats: Vec<ContextStat>,
     pub roles: Vec<RoleInfo>,
+    /// The evaluation of the model advisor (decisions joined with their outcomes).
+    #[serde(default)]
+    pub model_selection: super::selection::SelectionSection,
 }
 
 /// One execution or chat turn with the dimensions it is grouped by.
@@ -310,12 +313,15 @@ struct ProjectInfo {
     workers: HashMap<String, (Option<String>, u64)>,
     /// role name -> (places, labels)
     places: HashMap<String, (u64, u64)>,
+    /// `models.selection` now (`off`, `advise` or `auto`).
+    selection: String,
 }
 
 fn project_info(data_dir: &Path, id: &str) -> ProjectInfo {
     let mut info = ProjectInfo::default();
     let Ok(text) = std::fs::read_to_string(data_dir.join("projects").join(id).join("project.json")) else { return info };
     let Ok(v) = serde_json::from_str::<Value>(&text) else { return info };
+    info.selection = v.pointer("/models/selection").and_then(Value::as_str).unwrap_or("off").to_string();
     for (name, w) in v.get("workers").and_then(Value::as_object).into_iter().flatten() {
         let ty = w.get("type").and_then(Value::as_str).map(String::from);
         let role = w.get("role").and_then(Value::as_str).map(|r| r.chars().count() as u64).unwrap_or(0);
@@ -552,6 +558,8 @@ pub fn aggregate(opts: &Options) -> anyhow::Result<Report> {
     let mut task_ms: HashMap<(String, String), Vec<u64>> = HashMap::new();
     let mut prompts: HashMap<String, (u64, u64, u64)> = HashMap::new(); // worker -> (sum, max, n)
     let mut executions_scanned = 0u64;
+    // The executions that carry the id of an advisor decision: what became of them (section 7.5).
+    let mut outcomes: HashMap<String, super::selection::Outcome> = HashMap::new();
     for (run, e, started) in &execs {
         executions_scanned += 1;
         let project = run.project_id.clone().unwrap_or_else(|| OVERSEER_KEY.to_string());
@@ -573,6 +581,11 @@ pub fn aggregate(opts: &Options) -> anyhow::Result<Report> {
         let mut model = String::new();
         let mut model_source = None;
         if let Some(a) = &e.agent {
+            if let Some(id) = &a.advice_id {
+                let retries = a.last_turn.as_ref().map_or(0, |t| t.retries as u64);
+                let unfinished = a.last_turn.as_ref().is_some_and(|t| t.status == TurnState::Unfinished);
+                outcomes.insert(id.clone(), super::selection::Outcome { ok: e.status == ExecStatus::Succeeded && !unfinished, retries, cost_usd: a.cost_usd, wall_ms: wall, round: e.activation as u64, model: a.model.clone() });
+            }
             m.turns = a.num_turns as u64;
             m.cost_usd = a.cost_usd;
             model = a.model.clone().unwrap_or_default();
@@ -713,6 +726,13 @@ pub fn aggregate(opts: &Options) -> anyhow::Result<Report> {
     context_stats.sort_by(|a, b| b.median.cmp(&a.median).then_with(|| a.subject.cmp(&b.subject)));
     let mut roles: Vec<RoleInfo> = infos.iter().flat_map(|(p, i)| i.places.iter().map(move |(r, (places, labels))| RoleInfo { role: format!("{p}/{r}"), places: *places, labels: *labels })).collect();
     roles.sort_by(|a, b| a.role.cmp(&b.role));
+    // The model advisor's decisions of the window, joined with those outcomes.
+    let mut decisions = Vec::new();
+    for p in &opts.projects {
+        decisions.extend(super::selection::read_decisions(&opts.data_dir.join("projects").join(p).join("model_decisions.jsonl"), p, opts.since, opts.until));
+    }
+    let modes: std::collections::BTreeMap<String, String> = infos.iter().map(|(p, i)| (p.clone(), i.selection.clone())).collect();
+    let model_selection = super::selection::evaluate(&decisions, &outcomes, &modes);
     let mut scope = opts.projects.clone();
     if opts.include_overseer {
         scope.push(OVERSEER_KEY.to_string());
@@ -734,6 +754,7 @@ pub fn aggregate(opts: &Options) -> anyhow::Result<Report> {
         prompt_sizes,
         context_stats,
         roles,
+        model_selection,
     })
 }
 

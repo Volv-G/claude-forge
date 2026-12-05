@@ -427,3 +427,32 @@ fn a_clearly_worse_applied_proposal_becomes_a_consider_reverting_finding() {
     // a final measurement is kept, and still reported while the proposal stays applied
     assert_eq!(measure_scope(&store, &d.0, "demo", Utc::now()).len(), 1);
 }
+
+#[test]
+fn the_report_joins_advisor_decisions_with_the_outcomes_of_their_executions() {
+    let d = Data::new();
+    d.write("projects/demo/project.json", &json!({"id": "demo", "name": "demo", "workspace": "/w", "created_at": "2026-01-01T00:00:00Z", "models": {"selection": "advise"}}).to_string());
+    let mut decisions = String::new();
+    let mut execs = serde_json::Map::new();
+    for i in 0..3 {
+        let id = format!("dec{i}");
+        decisions.push_str(&format!("{}\n", json!({"id": id, "ts": ts(10 + i), "advisor": "rules", "mode": "advise", "subject": {"kind": "worker_turn", "worker": "coder", "type": "coder"},
+            "advice": {"difficulty": 2, "model": "haiku"}, "applied": {"model": "sonnet", "source": "default"}, "switched": false})));
+        let name = format!("code#{}", i + 1);
+        execs.insert(name.clone(), exec(&name, "code", "agent", (i + 1) as u32, 20 * i, 20 * i + 10, if i == 2 { "failed" } else { "succeeded" }, json!({"agent": {"runtime": "claude-code", "num_turns": 1, "cost_usd": 1.5, "worker": "coder", "model": "sonnet", "advice_id": id}})));
+    }
+    d.write("projects/demo/model_decisions.jsonl", &decisions);
+    let run = json!({"id": "r1", "pipeline_name": "dev-loop", "spec": {}, "arguments": {}, "workspace": "/w", "status": "succeeded", "created_at": ts(0), "project_id": "demo", "executions": execs});
+    d.write("runs/r1/run.json", &run.to_string());
+    let r = aggregate(&opts(&d, &["demo"])).unwrap();
+    let s = &r.model_selection;
+    assert_eq!((s.decisions, s.joined), (3, 3));
+    assert_eq!(s.groups.len(), 1);
+    assert_eq!((s.groups[0].advisor.as_str(), s.groups[0].mode.as_str(), s.groups[0].difficulty, s.groups[0].decisions), ("rules", "advise", 2, 3));
+    assert!((s.groups[0].success_rate - 2.0 / 3.0).abs() < 1e-9);
+    assert!((s.groups[0].cost_avg_usd - 1.5).abs() < 1e-9);
+    let p = &s.projects[0];
+    assert_eq!((p.project.as_str(), p.mode.as_str(), p.shadow_decisions, p.advice_cheaper), ("demo", "advise", 3, 3));
+    // too few decisions for a suggestion
+    assert!(p.suggestion.is_none());
+}

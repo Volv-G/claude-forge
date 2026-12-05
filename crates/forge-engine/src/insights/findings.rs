@@ -46,6 +46,8 @@ pub enum FindingKind {
     WorkerSplit,
     /// An applied proposal made its metric clearly worse (found by the measurement step).
     ConsiderReverting,
+    /// The evaluation of the model advisor says a project should change its `models.selection`.
+    ModelSelection,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -97,6 +99,7 @@ pub fn detect(r: &Report) -> Vec<Finding> {
     model_fit(r, &mut out);
     prompt_length(r, &mut out);
     worker_split(r, &mut out);
+    model_selection(r, &mut out);
     out.sort_by(|a, b| {
         let key = |f: &Finding| (f.estimated_savings.usd_per_week, f.estimated_savings.minutes_per_week);
         key(b).partial_cmp(&key(a)).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.subject.cmp(&b.subject))
@@ -356,7 +359,7 @@ fn idle_waits(r: &Report, out: &mut Vec<Finding>) {
 }
 
 /// Order of the known model families, cheapest first (`None` for a model Forge doesn't know).
-fn rank(model: &str) -> Option<u8> {
+pub(crate) fn rank(model: &str) -> Option<u8> {
     let m = model.to_ascii_lowercase();
     [("haiku", 1), ("sonnet", 2), ("opus", 3), ("fable", 4)].iter().find(|(k, _)| m.contains(k)).map(|(_, r)| *r)
 }
@@ -459,6 +462,33 @@ fn prompt_length(r: &Report, out: &mut Vec<Finding>) {
             },
             confidence: 0.4,
             suggests: vec!["role_addendum".into()],
+        });
+    }
+}
+
+/// A project whose advisor evaluation recommends moving `models.selection` (docs/design/self-improvement.md 7.5).
+fn model_selection(r: &Report, out: &mut Vec<Finding>) {
+    let w = per_week(r);
+    for p in r.model_selection.projects.iter().filter(|p| p.suggestion.is_some()) {
+        let to = p.suggestion.clone().unwrap_or_default();
+        let saving = if to == "auto" { p.saving_usd.estimate * w } else { 0.0 };
+        out.push(Finding {
+            kind: FindingKind::ModelSelection,
+            title: format!("{}: change the model optimizer from {} to {to}", p.project, p.mode),
+            subject: p.project.clone(),
+            evidence: vec![format!("#/projects/{}", p.project)],
+            metrics: metrics(&[
+                ("shadow_decisions", p.shadow_decisions as f64),
+                ("auto_decisions", p.auto_decisions as f64),
+                ("success_actual", p.success_actual),
+                ("success_under_advice", p.success_under_advice),
+                ("saving_usd", p.saving_usd.estimate),
+                ("saving_low", p.saving_usd.low),
+                ("saving_high", p.saving_usd.high),
+            ]),
+            estimated_savings: Savings { usd_per_week: usd(saving), minutes_per_week: 0.0, basis: p.suggestion_why.clone().unwrap_or_default() },
+            confidence: 0.6,
+            suggests: vec!["setting".into()],
         });
     }
 }

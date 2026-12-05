@@ -13,6 +13,7 @@ pub mod findings;
 pub mod measure;
 pub mod reports;
 pub mod scope;
+pub mod selection;
 
 pub use aggregate::{aggregate, parse_window, Options, Report};
 pub use findings::{detect, findings, Finding, FindingKind, FindingsReport};

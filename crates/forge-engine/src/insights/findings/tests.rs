@@ -23,6 +23,7 @@ fn report() -> Report {
         prompt_sizes: vec![],
         context_stats: vec![],
         roles: vec![],
+        model_selection: Default::default(),
     }
 }
 
@@ -251,6 +252,25 @@ fn worker_split_is_advice_for_many_places_and_a_big_context() {
     assert_eq!(f.estimated_savings.usd_per_week, 0.0);
     r.roles[0].places = 2;
     assert!(only(&r, FindingKind::WorkerSplit).is_empty());
+}
+
+#[test]
+fn model_selection_suggestions_become_findings() {
+    use crate::insights::selection::{Interval, ProjectSelection};
+    let mut r = report();
+    r.model_selection.projects = vec![
+        ProjectSelection { project: "demo".into(), mode: "advise".into(), shadow_decisions: 40, success_actual: 0.95, success_under_advice: 0.94, saving_usd: Interval { estimate: 12.0, low: 8.0, high: 16.0 }, suggestion: Some("auto".into()), suggestion_why: Some("because".into()), ..Default::default() },
+        ProjectSelection { project: "quiet".into(), mode: "off".into(), ..Default::default() },
+    ];
+    let f = &only(&r, FindingKind::ModelSelection);
+    assert_eq!(f.len(), 1);
+    assert_eq!((f[0].subject.as_str(), f[0].suggests[0].as_str()), ("demo", "setting"));
+    assert!((f[0].estimated_savings.usd_per_week - 12.0).abs() < 1e-9);
+    assert_eq!(f[0].metrics["saving_high"], 16.0);
+    assert_eq!(f[0].estimated_savings.basis, "because");
+    // going back to advise estimates no saving
+    r.model_selection.projects[0].suggestion = Some("advise".into());
+    assert_eq!(only(&r, FindingKind::ModelSelection)[0].estimated_savings.usd_per_week, 0.0);
 }
 
 #[test]
