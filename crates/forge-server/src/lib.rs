@@ -4,6 +4,7 @@
 //! GET  /api/health                                   (public)
 //! GET  /api/auth/me    POST /api/auth/login|logout   (public)
 //! POST /api/auth/password {current, new}             (any user)
+//! GET/POST /api/auth/tokens  DELETE /api/auth/tokens/{id}       (any user: own API tokens)
 //! GET  /api/pipelines   GET /api/pipelines/{name}    (viewer)
 //! GET  /api/runs  GET /api/runs/{id}  GET /api/runs/{id}/events (SSE)  GET /api/runs/{id}/logs?execution_id=
 //! POST /api/validate {yaml}                          (operator)
@@ -230,6 +231,8 @@ fn required_role(method: &Method, path: &str) -> Option<Role> {
     match path {
         "/health" | "/auth/me" | "/auth/login" | "/auth/logout" => None,
         "/auth/password" => Some(Role::Viewer),
+        // Every user manages their own API tokens.
+        p if p == "/auth/tokens" || p.starts_with("/auth/tokens/") => Some(Role::Viewer),
         p if p == "/users" || p.starts_with("/users/") => Some(Role::Admin),
         // The overseer checks the prime role itself (it is admin-only by default, even to read).
         p if p == "/overseer" || p.starts_with("/overseer/") => Some(Role::Operator),
@@ -243,7 +246,9 @@ async fn guard(State(s): State<AppState>, mut req: Request, next: Next) -> Respo
     let path = req.uri().path().to_string();
     let method = req.method().clone();
     // Basic credentials may need a password hash check (a cache miss): not on an async worker.
-    let identity = if req.headers().get(header::AUTHORIZATION).is_some() {
+    // Bearer tokens are a hash lookup and run inline.
+    let basic = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).is_some_and(auth::is_basic);
+    let identity = if basic {
         let (auth, headers) = (s.auth.clone(), req.headers().clone());
         match s.blocking(move || auth.identify(&headers)).await {
             Ok(i) => i,

@@ -25,6 +25,9 @@ const ROUTES: &[Row] = &[
     ("POST", "/auth/login", [422, 422, 422, 422]),
     ("POST", "/auth/logout", [200, 200, 200, 200]),
     ("POST", "/auth/password", [401, 422, 422, 422]),
+    ("GET", "/auth/tokens", [401, 200, 200, 200]),
+    ("POST", "/auth/tokens", [401, 422, 422, 422]),
+    ("DELETE", "/auth/tokens/{id}", [401, 404, 404, 404]),
     ("GET", "/users", [401, 403, 403, 200]),
     ("POST", "/users", [401, 403, 403, 422]),
     ("PATCH", "/users/{name}", [401, 403, 403, 400]),
@@ -236,7 +239,7 @@ fn table_covers_every_api_route() {
             }
         }
     }
-    assert_eq!(paths.len(), 105, "number of /api routes changed: update route_policy.rs");
+    assert_eq!(paths.len(), 107, "number of /api routes changed: update route_policy.rs");
     for p in &paths {
         assert!(ROUTES.iter().any(|(_, rp, _)| rp == p), "route {p} has no row in ROUTES");
     }

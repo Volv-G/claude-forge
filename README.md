@@ -551,7 +551,12 @@ are in [SECURITY.md](SECURITY.md).
 * **Auth.** Users live in `<data-dir>/users.json` (PBKDF2-SHA256). Browsers get
   an HttpOnly `SameSite=Strict` session cookie (7 days; `Secure` over HTTPS) and
   state-changing requests need the `X-Forge-Request: 1` header (CSRF). Scripts
-  can use HTTP Basic. 5 failed logins from one address for a user lock that pair
+  can use HTTP Basic or a **personal API token** (user menu → *API tokens*; sent
+  as `Authorization: Bearer forge_pat_...`), which acts as its user with the
+  user's current role, is stored only as a SHA-256 hash, can expire (30/90/365
+  days or never) and is revoked in the same dialog. Removing or disabling a user
+  stops their tokens; password and role changes keep them. A token can't create
+  more tokens. 5 failed logins from one address for a user lock that pair
   out for 5 minutes; role changes, password resets and disabling a user end their
   sessions. Run it with `--require-auth` whenever other machines can reach it.
 * **Roles.** `viewer` sees pipelines, runs, logs and transcripts. `operator`

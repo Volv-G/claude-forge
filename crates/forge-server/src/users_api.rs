@@ -5,7 +5,7 @@ use crate::{err, ApiResult, AppState};
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -94,6 +94,51 @@ async fn change_password(
     Ok(Json(json!({"ok": true})))
 }
 
+async fn list_tokens(State(s): State<AppState>, Extension(p): Extension<Principal>) -> Json<Value> {
+    Json(json!({"tokens": s.auth.tokens.list(&p.username)}))
+}
+
+#[derive(Deserialize)]
+struct NewToken {
+    name: String,
+    #[serde(default)]
+    expires_days: Option<u32>,
+}
+
+async fn create_token(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Json(b): Json<NewToken>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    match p.method {
+        auth::AuthMethod::Open => return Err(err(StatusCode::BAD_REQUEST, "authentication is not enabled")),
+        // A leaked token must not mint tokens that outlive its revocation.
+        auth::AuthMethod::Token => return Err(err(StatusCode::FORBIDDEN, "create API tokens from the Forge UI")),
+        _ => {}
+    }
+    let (auth, username) = (s.auth.clone(), p.username.clone());
+    let (info, token) = s
+        .blocking(move || auth.tokens.create(&username, &b.name, b.expires_days))
+        .await?
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    tracing::info!("{} created API token {} ({})", p.username, info.id, info.name);
+    Ok((StatusCode::CREATED, Json(json!({"token": token, "info": info}))))
+}
+
+async fn revoke_token(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let (auth, username, tid) = (s.auth.clone(), p.username.clone(), id.clone());
+    let found = s.blocking(move || auth.tokens.revoke(&username, &tid)).await?.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if !found {
+        return Err(err(StatusCode::NOT_FOUND, "no such API token"));
+    }
+    tracing::info!("{} revoked API token {id}", p.username);
+    Ok(Json(json!({"ok": true})))
+}
+
 async fn list_users(State(s): State<AppState>) -> Json<Value> {
     Json(json!(s.auth.users.list()))
 }
@@ -154,6 +199,7 @@ async fn delete_user(
     }
     s.auth.users.remove(&name).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     s.auth.sessions.revoke_user(&name);
+    s.auth.tokens.revoke_user(&name);
     tracing::info!("{} deleted user {name}", p.username);
     Ok(Json(json!({"ok": true})))
 }
@@ -165,6 +211,8 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
         .route("/auth/password", post(change_password))
+        .route("/auth/tokens", get(list_tokens).post(create_token))
+        .route("/auth/tokens/{id}", delete(revoke_token))
         .route("/users", get(list_users).post(add_user))
         .route("/users/{name}", patch(update_user).delete(delete_user))
 }

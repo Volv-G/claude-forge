@@ -145,6 +145,27 @@ create projects and chat with Prime (Prime can run arbitrary pipelines, so it
 defaults to the same role as pasted YAML).
 `policy.session_dirs: string[]`: the `--sessions-dir` folders the server can read sessions from.
 
+## Personal API tokens
+
+Long-lived credentials for API clients (the VS Code extension, scripts). A token acts as its user
+with the user's **current** role: role changes apply at once, disabling or removing the user stops
+it (removal also deletes the user's tokens). Send it as `Authorization: Bearer forge_pat_...`;
+like HTTP Basic it needs no `X-Forge-Request` header. An invalid bearer value is 401 (no fallback
+to other credentials). Only the SHA-256 of a token is stored (`<data-dir>/api_tokens.json`).
+
+```
+GET    /api/auth/tokens                       -> { tokens: ApiTokenInfo[] }       own tokens (any user)
+POST   /api/auth/tokens {name, expires_days?} -> 201 { token, info: ApiTokenInfo } (any user)
+          `token` is the full token, returned only here. name 1-64 chars; expires_days 30 | 90 | 365,
+          omitted = never expires. At most 20 tokens per user. 403 when the request itself uses a
+          token (create tokens from the UI, so a leaked token can't mint more); 400 when
+          authentication is off (no users).
+DELETE /api/auth/tokens/{id}                  -> { ok }   own token; 404 otherwise
+
+interface ApiTokenInfo { id: string; name: string; prefix: string /* first 12 chars */;
+  created_at: string; expires_at: string | null; last_used_at: string | null /* written at most hourly */ }
+```
+
 ## Endpoints
 
 ```

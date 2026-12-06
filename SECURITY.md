@@ -48,8 +48,15 @@ run a recent `main` build.
   loopback connections only and need per-project or per-execution bearer
   tokens, which Forge writes into each agent's own MCP configuration. Any process
   running as the service account can read those files.
+* **Personal API tokens** (`Authorization: Bearer forge_pat_...`) act as their
+  user with that user's current role, for as long as they are valid (30, 90 or
+  365 days, or without expiry). Anyone who gets a token has that access: keep
+  tokens out of files and repositories (the VS Code extension keeps its token in
+  VS Code's secret storage), prefer expiring tokens, and revoke a leaked token in
+  the user menu. A token can't create new tokens; removing or disabling the user
+  stops all of their tokens.
 * **Data at rest.** The data directory holds users (PBKDF2-SHA256 password
-  hashes), sessions, chats and transcripts, share-link and webhook secrets and
+  hashes), sessions, API token hashes, chats and transcripts, share-link and webhook secrets and
   MCP tokens, all as plain files readable by the service account.
 * **Session import.** Giving the service read access to your own Claude Code
   transcripts (`--sessions-dir`, `deploy/grant-sessions.ps1`) lets every agent

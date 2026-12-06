@@ -7,7 +7,9 @@
 //! * Browsers log in with a form and get an HttpOnly, SameSite=Strict session
 //!   cookie (`forge_session`); sessions are stored hashed in
 //!   `<data_dir>/sessions.json` so restarts don't log everyone out. Scripts can
-//!   send HTTP Basic credentials instead.
+//!   send HTTP Basic credentials instead, or a personal API token
+//!   (`Authorization: Bearer forge_pat_...`, stored hashed in `<data_dir>/api_tokens.json`)
+//!   that acts as its user with the user's current role.
 //! * Cookie-authenticated state-changing requests must carry the
 //!   `X-Forge-Request: 1` header (CSRF defence in addition to SameSite).
 //! * When no users exist the server runs open for local development, but any
@@ -393,6 +395,195 @@ impl SessionStore {
 }
 
 // ---------------------------------------------------------------------------
+// Personal API tokens
+// ---------------------------------------------------------------------------
+
+pub const API_TOKEN_PREFIX: &str = "forge_pat_";
+pub const MAX_TOKENS_PER_USER: usize = 20;
+/// Allowed lifetimes of a new token, in days (no value = never expires).
+pub const TOKEN_EXPIRY_DAYS: [u32; 3] = [30, 90, 365];
+
+/// A long-lived bearer token for API clients (the VS Code extension, scripts). It acts as
+/// its user with the user's current role; only the SHA-256 of the token is stored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiToken {
+    pub id: String,
+    pub username: String,
+    pub name: String,
+    pub hash: String,
+    /// The first 12 characters of the token, to recognise it in a list.
+    pub prefix: String,
+    pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_used_at: Option<DateTime<Utc>>,
+}
+
+/// What the API exposes about a token (never the hash or the token).
+#[derive(Debug, Clone, Serialize)]
+pub struct ApiTokenInfo {
+    pub id: String,
+    pub name: String,
+    pub prefix: String,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub last_used_at: Option<DateTime<Utc>>,
+}
+
+impl From<&ApiToken> for ApiTokenInfo {
+    fn from(t: &ApiToken) -> Self {
+        ApiTokenInfo {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            prefix: t.prefix.clone(),
+            created_at: t.created_at,
+            expires_at: t.expires_at,
+            last_used_at: t.last_used_at,
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct TokensFile {
+    tokens: Vec<ApiToken>,
+}
+
+#[derive(Default)]
+struct TokenState {
+    /// hash -> token.
+    by_hash: HashMap<String, ApiToken>,
+    /// hash -> when its `last_used_at` was last written to disk.
+    persisted_use: HashMap<String, DateTime<Utc>>,
+}
+
+/// Personal API tokens in `<data_dir>/api_tokens.json`, keyed in memory by hash.
+pub struct TokenStore {
+    path: PathBuf,
+    state: Mutex<TokenState>,
+}
+
+impl TokenStore {
+    pub fn open(data_dir: &Path) -> Self {
+        let path = data_dir.join("api_tokens.json");
+        let file: TokensFile = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).map_err(|e| tracing::error!("{}: {e}", path.display())).ok())
+            .unwrap_or_default();
+        let by_hash = file.tokens.into_iter().map(|t| (t.hash.clone(), t)).collect();
+        TokenStore { path, state: Mutex::new(TokenState { by_hash, persisted_use: HashMap::new() }) }
+    }
+
+    fn sorted<'a>(tokens: impl Iterator<Item = &'a ApiToken>) -> Vec<&'a ApiToken> {
+        let mut list: Vec<&ApiToken> = tokens.collect();
+        list.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+        list
+    }
+
+    fn save(&self, tokens: &HashMap<String, ApiToken>) -> Result<(), String> {
+        let list: Vec<ApiToken> = Self::sorted(tokens.values()).into_iter().cloned().collect();
+        write_json_atomic(&self.path, &TokensFile { tokens: list }).map_err(|e| format!("saving API tokens: {e}"))
+    }
+
+    /// Create a token; returns its info and the full token (shown to the user once).
+    pub fn create(&self, username: &str, name: &str, expires_days: Option<u32>) -> Result<(ApiTokenInfo, String), String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+            return Err("token names are 1-64 characters".into());
+        }
+        if let Some(d) = expires_days {
+            if !TOKEN_EXPIRY_DAYS.contains(&d) {
+                return Err("expires_days must be 30, 90 or 365 (or omitted: never expires)".into());
+            }
+        }
+        let mut g = self.state.lock().unwrap();
+        let now = Utc::now();
+        g.by_hash.retain(|_, t| t.expires_at.is_none_or(|e| e > now));
+        if g.by_hash.values().filter(|t| t.username.eq_ignore_ascii_case(username)).count() >= MAX_TOKENS_PER_USER {
+            return Err(format!("at most {MAX_TOKENS_PER_USER} API tokens per user; revoke one first"));
+        }
+        let token = format!("{API_TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()));
+        let t = ApiToken {
+            id: URL_SAFE_NO_PAD.encode(rand::random::<[u8; 9]>()),
+            username: username.to_string(),
+            name: name.to_string(),
+            hash: sha256_hex(token.as_bytes()),
+            prefix: token.chars().take(12).collect(),
+            created_at: now,
+            expires_at: expires_days.map(|d| now + Duration::days(d as i64)),
+            last_used_at: None,
+        };
+        let info = ApiTokenInfo::from(&t);
+        g.by_hash.insert(t.hash.clone(), t);
+        self.save(&g.by_hash)?;
+        Ok((info, token))
+    }
+
+    /// The user's tokens, oldest first (expired ones too, until the next create cleans them up).
+    pub fn list(&self, username: &str) -> Vec<ApiTokenInfo> {
+        let g = self.state.lock().unwrap();
+        Self::sorted(g.by_hash.values().filter(|t| t.username.eq_ignore_ascii_case(username)))
+            .into_iter()
+            .map(ApiTokenInfo::from)
+            .collect()
+    }
+
+    /// Revoke one of the user's tokens; `Ok(false)` when the user has no token with that id.
+    pub fn revoke(&self, username: &str, id: &str) -> Result<bool, String> {
+        let mut g = self.state.lock().unwrap();
+        let before = g.by_hash.len();
+        g.by_hash.retain(|_, t| !(t.id == id && t.username.eq_ignore_ascii_case(username)));
+        if g.by_hash.len() == before {
+            return Ok(false);
+        }
+        self.save(&g.by_hash)?;
+        Ok(true)
+    }
+
+    /// Revoke every token of a user (when the user is removed).
+    pub fn revoke_user(&self, username: &str) {
+        let mut g = self.state.lock().unwrap();
+        let before = g.by_hash.len();
+        g.by_hash.retain(|_, t| !t.username.eq_ignore_ascii_case(username));
+        if g.by_hash.len() != before {
+            if let Err(e) = self.save(&g.by_hash) {
+                tracing::warn!("{e}");
+            }
+        }
+    }
+
+    /// The username a token belongs to, if it is known and not expired. Records the use
+    /// (written to disk at most once an hour per token).
+    pub fn lookup(&self, token: &str) -> Option<String> {
+        self.lookup_token(token).map(|(user, _)| user)
+    }
+
+    /// Like [`lookup`](Self::lookup), plus when the token was created.
+    fn lookup_token(&self, token: &str) -> Option<(String, DateTime<Utc>)> {
+        if !token.starts_with(API_TOKEN_PREFIX) {
+            return None;
+        }
+        let hash = sha256_hex(token.as_bytes());
+        let now = Utc::now();
+        let mut g = self.state.lock().unwrap();
+        let TokenState { by_hash, persisted_use } = &mut *g;
+        let t = by_hash.get_mut(&hash)?;
+        if t.expires_at.is_some_and(|e| e <= now) {
+            return None;
+        }
+        t.last_used_at = Some(now);
+        let found = (t.username.clone(), t.created_at);
+        if persisted_use.get(&hash).is_none_or(|w| now - *w >= Duration::hours(1)) {
+            persisted_use.insert(hash, now);
+            if let Err(e) = self.save(by_hash) {
+                tracing::warn!("{e}");
+            }
+        }
+        Some(found)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Login throttling
 // ---------------------------------------------------------------------------
 
@@ -444,6 +635,8 @@ pub enum AuthMethod {
     Open,
     Session,
     Basic,
+    /// A personal API token (`Authorization: Bearer forge_pat_...`).
+    Token,
 }
 
 #[derive(Debug, Clone)]
@@ -456,6 +649,7 @@ pub struct Principal {
 pub struct Auth {
     pub users: UserStore,
     pub sessions: SessionStore,
+    pub tokens: TokenStore,
     pub limiter: LoginLimiter,
     /// Refuse to serve anything while no users exist.
     pub require: bool,
@@ -496,6 +690,17 @@ pub fn client_ip(headers: &axum::http::HeaderMap, peer: Option<SocketAddr>) -> O
     peer_ip
 }
 
+/// The token of an `Authorization: Bearer <token>` header value.
+pub fn bearer(value: &str) -> Option<&str> {
+    value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer ")).map(str::trim)
+}
+
+/// Whether an `Authorization` header value carries HTTP Basic credentials (which may need
+/// a password hash check).
+pub fn is_basic(value: &str) -> bool {
+    value.starts_with("Basic ") || value.starts_with("basic ")
+}
+
 pub fn is_https(headers: &axum::http::HeaderMap) -> bool {
     headers.contains_key("x-arr-ssl")
         || headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("https"))
@@ -515,6 +720,7 @@ impl Auth {
         Arc::new(Auth {
             users: UserStore::open(data_dir),
             sessions: SessionStore::open(data_dir),
+            tokens: TokenStore::open(data_dir),
             limiter: LoginLimiter::default(),
             require,
             secure_cookies,
@@ -547,8 +753,20 @@ impl Auth {
             if let Some(b64) = h.strip_prefix("Basic ").or_else(|| h.strip_prefix("basic ")) {
                 return self.basic(b64.trim());
             }
+            if let Some(token) = bearer(h) {
+                // A bearer value that isn't a valid token never falls back to anything else.
+                return self.token(token).map(Identify::Ok).unwrap_or(Identify::Unauthenticated);
+            }
         }
         Identify::Unauthenticated
+    }
+
+    /// A personal API token. Tokens older than their user don't count: a user removed
+    /// (also with `forge user remove`) and created again doesn't get the old tokens back.
+    fn token(&self, token: &str) -> Option<Principal> {
+        let (username, created) = self.tokens.lookup_token(token)?;
+        let u = self.users.get(&username).filter(|u| !u.disabled && u.created_at <= created)?;
+        Some(Principal { username: u.username, role: u.role, method: AuthMethod::Token })
     }
 
     /// Basic credentials; verified results are cached briefly so PBKDF2 doesn't
@@ -730,6 +948,81 @@ mod tests {
         assert!(matches!(auth.identify(&header("password3")), Identify::Ok(_)));
         auth.users.remove("bob").unwrap();
         assert!(matches!(auth.identify(&header("password3")), Identify::Unauthenticated));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn bearer_header(token: &str) -> axum::http::HeaderMap {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        h
+    }
+
+    #[test]
+    fn api_tokens_create_lookup_revoke_and_store_only_hashes() {
+        let dir = std::env::temp_dir().join(format!("forge-auth-tokens-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let auth = Auth::new(&dir, false, false);
+        auth.users.add("root", "password1", Role::Admin).unwrap();
+        auth.users.add("bob", "password2", Role::Operator).unwrap();
+        let (info, token) = auth.tokens.create("bob", "VS Code", Some(90)).unwrap();
+        assert!(token.starts_with(API_TOKEN_PREFIX) && token.len() > 40);
+        assert_eq!(info.prefix, &token[..12]);
+        assert!(info.expires_at.is_some());
+        match auth.identify(&bearer_header(&token)) {
+            Identify::Ok(p) => {
+                assert_eq!((p.username.as_str(), p.role, p.method), ("bob", Role::Operator, AuthMethod::Token));
+            }
+            _ => panic!("token must authenticate"),
+        }
+        // Hash only at rest; a fresh store (a restart) still knows the token.
+        let file = std::fs::read_to_string(dir.join("api_tokens.json")).unwrap();
+        assert!(!file.contains(&token) && file.contains(&sha256_hex(token.as_bytes())));
+        assert_eq!(TokenStore::open(&dir).lookup(&token).as_deref(), Some("bob"));
+        // The role is the user's current one.
+        auth.users.update("bob", Some(Role::Viewer), None, None).unwrap();
+        assert!(matches!(auth.identify(&bearer_header(&token)), Identify::Ok(p) if p.role == Role::Viewer));
+        // Disabled users' tokens stop working at once, and work again when re-enabled.
+        auth.users.update("bob", None, None, Some(true)).unwrap();
+        assert!(matches!(auth.identify(&bearer_header(&token)), Identify::Unauthenticated));
+        auth.users.update("bob", None, None, Some(false)).unwrap();
+        assert!(matches!(auth.identify(&bearer_header(&token)), Identify::Ok(_)));
+        // Unknown bearer values don't fall back to anything.
+        assert!(matches!(auth.identify(&bearer_header("forge_pat_nope")), Identify::Unauthenticated));
+        assert!(matches!(auth.identify(&bearer_header("not-a-token")), Identify::Unauthenticated));
+        // Listing and revoking are per user.
+        assert_eq!(auth.tokens.list("bob").len(), 1);
+        assert!(auth.tokens.list("root").is_empty());
+        assert!(!auth.tokens.revoke("root", &info.id).unwrap(), "only the owner revokes");
+        assert!(auth.tokens.revoke("bob", &info.id).unwrap());
+        assert!(matches!(auth.identify(&bearer_header(&token)), Identify::Unauthenticated));
+        // Removing a user's tokens.
+        let (_, t2) = auth.tokens.create("bob", "script", None).unwrap();
+        auth.tokens.revoke_user("bob");
+        assert!(auth.tokens.lookup(&t2).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn api_tokens_expire_validate_and_are_limited_per_user() {
+        let dir = std::env::temp_dir().join(format!("forge-auth-tokens-lim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = TokenStore::open(&dir);
+        assert!(store.create("bob", "  ", None).is_err(), "empty name");
+        assert!(store.create("bob", &"x".repeat(65), None).is_err(), "long name");
+        assert!(store.create("bob", "t", Some(7)).is_err(), "unsupported expiry");
+        let (info, token) = store.create("bob", "t", Some(30)).unwrap();
+        // Expire it by hand.
+        {
+            let mut g = store.state.lock().unwrap();
+            let t = g.by_hash.values_mut().find(|t| t.id == info.id).unwrap();
+            t.expires_at = Some(Utc::now() - Duration::seconds(1));
+        }
+        assert!(store.lookup(&token).is_none(), "expired tokens are refused");
+        for i in 0..MAX_TOKENS_PER_USER {
+            store.create("bob", &format!("t{i}"), None).unwrap();
+        }
+        assert!(store.create("bob", "one too many", None).is_err());
+        assert!(store.create("alice", "other user", None).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
