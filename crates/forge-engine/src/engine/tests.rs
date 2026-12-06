@@ -271,16 +271,17 @@ async fn auto_models_ask_the_advisor_pinned_ones_never_and_shadow_mode_never_wai
     finished(&engine, &go(worker_yaml).id).await;
     assert_eq!(model_of_run(&seen).as_deref(), Some("sonnet"));
 
-    // a slow advisor in `auto` mode times out: the `off` model, and the turn still runs
-    engine.set_advisor(Arc::new(Fixed { model: "opus", delay: Duration::from_millis(1500), calls: calls.clone() }), Some(Duration::from_millis(100)));
+    // a slow advisor in `auto` mode times out: the `off` model, and the turn still runs (the margins are
+    // wide so a loaded machine running the whole suite can't trip them)
+    engine.set_advisor(Arc::new(Fixed { model: "opus", delay: Duration::from_millis(6000), calls: calls.clone() }), Some(Duration::from_millis(100)));
     let started = std::time::Instant::now();
     finished(&engine, &go(worker_yaml).id).await;
     assert_eq!(model_of_run(&seen).as_deref(), Some("sonnet"));
-    assert!(started.elapsed() < Duration::from_millis(1400), "the turn waited for the slow advisor");
+    assert!(started.elapsed() < Duration::from_millis(5000), "the turn waited for the slow advisor: {:?}", started.elapsed());
 
     // shadow mode: the same slow advisor, the turn starts at once with the `off` model; the decision arrives later
     mode(SelectionMode::Advise);
-    engine.set_advisor(Arc::new(Fixed { model: "opus", delay: Duration::from_millis(800), calls: calls.clone() }), None);
+    engine.set_advisor(Arc::new(Fixed { model: "opus", delay: Duration::from_millis(2500), calls: calls.clone() }), None);
     let started = std::time::Instant::now();
     let run = go(worker_yaml);
     for _ in 0..200 {
@@ -289,9 +290,11 @@ async fn auto_models_ask_the_advisor_pinned_ones_never_and_shadow_mode_never_wai
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(started.elapsed() < Duration::from_millis(700), "shadow mode delayed the turn: {:?}", started.elapsed());
+    assert!(started.elapsed() < Duration::from_millis(2000), "shadow mode delayed the turn: {:?}", started.elapsed());
     assert_eq!(model_of_run(&seen).as_deref(), Some("sonnet"));
     finished(&engine, &run.id).await;
+    // Let the late shadow decision land before the folder goes.
+    tokio::time::sleep(Duration::from_millis(2700).saturating_sub(started.elapsed())).await;
     let _ = std::fs::remove_dir_all(&root);
 }
 
