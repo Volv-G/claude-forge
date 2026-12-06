@@ -55,6 +55,8 @@ mod improvements;
 mod agent_mcp;
 mod subpipeline;
 mod shared;
+mod toolchain;
+pub use toolchain::ToolchainInfo;
 pub use shared::SharedDeleted;
 #[cfg(test)]
 mod tests;
@@ -674,6 +676,7 @@ impl Engine {
             plan.project = plan.project.as_ref().and_then(|p| self.inner.projects.get(&p.id)).or(plan.project);
             (plan.worktree, plan.workspace) = self.resolve_placement(&req, plan.project.as_ref())?;
         }
+        self.finish_placement(&mut plan)?;
         Ok(self.launch(plan))
     }
 
@@ -782,6 +785,7 @@ impl Engine {
             trigger: req.trigger.clone(),
             insights_scope,
             parent: req.parent.clone(),
+            toolchain: None,
         })
     }
 
@@ -815,7 +819,7 @@ impl Engine {
 
     /// Build, register and spawn a planned run (needs a tokio runtime).
     pub fn launch(&self, plan: RunPlan) -> Run {
-        let RunPlan { project, library, pipeline_name, pipeline_source, spec, arguments, worktree, workspace, label, created_by, origin, trigger, insights_scope, parent } = plan;
+        let RunPlan { project, library, pipeline_name, pipeline_source, spec, arguments, worktree, workspace, label, created_by, origin, trigger, insights_scope, parent, toolchain } = plan;
         let id = format!("{}-{:04x}", Utc::now().format("%Y%m%d-%H%M%S"), rand::random::<u16>());
         let mut root = Execution::new(ROOT_EXECUTION_ID.into(), None, ROOT_EXECUTION_ID.into(), pipeline_name.clone(), ExecKind::Pipeline);
         root.status = ExecStatus::Running;
@@ -856,7 +860,9 @@ impl Engine {
 
         let all_projects: Vec<String> = if insights_scope == Some(crate::model::InsightsScope::All) { self.inner.projects.list().into_iter().filter(|p| p.archived_at.is_none()).map(|p| p.id).collect() } else { vec![] };
         let insights_projects = crate::insights::scope::projects_env(insights_scope, project.as_ref().map(|p| p.id.as_str()), &all_projects);
-        let extra_env = worktree.map(|(_, env)| env).unwrap_or_default();
+        // FORGE_CMD_* and toolchain.env first, so the worktree env (more specific) wins.
+        let mut extra_env = toolchain.as_ref().map(|t| t.run_env()).unwrap_or_default();
+        extra_env.extend(worktree.map(|(_, env)| env).unwrap_or_default());
         let worktree = handle.state.lock().unwrap().worktree.clone().unwrap_or_default();
         let ctx = Arc::new(RunCtx {
             run: handle.clone(),
@@ -876,6 +882,10 @@ impl Engine {
             advisor: self.inner.advisor.read().unwrap().clone(),
             children: Arc::new(EngineChildren(Arc::downgrade(&self.inner))),
         });
+        if let Some(tc) = &toolchain {
+            // Once per run, on the root execution: which commands its nodes get, and from where.
+            ctx.sink(ROOT_EXECUTION_ID).system(tc.log_line());
+        }
         let inner = self.inner.clone();
         let run_id = id.clone();
         tokio::spawn(async move {
@@ -916,6 +926,9 @@ pub struct RunPlan {
     trigger: Option<crate::events::TriggerCause>,
     insights_scope: Option<crate::model::InsightsScope>,
     parent: Option<RunParent>,
+    /// The project's effective toolchain at the final placement ([`Engine::finish_placement`]); `None`
+    /// for project-less runs and plans that only `plan_run` made.
+    toolchain: Option<crate::toolchain::EffectiveToolchain>,
 }
 
 fn dunce_canonicalize(p: &Path) -> PathBuf {

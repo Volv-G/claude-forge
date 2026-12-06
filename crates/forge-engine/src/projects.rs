@@ -252,6 +252,11 @@ pub struct Project {
     /// Shared pipeline library settings: pinned shared versions (docs/design/pipeline-library.md 2.4).
     #[serde(default, skip_serializing_if = "LibrarySettings::is_default")]
     pub library: LibrarySettings,
+    /// Build/test/lint/format/typecheck commands, env and wrapper that built-in pipelines read
+    /// as defaults (`FORGE_CMD_*`; docs/design/pipeline-library.md section 3). Readable by every
+    /// user and in run logs: never put secrets here.
+    #[serde(default, skip_serializing_if = "crate::toolchain::Toolchain::is_default")]
+    pub toolchain: crate::toolchain::Toolchain,
 }
 
 /// A project's view of the shared pipeline scope.
@@ -365,6 +370,8 @@ pub struct ProjectPatch {
     pub models: Option<serde_json::Value>,
     /// `{pins?: {<name>: <version> | null}}`: pins are merged, `null` removes one.
     pub library: Option<serde_json::Value>,
+    /// `{commands?: {<key>: string | null}, env?, test_wrapper?}`: see [`crate::toolchain::apply_patch`].
+    pub toolchain: Option<serde_json::Value>,
 }
 
 /// Apply a `models` patch (see [ProjectPatch::models]) to `cur`, validating everything.
@@ -700,6 +707,7 @@ impl ProjectStore {
             worker_context: None,
             models: Default::default(),
             library: Default::default(),
+            toolchain: Default::default(),
         };
         self.save(&p)?;
         projects.insert(id, p.clone());
@@ -739,6 +747,10 @@ impl ProjectStore {
             Some(v) => Some(apply_library_patch(&current.library, v).map_err(invalid)?),
             None => None,
         };
+        let toolchain = match &patch.toolchain {
+            Some(v) => Some(crate::toolchain::apply_patch(&current.toolchain, v).map_err(invalid)?),
+            None => None,
+        };
         let prime_model = match &patch.prime_model {
             Some(m) => Some(crate::types::models::normalize_model(m, false).map_err(invalid)?),
             None => None,
@@ -775,6 +787,9 @@ impl ProjectStore {
             }
             if let Some(l) = library {
                 proj.library = l;
+            }
+            if let Some(t) = toolchain {
+                proj.toolchain = t;
             }
             if let Some(e) = edit_change {
                 proj.prime.can_edit = e;

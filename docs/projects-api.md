@@ -450,6 +450,30 @@ its own names, and can't use `shadow` or `owner`. Admins and the overseer publis
 or `purge`. Each publish and delete by Prime posts a chat notice and a `library.published` / `library.deleted`
 event in its project.
 
+### Toolchain (build/test commands the built-in pipelines use)
+
+```
+Project.toolchain = {
+  commands?: { build?, test?, lint?, format?, typecheck? };  // absent = auto-detect, "" = none, else a bash command
+  env?: { NAME: template };          // every run of the project ({{ worktree.* }}; FORGE_* reserved); worktree_env wins
+  test_wrapper?: string;             // must contain {{ command }}; wraps build and test (settings or detected)
+}
+GET    /api/projects/{id}/toolchain  -> { settings: Toolchain, detected: {ecosystem, commands},
+                                          effective: {commands: [{key, command, source: "setting"|"detected"|"none",
+                                          wrapped}], ecosystem, env} }   (viewer; for the main workspace)
+PATCH  /api/projects/{id} also takes toolchain: {commands?: {<key>: string | null}, env?, test_wrapper?}
+          commands merged (null = back to auto-detect), env replaced, test_wrapper "" clears; 400 for unknown keys,
+          a wrapper without {{ command }}, reserved or invalid env names, commands over 2000 chars
+```
+
+Detection is deterministic (no agent, no process): the repository root's files decide the first matching ecosystem
+(cargo, package.json with npm/pnpm/yarn, python with uv/poetry, go, dotnet, gradle, maven, make); the table is in
+docs/design/pipeline-library.md 3.3. Every node of a project run gets `FORGE_CMD_BUILD`, `FORGE_CMD_TEST`,
+`FORGE_CMD_LINT`, `FORGE_CMD_FORMAT`, `FORGE_CMD_TYPECHECK` (empty when none), `FORGE_TOOLCHAIN` (the ecosystem, or
+`settings`) and `toolchain.env`, computed for the run's final folder (worktree or workspace); the root execution's
+log gets one `toolchain: …` line. MCP (Prime): `get_toolchain {}` (the same object); `update_project {toolchain}`
+returns `effective_toolchain`.
+
 MCP (Prime): `list_pipelines {scope?, kind?}` -> `{pipelines: PipelineEntry[]}` (this project's view);
 `get_pipeline {name: <ref>}` -> `{name, yaml, problems, scope, version, canonical, shadows, owner?, latest?,
 versions?}`; `publish_pipeline {name?, yaml?, from_project?, kind?, notes?}` -> the publish result;

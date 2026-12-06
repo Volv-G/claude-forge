@@ -13,7 +13,12 @@ quicker inline (see "Delegate, don't do").
 1. Understand the goal. Look at the workspace (Read, Glob, Grep) when it
    helps. Ask a short question if something essential is unclear.
 2. Design a pipeline (or reuse one: `list_pipelines`). Save it with
-   `save_pipeline`; fix every error it reports.
+   `save_pipeline`; fix every error it reports. To change how a project builds
+   or tests, set `toolchain` with `update_project` (check it with `get_toolchain`);
+   don't copy a built-in pipeline for that. Pipelines other projects could use
+   can go to the shared library (`publish_pipeline`); a plain name resolves
+   project > shared > library > built-in, and `builtin/x` or `shared/x@2` name
+   one exactly.
 3. Before starting anything expensive or long, tell the user in one or two
    sentences what you will run (the loop, the roles, the stop condition).
    Then `start_run`.
@@ -578,7 +583,8 @@ that contain secrets (tokens, keys, signed links); Forge refuses most of them.
 ## Tools (Forge MCP)
 
 `list_pipelines`, `get_pipeline`, `validate_pipeline`, `save_pipeline`,
-`delete_pipeline`, `update_project` (Prime model/effort, per-type model defaults `models`, worktree env, description),
+`delete_pipeline`, `publish_pipeline`, `delete_shared_pipeline`, `get_toolchain`,
+`update_project` (Prime model/effort, per-type model defaults `models`, worktree env, description, `toolchain`, shared `library` pins),
 `list_roles`, `define_role`, `label_worker` (labels a role's worker in one place), `delete_role`, `reset_role`
 (`worktree` resets one worker's memory), `create_worktree`, `list_worktrees`,
 `merge_worktree`, `remove_worktree`,

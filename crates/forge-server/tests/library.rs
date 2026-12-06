@@ -145,3 +145,29 @@ async fn rest_publish_copy_and_delete() {
     assert_eq!((r.status, r.body["purged"].clone()), (StatusCode::OK, json!(true)), "{}", r.body);
     let _ = std::fs::remove_dir_all(&c.data);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn toolchain_over_mcp_and_rest() {
+    let c = ctx("lib-toolchain");
+    std::fs::write(c.data.join("ws").join("go.mod"), "module x\n").unwrap();
+    let alpha = c.chat.token("alpha");
+    let (v, err) = tool(&c, "/mcp/alpha", &alpha, "get_toolchain", json!({})).await;
+    assert!(!err && v["detected"]["ecosystem"] == "go", "{v}");
+    let (v, err) = tool(&c, "/mcp/alpha", &alpha, "update_project", json!({"toolchain": {"commands": {"test": "go test -race ./..."}, "test_wrapper": "slot {{ command }}"}})).await;
+    assert!(!err, "{v}");
+    let test = v["effective_toolchain"]["commands"].as_array().unwrap().iter().find(|c| c["key"] == "test").unwrap().clone();
+    assert_eq!((test["command"].clone(), test["source"].clone(), test["wrapped"].clone()), (json!("slot 'go test -race ./...'"), json!("setting"), json!(true)));
+    let (v, err) = tool(&c, "/mcp/alpha", &alpha, "update_project", json!({"toolchain": {"commands": {"deploy": "x"}}})).await;
+    assert!(err && v.as_str().unwrap().contains("unknown key `deploy`"), "{v}");
+    let viewer = basic("vera", "vera-password");
+    let r = call(&c.app, "GET", "/api/projects/alpha/toolchain", &[("authorization", viewer.as_str())], None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body["settings"]["commands"]["test"], "go test -race ./...");
+    let build = r.body["effective"]["commands"].as_array().unwrap().iter().find(|c| c["key"] == "build").unwrap().clone();
+    assert_eq!((build["source"].clone(), build["command"].clone()), (json!("detected"), json!("slot 'go build ./...'")));
+    let admin = basic("alice", "alice-password");
+    let r = call(&c.app, "PATCH", "/api/projects/alpha", &[("authorization", admin.as_str())], Some(json!({"toolchain": {"commands": {"test": null}}}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(c.engine.projects().get("alpha").unwrap().toolchain.commands.is_empty());
+    let _ = std::fs::remove_dir_all(&c.data);
+}

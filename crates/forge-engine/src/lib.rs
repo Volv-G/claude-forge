@@ -29,6 +29,7 @@ pub mod runtime;
 pub mod shared_library;
 pub mod store;
 pub mod text;
+pub mod toolchain;
 pub mod triggers;
 pub mod turn;
 pub mod types;

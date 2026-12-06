@@ -28,6 +28,8 @@ fn only_allowed() -> Vec<(&'static str, &'static [&'static str])> {
         // The model advisor sits beside the stores and knows nothing of the engine (docs/design/self-improvement.md section 3).
         ("advisor", &["types", "util", "runtime", "projects", "model"]),
         ("text", &[]),
+        // Toolchain settings and detection (docs/design/pipeline-library.md section 3).
+        ("toolchain", &[]),
     ]
 }
 

@@ -247,6 +247,9 @@ pub(crate) struct ProjectPatchBody {
     /// Shared library settings `{pins?: {<name>: <version> | null}}` (merged; `null` unpins).
     #[serde(default)]
     library: Option<Value>,
+    /// Toolchain settings `{commands?: {<key>: string | null}, env?, test_wrapper?}`.
+    #[serde(default)]
+    toolchain: Option<Value>,
 }
 
 pub(crate) async fn update_project(
@@ -278,6 +281,7 @@ pub(crate) async fn update_project(
         prime_effort: b.prime_effort,
         models: b.models,
         library: b.library,
+        toolchain: b.toolchain,
     };
     let project = s.engine.patch_project(&id, patch, prime_busy).map_err(crate::ApiError::from)?;
     if let Some(a) = archive_change {
@@ -351,6 +355,14 @@ pub(crate) async fn import_prime_session(
     s.chat.resume_from(&id, &sid, &p.username)?;
     tracing::info!("{} attached session {sid} to project {id}", p.username);
     Ok(Json(json!({"ok": true, "session_id": sid})))
+}
+
+/// `GET /projects/{id}/toolchain`: the settings, what detection finds and the effective commands
+/// (main workspace).
+pub(crate) async fn get_toolchain(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let e = s.engine.clone();
+    let info = s.blocking(move || e.toolchain_info(&id)).await??;
+    Ok(Json(serde_json::to_value(info).unwrap_or_default()))
 }
 
 pub(crate) async fn get_project_pipeline(State(s): State<AppState>, Path((id, name)): Path<(String, String)>) -> ApiResult<Json<Value>> {
@@ -900,6 +912,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/activity", get(activity))
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{id}", get(get_project).patch(update_project).delete(delete_project))
+        .route("/projects/{id}/toolchain", get(get_toolchain))
         .route("/projects/{id}/pipelines/{name}", get(get_project_pipeline).put(crate::library_api::save_project_pipeline).delete(crate::library_api::delete_project_pipeline))
         .route("/worker-types", get(worker_types))
         .route("/models", get(models))

@@ -70,6 +70,12 @@ impl ToolSet for ProjectTools {
                 &[],
             ),
             tool(
+                "get_toolchain",
+                "This project's toolchain: the `settings` (update_project `toolchain`), what auto-detection finds in the workspace (`detected`: ecosystem and commands) and the `effective` commands runs get (FORGE_CMD_*), each with its source (setting, detected, none) and whether the test_wrapper applies.",
+                json!({}),
+                &[],
+            ),
+            tool(
                 "delete_shared_pipeline",
                 "Delete one version of a shared pipeline your project owns. Refused while a project pins that version. Returns the pipelines that still mention it.",
                 json!({"name": s("shared name"), "version": {"type": "integer", "description": "the version to delete"}}),
@@ -92,7 +98,7 @@ impl ToolSet for ProjectTools {
             ),
             tool(
                 "update_project",
-                "Change this project's settings: Prime's model, the env vars for runs in worktrees, the description. Only the given fields change.",
+                "Change this project's settings: Prime's model, the env vars for runs in worktrees, the description, the toolchain commands, the shared library pins. Only the given fields change.",
                 json!({
                     "prime_model": s("model for Prime (opus, sonnet, haiku or a full id like claude-opus-4-5; `auto` is not allowed for Prime); empty string = default; applies from its next session"),
                     "prime_effort": s("effort for Prime (low, medium, high, xhigh, max); empty string = default. Refused when the model doesn't support it (haiku supports none)"),
@@ -105,6 +111,15 @@ impl ToolSet for ProjectTools {
                     "worker_context": s("deployment/operational rules added to EVERY worker's prompt (all roles) (max 4000 chars; empty clears it). Readable by every user of this Forge and part of the run logs: never put keys, tokens or passwords here"),
                     "knowledge": {"type": "object", "properties": {"auto_recall": {"type": "boolean"}, "k": {"type": "integer"}}, "description": "knowledge base settings: auto_recall (default true: relevant notes are added to every agent prompt and Prime turn) and k (notes per prompt, 1-10, default 3)"},
                     "library": {"type": "object", "properties": {"pins": {"type": "object", "additionalProperties": {"type": ["integer", "null"]}}}, "description": "shared library settings: `pins` maps a shared name to the version this project uses (MERGED; null unpins = follow the latest version)"},
+                    "toolchain": {
+                        "type": "object",
+                        "properties": {
+                            "commands": {"type": "object", "properties": {"build": {"type": ["string", "null"]}, "test": {"type": ["string", "null"]}, "lint": {"type": ["string", "null"]}, "format": {"type": ["string", "null"]}, "typecheck": {"type": ["string", "null"]}}, "description": "bash commands; MERGED: a string sets one (\"\" = explicitly none), null removes it (back to auto-detect)"},
+                            "env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "env vars for every run of the project (values may use {{ worktree.* }}); REPLACES the map. worktree_env wins where both set a variable"},
+                            "test_wrapper": s("wraps the build and test commands, e.g. `bash scripts/slot.sh {{ command }}` ({{ command }} becomes the single-quoted command); \"\" clears it"),
+                        },
+                        "description": "how this project builds and tests: the built-in pipelines (dev-loop, feature) use these commands when their inputs are empty (runs get them as FORGE_CMD_BUILD/TEST/LINT/FORMAT/TYPECHECK). Unset commands are auto-detected from the repository (cargo, npm/pnpm/yarn, python, go, dotnet, gradle/maven, make). Prefer this over copying a built-in pipeline to change its commands. No secrets: readable by every user and in run logs. The reply includes the effective commands",
+                    },
                 }),
                 &[],
             ),

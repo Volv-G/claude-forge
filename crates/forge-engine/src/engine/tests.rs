@@ -538,3 +538,69 @@ async fn a_lagged_receiver_reconciles_with_the_registry() {
     token.cancel();
     assert!(matches!(follow(&EndedChild, "child", &mut rx, &token, &|_| {}).await, Followed::Cancelled));
 }
+
+/// A task that prints the toolchain env it got, one `NAME=value` per line.
+const PRINT_ENV: &str = "name: show\nnodes:\n  t: { task: { shell: bash, script: 'printf \"T=%s\nB=%s\nK=%s\nV=%s\nW=%s\n\" \"$FORGE_CMD_TEST\" \"$FORGE_CMD_BUILD\" \"$FORGE_TOOLCHAIN\" \"$TC_VAR\" \"$SHARED_VAR\"' } }\noutput_values:\n  out: t.stdout\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runs_get_the_toolchain_of_their_final_placement() {
+    let (engine, root, pipes) = subrun_engine("toolchain");
+    std::fs::write(pipes.join("show.yaml"), PRINT_ENV).unwrap();
+    // The main workspace is a cargo repo; the worktree a go repo.
+    let ws = PathBuf::from(&engine.projects().get("demo").unwrap().workspace);
+    std::fs::write(ws.join("Cargo.toml"), "[workspace]\n").unwrap();
+    let wt_dir = root.join("wt");
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    std::fs::write(wt_dir.join("go.mod"), "module x\n").unwrap();
+    engine
+        .projects()
+        .update("demo", |p| {
+            let wt = crate::projects::Worktree { worker: "coder".into(), name: "x".into(), branch: "coder/x".into(), base: "main".into(), path: wt_dir.display().to_string(), created_at: chrono::Utc::now() };
+            p.worktrees.insert(wt.id(), wt);
+            p.worktree_env.insert("SHARED_VAR".into(), "from-worktree-{{ worktree.slug }}".into());
+        })
+        .unwrap();
+    let patch = ProjectPatch {
+        toolchain: Some(json!({"commands": {"test": "make check"}, "env": {"TC_VAR": "tc-{{ worktree.name }}", "SHARED_VAR": "from-toolchain"}, "test_wrapper": "slot {{ command }}"})),
+        ..Default::default()
+    };
+    engine.patch_project("demo", patch, false).unwrap();
+    let req = |worktree: Option<&str>| StartRunRequest { pipeline: Some("show".into()), project: Some("demo".into()), worktree: worktree.map(String::from), ..Default::default() };
+    // plan_run alone detects nothing.
+    assert!(engine.plan_run(&req(None)).unwrap().toolchain.is_none());
+
+    // In the worktree: detection sees go, worktree_env overrides toolchain.env.
+    let run = finished(&engine, &engine.start_run(req(Some("coder/x"))).unwrap().id).await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{:?}", run.error);
+    let out = run.outputs["out"].as_str().unwrap().to_string();
+    assert!(out.contains("T=slot 'make check'"), "{out}");
+    assert!(out.contains("B=slot 'go build ./...'"), "{out}");
+    assert!(out.contains("K=go") && out.contains("V=tc-x") && out.contains("W=from-worktree-coder-x"), "{out}");
+    // The log line is written once, on the root execution.
+    let lines: Vec<String> = engine.read_log(&run.id, "root").unwrap().into_iter().filter_map(|e| serde_json::to_value(&e.body).ok()).filter_map(|v| v["text"].as_str().map(String::from)).filter(|t| t.starts_with("toolchain:")).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("test = `slot 'make check'` (setting, wrapped)") && lines[0].contains("(detected: go, wrapped)"), "{}", lines[0]);
+
+    // In the main workspace: cargo, and toolchain.env applies too.
+    let run = finished(&engine, &engine.start_run(req(None)).unwrap().id).await;
+    let out = run.outputs["out"].as_str().unwrap().to_string();
+    assert!(out.contains("B=slot 'cargo build --workspace --tests'") && out.contains("K=cargo") && out.contains("W=from-toolchain"), "{out}");
+
+    // toolchain_info: settings, detection and the effective commands of the main workspace.
+    let info = engine.toolchain_info("demo").unwrap();
+    assert_eq!(info.detected.ecosystem, Some("cargo"));
+    assert_eq!(info.effective.command("test"), Some("slot 'make check'"));
+    assert_eq!(info.settings.commands.get("test").map(String::as_str), Some("make check"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn toolchain_patches_are_validated() {
+    let (engine, root, _pipes) = subrun_engine("toolchain-bad");
+    let e = engine.patch_project("demo", ProjectPatch { toolchain: Some(json!({"commands": {"deploy": "x"}})), ..Default::default() }, false).unwrap_err();
+    assert!(e.message().contains("unknown key `deploy`"), "{e}");
+    let e = engine.patch_project("demo", ProjectPatch { toolchain: Some(json!({"test_wrapper": "slot"})), ..Default::default() }, false).unwrap_err();
+    assert!(e.message().contains("{{ command }}"), "{e}");
+    assert!(engine.projects().get("demo").unwrap().toolchain.is_default());
+    let _ = std::fs::remove_dir_all(&root);
+}

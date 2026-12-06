@@ -202,6 +202,7 @@ const PRIME_TOOLS: &[&str] = &[
     "get_note",
     "get_page",
     "get_pipeline",
+    "get_toolchain",
     "get_run",
     "label_worker",
     "list_events",
