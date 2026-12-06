@@ -60,9 +60,18 @@ async fn every_role_downloads_the_shipped_vsix_and_the_static_ui_does_not_serve_
 
     // Signed out: no download, not even through the static UI folder.
     assert_eq!(get(&c, "/api/vscode/forge-vscode.vsix", None).await.0, StatusCode::UNAUTHORIZED);
-    let (status, _, body) = get(&c, "/vscode/forge-vscode.vsix", None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(!body.starts_with(b"PK"));
+    // Other spellings ServeDir or NTFS would resolve to the same file: case, percent escapes, `\`, trailing dot.
+    for path in [
+        "/vscode/forge-vscode.vsix",
+        "/VSCode/forge-vscode.vsix",
+        "/%76scode/forge-vscode.vsix",
+        "/vscode%5Cforge-vscode.vsix",
+        "/vscode./forge-vscode.vsix",
+    ] {
+        let (status, _, body) = get(&c, path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert!(!body.starts_with(b"PK"), "{path}");
+    }
     // The UI itself is still served.
     assert_eq!(get(&c, "/", None).await.0, StatusCode::OK);
 

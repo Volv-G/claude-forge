@@ -198,7 +198,8 @@ GET /api/vscode/forge-vscode.vsix   -> the .vsix (Content-Type application/vsix,
 ```
 
 The file is read on each request: `<ui-dir>/vscode/forge-vscode.vsix` in a release (`deploy\build.ps1`
-and self-deploy put it there; the static UI does not serve `/vscode/`), else
+and self-deploy put it there; the static UI answers 404 for `/vscode/` in any spelling: case,
+percent escapes, `\`, trailing dots), else
 `extensions/vscode/dist/forge-vscode.vsix` of the source checkout. Code: `crates/forge-server/src/vscode_api.rs`.
 
 ## Endpoints

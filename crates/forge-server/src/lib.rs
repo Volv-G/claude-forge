@@ -160,8 +160,8 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         let index = dir.join("index.html");
         // A release keeps the VS Code extension in <ui>/vscode/; only the authenticated
         // /api/vscode route hands it out.
-        app = app.route("/vscode/{*rest}", get(|| async { StatusCode::NOT_FOUND }));
         app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
+        app = app.layer(axum::middleware::from_fn(hide_static_vscode));
     }
     let app = app.layer(axum::middleware::from_fn(security_headers));
     if opts.dev_cors {
@@ -201,6 +201,15 @@ pub async fn serve(engine: Engine, addr: SocketAddr, opts: ServerOptions) -> any
     }
     axum::serve(listener, router_with(engine, auth, opts, chat).into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
+}
+
+/// 404 for any request whose path would reach `<ui>/vscode/` through the static UI, so the `.vsix`
+/// is only handed out by the authenticated `/api/vscode` route.
+async fn hide_static_vscode(req: Request, next: Next) -> Response {
+    if vscode_api::is_static_vscode_path(req.uri().path()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    next.run(req).await
 }
 
 async fn security_headers(req: Request, next: Next) -> Response {
