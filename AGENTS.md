@@ -58,6 +58,7 @@ Never make a lower crate depend on a higher one.
   (typed engine errors -> HTTP), `support.rs` (shared helpers, `ToolErr`).
 - Repo-root `docs/*.md` (outside that directory): design docs per subsystem (turns, events, worktrees, triggers, pages,
   knowledge, ...); `docs/design/` for larger designs. `ARCHITECTURE.md` at the root is the full overview.
+- `scripts/`: maintenance scripts; `screenshots.ps1` (with `screenshots/fake-claude.*`) regenerates `docs/images/`.
 
 ## Testing
 
@@ -114,19 +115,22 @@ A change is done when all of this is true, in the same change (commit or pull re
 
 ## Screenshots
 
-README screenshots live in `docs/images/` and come from a **throwaway demo instance**, never from a Forge with real data:
+README screenshots live in `docs/images/` and come from a **throwaway demo instance**, never from a Forge with real data.
+Regenerate them with `scripts/screenshots.ps1` (how it works and its options: `CONTRIBUTING.md`, "Screenshots"):
 
-- Build Forge, then start a separate instance on a free port (not the port of a Forge you rely on; the default is 7300)
-  with its own new data directory, e.g. `forge serve --port <free port> --data-dir <new temp dir> -w <demo workspace>`.
-  Without users it serves local requests without a login.
-- Seed a demo project through the UI or the REST API (`docs/projects-api.md`): a neutral name such as `demo-app`, a demo
-  workspace, task-only pipelines (no agent calls, no tokens), runs and backlog items that show the feature.
-- Capture with a headless browser, e.g. Edge or Chrome:
-  `msedge --headless --disable-gpu --window-size=1600,1000 --virtual-time-budget=10000 --screenshot=<out>.png <url>`.
+- Build first (`cargo build -p forge-app`, `npm run build` in `ui/`), then run
+  `powershell -ExecutionPolicy Bypass -File scripts\screenshots.ps1` (`-Only <names>` for some images, `-Keep` and
+  `-CaptureOnly` while adjusting crops).
+- It starts its own Forge from your build on a free port (`-Port`, default 7391, plus the next one for Edge's DevTools; never
+  the port of a Forge you rely on) with a new data dir under your home directory and a demo workspace at `C:\work\demo-app`
+  (`-WorkRoot`). Agents are played by `scripts/screenshots/fake-claude.ps1`: no Claude Code login, no API calls, no tokens.
+- It seeds the project `demo-app` through the REST API (plus a few files that have no route: Prime's transcript, knowledge
+  notes, an improvement report, the overseer chat), captures element crops with headless Edge over the DevTools protocol,
+  stops exactly the PIDs it started and deletes only the folders it created.
+- A new featured screen: seed what it needs and add a `Save-Shot` to `Invoke-Capture` in the script; reference the image in
+  `README.md` with alt text.
 - Check every image for private project names, absolute paths of your machine, hostnames, user or account names and
-  secrets. Keep each PNG under 400 KB (crop or reduce the window size; optimize the PNG if needed).
-- Stop exactly the process you started (by its PID) and delete only the data directory you created.
-
+  secrets. Keep each PNG under 400 KB (the script warns).
 ## Commits
 
 - One topic per commit or pull request; branch from `main`. Leave the working tree clean.

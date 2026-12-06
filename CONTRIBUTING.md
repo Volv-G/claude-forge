@@ -40,6 +40,42 @@ you rely on.
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the same commands
 on every push and pull request.
 
+## Screenshots
+
+The README screenshots in `docs/images/` come from `scripts/screenshots.ps1`
+(Windows PowerShell 5.1 or later, Microsoft Edge or Chrome, git and Git Bash).
+Build first, then run it from the repository root:
+
+```powershell
+cargo build -p forge-app
+cd ui; npm ci; npm run build; cd ..
+powershell -ExecutionPolicy Bypass -File scripts\screenshots.ps1
+```
+
+It never touches a Forge you rely on. It starts its own instance from this
+checkout's build on a free port (`-Port`, default 7391; Edge's DevTools port is
+the next one) with a fresh data dir in a new folder under your home directory,
+and creates a demo git workspace at `C:\work\demo-app` (`-WorkRoot` to change;
+it must not exist yet, because Forge shows the workspace path). Agents are played
+by `scripts/screenshots/fake-claude.ps1`, a stand-in for the Claude Code CLI that
+answers with canned tool calls: no login, no API calls, no tokens. The script
+seeds the project `demo-app` (runs of `ci`, `dev-loop` and `feature`, a backlog,
+worktrees, pins, a page, triggers, knowledge notes, an improvement report),
+captures every screen with headless Edge, stops exactly the processes it started
+(by PID) and deletes only the folders it created.
+
+* `-Only overview,roles` regenerates some images only; `-Keep` leaves the
+  instance running (it prints how to stop it), and `-CaptureOnly` captures again
+  from such a kept instance, which is handy while you adjust a crop.
+* The knowledge page searches full-text only unless you pass
+  `-KnowledgeModelDir` with a downloaded embedding model; the script never
+  downloads one.
+* A new featured screen: add its seeding to the script and a `Save-Shot` line
+  in `Invoke-Capture` (an element crop by CSS selector keeps images small).
+* Look at every image before you commit it: no private project names, absolute
+  paths of your machine, hostnames, user or account names or secrets, and each
+  PNG under 400 KB. Give each image alt text in the README.
+
 ## Project layout and conventions
 
 * [ARCHITECTURE.md](ARCHITECTURE.md) is the full overview: crates, the engine,

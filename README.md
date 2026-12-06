@@ -6,32 +6,43 @@ Claude Forge is a self-hosted harness that runs [Claude Code](https://docs.anthr
 agents as **pipelines**: graphs of deterministic tasks and agent sessions, wired
 together port to port, with conditionals and loops. Each **project** has a lead
 agent, **Prime**, that you talk to in a chat; Prime designs, saves and runs
-pipelines, follows them and reports back. Projects also have **roles**
-(named agent definitions whose workers keep their memory across runs), an **overseer** that watches all
-projects, **git worktrees** for parallel work, **triggers** (schedules, webhooks,
-events), **interactive pages** that agents build for you, and a **knowledge base**
-of notes agents keep instead of re-investigating. Everything streams to a live
-web UI.
+pipelines, delegates to **roles** whose workers keep their memory, follows the
+runs and reports back. Around that: **git worktrees** for parallel work,
+**backlogs** that drive many runs to the end, an **overseer** across all
+projects, **triggers**, **interactive pages** agents build for you, a
+**knowledge base** agents keep instead of re-investigating, and
+**self-improvement** proposals that only you approve. Everything streams to a
+live web UI.
 
-![A project in Claude Forge: the chat with Prime, a finished run, the pinned run, a backlog and the project's roles](docs/images/overview.png)
+![A project in Claude Forge: the chat with Prime and its runs on the left; pinned items, a backlog, a page and the project's roles on the right](docs/images/overview.png)
 
-## Features
+## Quick start
 
-* **Pipelines as graphs**: `task`, `agent`, `if`, `any` and reusable `component` nodes; data flows only along typed wires; loops are cycles through an `any` node; retries and timeouts. The model follows [TangleML](https://github.com/TangleML/tangle), extended with agent nodes and loops. ([docs/graph-model.md](docs/graph-model.md))
-* **Prime per project**: a Claude Code session behind a chat, with an MCP toolset to manage pipelines, roles, runs and worktrees; messages sent while it works steer the running turn.
-* **Roles and workers**: `role: coder` on an agent node resumes the same session (the role's worker in that place) on every activation, across loop rounds and runs.
-* **Worktrees**: roles own git worktrees (own branch), each with its own worker, so work runs in parallel, then merges back. ([docs/worktrees.md](docs/worktrees.md))
-* **Ask a human**: any agent can ask you a question (choices, free text) and get the answer back. ([docs/ask-human.md](docs/ask-human.md))
-* **Overseer**: one agent that watches and steers every project. ([docs/overseer.md](docs/overseer.md))
-* **Triggers**: cron/interval schedules, signed webhooks and Forge events start runs or message agents. ([docs/triggers.md](docs/triggers.md), [docs/events.md](docs/events.md))
-* **Interactive pages**: agents publish small React pages with a secret share link; page events go back to agents, agents update the page live. ([docs/pages.md](docs/pages.md))
-* **Knowledge base**: Markdown notes with hybrid full-text + vector search, freshness checks and consolidation. ([docs/knowledge.md](docs/knowledge.md))
-* **Live UI** with a React Flow run observer, transcripts, pause/cancel and messaging of running agents; multi-user auth with roles.
-* **Self-deploy** (Windows, optional): Prime can rebuild and redeploy Forge itself. ([docs/self-deploy.md](docs/self-deploy.md))
+You need Rust (stable), Node.js 22.18+, git, a bash (Git Bash on Windows) and the
+[Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code), logged in as the
+account that runs Forge (details: [Requirements](#requirements)).
+
+```sh
+git clone https://github.com/Volv-G/claude-forge.git
+cd claude-forge
+cd ui && npm ci && npm run build && cd ..        # the web UI
+cargo build --release -p forge-app               # the `forge` binary
+
+./target/release/forge user add alice --role admin   # first admin (asks for a password)
+./target/release/forge serve                         # http://127.0.0.1:7300
+```
+
+Open <http://127.0.0.1:7300>, sign in, create a project for a folder (a git
+repository if you want worktrees) and tell Prime what you want, for example:
+
+> Run the tests, then add input validation to the sign-in form with dev-loop.
+
+Prime picks or writes a pipeline, starts it and reports when it is done. More on
+installing, options and running as a service: [Installation](#installation-from-source).
 
 ## Concepts
 
-* **Type**: a built-in template for an agent (`coder`, `reviewer`, `tester`, ...) with instructions, model, permissions and tools.
+* **Type**: a built-in template for an agent (`coder`, `reviewer`, ...) with instructions, model, permissions and tools.
 * **Role**: a named agent definition in one project (e.g. `coder`). It is usually linked to a type and adds project-specific extras; a custom role brings its own instructions. A role has no memory or labels of its own.
 * **Worker**: a role at work in one place, either the main workspace or one worktree. Each worker has its own session memory, labels and busy state, so one role has several workers working in parallel.
 * **Worktree**: a git worktree with its own branch, owned by a role (id `<role>/<name>`). Its work is merged back or abandoned.
@@ -45,6 +56,356 @@ type coder  ->  role coder (project "shop", extra: "Your area: ui/")
                   ├─ worker coder (main workspace)          memory A, idle
                   └─ worker coder@coder/checkout  [cart]    memory B, working on a dev-loop run
 ```
+
+## Feature tour
+
+* [Prime: chat and delegation](#prime-chat-and-delegation)
+* [Pipelines as graphs](#pipelines-as-graphs)
+* [Sub-pipelines and the feature pipeline](#sub-pipelines-and-the-feature-pipeline)
+* [The run view](#the-run-view)
+* [Roles, workers and worktrees](#roles-workers-and-worktrees)
+* [Backlogs](#backlogs)
+* [Pins](#pins)
+* [Interactive pages](#interactive-pages)
+* [Knowledge base and consolidation](#knowledge-base-and-consolidation)
+* [Triggers](#triggers)
+* [The overseer](#the-overseer)
+* [Models, effort and the advisor](#models-effort-and-the-advisor)
+* [Self-improvement reports and proposals](#self-improvement-reports-and-proposals)
+* [Questions to the human](#questions-to-the-human)
+* [Self-deploy](#self-deploy)
+
+### Prime: chat and delegation
+
+Every project is a workspace folder run by one Prime agent: a Claude Code
+session behind a chat, with an MCP toolset for pipelines, runs, roles,
+worktrees, backlogs, triggers, pages and pins. Prime makes focused edits itself
+but hands multi-step work to others: `start_run` runs a pipeline (saved in the
+project, from the library or built in), `run_worker` gives one task to a role's
+worker without writing a pipeline. Prime follows what it started: finished nodes
+appear in the chat without spending tokens, and when a run ends Prime gets a
+`[forge]` message and reports the outcome. Messages you send while it works
+steer the running turn. It doesn't commit, push or deploy unless you ask.
+
+> Have the reviewer check the open changes in src/api for error handling, and tell me what it finds.
+
+Prime turns that into a tool call such as:
+
+```json
+{ "tool": "run_worker", "arguments": { "role": "reviewer", "prompt": "Review the uncommitted changes in src/api for error handling. List concrete problems with file and line." } }
+```
+
+A project can also start from an existing Claude Code session (its transcript is
+forked, the original stays untouched). Every turn ends with an `end_turn` status
+(`done`, `waiting_for_run`, `waiting_for_human`, `blocked`); Forge reminds agents
+that stop in the middle ([docs/turns.md](docs/turns.md)). REST and MCP reference:
+[docs/projects-api.md](docs/projects-api.md).
+
+### Pipelines as graphs
+
+A pipeline is YAML: `task` (shell), `agent`, `if`, `any` and reusable
+`component` nodes with named, typed inputs and outputs. Data and ordering flow
+only along wires (`<node>.<output>`, `pipeline.<input>`), a node can run many
+times (activations), and a loop is a cycle through an `any` node. Retries,
+timeouts and `allow_failure` are per node. The model follows
+[TangleML](https://github.com/TangleML/tangle), extended with agent nodes and
+loops; the full spec is in [docs/graph-model.md](docs/graph-model.md).
+
+The built-in **`dev-loop`** is the workhorse: the coder writes, then the
+reviewer and a deterministic build check the change in parallel, the tests run
+once the build is green, and review comments, build or test failures loop back
+into the same coder (same session, so it remembers) until the reviewer approves
+and build and tests pass on the same version:
+
+![The dev-loop pipeline as a run graph: code, then review and build in parallel, then tests, with the loop back to the coder; the coder's second round is selected and shows the reviewer's feedback as its input](docs/images/dev-loop-run.png)
+
+A minimal pipeline of your own (build, then an agent reviews; the `reviewer`
+role keeps its memory across activations and runs):
+
+```yaml
+name: build-and-review
+inputs:
+  - { name: build_command, type: string, default: cargo build }
+nodes:
+  build:
+    task: { shell: bash, script: "{{ inputs.cmd }}", allow_failure: true }
+    inputs: { cmd: pipeline.build_command }
+  review:
+    agent:
+      role: reviewer                # permanent worker: the session is resumed on every activation
+      permission_mode: plan
+      allowed_tools: [Read, Glob, Grep]
+      prompt: |
+        The build exited with {{ inputs.code }}. Last output:
+        {{ tail(inputs.log, 40) }}
+        Summarise what you see in two sentences.
+    inputs: { code: build.exit_code, log: build.stdout }
+    outputs:
+      - { name: summary, type: string }
+output_values:
+  summary: review.summary
+```
+
+Library pipelines live in `--pipelines` directories (see [`examples/`](examples)),
+project pipelines under `<data-dir>/projects/<id>/pipelines/`; a project's own
+copy of a built-in replaces it. `forge validate my-pipeline.yaml` checks a file,
+`forge run hello-tasks -a name=Ada -v` runs one in the terminal without a server
+(`role:` nodes need a project run). `{{ }}` templates see only the node's own
+`inputs`.
+
+### Sub-pipelines and the feature pipeline
+
+A `pipeline:` node runs another pipeline as a **sub-run**, in the same project
+and workspace (or worktree). The built-in **`feature`** pipeline is built that
+way: `design-loop` (designer and design reviewer until approved), an optional
+human approval of the design (`approve_design`), then `dev-loop` with the
+approved design as the task.
+
+```yaml
+nodes:
+  dev:
+    pipeline: dev-loop          # project copy first, then the library, then the built-ins
+    inputs:
+      task: compose.task           # the approved design, composed into a task
+      test_command: { from: pipeline.test_command, required: false }
+```
+
+Double-click a sub-pipeline node in the run view to open its sub-run; the
+breadcrumb leads back. Design: [docs/design/subpipelines.md](docs/design/subpipelines.md).
+
+![The feature pipeline's run: the design and dev nodes are sub-pipelines, the human approval was skipped; the hint above the graph says double-click a sub-pipeline to open its sub-run](docs/images/feature-run.png)
+
+### The run view
+
+Every run streams live into a React Flow graph: node status, activation counts
+and the wires that carried data. Click a node for its details: id, activation,
+start time and duration, command or agent (worker, session, model and why it was
+chosen, turns and cost), its **inputs** (with the wire each came from), its
+**outputs** and its log. Agent nodes show the transcript with every tool call,
+its result and how long it took. Runs can be paused, resumed and cancelled, and
+you can message a running agent. Click the background for the run itself.
+
+![The run view of a task-only CI pipeline with a retry loop: the second activation of the test node is selected, with its command, inputs, outputs and log](docs/images/run-graph.png)
+
+![An agent node's transcript in the run view: Read, Grep, Edit and Bash calls with their durations, then end_turn and the turn's result and cost](docs/images/agent-transcript.png)
+
+### Roles, workers and worktrees
+
+A type (`coder`, `reviewer`, `designer`, `tester`, `investigator`, ...) is a
+template; a project adds it as a **role**, optionally with extra instructions
+("Your area: src/"); the role has one **worker** per place it works in, each
+with its own session memory, labels and busy state. An agent node with
+`role: coder` resumes that worker's session on every activation, across loop
+rounds and runs; nodes without `role:` are ephemeral.
+
+Roles own **git worktrees** (`<role>/<name>`, each on its own branch). A run in a
+worktree uses that worktree's workers, so the same role works on several things
+in parallel; afterwards the worktree is merged back (rebase, then fast-forward)
+or abandoned. Worktrees can live on another drive (`worktrees_dir`) and get their
+own environment, e.g. a build folder per worktree. Details:
+[docs/worktrees.md](docs/worktrees.md).
+
+```sh
+curl -X POST http://127.0.0.1:7300/api/projects/demo-app/worktrees \
+  -H 'Content-Type: application/json' -H 'X-Forge-Request: 1' \
+  -d '{"worker": "coder", "name": "checkout", "labels": ["cart", "payments"]}'
+```
+
+![The Roles section of a project: the coder role (type coder, model auto) with three workers, in the main workspace and in the worktrees coder/checkout and coder/search, each with its labels; below it the reviewer, designer and design-reviewer roles](docs/images/roles.png)
+
+### Backlogs
+
+For work of several tasks, Prime (or you) keeps a **backlog**: a persisted,
+editable graph of work items with dependencies, lanes and limits. Forge starts
+each item as an ordinary run (a pipeline such as `dev-loop`, or one turn of a
+role's worker, in the main workspace or a new worktree) when its dependencies
+and the limits allow, passes what finished items reported on to the ones that
+follow (`{{ items.api.outputs.summary }}`), and survives restarts and
+self-deploys, which a single long run cannot.
+
+* **Live editing**: add, edit, reorder, cancel, retry and skip items while it
+  runs; in the graph, drag from one item to another to add a dependency.
+* **Failures** retry, skip, stop the backlog or ask you.
+* **Merging**: a worktree item is merged when it succeeds, after you say so, or
+  never (`merge: on_success | ask | never`); its dependents start from a base
+  that contains its work. When a rebase hits **conflicts**, a worker of the
+  item's role tries once to resolve them in the worktree; if that fails you are
+  asked (retry the merge, leave it for manual work, or skip).
+* **Settings**: budget, items at once, lanes, open worktrees and "leave room for
+  interactive work".
+
+```sh
+curl -X POST http://127.0.0.1:7300/api/projects/demo-app/backlogs/release-0-2/items \
+  -H 'Content-Type: application/json' -H 'X-Forge-Request: 1' \
+  -d '{"items": [{"id": "settings", "title": "Settings page", "pipeline": "dev-loop",
+       "arguments": {"task": "Settings page using the API client"}, "deps": ["api"],
+       "place": {"new_worktree": {"role": "coder"}}}]}'
+```
+
+![A backlog as a list: the failed end-to-end tests wait for your decision, the release notes are blocked by them, and the sign-in form, API client and settings page are done, each merged from its own worktree](docs/images/backlog-list.png)
+
+![The same backlog as a graph: sign-in form and API client, then the settings page, the preview deploy, end-to-end tests and release notes](docs/images/backlog-graph.png)
+
+The project panel lists the backlogs (those that need you first). Design:
+[docs/design/backlog.md](docs/design/backlog.md); REST:
+[docs/projects-api.md](docs/projects-api.md#backlogs).
+
+### Pins
+
+A short, shared list of what matters right now: a pull request under review, the
+message where something was decided, the failing run, a page or note, a file in
+the workspace. Each project has one (visible to Prime too), and the overseer has
+one for cross-project items. Pin from the panel, from a chat message's ⋯ menu or
+the run view, or let Prime and workers pin with the `pin` tool. Chat messages,
+runs, nodes and log lines are pinned by their deep links
+(`#/projects/demo-app?msg=42`, `#/runs/<id>?exec=review%232`); GitHub links get a
+title and state through `gh` when it is installed and logged in.
+
+```json
+{ "tool": "pin", "arguments": { "ref": "https://github.com/example/demo-app/pull/42", "title": "PR #42: API client", "labels": ["review"] } }
+```
+
+![The Pinned section of a project: a file, a page, a GitHub pull request, a chat message and the last green CI run with a note](docs/images/pins.png)
+
+Design: [docs/design/pins.md](docs/design/pins.md).
+
+### Interactive pages
+
+Agents publish small React pages (TSX that imports only `react` and `forge`)
+with a secret share link that works without a Forge account. Page events (a
+button, an answer) go back to an agent; agents update the shared state, and the
+page changes live. Pages are versioned and can be rolled back.
+
+```tsx
+import { useForgeState, Button } from "forge";
+
+export default function Page() {
+  const votes = useForgeState<number>("votes", 0);
+  return <div>{votes} votes <Button event="vote" data={{}}>Ship it this week</Button></div>;
+}
+```
+
+![An interactive page: the live status of a release with two buttons, beside its share link, versions, recent events and shared state](docs/images/page.png)
+
+Details: [docs/pages.md](docs/pages.md).
+
+### Knowledge base and consolidation
+
+Agents record non-obvious findings as small Markdown notes (with the files and
+commit they refer to) and `recall` them before investigating again. Search is
+hybrid: full-text plus vectors from a local embedding model, downloaded once.
+Notes whose referenced files changed are marked stale; agents rate what helped.
+A scheduled **consolidation** (the built-in `consolidate` pipeline, run by an
+investigator role) merges duplicates, re-verifies stale or disputed notes and
+writes short topic pages. Notes are per project or global; global changes need
+your approval.
+
+```json
+{ "tool": "recall", "arguments": { "query": "how does a worktree get merged back?" } }
+```
+
+![The knowledge page of a project: a search box and four notes with their tags, author, referenced files and recall counts](docs/images/knowledge.png)
+
+Details: [docs/knowledge.md](docs/knowledge.md).
+
+### Triggers
+
+Triggers start runs or message an agent: **schedules** (cron or interval),
+**webhooks** (a secret URL, optionally verified as GitHub-signed) and **Forge
+events** (a run failed, a question was asked, a page event, ...), with overlap
+rules and rate caps. Prime creates them with its trigger tools, or you do in
+the project panel.
+
+```json
+{ "name": "Look into failures",
+  "source": { "kind": "event", "type": "run.failed" },
+  "target": { "kind": "prime", "message": "Run {{ event.data.run_id }} failed: {{ event.data.error }}" } }
+```
+
+![The Triggers section of a project: a nightly CI schedule, an event trigger that tells Prime about failed runs, and a webhook that starts dev-loop in a worktree](docs/images/triggers.png)
+
+Details: [docs/triggers.md](docs/triggers.md), [docs/events.md](docs/events.md).
+
+### The overseer
+
+One agent above all projects, with its own chat and pins. It receives compact
+events from every project (runs finished or failed, questions, pauses), can
+look into any project, message its Prime, pause and resume projects, and
+triages questions: it answers what it can and passes the rest on to you with a
+note.
+
+> Anything that needs me today?
+
+![The overseer: its chat with a summary of the demo project, and the project card with costs and open questions](docs/images/overseer.png)
+
+Details: [docs/overseer.md](docs/overseer.md).
+
+### Models, effort and the advisor
+
+Every role, project default per type, Prime and pipeline node can set a
+**model** and an **effort**; the most specific setting wins (node, role,
+project default for the type, the type's own, Claude Code's default). Set a
+model to **`auto`** to let Forge choose among the project's allowed models per
+turn: `off` by default, `advise` records the choice without using it, `auto`
+applies it. A pinned model is never changed. The advisor is a deterministic
+rule set, a one-shot Claude call, or a local OpenAI-compatible endpoint
+(`--model-advisor rules|claude|http:<url>`), and every decision is logged and
+later compared with the outcome.
+
+```sh
+curl -X PATCH http://127.0.0.1:7300/api/projects/demo-app \
+  -H 'Content-Type: application/json' -H 'X-Forge-Request: 1' \
+  -d '{"models": {"selection": "auto", "type_defaults": {"reviewer": {"model": "sonnet", "effort": "medium"}}}}'
+```
+
+![The Models section of a project: the model and effort of each built-in type in this project, the selection mode and the allowed models](docs/images/models.png)
+
+### Self-improvement reports and proposals
+
+The built-in `self-improve` pipeline (schedule it weekly with a trigger)
+analyses recorded runs and chats, finds waste (repeated reads, long outputs,
+re-prompts, slow or duplicate test runs, model fit) and proposes concrete
+changes to role instructions, models, pipelines and settings, each with the
+expected effect. **Only you approve a proposal**; applied proposals can be
+reverted and are measured before and after.
+
+```sh
+curl -X POST http://127.0.0.1:7300/api/runs \
+  -H 'Content-Type: application/json' -H 'X-Forge-Request: 1' \
+  -d '{"project": "demo-app", "pipeline": "self-improve", "arguments": {"since": "7d"}}'
+```
+
+![An improvement report: two findings with estimated savings, and two proposals with their diffs, each waiting for approve or reject](docs/images/improvements.png)
+
+Details: [docs/design/self-improvement.md](docs/design/self-improvement.md).
+
+### Questions to the human
+
+Any agent (Prime, a pipeline agent, a worker, a backlog) can ask you a question
+with choices or free text, blocking until you answer or carrying on meanwhile.
+Open questions pop up in the UI (minimize them to a pill), the answer goes back
+to the asker, and questions of workers whose run already ended reach them in
+their next turn.
+
+```json
+{ "tool": "ask_human", "arguments": { "question": "Ship release 0.2 today?", "options": ["yes", "wait for the e2e fix"], "allow_free_text": true } }
+```
+
+![A question from a backlog: the end-to-end tests failed, retry, skip or stop the backlog?](docs/images/question.png)
+
+Details: [docs/ask-human.md](docs/ask-human.md).
+
+### Self-deploy
+
+On Windows, Prime can rebuild and redeploy Forge itself (optional, off by
+default): `deploy_forge` checks that nothing else would be interrupted, builds a
+clean checkout of the ref, stages the result and lets a scheduled task swap it
+in and restart the service, with a health check and automatic rollback. The
+service account needs no extra privileges.
+
+> main is merged and green: deploy it.
+
+Setup and security model: [docs/self-deploy.md](docs/self-deploy.md).
 
 ## Requirements
 
@@ -103,6 +464,7 @@ machine must have users (see [Security](#security)).
 | `forge run <pipeline> [-a name=value]… [-v]` | run a pipeline in the terminal (a file or the name of a library pipeline; no server) |
 | `forge validate <file>` | check a pipeline file for errors |
 | `forge user list \| add \| passwd \| role \| disable \| enable \| remove` | manage users in `<data-dir>/users.json` (a running server picks up changes) |
+| `forge insights aggregate \| findings \| measure` | analyse recorded runs and chats (used by the `self-improve` pipeline; read-only) |
 | `forge deploy-stage …` | used by the Windows self-deploy pipeline |
 
 Key options (`forge serve --help` lists all):
@@ -121,6 +483,7 @@ Key options (`forge serve --help` lists all):
 | `--workspace-root DIR` | none | folders under which non-admins may pick run workspaces (repeatable) |
 | `--inline-role`, `--prime-role` | `admin`, `admin` | minimum role to run pasted YAML / to create projects and chat with Prime |
 | `--sessions-dir DIR` | none | extra folder searched for Claude Code sessions a project's Prime can resume (repeatable) |
+| `--model-advisor` (`FORGE_MODEL_ADVISOR`), `--model-advisor-timeout` | `rules` | who picks the model of `auto` turns: `rules`, `claude` or `http:<url>` (a local OpenAI-compatible endpoint) |
 | `--self-deploy` | off | let Prime redeploy Forge ([docs/self-deploy.md](docs/self-deploy.md), Windows) |
 | `--dev-cors` | off | permissive CORS for the UI dev server |
 
@@ -167,21 +530,6 @@ privileges for the service: see [docs/self-deploy.md](docs/self-deploy.md) for
 setup and its security model. Review the scripts before running them and adapt
 the defaults (account name, folders) to your machine.
 
-## Pins
-
-A short, shared list of what matters right now: a pull request under review, the message where something was decided, the failing run, a page or note, a file in the workspace. Each project has one (the "Pinned" section of the project panel, also visible to Prime), and the overseer has one for cross-project items. Pin from the panel, from a chat message's ⋯ menu, from the run view, or let Prime and workers pin with the `pin` tools. GitHub links get a title and state through `gh` when it is installed and logged in. See [docs/design/pins.md](docs/design/pins.md).
-
-## Backlogs
-
-For work of several tasks, Prime (or you) can keep a **backlog**: a persisted, editable graph of work items with dependencies, lanes and limits. Forge starts each item as an ordinary run (a pipeline such as `dev-loop`, or one turn of a role's worker, in the main workspace or its own worktree) when it may, carries what finished items reported to the ones that follow, and survives restarts and self-deploys, which a single long run cannot. Items can be added, edited, reordered, cancelled and retried while it runs; failures can be retried, skipped, stop the backlog or ask you; worktrees are merged on success or after you say so. The project panel lists the backlogs; a backlog opens as a list, a graph (drag from one item to another to add a dependency) and a ledger of what finished. Budget, items at once, lanes, open worktrees and "leave room for interactive work" are settings. See [docs/design/backlog.md](docs/design/backlog.md) and the REST routes in [docs/projects-api.md](docs/projects-api.md).
-
-![A backlog as a graph: finished items, a queued item and a blocked one](docs/images/backlog-graph.png)
-
-## Self-improvement and model selection
-
-Every role, project default and pipeline node can set a **model** and an **effort**; the project panel and the `GET /api/models` list show what is allowed. Set a model to `auto` to let Forge choose among the project's allowed models per turn (`off` by default; `advise` records the choice without using it; `auto` applies it). A pinned model is never changed. The advisor is a deterministic rule set, a one-shot Claude call, or a local OpenAI-compatible endpoint (server options `--model-advisor rules|claude|http:<url>`, `--model-advisor-timeout`), and every decision is logged and later evaluated against the outcomes.
-
-The built-in `self-improve` pipeline (schedule it weekly) analyses recorded runs and chats, finds waste (repeated reads, long outputs, re-prompts, slow tests, model fit) and proposes changes to role instructions, models, pipelines and settings. **Only you approve a proposal**; applied proposals can be reverted and are measured before and after. See [docs/design/self-improvement.md](docs/design/self-improvement.md).
 
 ## Security
 
@@ -222,78 +570,6 @@ are in [SECURITY.md](SECURITY.md).
   transcripts (`deploy\grant-sessions.ps1`, `--sessions-dir`) lets every agent
   it runs read them; do that deliberately.
 
-## Quick tour
-
-* **Projects and Prime.** A project is a workspace directory run by one Prime
-  agent. Create one in the UI (the home page lists them), tell Prime what you
-  want, and it designs a pipeline, saves it in the project, runs it, follows it
-  (finished nodes are posted to the chat without spending tokens) and reports
-  the outcome. Prime can edit files in the workspace for focused changes, but uses
-  pipelines and roles' workers for multi-step loops and does not commit, push or deploy
-  unless asked. A project can also start from an existing Claude Code session.
-  API: [docs/projects-api.md](docs/projects-api.md).
-* **Pipelines.** YAML graphs; see below and [docs/graph-model.md](docs/graph-model.md).
-  Library pipelines live in `--pipelines` directories (see [`examples/`](examples)),
-  project pipelines under `<data-dir>/projects/<id>/pipelines/`. Built in: `dev-loop`
-  (coder, reviewer, build and tests until done), `design-loop` (designer and design
-  reviewer until approved) and `feature`, which runs `design-loop` and then `dev-loop`
-  as sub-pipelines, with an optional human approval of the design in between
-  (`approve_design`, default off). A project's own copy of a built-in replaces it,
-  also inside `feature`.
-* **Types, roles, workers.** See [Concepts](#concepts). An agent node with `role: <name>`
-  (alias `worker:`) runs as that role's worker in the run's place; nodes without `role:`
-  are ephemeral. The project panel's "Roles" section shows one card per role (with its
-  type badge) and, inside it, one row per worker: its place, labels, busy state and memory.
-* **Turns.** Every agent turn ends with an `end_turn` status (`done`,
-  `waiting_for_run`, `waiting_for_human`, `blocked`); Forge nudges agents that
-  stop in the middle. [docs/turns.md](docs/turns.md).
-
-A minimal pipeline: build, then an agent reviews, with a role that keeps its memory
-(see [`examples/pipelines`](examples/pipelines) for more, including a
-loop that runs until tests pass):
-
-```yaml
-name: build-and-review
-inputs:
-  - { name: build_command, type: string, default: cargo build }
-nodes:
-  build:
-    task: { shell: bash, script: "{{ inputs.cmd }}", allow_failure: true }
-    inputs: { cmd: pipeline.build_command }
-  review:
-    agent:
-      role: reviewer                # permanent worker: the session is resumed on every activation
-      permission_mode: plan
-      allowed_tools: [Read, Glob, Grep]
-      prompt: |
-        The build exited with {{ inputs.code }}. Last output:
-        {{ tail(inputs.log, 40) }}
-        Summarise what you see in two sentences.
-    inputs: { code: build.exit_code, log: build.stdout }
-    outputs:
-      - { name: summary, type: string }
-output_values:
-  summary: review.summary
-```
-
-Rules in one breath: nodes have named inputs and outputs, data moves only along
-wires (`<node>.<output>`, `pipeline.<input>`), ordering comes only from wires,
-a node can run many times (activations), `{{ }}` templates see only the node's
-own `inputs`, and every cycle passes through an `any` node. `role:` agent nodes
-need a project run (a `forge run` outside a project has no roles). The full
-spec, the node kinds, expressions and semantics are in
-[docs/graph-model.md](docs/graph-model.md).
-
-![The run view: a task-only pipeline with a retry loop, one node's activation selected](docs/images/run-graph.png)
-
-More docs: [ARCHITECTURE.md](ARCHITECTURE.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) (contributors and coding agents),
-[SECURITY.md](SECURITY.md) (threat model, reporting a vulnerability),
-[docs/worktrees.md](docs/worktrees.md), [docs/ask-human.md](docs/ask-human.md),
-[docs/overseer.md](docs/overseer.md), [docs/triggers.md](docs/triggers.md),
-[docs/events.md](docs/events.md), [docs/pages.md](docs/pages.md),
-[docs/knowledge.md](docs/knowledge.md), [docs/turns.md](docs/turns.md),
-[docs/projects-api.md](docs/projects-api.md), [docs/self-deploy.md](docs/self-deploy.md).
-
 ## Development
 
 ```sh
@@ -303,6 +579,12 @@ cd ui && npm run build       # type-check + production build
 cd ui && npm run dev         # Vite dev server on :5173, proxies /api to :7300 (use `forge serve --dev-cors` if needed)
 ```
 
+The README screenshots are generated by `scripts/screenshots.ps1` (Windows,
+Microsoft Edge): it starts a throwaway Forge on its own port and data dir, seeds
+a demo project with agents played by a stand-in for the Claude Code CLI (no
+login, no API calls), captures the screens and cleans up. See
+[CONTRIBUTING.md](CONTRIBUTING.md#screenshots).
+
 Repository layout:
 
 ```
@@ -310,22 +592,23 @@ crates/
   forge-pipeline/  specs, wires, {{ }} templates and expressions, graph validation
   forge-engine/    scheduler, task/agent execution, Claude Code runtime, projects, roles/workers,
                    worktrees, Prime/overseer chats, questions, events, triggers, pages,
-                   knowledge base, persistence
+                   knowledge base, backlogs, insights, persistence
   forge-server/    HTTP API + SSE, auth, MCP endpoints, pages, deploy support, serves the UI
   forge-app/       the `forge` binary (CLI)
 ui/                React + Vite web UI (run observer, project chat, pages runtime)
-docs/              design docs and API references
+docs/              design docs and API references; docs/images: README screenshots
 deploy/            Windows service / IIS / self-deploy scripts
 examples/          example pipelines and components
+scripts/           maintenance scripts (screenshots.ps1)
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together and
-[CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute. Coding agents (Claude
-Code, Codex, Cursor, Forge workers, ...) and humans working on the repository
-follow [AGENTS.md](AGENTS.md): conventions, the definition of done and how to
-regenerate the screenshots. Before
-publishing or deploying your own copy, skim
-[docs/open-source-checklist.md](docs/open-source-checklist.md).
+More docs: [ARCHITECTURE.md](ARCHITECTURE.md) (how the pieces fit together),
+[CONTRIBUTING.md](CONTRIBUTING.md) (how to contribute), [SECURITY.md](SECURITY.md)
+(threat model, reporting a vulnerability) and the subsystem docs in [docs/](docs).
+Coding agents (Claude Code, Codex, Cursor, Forge workers, ...) and humans working
+on the repository follow [AGENTS.md](AGENTS.md): conventions, the definition of
+done and how to regenerate the screenshots. Before publishing or deploying your
+own copy, skim [docs/open-source-checklist.md](docs/open-source-checklist.md).
 
 ## License
 
