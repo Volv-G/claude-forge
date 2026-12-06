@@ -116,8 +116,14 @@ async fn start_run(
 
 /// The run, plus `children`: its direct sub-runs, oldest first.
 async fn get_run(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let mut v = serde_json::to_value(s.engine.get_run(&id)?).unwrap_or_default();
+    let run = s.engine.get_run(&id)?;
+    let has_review_step = s.engine.has_review_step(&run);
+    let mut v = serde_json::to_value(run).unwrap_or_default();
     v["children"] = serde_json::to_value(s.engine.child_runs(&id)).unwrap_or_default();
+    // The human review policy a review step of this run would get now (docs/design/human-review.md 9.1).
+    v["review_policy"] = serde_json::to_value(s.engine.review_policy(&id)?).unwrap_or_default();
+    v["has_review_step"] = json!(has_review_step);
+    v["root_run"] = json!(s.engine.root_run(&id));
     Ok(Json(v))
 }
 

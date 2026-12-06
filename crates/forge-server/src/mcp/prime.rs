@@ -50,6 +50,7 @@ impl Ctx {
             "list_roles" => self.list_roles(),
             "delete_role" => self.delete_role(req_str(a, "name")?),
             "update_project" => self.update_project(a),
+            "set_review_policy" => self.set_review_policy(a).await,
             "deploy_forge" => self.deploy_forge(a).await,
             "define_role" => self.define_role(a),
             "label_worker" => self.label_worker(a),
@@ -326,8 +327,13 @@ impl Ctx {
             Some(v) => Some(v.clone()),
         };
         let toolchain_changed = toolchain.is_some();
-        if model.is_none() && effort.is_none() && models.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() && worker_context.is_none() && library.is_none() && toolchain.is_none() {
-            return Err("give at least one of prime_model, prime_effort, models, worktree_env, worktree_cleanup, worktrees_dir, description, git_identity, knowledge, worker_context, library, toolchain".into());
+        let human_review = match a.get("human_review") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(c)) => Some(c.clone()),
+            Some(_) => return Err("`human_review` must be a string (always, until_waived, never; \"\" clears it)".into()),
+        };
+        if model.is_none() && effort.is_none() && models.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() && worker_context.is_none() && library.is_none() && toolchain.is_none() && human_review.is_none() {
+            return Err("give at least one of prime_model, prime_effort, models, worktree_env, worktree_cleanup, worktrees_dir, description, git_identity, knowledge, worker_context, library, toolchain, human_review".into());
         }
         let patch = forge_engine::projects::ProjectPatch {
             description,
@@ -342,11 +348,12 @@ impl Ctx {
             worker_context,
             library,
             toolchain,
+            human_review,
             ..Default::default()
         };
         let project = self.s.engine.patch_project(&self.project, patch, false).map_err(|e| e.message().to_string())?;
         self.s.chat.notice(&self.project, "Prime updated the project settings", "info", None);
-        let mut out = json!({"prime_model": project.prime.model, "prime_effort": project.prime.effort, "models": project.models, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity, "worker_context": project.worker_context, "library": project.library, "toolchain": project.toolchain});
+        let mut out = json!({"prime_model": project.prime.model, "prime_effort": project.prime.effort, "models": project.models, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity, "worker_context": project.worker_context, "human_review": project.human_review, "library": project.library, "toolchain": project.toolchain});
         if toolchain_changed {
             // The commands runs in the main workspace now get.
             if let Ok(info) = self.s.engine.toolchain_info(&self.project) {
@@ -354,6 +361,37 @@ impl Ctx {
             }
         }
         Ok(out)
+    }
+
+    /// `set_review_policy`: a run family's, a backlog's or the project's human review policy.
+    async fn set_review_policy(&self, a: &Value) -> ToolOut {
+        use forge_engine::types::review::ReviewPolicy;
+        let policy_text = req_str(a, "policy")?;
+        let policy = ReviewPolicy::parse(policy_text)?;
+        let label = policy.map(|p| p.as_str()).unwrap_or("inherit");
+        match req_str(a, "scope")? {
+            "run" => {
+                let id = opt_str(a, "id").ok_or("`id` (the run id) is required for scope run")?;
+                let run = self.run(id)?;
+                let summary = self.s.engine.set_run_review_policy(&run.id, policy, "Prime").map_err(|e| e.to_string())?;
+                self.s.chat.notice(&self.project, format!("Prime set the human review policy of run {} to `{label}`", summary.id), "info", Some(summary.id.clone()));
+                Ok(json!({"scope": "run", "id": summary.id, "policy": policy, "resolved": self.s.engine.review_policy(&summary.id).map_err(|e| e.to_string())?}))
+            }
+            "backlog" => {
+                let id = opt_str(a, "id").unwrap_or("main");
+                let settings = json!({"human_review": policy.map(|p| p.as_str())});
+                let op = forge_engine::backlog::Op::Update(forge_engine::backlog::BacklogPatch { settings: Some(settings), ..Default::default() });
+                let out = self.s.backlogs.mutate(&self.project, id, op, None, "Prime").await.map_err(|e| e.to_string())?;
+                Ok(json!({"scope": "backlog", "id": id, "policy": policy, "rev": out.rev}))
+            }
+            "project" => {
+                let patch = forge_engine::projects::ProjectPatch { human_review: Some(policy_text.to_string()), ..Default::default() };
+                let project = self.s.engine.patch_project(&self.project, patch, false).map_err(|e| e.message().to_string())?;
+                self.s.chat.notice(&self.project, format!("Prime set the project's human review policy to `{label}`"), "info", None);
+                Ok(json!({"scope": "project", "id": project.id, "policy": project.human_review}))
+            }
+            other => Err(format!("unknown scope `{other}` (run, backlog or project)")),
+        }
     }
 
     /// Build the requested ref in a clean checkout, stage it and trigger the privileged
@@ -954,6 +992,22 @@ mod prime_tools_tests {
         assert!(c.call("delete_role", &json!({"name": "coder"})).await.unwrap_err().contains("busy"));
         c.s.engine.projects().set_worker_busy("demo", "coder", "", false);
         assert!(c.call("delete_role", &json!({"name": "coder"})).await.is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn set_review_policy_sets_each_scope() {
+        let (c, dir) = ctx(false);
+        let out = c.call("set_review_policy", &json!({"scope": "project", "policy": "until_waived"})).await.unwrap();
+        assert_eq!(out["policy"], "until_waived");
+        assert_eq!(c.s.engine.projects().get("demo").unwrap().human_review, Some(forge_engine::types::review::ReviewPolicy::UntilWaived));
+        c.call("update_project", &json!({"human_review": "inherit"})).await.unwrap();
+        assert_eq!(c.s.engine.projects().get("demo").unwrap().human_review, None);
+        assert!(c.call("set_review_policy", &json!({"scope": "project", "policy": "sometimes"})).await.unwrap_err().contains("unknown human review policy"));
+        assert!(c.call("set_review_policy", &json!({"scope": "run", "policy": "never"})).await.unwrap_err().contains("`id`"));
+        assert!(c.call("set_review_policy", &json!({"scope": "run", "id": "nope", "policy": "never"})).await.is_err());
+        assert!(c.call("set_review_policy", &json!({"scope": "backlog", "id": "nope", "policy": "never"})).await.unwrap_err().contains("not found"));
+        assert!(c.call("set_review_policy", &json!({"scope": "galaxy", "policy": "never"})).await.unwrap_err().contains("unknown scope"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

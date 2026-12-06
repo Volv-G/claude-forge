@@ -220,6 +220,8 @@ pub enum ChatEvent {
     Project { reason: String },
     /// A question asked of the user was opened, answered, dismissed or cancelled.
     Question { question: crate::questions::Question },
+    /// A human review was opened, commented on, decided or cancelled.
+    Review { review: crate::reviews::Review },
     /// An event was published on the project's event bus (JSON: `{"type": "forge_event", "event": {...}}`).
     ForgeEvent { event: ForgeEvent },
 }

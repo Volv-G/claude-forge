@@ -135,7 +135,6 @@ impl Driver {
                             }
                         }
                     }
-                    Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         tracing::warn!("backlog {}/{}: lagged {n} run events; reconciling", self.b.project, self.b.id);
                         self.reconcile();

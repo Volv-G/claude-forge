@@ -120,8 +120,19 @@ impl ToolSet for ProjectTools {
                         },
                         "description": "how this project builds and tests: the built-in pipelines (dev-loop, feature) use these commands when their inputs are empty (runs get them as FORGE_CMD_BUILD/TEST/LINT/FORMAT/TYPECHECK). Unset commands are auto-detected from the repository (cargo, npm/pnpm/yarn, python, go, dotnet, gradle/maven, make). Prefer this over copying a built-in pipeline to change its commands. No secrets: readable by every user and in run logs. The reply includes the effective commands",
                     },
+                    "human_review": s("the project's human review policy: always | until_waived | never; \"\" or inherit clears it (default never)"),
                 }),
                 &[],
+            ),
+            tool(
+                "set_review_policy",
+                "Set the human review policy (when a person must review a change or design before a run counts as done) of a run family, a backlog or this project. Use it when the user asks for it; deciding reviews is the user's own act.",
+                json!({
+                    "scope": {"type": "string", "enum": ["run", "backlog", "project"], "description": "run: the run family (its root run; beats every other level); backlog: a backlog's setting; project: the project's default"},
+                    "id": s("the run id (scope run) or the backlog id (scope backlog, default `main`); not used for project"),
+                    "policy": {"type": "string", "enum": ["always", "until_waived", "never", "inherit"], "description": "always: every review step asks; until_waived: asks, and \"approve going forward\" switches the scope to never; never: no human reviews; inherit: clear this level"},
+                }),
+                &["scope", "policy"],
             ),
             tool(
                 "define_role",

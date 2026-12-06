@@ -80,6 +80,7 @@ interface Project {
   worktree_cleanup?: string[];            // folders deleted with a worktree; default: the CARGO_TARGET_DIR template
   worktrees_dir?: string;                 // absolute root for NEW worktrees (<dir>/<project>/<worker>/<name>); PATCH "" clears; see docs/worktrees.md
   worker_context?: string;                // rules added to EVERY worker's prompt (max 4000 chars). Readable by all signed-in users and in run logs: no secrets. PATCH "" clears; MCP update_project takes it too
+  human_review?: "always" | "until_waived" | "never";  // the project's human review policy (unset = never); PATCH "" or "inherit" clears; MCP update_project / set_review_policy take it too
   models?: {                              // model settings; omitted while at the defaults
     type_defaults?: Record<string, { model?: string; effort?: string; min?: string }>;  // per built-in type; beats the type's shipped model, loses to the role's own and a node's; `min` is the cheapest model the optimizer may choose for roles of the type
     selection: "off" | "advise" | "auto"; // the model optimizer's mode (docs/design/self-improvement.md section 7)
@@ -315,11 +316,13 @@ project/trigger, 409 duplicate id. MCP (Prime): `list_triggers`, `create_trigger
 
 GET    /api/projects/{id}/chat               -> { seq, entries: LogEntry[], status: ChatStatus }
 GET    /api/projects/{id}/chat/events        SSE:
-          event "snapshot": { seq, entries: LogEntry[], status: ChatStatus, runs: RunSummary[], questions: Question[] }
+          event "snapshot": { seq, entries: LogEntry[], status: ChatStatus, runs: RunSummary[], questions: Question[], reviews: Review[] }
+                            (questions and the open reviews only for the prime role)
           event "event":    { type: "entry",  entry: LogEntry }
                           | { type: "status", status: ChatStatus }
                           | { type: "run",    run: RunSummary }      (any run of this project changed)
                           | { type: "question", question: Question }  (a question was opened, answered, dismissed or cancelled)
+                          | { type: "review", review: Review }        (a human review was opened, commented, decided or cancelled)
                           | { type: "project", reason: "workers" | "pipelines" | "settings" | "worktrees" }
                             (stored state changed: workers defined/changed/removed or busy flag flipped,
                              pipelines saved/deleted, settings/archive/Prime session; only emitted on real
@@ -481,6 +484,65 @@ versions?}`; `publish_pipeline {name?, yaml?, from_project?, kind?, notes?}` -> 
 `delete_shared_pipeline {name, version}`; `update_project {library: {pins}}`.
 MCP (overseer): `list_pipelines {scope?, kind?, project?}`, `get_pipeline {name, project?}`,
 `publish_pipeline {name?, yaml, kind?, notes?, shadow?, owner?}`, `delete_shared_pipeline {name, version?}`.
+
+### Human reviews
+
+See [design/human-review.md](design/human-review.md). A `human_review` pipeline step opens a review and waits
+for a person's decision. `Review` = `{ id: "R<n>", project?, run_id, exec_id, root_run, backlog_item?, round,
+title, summary, subject, policy: { policy, source }, feedback_open, merges, status, comments: ReviewComment[],
+message?, converted?, question?, decided_by?, decided_via?, created_at, decided_at? }`:
+
+- `subject`: `{ kind: "change", workspace, worktree?, branch?, base_commit, tree }` (the checkout against
+  `base_commit`; `tree` is its fingerprint when the review opened) or `{ kind: "document", workspace, path?,
+  snapshot }`.
+- `policy.policy`: `always | until_waived | never`; `policy.source`: `{kind: "run"}` (the run family),
+  `{kind: "input"}` (the step's `policy` input or an ancestor run's `human_review` argument),
+  `{kind: "backlog", id}`, `{kind: "project"}`, `{kind: "default"}`.
+- `status`: `open | approved | approved_forward | changes_requested | given_up | cancelled`.
+- `feedback_open`: the loop can take another request for changes (else only approve or give up).
+- `merges`: approving lets a backlog item merge (`merge: ask` doesn't ask again).
+- `converted: "tree_changed"`: an approval became a request for changes because the files changed.
+- `ReviewComment` = `{ id: "C<n>", path, line, side: "head" | "base", body, author, created_at, round }`; a
+  comment with an empty `path` is about the review as a whole (e.g. a dismissed question's explanation).
+
+```
+GET    /api/reviews?status=open              -> { reviews: (Review + options, project_name)[] }   (prime_role)  every project's
+GET    /api/projects/{id}/reviews?status=&run=   -> { reviews: (Review + options)[] }  (prime_role)  run: the run or its family
+GET    /api/projects/{id}/reviews/{rid}      -> Review + { options: string[], files: ChangedFile[], rounds:
+          [{id, round, status, message, comments, decided_by}], local_path, forge_instance }   (prime_role)
+          ChangedFile = { path, old_path?, status: "A"|"M"|"D"|"R", binary, additions, deletions, symlink }.
+          `local_path`: the checkout (or the document) on the Forge machine; `forge_instance`: this
+          Forge's id, also written to `<checkout git dir>/forge-instance` (the VS Code extension
+          compares the two to tell whether it sees the very checkout).
+GET    /api/projects/{id}/reviews/{rid}/file?path=&side=base|head   -> text   (prime_role)
+          one changed file (`path` must be in `files`); symlinks as their link text; 403 when the
+          path resolves outside the checkout, 415 binary, 413 over 2 MB
+GET    /api/projects/{id}/reviews/{rid}/diff -> text: the unified patch (untracked files as additions; ≤ 5 MB)
+GET    /api/projects/{id}/reviews/{rid}/document?round=   -> text: the document snapshot of a round of this step
+POST   /api/projects/{id}/reviews/{rid}/comments {path, line, side?, body}   -> { comment }   (open reviews; a
+          change review's comments are on its changed files)
+PATCH  /api/projects/{id}/reviews/{rid}/comments/{cid} {body}  -> { comment }   one's own, open reviews
+DELETE /api/projects/{id}/reviews/{rid}/comments/{cid}         -> { ok }        one's own, open reviews
+POST   /api/projects/{id}/reviews/{rid}/decision {decision: approve|approve_forward|request_changes|give_up,
+          message?, via?: vscode|web}  -> { review, converted? }   (prime_role)
+          409 with `code`: `not_open` (already decided), `not_offered` (request_changes without budget,
+          give_up with budget, approve_forward outside until_waived), `tree_changed_no_budget` (the files
+          changed and no request for changes is possible: revert the edits or give up)
+PUT    /api/runs/{id}/review-policy {policy: always|until_waived|never|null}  -> { run, review_policy }   (operator)
+          sets the run family's policy on its root run (null/"inherit" clears it)
+GET    /api/runs/{id}                        -> also `review_policy: {policy, source}` (what a review step of
+          this run gets now), `has_review_step` (the pipeline or a sub-pipeline has a human_review node), `root_run`
+```
+
+Run and RunSummary carry `parked` (Run: the scheduler checkpoint; RunSummary: a boolean): the run only waits
+for a human and survives a restart. Run carries `review_policy?` (the family override, on a root run),
+`backlog_item?` and `base_commit?`; an execution of a review step has `kind: "human_review"` and `review: "R3"`;
+a sub-pipeline execution's `subrun` has `parked`. Backlog settings take `human_review` (`null`, `""` or
+`"inherit"` = the project's), and a backlog item carries `awaiting_review?: "R3"` while its run is parked on a review.
+
+MCP (Prime): `set_review_policy {scope: run|backlog|project, id?, policy: always|until_waived|never|inherit}`;
+`update_project` takes `human_review`, backlog settings take `human_review`, and the built-in pipelines take a
+`human_review` argument. Prime has no tool to decide a review: approving is a human act.
 
 ### Interactive pages
 

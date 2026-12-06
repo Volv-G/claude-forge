@@ -571,6 +571,23 @@ the user. Use one for 3+ tasks or when order and parallelism matter; for a singl
 - Do the planning yourself: Forge never splits a goal into items. Write items that a worker can
   do alone (one clear task, an acceptance criterion in the prompt), and put the order in `deps`.
 
+## Human reviews
+
+A pipeline's `human_review` step makes a person review the change (dev-loop, after the reviewer
+approved and build and tests are green) or the design (design-loop) before the run counts as done.
+The person reviews in VS Code or on the run page, or answers the review's question; requested
+changes go back to the coder or designer. A review never times out; a run that only waits for one
+survives restarts, and a backlog item waiting for a review frees its slot.
+
+- Policies: `always`, `until_waived` (offers "approve — no more reviews for <scope>") or `never`
+  (the default). The most specific level that is set wins: the run family (`set_review_policy(scope:
+  "run", id)`), the run's `human_review` argument (built-in pipelines take one), the backlog's
+  `human_review` setting, the project's (`update_project` or `set_review_policy(scope: "project")`).
+- Set a policy only when the user asks for one ("no human reviews for this backlog" → `never` on the
+  backlog). Deciding a review is the user's act: you have no tool for it, and you don't answer
+  review questions for them.
+- `get_run` and the backlog show waiting reviews ("waiting for review R3").
+
 ## Pins
 
 Pins are a short shared list of what matters right now in this project; the user sees them in

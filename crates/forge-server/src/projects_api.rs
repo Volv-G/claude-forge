@@ -803,7 +803,13 @@ fn chat_snapshot(s: &AppState, id: &str, with_questions: bool) -> Option<(Event,
     let (seq, entries, status, rx) = s.chat.subscribe(id).ok()?;
     let runs = project_runs(s, id);
     let questions = if with_questions { crate::questions_api::recent_questions(s.engine.question_views(id, None)) } else { Vec::new() };
-    let data = json!({"seq": seq, "entries": entries, "status": status, "runs": runs, "questions": questions});
+    // The open human reviews, under the same role check as the questions.
+    let reviews: Vec<forge_engine::reviews::Review> = if with_questions {
+        s.engine.reviews().list(id).into_iter().filter(|r| r.status == forge_engine::reviews::ReviewStatus::Open).collect()
+    } else {
+        Vec::new()
+    };
+    let data = json!({"seq": seq, "entries": entries, "status": status, "runs": runs, "questions": questions, "reviews": reviews});
     Some((Event::default().event("snapshot").data(data.to_string()), rx))
 }
 

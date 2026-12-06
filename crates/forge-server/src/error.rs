@@ -9,6 +9,8 @@ use serde_json::json;
 pub(crate) enum ApiError {
     Engine(EngineError),
     Status(StatusCode, String),
+    /// A refusal with a stable reason for clients: `{"error": <message>, "code": <code>}`.
+    Coded(StatusCode, &'static str, String),
 }
 
 pub(crate) fn err(status: StatusCode, msg: impl Into<String>) -> ApiError {
@@ -35,6 +37,7 @@ impl IntoResponse for ApiError {
                 (StatusCode::INTERNAL_SERVER_ERROR, json!({"error": format!("{e:#}")}))
             }
             ApiError::Status(s, m) => (*s, json!({"error": m})),
+            ApiError::Coded(s, code, m) => (*s, json!({"error": m, "code": code})),
         };
         (status, Json(body)).into_response()
     }

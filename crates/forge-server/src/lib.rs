@@ -15,6 +15,9 @@
 //! GET/POST /api/users   PATCH/DELETE /api/users/{name}          (admin)
 //! GET  /api/workspaces/resolve?path=&remote=&branch=            (viewer; folder -> project/worktree)
 //! GET  /api/vscode   GET /api/vscode/forge-vscode.vsix           (viewer; the VS Code extension)
+//! PUT  /api/runs/{id}/review-policy {policy}                    (operator; the run family's human review policy)
+//! GET  /api/reviews?status=   /api/projects/{id}/reviews[/{rid}[/file|diff|document]]   (prime role; human reviews)
+//! POST /api/projects/{id}/reviews/{rid}/comments|decision  PATCH/DELETE .../comments/{cid}   (prime role)
 //! ```
 
 pub mod auth;
@@ -32,6 +35,7 @@ mod pages_api;
 mod pins_api;
 mod projects_api;
 mod questions_api;
+mod reviews_api;
 mod runs_api;
 mod sessions_api;
 mod state;
@@ -134,6 +138,7 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         .merge(sessions_api::routes())
         .merge(overseer_api::routes())
         .merge(questions_api::routes())
+        .merge(reviews_api::routes())
         .merge(pages_api::routes())
         .merge(knowledge_api::routes())
         .merge(triggers_api::routes())

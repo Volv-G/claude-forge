@@ -155,6 +155,17 @@ const ROUTES: &[Row] = &[
     ("GET", "/projects/{id}/questions", [401, 403, 403, 404]),
     ("POST", "/projects/{id}/questions/{qid}/answer", [401, 403, 403, 404]),
     ("POST", "/projects/{id}/questions/{qid}/dismiss", [401, 403, 403, 404]),
+    ("GET", "/reviews", [401, 403, 403, 200]),
+    ("GET", "/projects/{id}/reviews", [401, 403, 403, 404]),
+    ("GET", "/projects/{id}/reviews/{rid}", [401, 403, 403, 404]),
+    ("GET", "/projects/{id}/reviews/{rid}/file", [401, 400, 400, 400]),
+    ("GET", "/projects/{id}/reviews/{rid}/diff", [401, 403, 403, 404]),
+    ("GET", "/projects/{id}/reviews/{rid}/document", [401, 403, 403, 404]),
+    ("POST", "/projects/{id}/reviews/{rid}/comments", [401, 403, 422, 422]),
+    ("PATCH", "/projects/{id}/reviews/{rid}/comments/{cid}", [401, 403, 422, 422]),
+    ("DELETE", "/projects/{id}/reviews/{rid}/comments/{cid}", [401, 403, 403, 404]),
+    ("POST", "/projects/{id}/reviews/{rid}/decision", [401, 403, 422, 422]),
+    ("PUT", "/runs/{id}/review-policy", [401, 403, 404, 404]),
     ("POST", "/projects/{id}/chat/reset", [401, 403, 403, 400]),
     ("POST", "/projects/{id}/chat/compact", [401, 403, 403, 404]),
     ("POST", "/projects/{id}/prime/session", [401, 403, 403, 404]),
@@ -251,7 +262,7 @@ fn table_covers_every_api_route() {
             }
         }
     }
-    assert_eq!(paths.len(), 114, "number of /api routes changed: update route_policy.rs");
+    assert_eq!(paths.len(), 124, "number of /api routes changed: update route_policy.rs");
     for p in &paths {
         assert!(ROUTES.iter().any(|(_, rp, _)| rp == p), "route {p} has no row in ROUTES");
     }

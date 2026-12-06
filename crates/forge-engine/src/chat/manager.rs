@@ -93,6 +93,14 @@ impl ChatManager {
                 m.on_question(q);
             }
         }));
+        // Every change of a review reaches the project's chat stream (the VS Code extension and the UI).
+        let review_weak = weak.clone();
+        mgr.engine.reviews().add_observer(Arc::new(move |r| {
+            let (Some(m), Some(project)) = (review_weak.upgrade(), r.project.as_deref()) else { return };
+            if let Ok(chat) = m.chat(project) {
+                let _ = chat.events.send(ChatEvent::Review { review: r.clone() });
+            }
+        }));
         // The watchers hold the manager weakly: they end when it is dropped.
         tokio::spawn(Self::watch_events(weak.clone(), mgr.engine.events().subscribe()));
         tokio::spawn(Self::watch_runs(weak.clone(), mgr.engine.subscribe_global()));

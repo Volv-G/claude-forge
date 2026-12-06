@@ -78,6 +78,12 @@ pub(super) fn run_report(run: &Run, children: &[RunSummary]) -> Value {
             if let Some(sub) = &e.subrun {
                 n["sub_run"] = json!(subrun_line(&e.node_id, sub));
             }
+            if let Some(r) = &e.review {
+                n["review"] = json!(r);
+                if e.awaiting_human && !e.status.is_terminal() {
+                    n["waiting"] = json!(format!("waiting for review {r}"));
+                }
+            }
             n
         })
         .collect();
@@ -94,6 +100,12 @@ pub(super) fn run_report(run: &Run, children: &[RunSummary]) -> Value {
     });
     if let Some(p) = &run.parent {
         report["parent"] = json!({"run_id": p.run_id, "node": p.exec_id, "depth": p.depth});
+    }
+    if run.parked.is_some() {
+        report["parked"] = json!("only waiting for a human review; survives a restart");
+    }
+    if let Some(p) = run.review_policy {
+        report["review_policy"] = json!(p);
     }
     if !children.is_empty() {
         report["sub_runs"] = children

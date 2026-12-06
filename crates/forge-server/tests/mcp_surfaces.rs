@@ -226,6 +226,7 @@ const PRIME_TOOLS: &[&str] = &[
     "publish_pipeline",
     "save_pipeline",
     "send_to_agent",
+    "set_review_policy",
     "set_status",
     "share_page",
     "start_run",
