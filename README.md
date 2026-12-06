@@ -13,7 +13,7 @@ events), **interactive pages** that agents build for you, and a **knowledge base
 of notes agents keep instead of re-investigating. Everything streams to a live
 web UI.
 
-> **Screenshot:** _TODO — add `docs/images/overview.png` (project chat with the run graph)._
+![A project in Claude Forge: the chat with Prime, a finished run, the pinned run, a backlog and the project's roles](docs/images/overview.png)
 
 ## Features
 
@@ -175,6 +175,8 @@ A short, shared list of what matters right now: a pull request under review, the
 
 For work of several tasks, Prime (or you) can keep a **backlog**: a persisted, editable graph of work items with dependencies, lanes and limits. Forge starts each item as an ordinary run (a pipeline such as `dev-loop`, or one turn of a role's worker, in the main workspace or its own worktree) when it may, carries what finished items reported to the ones that follow, and survives restarts and self-deploys, which a single long run cannot. Items can be added, edited, reordered, cancelled and retried while it runs; failures can be retried, skipped, stop the backlog or ask you; worktrees are merged on success or after you say so. The project panel lists the backlogs; a backlog opens as a list, a graph (drag from one item to another to add a dependency) and a ledger of what finished. Budget, items at once, lanes, open worktrees and "leave room for interactive work" are settings. See [docs/design/backlog.md](docs/design/backlog.md) and the REST routes in [docs/projects-api.md](docs/projects-api.md).
 
+![A backlog as a graph: finished items, a queued item and a blocked one](docs/images/backlog-graph.png)
+
 ## Self-improvement and model selection
 
 Every role, project default and pipeline node can set a **model** and an **effort**; the project panel and the `GET /api/models` list show what is allowed. Set a model to `auto` to let Forge choose among the project's allowed models per turn (`off` by default; `advise` records the choice without using it; `auto` applies it). A pinned model is never changed. The advisor is a deterministic rule set, a one-shot Claude call, or a local OpenAI-compatible endpoint (server options `--model-advisor rules|claude|http:<url>`, `--model-advisor-timeout`), and every decision is logged and later evaluated against the outcomes.
@@ -281,6 +283,8 @@ own `inputs`, and every cycle passes through an `any` node. `role:` agent nodes
 need a project run (a `forge run` outside a project has no roles). The full
 spec, the node kinds, expressions and semantics are in
 [docs/graph-model.md](docs/graph-model.md).
+
+![The run view: a task-only pipeline with a retry loop, one node's activation selected](docs/images/run-graph.png)
 
 More docs: [ARCHITECTURE.md](ARCHITECTURE.md) and [CONTRIBUTING.md](CONTRIBUTING.md) (contributors),
 [SECURITY.md](SECURITY.md) (threat model, reporting a vulnerability),

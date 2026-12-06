@@ -63,6 +63,11 @@ the README (kept on purpose), fake e-mail addresses in tests (`@example.com`,
 - [x] `deploy/grant-sessions.ps1` defaults the service account to `forge`: a
   generic placeholder (the documented default, overridable with `-ServiceAccount` or `FORGE_SERVICE_ACCOUNT` in `forge.env`), not a
   real account name. Nothing to change.
+- [x] README screenshots (`docs/images/overview.png`, `run-graph.png`,
+  `backlog-graph.png`), taken from a throwaway instance seeded with a demo project
+  (`demo-app`, workspace shown as `C:/work/demo-app`, user `local`, task-only
+  pipelines, no agent calls); checked: no private project names, paths, hostnames
+  or user names.
 
 Kept on purpose: port `7300`, the service name `ClaudeForge`, the URL prefix `/forge`
 and `%ProgramData%\ClaudeForge` are the documented defaults (configurable);
@@ -70,8 +75,6 @@ the service account default `forge` is likewise a documented, configurable defau
 
 ## Open
 
-- [ ] README screenshot (`docs/images/overview.png`); check it shows no private
-  project names, hostnames or user names.
 - [ ] GitHub repository settings: description, topics, private vulnerability
   reporting enabled (Settings > Code security), issue templates (optional).
 
