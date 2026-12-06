@@ -439,12 +439,15 @@ matching ecosystem wins**, in this order:
 
 `dev-loop.yaml`:
 
-- **`commands`** (replaces `given_cmd`; display "build & test commands"). A bash task that resolves input first, then
+- **`commands`** (new; display "build & test commands"). A plain bash task that resolves input first, then
   `$FORGE_CMD_*`, for test and build:
-  - outputs `primary` (a test command is known), `test`, `build`, `lint` (`$FORGE_CMD_LINT`) and `checks`
-    (`$FORGE_CMD_TYPECHECK`);
+  - outputs `test`, `build`, `lint` (`$FORGE_CMD_LINT`), `checks` (`$FORGE_CMD_TYPECHECK` in backticks, or today's
+    wording when unset) and `format` (a sentence naming `$FORGE_CMD_FORMAT`, or empty);
+  - it is a plain task, not an `if`, because a negative `if` skips all its declared outputs, and build, lint and
+    checks are needed whether or not a test command is known;
   - outside a project the env vars are unset, which behaves exactly like today.
-- **`find_cmd`** (the haiku agent) stays, gated on `commands.negative`, as the last resort.
+- **`given_cmd`** (display "test command known?") stays as the gate: it reads `commands.test` instead of the input.
+- **`find_cmd`** (the haiku agent) stays, gated on `given_cmd.negative`, as the last resort.
 - **`build`** reads `commands.build` and `commands.lint`:
   1. If the build command is non-empty it runs. On failure the task reports the build failure and stops.
   2. If the build is green **or was skipped** (empty build command) and lint is non-empty, lint runs in the same task. A
@@ -623,7 +626,7 @@ Prime follows these steps in its own project chat. The implementing coder never 
 | 3 | `server: library REST and MCP tools` | `library_api.rs`, project pipeline `PUT` / `DELETE`, `GET`s that accept refs, Prime and overseer tools with the owner and `shadow` rules, `route_policy` / `mcp_surfaces` rows, `docs/projects-api.md` | server tests |
 | 4 | `ui: library page with scopes, publish, copy, diff and pins` | `LibraryPage`, the `diff.ts` move, `GraphsSection` badges and link, `RunView` source | `npm test`, `npm run build` |
 | 5 | `engine: project toolchain settings and detection` | `toolchain.rs`, `Project.toolchain` + patch, `RunPlan.toolchain`, `finish_placement` in `start_run`, env and log line in `launch`, `get_toolchain`, `update_project` field, `GET /projects/{id}/toolchain`, route and MCP rows, `prime_prompt.md` sentence | unit, integration and server tests |
-| 6 | `engine: dev-loop reads the project toolchain` | `dev-loop.yaml` (section 3.5), migration `classify` + `compared_to_builtin` | engine integration tests with fake runtimes |
+| 6 | `engine: dev-loop reads the project toolchain` | `dev-loop.yaml` (section 3.5); migration `classify` + `compared_to_builtin` landed with step 3, whose list needs it | engine integration tests with fake runtimes |
 | 7 | `ui: effective toolchain in project details` | `ToolchainSection`, types | UI tests |
 | 8 | `docs: shared library and toolchain` | `README.md` (Concepts: scopes, refs, owners, toolchain; feature list), `ARCHITECTURE.md` (new modules, lookup and identity flow), `AGENTS.md` (new modules under "Where things live"; `shared_library` in the store layering list), `docs/graph-model.md` (ref grammar, scopes, `FORGE_CMD_*`), `docs/design/subpipelines.md` (canonical chain, `resolved_source`, refs, late binding including shared), `docs/projects-api.md` check; mark this design implemented. Screenshots: add the Library page and regenerate the project details shot (`scripts/screenshots.ps1`, seeding one shared entry through the new REST route). | – |
 | – | (not a commit) | Prime migrates this project (section 8) after a deploy the human triggers | – |

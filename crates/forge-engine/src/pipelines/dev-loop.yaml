@@ -6,21 +6,54 @@ description: >
   plain task). Review comments, build failures and test failures each loop back
   into the same coder through `work` (with the output tail) until the reviewer
   approves and build and tests pass on the same version. The review never waits
-  for the build. An agent only picks the test command when none is given; an
-  empty build command skips the build step.
+  for the build. Empty inputs fall back to the project's toolchain settings
+  (FORGE_CMD_TEST, FORGE_CMD_BUILD; set them with update_project `toolchain`,
+  unset ones are auto-detected); the project's lint command runs after the
+  build. An agent only picks the test command when neither gives one; with no
+  build and no lint command the build step is skipped.
 inputs:
   - { name: task, type: string, description: "What to build or fix" }
   - name: test_command
     type: string
-    description: "Shell command (bash) that exits 0 when tests pass; empty = let an agent pick one"
+    description: "Shell command (bash) that exits 0 when tests pass; empty = the project's toolchain test command, else let an agent pick one"
     default: ""
   - name: build_command
     type: string
-    description: "Optional shell command (bash) that compiles the project and exits 0 on success (e.g. `cargo build --workspace --tests`, `npm run build`); empty = no separate build step"
+    description: "Optional shell command (bash) that compiles the project and exits 0 on success (e.g. `cargo build --workspace --tests`, `npm run build`); empty = the project's toolchain build command, else no separate build step"
     default: ""
 nodes:
+  commands:
+    display_name: "build & test commands"
+    task:
+      shell: bash
+      env: { TEST_IN: "{{ inputs.test }}", BUILD_IN: "{{ inputs.build }}" }
+      script: |
+        blank() { [ -z "$(printf '%s' "$1" | tr -d '[:space:]')" ]; }
+        t="$TEST_IN"; if blank "$t"; then t="${FORGE_CMD_TEST:-}"; fi
+        b="$BUILD_IN"; if blank "$b"; then b="${FORGE_CMD_BUILD:-}"; fi
+        printf '%s' "$t" > "$FORGE_OUTPUT_TEST"
+        printf '%s' "$b" > "$FORGE_OUTPUT_BUILD"
+        printf '%s' "${FORGE_CMD_LINT:-}" > "$FORGE_OUTPUT_LINT"
+        if blank "${FORGE_CMD_TYPECHECK:-}"; then
+          printf '%s' 'for example `cargo check -p <crate>`, or a type check of the package you touched' > "$FORGE_OUTPUT_CHECKS"
+        else
+          printf '`%s`' "$FORGE_CMD_TYPECHECK" > "$FORGE_OUTPUT_CHECKS"
+        fi
+        if blank "${FORGE_CMD_FORMAT:-}"; then : > "$FORGE_OUTPUT_FORMAT"; else printf 'Before you finish, run the formatter: `%s`.' "$FORGE_CMD_FORMAT" > "$FORGE_OUTPUT_FORMAT"; fi
+        echo "test: ${t:-(none given: an agent picks one)}"
+        echo "build: ${b:-(none)}"
+        echo "lint: ${FORGE_CMD_LINT:-(none)}"
+    inputs:
+      test: { from: pipeline.test_command, required: false, default: "" }
+      build: { from: pipeline.build_command, required: false, default: "" }
+    outputs:
+      - { name: test, type: string }
+      - { name: build, type: string }
+      - { name: lint, type: string }
+      - { name: checks, type: string }
+      - { name: format, type: string }
   given_cmd:
-    display_name: "test command given?"
+    display_name: "test command known?"
     if:
       shell: bash
       env: { CMD: "{{ inputs.cmd }}" }
@@ -28,7 +61,7 @@ nodes:
         if [ -n "$(printf '%s' "$CMD" | tr -d '[:space:]')" ]; then echo true > "$FORGE_OUTPUT_PRIMARY"; else echo false > "$FORGE_OUTPUT_PRIMARY"; fi
         printf '%s' "$CMD" > "$FORGE_OUTPUT_COMMAND"
     inputs:
-      cmd: { from: pipeline.test_command, required: false, default: "" }
+      cmd: commands.test
     outputs:
       - { name: primary, type: boolean }
       - { name: command, type: string }
@@ -70,7 +103,7 @@ nodes:
         test run (`tests`, the tail of its output): address it.
         Only write code. Do NOT run full builds or the test suite: the pipeline builds and runs the
         tests right after you finish and sends you any failure. At most run a fast check when you
-        need one (for example `cargo check -p <crate>`, or a type check of the package you touched).
+        need one ({{ inputs.checks }}). {{ inputs.format }}
         (For reference, the tests are run with: {{ inputs.test_command }})
     inputs:
       task: pipeline.task
@@ -78,6 +111,8 @@ nodes:
       source: work.source
       round: work.count
       test_command: cmd.value
+      checks: commands.checks
+      format: commands.format
   review:
     agent:
       role: reviewer
@@ -99,21 +134,35 @@ nodes:
     task:
       shell: bash
       allow_failure: true
-      env: { CMD: "{{ inputs.cmd }}" }
+      env: { CMD: "{{ inputs.cmd }}", LINT: "{{ inputs.lint }}" }
       script: |
-        if [ -z "$(printf '%s' "$CMD" | tr -d '[:space:]')" ]; then
-          echo true > "$FORGE_OUTPUT_PASSED"; echo "no build command; skipped" > "$FORGE_OUTPUT_REPORT"; echo "no build command; skipped"; exit 0
+        blank() { [ -z "$(printf '%s' "$1" | tr -d '[:space:]')" ]; }
+        if blank "$CMD" && blank "$LINT"; then
+          echo true > "$FORGE_OUTPUT_PASSED"; echo "no build or lint command; skipped" > "$FORGE_OUTPUT_REPORT"; echo "no build or lint command; skipped"; exit 0
         fi
         mkdir -p "${USERPROFILE:-$HOME}/forge-test-logs"; out="${USERPROFILE:-$HOME}/forge-test-logs/$(date +%Y%m%d-%H%M%S)-build-$$.log"
-        ( eval "$CMD" ) > "$out" 2>&1
-        code=$?
-        if [ $code -eq 0 ]; then echo true > "$FORGE_OUTPUT_PASSED"; else echo false > "$FORGE_OUTPUT_PASSED"; fi
-        { echo "build exit code $code; last lines of output:"; tail -n 120 "$out"; } > "$FORGE_OUTPUT_REPORT"
-        tail -n 30 "$out"
+        # step <label> <command>: run it; on failure report and stop.
+        step() {
+          ( eval "$2" ) > "$out" 2>&1
+          code=$?
+          if [ $code -ne 0 ]; then
+            echo false > "$FORGE_OUTPUT_PASSED"
+            { echo "$1 exit code $code; last lines of output:"; tail -n 120 "$out"; } > "$FORGE_OUTPUT_REPORT"
+            tail -n 30 "$out"; rm -f "$out"
+            exit $code
+          fi
+          tail -n 30 "$out"
+        }
+        done_steps=""
+        if ! blank "$CMD"; then step build "$CMD"; done_steps="build"; fi
+        if ! blank "$LINT"; then step lint "$LINT"; done_steps="${done_steps:+$done_steps and }lint"; fi
         rm -f "$out"
-        exit $code
+        echo true > "$FORGE_OUTPUT_PASSED"
+        echo "$done_steps passed" > "$FORGE_OUTPUT_REPORT"
+        exit 0
     inputs:
-      cmd: { from: pipeline.build_command, required: false, default: "" }
+      cmd: commands.build
+      lint: commands.lint
       after: code.result
     outputs:
       - { name: passed, type: boolean }
