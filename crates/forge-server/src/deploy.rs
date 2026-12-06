@@ -84,6 +84,19 @@ nodes:
         Run npm @('ci', '--no-audit', '--no-fund')
         Run npm @('run', 'build')
     inputs: { src: pipeline.src, enabled: build_forge.enabled }
+  build_vscode:
+    task:
+      shell: powershell
+      env:
+        DEPLOY_SRC: "{{ inputs.src }}"
+      script: |
+        $ErrorActionPreference = 'Stop'
+        function Run([string]$exe, [string[]]$a) { & $exe @a; if ($LASTEXITCODE -ne 0) { throw "$exe $($a -join ' ') failed (exit $LASTEXITCODE)" } }
+        # The VS Code extension (dist\forge-vscode.vsix): staged as ui\vscode\forge-vscode.vsix.
+        Set-Location (Join-Path $env:DEPLOY_SRC 'extensions\vscode')
+        Run npm @('ci', '--no-audit', '--no-fund')
+        Run npm @('run', 'build')
+    inputs: { src: pipeline.src, enabled: build_ui.enabled }
   stage:
     task:
       shell: powershell
@@ -96,10 +109,10 @@ nodes:
       script: |
         $ErrorActionPreference = 'Stop'
         $built = Join-Path $env:DEPLOY_TARGET_DIR 'release\forge.exe'
-        # Copies forge.exe + ui\dist into the staging folder and writes manifest.json (sha256s).
+        # Copies forge.exe + ui\dist + the .vsix into the staging folder and writes manifest.json (sha256s).
         & $env:DEPLOY_FORGE_EXE deploy-stage --src $env:DEPLOY_SRC --exe $built --staging $env:DEPLOY_STAGING --project $env:DEPLOY_PROJECT
         if ($LASTEXITCODE -ne 0) { throw "staging failed (exit $LASTEXITCODE)" }
-    inputs: { src: pipeline.src, forge_exe: pipeline.forge_exe, staging: pipeline.staging, project: pipeline.project, target_dir: pipeline.target_dir, enabled: build_ui.enabled }
+    inputs: { src: pipeline.src, forge_exe: pipeline.forge_exe, staging: pipeline.staging, project: pipeline.project, target_dir: pipeline.target_dir, enabled: build_vscode.enabled }
   trigger:
     task:
       shell: powershell

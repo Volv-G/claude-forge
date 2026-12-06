@@ -42,7 +42,10 @@ The extension's tests cover its pure modules (SSE parsing, building the question
 context, folder mapping, the thread, code references, Markdown); the thin layer
 that talks to VS Code has no automated tests (they would download VS Code).
 Try it by hand: install the `.vsix` (Extensions → … → Install from VSIX…) and
-point it at a test Forge on its own port and data dir.
+point it at a test Forge on its own port and data dir. A `forge serve` from the
+checkout also offers the built `.vsix` in the UI (user menu → VS Code extension).
+The extension's `version` must equal the workspace version in `Cargo.toml`
+(`crates/forge-server/tests/vscode_download.rs` checks it).
 
 `npm run dev` in `ui/` starts the Vite dev server (proxies `/api` to a running
 `forge serve`). See the [README](README.md) for running Forge itself; use your

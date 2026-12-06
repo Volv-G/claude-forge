@@ -276,6 +276,28 @@ fn default_ui_dir() -> Option<PathBuf> {
     candidates.into_iter().find(|d| d.join("index.html").is_file())
 }
 
+/// The VS Code extension to serve: `<ui>/vscode/forge-vscode.vsix` (release layout), else
+/// `extensions/vscode/dist/forge-vscode.vsix` of the source checkout (current dir, or the repo of a
+/// `target/<profile>/forge` binary). When none exists yet, the checkout's path (or the release path):
+/// the server checks on each request, so building the extension later is enough.
+fn default_vsix(ui: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = ui.map(forge_server::vscode_api::release_vsix).into_iter().collect();
+    let in_repo = |root: &Path| root.join("extensions").join("vscode").join("dist").join(forge_server::vscode_api::VSIX_FILE);
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(root) = exe.parent().and_then(Path::parent).and_then(Path::parent) {
+            if root.join("extensions").join("vscode").is_dir() {
+                candidates.push(in_repo(root));
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.join("extensions").join("vscode").is_dir() {
+            candidates.push(in_repo(&cwd));
+        }
+    }
+    candidates.iter().find(|p| p.is_file()).or(candidates.last()).cloned()
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -305,8 +327,10 @@ async fn main() -> Result<()> {
             if ui.is_none() {
                 tracing::warn!("UI not built (run `npm run build` in ui/); serving the API only");
             }
+            let vsix_path = default_vsix(ui.as_deref());
             let opts = forge_server::ServerOptions {
                 ui_dir: ui,
+                vsix_path,
                 require_auth,
                 secure_cookies,
                 workspace_roots,

@@ -4,15 +4,22 @@
     Build the release binary and the UI, and stage them in the install dir.
 
 .DESCRIPTION
-    cargo build --release, npm ci + npm run build, then copies forge.exe and
-    ui/dist to %ProgramData%\ClaudeForge\app. If the ClaudeForge service is
-    running it is stopped for the copy and started again (needs Administrator
-    in that case). Safe to rerun: this is also the "update" command.
+    cargo build --release, npm ci + npm run build of the UI and of the VS Code
+    extension, then copies forge.exe, ui/dist and the extension
+    (extensions/vscode/dist/forge-vscode.vsix, as ui\vscode\forge-vscode.vsix,
+    downloadable from the user menu) to %ProgramData%\ClaudeForge\app. If the
+    ClaudeForge service is running it is stopped for the copy and started again
+    (needs Administrator in that case). Safe to rerun: this is also the "update"
+    command.
 
 .PARAMETER SkipUi
     Don't rebuild the UI (reuse ui/dist).
+
+.PARAMETER SkipVscode
+    Don't rebuild the VS Code extension (reuse its dist\forge-vscode.vsix if
+    there is one; without it Forge offers no extension download).
 #>
-param([switch]$SkipUi)
+param([switch]$SkipUi, [switch]$SkipVscode)
 
 . "$PSScriptRoot\_common.ps1"
 Refresh-Path
@@ -34,6 +41,15 @@ try {
         Push-Location (Join-Path $root "ui")
         try {
             Write-Host "Building UI..." -ForegroundColor Cyan
+            if (-not (Test-Path "node_modules")) { Invoke-Checked "npm ci" { npm ci --no-audit --no-fund } }
+            Invoke-Checked "npm run build" { npm run build }
+        } finally { Pop-Location }
+    }
+
+    if (-not $SkipVscode) {
+        Push-Location (Join-Path $root "extensions\vscode")
+        try {
+            Write-Host "Building the VS Code extension..." -ForegroundColor Cyan
             if (-not (Test-Path "node_modules")) { Invoke-Checked "npm ci" { npm ci --no-audit --no-fund } }
             Invoke-Checked "npm run build" { npm run build }
         } finally { Pop-Location }
@@ -64,6 +80,14 @@ if ($claude) {
 $uiTarget = Join-Path $install "ui"
 if (Test-Path $uiTarget) { Remove-Item $uiTarget -Recurse -Force }
 Copy-Item (Join-Path $root "ui\dist") $uiTarget -Recurse
+# The VS Code extension lives under ui\ (like in a self-deploy); /api/vscode serves it.
+$vsix = Join-Path $root "extensions\vscode\dist\forge-vscode.vsix"
+if (Test-Path $vsix) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $uiTarget "vscode") | Out-Null
+    Copy-Item $vsix (Join-Path $uiTarget "vscode\forge-vscode.vsix") -Force
+} else {
+    Write-Warning "VS Code extension not built ($vsix): Forge will offer no extension download."
+}
 
 if ($wasRunning) {
     Start-Service $serviceName

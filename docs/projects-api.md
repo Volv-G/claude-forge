@@ -185,6 +185,22 @@ interface ApiTokenInfo { id: string; name: string; prefix: string /* first 12 ch
   created_at: string; expires_at: string | null; last_used_at: string | null /* written at most hourly */ }
 ```
 
+## VS Code extension download
+
+The VS Code extension (`extensions/vscode`) this Forge ships, for every signed-in role (user menu →
+**VS Code extension** in the UI). Its version is Forge's version.
+
+```
+GET /api/vscode                     -> { available: bool, version: string, file_name: "forge-vscode-<version>.vsix",
+                                         url: "api/vscode/forge-vscode.vsix" /* relative to the UI */, size: number | null }
+GET /api/vscode/forge-vscode.vsix   -> the .vsix (Content-Type application/vsix, Content-Disposition attachment
+                                       with file_name); 404 {error} saying how to build it when this build has none
+```
+
+The file is read on each request: `<ui-dir>/vscode/forge-vscode.vsix` in a release (`deploy\build.ps1`
+and self-deploy put it there; the static UI does not serve `/vscode/`), else
+`extensions/vscode/dist/forge-vscode.vsix` of the source checkout. Code: `crates/forge-server/src/vscode_api.rs`.
+
 ## Endpoints
 
 ```

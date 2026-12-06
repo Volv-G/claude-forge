@@ -17,7 +17,7 @@ import { Modal } from "./ui/Modal";
  * Personal API tokens of the signed-in user (for the VS Code extension and scripts): list,
  * create (the token is shown once), revoke.
  */
-export function ApiTokensDialog({ onClose }: { onClose: () => void }) {
+export function ApiTokensDialog({ onClose, onOpenVscode }: { onClose: () => void; onOpenVscode?: () => void }) {
   const [s, dispatch] = useReducer(tokensReducer, initialTokensState);
   const [name, setName] = useState("");
   const [days, setDays] = useState<number | null>(DEFAULT_EXPIRY_DAYS);
@@ -62,6 +62,14 @@ export function ApiTokensDialog({ onClose }: { onClose: () => void }) {
       <p className="muted small">
         A token lets a client such as the VS Code extension act as you, with your role. Send it as{" "}
         <code>Authorization: Bearer …</code>.
+        {onOpenVscode && (
+          <>
+            {" "}
+            <button className="link small" onClick={onOpenVscode}>
+              Get the VS Code extension
+            </button>
+          </>
+        )}
       </p>
       {s.error && <div className="callout error">{s.error}</div>}
       {s.created && (

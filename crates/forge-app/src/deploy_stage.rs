@@ -4,6 +4,7 @@
 //! replaces anything.
 
 use anyhow::{bail, Context, Result};
+use forge_server::vscode_api::VSIX_FILE;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -121,7 +122,8 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> 
     Ok(())
 }
 
-/// Copy `exe` and `<src>/ui/dist` into `staging` (emptied first) and write
+/// Copy `exe`, `<src>/ui/dist` and, when built, `<src>/extensions/vscode/dist/forge-vscode.vsix` (as
+/// `ui\vscode\forge-vscode.vsix`) into `staging` (emptied first) and write
 /// `manifest.json` last, so a half-written staging area has no manifest and is
 /// never applied. `commit` must be a clean commit id.
 pub fn stage(src: &Path, exe: &Path, staging: &Path, commit: &str, project: &str) -> Result<Manifest> {
@@ -159,6 +161,21 @@ pub fn stage(src: &Path, exe: &Path, staging: &Path, commit: &str, project: &str
         std::fs::copy(dist.join(&rel), &to).with_context(|| format!("copying {}", rel.display()))?;
         let path = format!("ui\\{}", rel.to_string_lossy().replace('/', "\\"));
         files.push(ManifestFile { path, sha256: sha256_file(&to)? });
+    }
+    // The VS Code extension goes under ui\ (the only folder the apply script installs), as
+    // ui\vscode\forge-vscode.vsix, where the server looks for it (forge_server::vscode_api).
+    let vsix = src.join("extensions").join("vscode").join("dist").join(VSIX_FILE);
+    if vsix.is_file() {
+        let to = staging.join("ui").join("vscode").join(VSIX_FILE);
+        let path = format!("ui\\vscode\\{VSIX_FILE}");
+        if files.iter().any(|f| f.path.eq_ignore_ascii_case(&path)) {
+            bail!("ui/dist already has {path}");
+        }
+        std::fs::create_dir_all(to.parent().unwrap())?;
+        std::fs::copy(&vsix, &to).context("copying the VS Code extension")?;
+        files.push(ManifestFile { path, sha256: sha256_file(&to)? });
+    } else {
+        eprintln!("warning: {} not found; this build ships without the VS Code extension", vsix.display());
     }
     let manifest = Manifest {
         commit: commit.to_string(),
@@ -218,6 +235,15 @@ mod tests {
         assert_eq!(on_disk, m);
         on_disk.validate().unwrap();
         verify_files(&staging, &on_disk).unwrap();
+
+        // A built VS Code extension is staged under ui\vscode\.
+        std::fs::create_dir_all(src.join("extensions/vscode/dist")).unwrap();
+        std::fs::write(src.join("extensions/vscode/dist/forge-vscode.vsix"), "PK-vsix").unwrap();
+        let m = stage(&src, &root.join("forge.exe"), &staging, "abc1234", "demo").unwrap();
+        let paths: Vec<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["forge.exe", "ui\\assets\\a.js", "ui\\index.html", "ui\\vscode\\forge-vscode.vsix"]);
+        assert_eq!(std::fs::read_to_string(staging.join("ui/vscode/forge-vscode.vsix")).unwrap(), "PK-vsix");
+        verify_files(&staging, &m).unwrap();
 
         std::fs::write(staging.join("forge.exe"), "tampered").unwrap();
         assert!(verify_files(&staging, &on_disk).unwrap_err().to_string().contains("sha256 mismatch"));

@@ -414,9 +414,12 @@ token (user menu → **API tokens**) kept in VS Code's secret storage.
 
 > (from VS Code) about `src/retry.rs:12-20`: why does this retry twice?
 
-Install: build it (`cd extensions/vscode && npm ci && npm run build`) or take the
-`forge-vscode-vsix` artifact from CI, then **Extensions → … → Install from
-VSIX…** and run **Forge: Sign in**. Details: [extensions/vscode/README.md](extensions/vscode/README.md).
+Install: in Forge, user menu → **VS Code extension** → **Download** (the dialog
+also lists the setup steps and this Forge's URL to sign in with), then in VS Code
+**Extensions → … → Install from VSIX…** and run **Forge: Sign in (API token)**.
+Alternatively take the `forge-vscode-vsix` artifact from CI or build it
+(`cd extensions/vscode && npm ci && npm run build`). Details:
+[extensions/vscode/README.md](extensions/vscode/README.md).
 
 ### Self-deploy
 
@@ -458,6 +461,9 @@ cd ui && npm ci && npm run build && cd ..
 
 # 2. the backend
 cargo build --release -p forge-app       # produces target/release/forge (forge.exe on Windows)
+
+# 3. optional: the VS Code extension, offered for download in the UI (user menu → VS Code extension)
+cd extensions/vscode && npm ci && npm run build && cd ../..
 ```
 
 ### First run
@@ -473,7 +479,10 @@ cargo build --release -p forge-app       # produces target/release/forge (forge.
 Open <http://127.0.0.1:7300> and sign in. State lives in the data directory
 (`~/.claude-forge` by default; `--data-dir` or `FORGE_DATA_DIR` to change it).
 `forge serve` looks for `ui/dist` in the current directory and next to the
-checkout; pass `--ui-dir` if you moved it.
+checkout; pass `--ui-dir` if you moved it. It serves the VS Code extension from
+`<ui-dir>/vscode/forge-vscode.vsix` (where `deploy\build.ps1` and self-deploy put
+it) or else `extensions/vscode/dist/forge-vscode.vsix` of the checkout; without
+it the download answers 404 and says how to build it.
 
 Without any users the server is open to **local requests only** and refuses
 anything that arrived through a reverse proxy. Anything reachable from another
@@ -541,7 +550,7 @@ for nginx/Caddy proxy the prefix to `127.0.0.1:7300`, forward `X-Forwarded-For` 
 ```powershell
 .\deploy\setup-iis.ps1         # optional: IIS application reverse-proxying to 127.0.0.1:7300
 .\deploy\install-service.ps1   # build, stage, create the first admin, install the service (NSSM)
-.\deploy\build.ps1             # later: rebuild + restage + restart
+.\deploy\build.ps1             # later: rebuild (forge, UI, VS Code extension) + restage + restart
 .\deploy\uninstall.ps1 [-Iis]
 ```
 

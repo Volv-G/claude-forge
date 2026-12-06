@@ -262,7 +262,8 @@ See [docs/knowledge.md](docs/knowledge.md).
   implementations call straight into `Engine`/`ChatManager`.
 * Handlers by area: `*_api.rs` (`projects_api.rs`, `runs_api.rs`, `sessions_api.rs`, `users_api.rs`, `questions_api.rs`,
   `overseer_api.rs`, `pages_api.rs`, `triggers_api.rs`, `knowledge_api.rs`, `workspaces_api.rs` (folder -> project/worktree
-  for API clients, matching in `forge-engine` `worktrees/resolve.rs`)); errors map through `error.rs`
+  for API clients, matching in `forge-engine` `worktrees/resolve.rs`), `vscode_api.rs` (the VS Code extension's
+  `.vsix` download)); errors map through `error.rs`
   (engine `ProjectError`/`PageError`/`ChatError` -> `ApiError`). API reference:
   [docs/projects-api.md](docs/projects-api.md).
 * `deploy.rs`: the server-side half of self-deploy (see §4).
@@ -424,7 +425,8 @@ Details and the security model: [docs/self-deploy.md](docs/self-deploy.md).
    the guard (no deploy running, no other active work unless `force`).
 2. The built-in `forge-deploy` pipeline runs as the service account: checkout of
    `ref` into `<data>/deploy/src`, `cargo build --release -p forge-app`,
-   `npm ci && npm run build`, then `forge deploy-stage` copies `forge.exe` + `ui/dist` to the
+   `npm ci && npm run build` in `ui/` and in `extensions/vscode/`, then `forge deploy-stage` copies
+   `forge.exe` + `ui/dist` + the extension's `.vsix` (as `ui/vscode/forge-vscode.vsix`) to the
    staging folder and writes `manifest.json` (sha256 of every file) last.
 3. The last step triggers the Scheduled Task `ClaudeForge Deploy` (the service
    account may only *run* it).

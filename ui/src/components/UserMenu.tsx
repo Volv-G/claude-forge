@@ -4,6 +4,7 @@ import { useAuth } from "../state/auth";
 import { navigate } from "../util/nav";
 import { Modal } from "./ui/Modal";
 import { ApiTokensDialog } from "./ApiTokensDialog";
+import { VscodeExtensionDialog } from "./VscodeExtensionDialog";
 
 function ChangePassword({ onClose }: { onClose: () => void }) {
   const [current, setCurrent] = useState("");
@@ -62,12 +63,13 @@ function ChangePassword({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Current user, role, and the account menu (password, API tokens, users, sign out). */
+/** Current user, role, and the account menu (password, API tokens, VS Code extension, users, sign out). */
 export function UserMenu({ extra }: { extra?: React.ReactNode }) {
   const { me, logout, can } = useAuth();
   const [open, setOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
   const [tokensOpen, setTokensOpen] = useState(false);
+  const [vscodeOpen, setVscodeOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -151,6 +153,15 @@ export function UserMenu({ extra }: { extra?: React.ReactNode }) {
             className="menu-item"
             onClick={() => {
               setOpen(false);
+              setVscodeOpen(true);
+            }}
+          >
+            VS Code extension
+          </button>
+          <button
+            className="menu-item"
+            onClick={() => {
+              setOpen(false);
               void logout();
             }}
           >
@@ -159,7 +170,24 @@ export function UserMenu({ extra }: { extra?: React.ReactNode }) {
         </div>
       )}
       {pwOpen && <ChangePassword onClose={() => setPwOpen(false)} />}
-      {tokensOpen && <ApiTokensDialog onClose={() => setTokensOpen(false)} />}
+      {tokensOpen && (
+        <ApiTokensDialog
+          onClose={() => setTokensOpen(false)}
+          onOpenVscode={() => {
+            setTokensOpen(false);
+            setVscodeOpen(true);
+          }}
+        />
+      )}
+      {vscodeOpen && (
+        <VscodeExtensionDialog
+          onClose={() => setVscodeOpen(false)}
+          onOpenTokens={() => {
+            setVscodeOpen(false);
+            setTokensOpen(true);
+          }}
+        />
+      )}
     </div>
   );
 }

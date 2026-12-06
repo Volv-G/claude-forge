@@ -14,6 +14,7 @@
 //! POST /api/runs/{id}/executions/message {execution_id, text}   (operator)
 //! GET/POST /api/users   PATCH/DELETE /api/users/{name}          (admin)
 //! GET  /api/workspaces/resolve?path=&remote=&branch=            (viewer; folder -> project/worktree)
+//! GET  /api/vscode   GET /api/vscode/forge-vscode.vsix           (viewer; the VS Code extension)
 //! ```
 
 pub mod auth;
@@ -36,6 +37,7 @@ mod state;
 mod support;
 mod triggers_api;
 mod users_api;
+pub mod vscode_api;
 mod workspaces_api;
 
 pub(crate) use error::{err, ApiError, ApiResult};
@@ -87,6 +89,9 @@ pub struct ServerOptions {
     pub staging_dir: Option<PathBuf>,
     /// `CARGO_TARGET_DIR` of the self-deploy build (default: `%USERPROFILE%\forge-target-deploy`).
     pub deploy_target_dir: Option<PathBuf>,
+    /// The packaged VS Code extension (`GET /api/vscode/forge-vscode.vsix`); read on each request, so it
+    /// need not exist yet. See [`vscode_api`].
+    pub vsix_path: Option<PathBuf>,
 }
 
 impl Default for ServerOptions {
@@ -104,6 +109,7 @@ impl Default for ServerOptions {
             self_deploy: false,
             staging_dir: None,
             deploy_target_dir: None,
+            vsix_path: None,
         }
     }
 }
@@ -133,6 +139,7 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         .merge(pins_api::routes())
         .merge(improvements_api::routes())
         .merge(workspaces_api::routes())
+        .merge(vscode_api::routes())
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state.clone());
 
@@ -151,6 +158,9 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
     if let Some(dir) = opts.ui_dir.filter(|d| d.join("index.html").is_file()) {
         tracing::info!("serving UI from {}", dir.display());
         let index = dir.join("index.html");
+        // A release keeps the VS Code extension in <ui>/vscode/; only the authenticated
+        // /api/vscode route hands it out.
+        app = app.route("/vscode/{*rest}", get(|| async { StatusCode::NOT_FOUND }));
         app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
     }
     let app = app.layer(axum::middleware::from_fn(security_headers));

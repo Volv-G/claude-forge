@@ -10,16 +10,24 @@ references such as `src/retry.rs:12-20` open the file at those lines.
 
 The extension is not on the Marketplace. Get the `.vsix`:
 
+- **from your Forge** (first choice): user menu (top right) → **VS Code extension** → **Download**
+  (`forge-vscode-<version>.vsix`, the version of that Forge; `GET /api/vscode/forge-vscode.vsix` for any
+  signed-in user). The dialog also lists the setup steps below, with your Forge's URL to copy. A Forge
+  built without the extension says so there;
 - from CI: the `forge-vscode-vsix` artifact of a run of the repository's CI workflow, or
 - build it: `cd extensions/vscode && npm ci && npm run build` → `dist/forge-vscode.vsix`.
 
 Then in VS Code: **Extensions** view → `…` menu → **Install from VSIX…** (or
-`code --install-extension forge-vscode.vsix`).
+`code --install-extension forge-vscode-<version>.vsix`).
+
+The extension's version is Forge's version (`version` in `package.json` equals the workspace version in
+`Cargo.toml`; a test checks it), so bump both together.
 
 ## Set up
 
-1. In Forge, open the user menu (top right) → **API tokens** → create a token (name it after the machine;
-   it is shown once). The token acts as you, with your role; revoke it in the same dialog.
+1. In Forge, open the user menu (top right) → **API tokens** (or the **API tokens…** button of the
+   **VS Code extension** dialog) → create a token (name it after the machine; it is shown once). The
+   token acts as you, with your role; revoke it in the same dialog.
 2. In VS Code run **Forge: Sign in (API token)**: enter the Forge URL (as you open it in the browser,
    e.g. `http://127.0.0.1:<port>` or `https://forge.example.com/forge`) and paste the token. The URL goes
    into the `forge.url` setting; the token goes into VS Code's secret storage, never into settings files.

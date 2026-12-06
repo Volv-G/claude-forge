@@ -1280,6 +1280,25 @@ textarea {
 .modal.api-tokens {
   width: min(720px, 94vw);
 }
+.modal.vscode-ext {
+  width: min(600px, 94vw);
+}
+.vscode-download {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.setup-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 0;
+  padding-left: 22px;
+}
+.setup-steps .token-value {
+  margin-top: 6px;
+}
 .tokens-table .row-actions {
   display: flex;
   justify-content: flex-end;

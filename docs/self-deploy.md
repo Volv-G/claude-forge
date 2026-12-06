@@ -42,8 +42,11 @@ read the project repo (it has Modify on the workspace).
      project repo and resets to it; a dirty tree is refused,
    * **build** - `cargo build --release -p forge-app` with
      `CARGO_TARGET_DIR=%USERPROFILE%\forge-target-deploy`, then
-     `npm ci && npm run build` in `ui`,
-   * **stage** - `forge deploy-stage` copies `forge.exe` and `ui\dist` into
+     `npm ci && npm run build` in `ui` and in `extensions\vscode` (the VS Code
+     extension, `dist\forge-vscode.vsix`),
+   * **stage** - `forge deploy-stage` copies `forge.exe`, `ui\dist` and the
+     `.vsix` (as `ui\vscode\forge-vscode.vsix`: the apply script's `ui\` rule
+     covers it, and the user menu offers it for download) into
      `staging\` and writes `manifest.json`
      `{commit, built_at, requested_by_project, files: [{path, sha256}]}` last,
    * **trigger** - `schtasks /run /tn "ClaudeForge Deploy"`.

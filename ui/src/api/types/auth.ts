@@ -51,3 +51,12 @@ export interface CreatedApiToken {
   token: string;
   info: ApiTokenInfo;
 }
+
+/** `GET /api/vscode`: the VS Code extension this Forge ships (`url` is relative to the UI's base). */
+export interface VscodeExtensionInfo {
+  available: boolean;
+  version: string;
+  file_name: string;
+  url: string;
+  size: number | null;
+}
