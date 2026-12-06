@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../../api/client";
 import type { BacklogSummary } from "../../api/types";
 import { usePolling } from "../../state/usePolling";
-import { backlogHref, progressOf, progressText, stateLabel, stateTone } from "../../util/backlog";
+import { backlogHref, backlogOrder, progressOf, progressText, stateLabel, stateTone } from "../../util/backlog";
 import { fmtCost } from "../../util/format";
 import { navigate } from "../../util/nav";
 import { Modal } from "../ui/Modal";
@@ -63,7 +63,7 @@ export function BacklogsSection({ projectId, canManage }: { projectId: string; c
   const [rows, setRows] = useState<BacklogSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const reload = usePolling(() => api.backlogs(projectId), { onData: (r) => (setRows(r), setError(null)), onError: (e) => setError(e.message), intervalMs: 8000, onReset: () => setRows(null) }, [projectId]);
+  const reload = usePolling(() => api.backlogs(projectId), { onData: (r) => (setRows(backlogOrder(r)), setError(null)), onError: (e) => setError(e.message), intervalMs: 8000, onReset: () => setRows(null) }, [projectId]);
   // Nothing to show and nothing to do: no section.
   if (rows !== null && rows.length === 0 && !canManage) return null;
   return (

@@ -384,7 +384,7 @@ Together these give Prime what it otherwise keeps in memory: the brief is the pl
 The path guard gives GET → viewer and writes → operator, which is the same level as starting a run (`POST /api/runs`).
 
 ```
-GET    /api/projects/{id}/backlogs                         -> [{id, title, state, counts, cost, rev}]
+GET    /api/projects/{id}/backlogs                         -> [{id, title, state, counts, cost, rev, created_at, updated_at}]
 POST   /api/projects/{id}/backlogs                         {id?, title, settings?, brief?} -> Backlog (201)
 GET    /api/projects/{id}/backlogs/{b}                     -> Backlog (+ derived: ready/blocked_by per item)
 PATCH  /api/projects/{id}/backlogs/{b}                     {title?, brief?, settings?, state?: active|paused|stopped, expected_rev?}

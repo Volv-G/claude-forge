@@ -108,6 +108,9 @@ export interface BacklogSummary {
   counts: Record<string, number>;
   cost_usd: number;
   rev: number;
+  created_at?: string;
+  /** The last change (snapshot or ledger), for the list's order. */
+  updated_at?: string;
 }
 
 /** What a change returns: the new revision and the items it touched. */

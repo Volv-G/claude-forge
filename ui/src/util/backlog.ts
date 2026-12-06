@@ -1,5 +1,5 @@
 import type { RunSummary, WorktreeInfo } from "../api/types";
-import type { Backlog, BacklogAttempt, BacklogDerivedState, BacklogItem, BacklogItemAction, BacklogPlace, BacklogWork, FailurePolicy, ItemStatus, MergePolicy } from "../api/types";
+import type { Backlog, BacklogAttempt, BacklogDerivedState, BacklogItem, BacklogSummary, BacklogItemAction, BacklogPlace, BacklogWork, FailurePolicy, ItemStatus, MergePolicy } from "../api/types";
 import { backlogHref, runHref } from "./routes.ts";
 
 export { backlogHref };
@@ -46,6 +46,22 @@ export function statusTone(s: ItemStatus): string {
 
 const STATE_LABEL: Record<BacklogDerivedState, string> = { active: "active", paused: "paused", stopped: "stopped", idle: "idle", done: "done" };
 export const stateLabel = (s: BacklogDerivedState | undefined): string => STATE_LABEL[s ?? "active"] ?? String(s);
+
+/** The rank of a backlog in the list: 0 needs you (an item waits for a decision), 1 active, 2 paused, 3 stopped, idle or done. */
+export function backlogRank(b: Pick<BacklogSummary, "state" | "counts">): number {
+  if ((b.counts.waiting_for_human ?? 0) + (b.counts.merge_conflict ?? 0) > 0) return 0;
+  return b.state === "active" ? 1 : b.state === "paused" ? 2 : 3;
+}
+
+const timeOf = (b: Pick<BacklogSummary, "updated_at" | "created_at">): number => {
+  const t = Date.parse(b.updated_at ?? b.created_at ?? "");
+  return Number.isNaN(t) ? 0 : t;
+};
+
+/** Backlogs by relevance: those that need you, then active, paused, the rest; within a group the most recently changed first, then by id. */
+export function backlogOrder<T extends BacklogSummary>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => backlogRank(a) - backlogRank(b) || timeOf(b) - timeOf(a) || a.id.localeCompare(b.id));
+}
 
 export function stateTone(s: BacklogDerivedState | undefined): string {
   switch (s) {

@@ -128,6 +128,9 @@ pub struct BacklogSummary {
     pub counts: BTreeMap<String, usize>,
     pub cost_usd: f64,
     pub rev: u64,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    /// The last change: the snapshot's `updated_at` or the newest ledger entry, whichever is later.
+    pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 pub(super) struct Mutation {
@@ -318,7 +321,8 @@ impl BacklogManager {
                     let key = serde_json::to_value(i.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
                     *counts.entry(key).or_default() += 1;
                 }
-                BacklogSummary { id: b.id.clone(), title: b.title.clone(), state: b.derived_state(), counts, cost_usd: b.spent(), rev: b.rev }
+                let updated_at = b.ledger.iter().map(|e| e.at).fold(b.updated_at, |a, t| a.max(t));
+                BacklogSummary { id: b.id.clone(), title: b.title.clone(), state: b.derived_state(), counts, cost_usd: b.spent(), rev: b.rev, created_at: b.created_at, updated_at }
             })
             .collect()
     }

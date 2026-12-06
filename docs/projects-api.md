@@ -355,7 +355,7 @@ archived projects refuse writes (409). Errors: 400 validation (unknown dependenc
 `expected_rev` in the body (or the query of DELETE) makes it fail with 409 when the backlog changed meanwhile.
 
 ```
-GET    /api/projects/{id}/backlogs                      -> [{id,title,state,counts,cost_usd,rev}]
+GET    /api/projects/{id}/backlogs                      -> [{id,title,state,counts,cost_usd,rev,created_at,updated_at}]
 POST   /api/projects/{id}/backlogs {id?,title,brief?,settings?}  -> Backlog + warnings   (201; id defaults to `main`)
 GET    /api/projects/{id}/backlogs/{b}                  -> Backlog + derived_state, spent_usd and per item `ready`
 PATCH  /api/projects/{id}/backlogs/{b} {title?,brief?,settings?,state?: active|paused|stopped,expected_rev?}

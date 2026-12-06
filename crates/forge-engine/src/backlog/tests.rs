@@ -291,6 +291,11 @@ async fn the_manager_drives_a_backlog_through_events_and_survives_a_reload() {
     assert!(b.items.values().all(|i| i.status == ItemStatus::Succeeded), "{:?}", b.items.values().map(|i| (&i.id, i.status)).collect::<Vec<_>>());
     let list = fx.mgr.list("demo");
     assert_eq!((list.len(), list[0].state, list[0].counts["succeeded"]), (1, DerivedState::Idle, 2));
+    // The row says when the backlog was made and last changed (the UI orders by it).
+    assert_eq!(list[0].created_at, b.created_at);
+    assert!(list[0].updated_at >= b.updated_at && list[0].updated_at > b.created_at, "{:?}", list[0]);
+    let row = serde_json::to_value(&list[0]).unwrap();
+    assert!(row["updated_at"].is_string() && row["created_at"].is_string(), "{row}");
     assert!(fx.mgr.log("demo", "main", 50).iter().any(|l| l.op == "add" && l.actor == "me"));
 
     // A second manager over the same data directory loads the backlog as it was.
