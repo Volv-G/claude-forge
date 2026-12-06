@@ -89,7 +89,8 @@ pub(super) fn answer(e: &Env, q: &str, choices: &[&str], text: Option<&str>) -> 
 }
 
 pub(super) fn git_ok(dir: &Path, args: &[&str]) -> String {
-    let o = crate::git::run(dir, args, crate::git::QUICK).unwrap();
+    // SLOW, not QUICK: under a full parallel test run on Windows a `git commit` can take longer than 10 s.
+    let o = crate::git::run(dir, args, crate::git::SLOW).unwrap();
     assert!(o.ok, "{args:?}: {}", o.message());
     o.stdout.trim().to_string()
 }
