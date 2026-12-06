@@ -2,6 +2,13 @@
   "name": "@claude-forge/ui",
   "private": true,
   "license": "MIT OR Apache-2.0",
+  "author": "Volv-G and the Claude Forge contributors",
+  "homepage": "https://github.com/Volv-G/claude-forge",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Volv-G/claude-forge.git",
+    "directory": "ui"
+  },
   "version": "0.1.0",
   "type": "module",
   "scripts": {

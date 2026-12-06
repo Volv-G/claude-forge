@@ -1,0 +1,86 @@
+# Continuous integration: Rust workspace and UI.
+#
+# Windows is the primary platform (README "Requirements"), so the full test suite
+# runs on windows-latest. The workspace has Unix branches for process handling and
+# nothing in the core needs Windows APIs, so ubuntu-latest builds it (including the
+# test targets) as a portability check. The tests themselves are not run on Linux
+# yet: several of them start `powershell` task nodes and the deploy-script tests
+# parse the Windows PowerShell scripts. That job is non-blocking until Linux is
+# supported properly.
+#
+# No test needs the Claude Code CLI, a login or the network: engine and server tests
+# use fake runtimes (no `claude_bin`) and local git repositories.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  rust-windows:
+    name: Rust (windows-latest)
+    runs-on: windows-latest
+    steps:
+      # Keep LF line endings: tests compare file contents written through git.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Tests create commits in temporary repositories.
+      - name: Git identity for tests
+        shell: bash
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.com"
+          git config --global init.defaultBranch main
+      - name: Build
+        run: cargo build --workspace --all-targets
+      - name: Test
+        shell: bash
+        run: cargo test --workspace
+
+  rust-ubuntu:
+    name: Rust build (ubuntu-latest, non-blocking)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build (including test targets)
+        run: cargo build --workspace --all-targets
+
+  ui:
+    name: UI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build

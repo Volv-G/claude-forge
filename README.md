@@ -49,7 +49,7 @@ type coder  ->  role coder (project "shop", extra: "Your area: ui/")
 ## Requirements
 
 * **Rust** (stable, 2021 edition) to build the backend.
-* **Node.js 20+** and npm to build the UI.
+* **Node.js** LTS (22.18+) and npm to build and test the UI.
 * **Claude Code CLI**, installed and **logged in** as the account that runs Forge. Forge finds it on `PATH`, in `~/.local/bin`, or in a VS Code / Cursor / Windsurf extension; override with `--claude-bin` or `FORGE_CLAUDE_BIN`.
 * **git** (needed for worktrees, the build commit and knowledge-note freshness).
 * **A bash** for the example pipelines and tests (Git Bash on Windows).
@@ -184,6 +184,8 @@ The built-in `self-improve` pipeline (schedule it weekly) analyses recorded runs
 ## Security
 
 Forge runs commands and agents on the host. Treat access to it like shell access.
+The threat model, deployment advice and how to report a vulnerability privately
+are in [SECURITY.md](SECURITY.md).
 
 * **Agents run with the service account's permissions.** Pipeline tasks run
   arbitrary commands; agent nodes, Prime, workers and the overseer run Claude
@@ -280,7 +282,8 @@ need a project run (a `forge run` outside a project has no roles). The full
 spec, the node kinds, expressions and semantics are in
 [docs/graph-model.md](docs/graph-model.md).
 
-More docs: [ARCHITECTURE.md](ARCHITECTURE.md) (contributors),
+More docs: [ARCHITECTURE.md](ARCHITECTURE.md) and [CONTRIBUTING.md](CONTRIBUTING.md) (contributors),
+[SECURITY.md](SECURITY.md) (threat model, reporting a vulnerability),
 [docs/worktrees.md](docs/worktrees.md), [docs/ask-human.md](docs/ask-human.md),
 [docs/overseer.md](docs/overseer.md), [docs/triggers.md](docs/triggers.md),
 [docs/events.md](docs/events.md), [docs/pages.md](docs/pages.md),
@@ -312,7 +315,8 @@ deploy/            Windows service / IIS / self-deploy scripts
 examples/          example pipelines and components
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together. Before
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together and
+[CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute. Before
 publishing or deploying your own copy, skim
 [docs/open-source-checklist.md](docs/open-source-checklist.md).
 

@@ -4,6 +4,9 @@ description = "HTTP API, access control, live event stream and UI hosting for Cl
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 forge-pipeline.workspace = true

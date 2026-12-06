@@ -4,6 +4,9 @@ description = "Run orchestration for Claude Forge: graphs, loops, tasks and agen
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 forge-pipeline.workspace = true
