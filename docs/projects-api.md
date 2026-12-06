@@ -106,6 +106,7 @@ interface ChatStatus {
   session_id?: string;
   total_cost_usd: number;       // Prime's own cost (all turns)
   last_error?: string;
+  held_until?: string;          // the turn is paused until the Claude usage limit resets (see Usage hold)
 }
 ```
 
@@ -484,6 +485,31 @@ versions?}`; `publish_pipeline {name?, yaml?, from_project?, kind?, notes?}` -> 
 `delete_shared_pipeline {name, version}`; `update_project {library: {pins}}`.
 MCP (overseer): `list_pipelines {scope?, kind?, project?}`, `get_pipeline {name, project?}`,
 `publish_pipeline {name?, yaml, kind?, notes?, shadow?, owner?}`, `delete_shared_pipeline {name, version?}`.
+
+### Usage hold (Claude usage limits)
+
+See [design/usage-limits.md](design/usage-limits.md). One Forge-wide hold: while it is in force no agent session of
+the `claude-code` runtime starts (task nodes keep running); after `until` one session probes and clears it.
+
+```
+GET  /api/usage-hold          -> HoldView                                   (viewer)
+POST /api/usage-hold/resume   {} -> HoldView  ("Resume now": the hold lapses; no hold: 200, unchanged)   (prime_role)
+PUT  /api/usage-hold          {until: RFC 3339, note?} -> HoldView  ("Pause agents until"; manual hold)  (prime_role)
+          400: until in the past or more than 14 days ahead; 422: missing or malformed until
+
+HoldView = { hold: Hold | null, probing: bool, lapsed: bool, waiting: {agent_nodes, chats}, summary: string }
+Hold = { since, until, reason: "limit" | "manual", resets_at?, scope?: "five_hour" | "weekly" | "weekly_opus" |
+         "weekly_sonnet" | "other", tz?, message, by?, hit_by?: {project?, run_id?, exec_id?, chat?}, failed_probes }
+```
+
+On runs: `Execution.usage_wait?: {since, until, session_id?, cumulative_cost_usd}` while an agent node waits (the
+session it resumes, if the limit interrupted one); waits are recorded as `WaitKind` `usage_limit`;
+`RunSummary.usage_held` (and `SubRunInfo.usage_held`) while a node waits for a hold in force; a run whose nodes only
+wait for the hold is `parked`. Chats: `ChatStatus.held_until`; `PrimeInfo.held_turn` while a turn is paused.
+
+MCP (Prime and overseer): `get_usage_hold {}` -> the HoldView (read-only). The overseer gets a notice when a hold
+starts and a `[forge]` message when it ends. CLI: `forge serve --usage-limit-backoff <minutes>`
+(`FORGE_USAGE_LIMIT_BACKOFF`, default 30): the hold's length when the CLI's reset time can't be read.
 
 ### Human reviews
 

@@ -43,6 +43,7 @@ the reverse proxy.
 - knowledge: `recall` across all projects and global
 - questions: `list_questions`, `answer_question`, `escalate_question`
 - `ask_human`, `cancel_question` for its own questions to the user
+- `get_usage_hold`: whether Forge waits for a Claude usage limit to reset (read-only)
 
 A **paused** project refuses new Prime turns and new runs (messages queue, nothing is
 cancelled unless `cancel_runs: true`) and is shown as paused everywhere.
@@ -74,6 +75,12 @@ Prime turn that handled an `overseer` message ends: `[project <id>] <first ~600 
 Prime's final reply>`. Bursts are coalesced per project (30 s window; urgent events,
 i.e. a question awaiting triage, flush at once); progress notices are skipped; the
 overseer's own actions don't echo back.
+
+Claude usage limits (docs/design/usage-limits.md): when the Forge-wide hold starts, the overseer's chat gets a notice
+("Claude usage limit reached (5-hour) by <who>; agent sessions are paused until <time>"), not a turn, since a turn
+would only wait. When the hold ends (a probe succeeded), the overseer gets one message: "[forge] The Claude usage limit
+hold from <since> to <now> has ended (<scope or who paused>). <n> agent node(s) and <m> chat turn(s) resumed." A
+manual hold ("Pause agents until") gets the same two messages.
 
 ## 6. Question triage
 

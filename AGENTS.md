@@ -41,11 +41,12 @@ Never make a lower crate depend on a higher one.
   (command nodes), `agent.rs` + `agent_mcp.rs` (agent nodes and their MCP registration), `approval.rs` (knowledge approval questions), `review.rs` (the human review step, policies, deciding reviews).
 - `worktrees/`: git worktree handling (`manager.rs`, `housekeeping.rs`, `status_cache.rs`). `triggers/`: triggers (model, store,
   matching, schedule, firing, loops, webhook auth).
-- `types/`: shared leaf types (turn, events, cleanup, knowledge config). `util/`: small helpers (paths, ids, fsx, rate, secrets).
+- `types/`: shared leaf types (turn, events, cleanup, knowledge config, usage limits). `util/`: small helpers (paths, ids, fsx, rate, secrets, time zones in `time.rs`).
   `error.rs`: the error types. `knowledge/`: the knowledge base (store, files, search, recall, write, approval, consolidation).
 - Layering (guarded by `crates/forge-engine/tests/layering.rs`): `types`/`error`/`util`/`git`/`process`/`toolchain` are leaves; the stores
-  (`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`) don't import `engine`, `chat`, `overseer` or `triggers`;
-  `knowledge` and `reviews` import only `types`, `util`, `git`, `projects`, `questions`; `engine` doesn't import `chat`, `overseer` or `triggers`.
+  (`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`, `usage_hold`) don't import `engine`, `chat`, `overseer` or `triggers`;
+  `knowledge` and `reviews` import only `types`, `util`, `git`, `projects`, `questions`; `usage_hold` only `types`, `util`, `runtime`;
+  `advisor` only `types`, `util`, `runtime`, `projects`, `model`, `usage_hold` (it reads the hold, never waits); `engine` doesn't import `chat`, `overseer` or `triggers`.
 - `library.rs`: pipeline and component lookup by scope (`FileLibrary`: project > shared > library > built-in, refs like
   `shared/x@2`, canonical ids). `shared_library.rs`: the Forge-wide shared scope store (versions, owners, publish/delete);
   `engine/shared.rs` adds what needs the engine (shadowing, neutral-view validation, pins, events). `toolchain.rs`
@@ -63,7 +64,9 @@ Never make a lower crate depend on a higher one.
 - `worker_types.rs` + `worker_types/*.md`: built-in types and their role texts (coder, reviewer, ...).
 - `prime_prompt.md`, `overseer_prompt.md`: system prompts for Prime and the overseer.
 - `process.rs`: spawning and killing child processes.
-- `runtime/`: agent runtimes (e.g. `claude_code.rs`).
+- `runtime/`: agent runtimes (e.g. `claude_code.rs`); `runtime/usage_limit.rs` recognises Claude usage-limit messages and their reset times.
+- `usage_hold.rs`: the Forge-wide usage hold (waits, the probe, persistence in `usage-hold.json`); agent nodes wait in
+  `engine/agent.rs`, chats in `chat/manager.rs` `run_attempt` (docs/design/usage-limits.md).
 - `crates/forge-server/src`: `*_api.rs` handlers by area, `mcp/` (Prime, overseer-adjacent and human endpoints), `error.rs`
   (typed engine errors -> HTTP), `support.rs` (shared helpers, `ToolErr`).
 - Repo-root `docs/*.md` (outside that directory): design docs per subsystem (turns, events, worktrees, triggers, pages,

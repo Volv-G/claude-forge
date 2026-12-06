@@ -167,7 +167,8 @@ log entries, new sessions get a pre-assigned `--session-id`, and
 `--json-schema` yields structured output. `detect` finds the binary (`PATH`,
 `~/.local/bin`, editor extensions). By default `ANTHROPIC_API_KEY` is stripped
 from the environment so Claude Code uses its own login. Other harnesses could be
-registered through `Engine::register_runtime`; tests use fake runtimes.
+registered through `Engine::register_runtime`; tests use fake runtimes. A session that
+ends at a Claude usage limit returns `AgentError::UsageLimit` (see "The usage hold").
 
 ### ChatManager, Prime and the overseer
 
@@ -220,6 +221,21 @@ backlog > project > `never`), waivers, and `Engine::decide_review`, the one entr
 for REST, the review's Forge question and the VS Code extension. The backlog provides its
 policy and merge setting through `ReviewPolicyHooks`. See
 [docs/design/human-review.md](docs/design/human-review.md).
+
+### The usage hold
+
+A Claude usage limit belongs to the account Forge runs every session under, so it stops all agent work at once.
+`runtime/usage_limit.rs` recognises the limit messages (anchored lead-ins, the reset clause with its IANA zone, unix
+seconds) and `runtime/claude_code.rs` (`LimitWatch`: the `result` text, synthetic assistant messages, `rate_limit_event`)
+turns such a result into `AgentError::UsageLimit { limit, partial }`. `usage_hold.rs` (`UsageHold`, beside the stores)
+keeps one Forge-wide hold in `<data>/usage-hold.json`: `wait_not_held` (units that hold nothing yet), `wait_clear`
+(right before a session; after `until` exactly one caller gets the probe) and `report` (Ok clears, a limit renews with
+a growing floor, a failure hands the probe on). The two session loops wait in place: `WorkerTurn::attempt` (agent nodes,
+so worker runs, triggers and backlogs too) restarts the attempt with the resume prompt on the same session, and
+`ChatManager::run_attempt` waits before its setup and resumes the turn. Waiting agent nodes show `usage_wait`, park
+their run (it survives restarts) and don't count against their timeout; backlogs start no items while
+`blocks_new_work`. The server adds `/api/usage-hold`, the `get_usage_hold` MCP tool and the overseer's notices. See
+[docs/design/usage-limits.md](docs/design/usage-limits.md).
 
 ### Projects, roles, workers and worktrees
 
@@ -316,7 +332,7 @@ See [docs/knowledge.md](docs/knowledge.md).
 ### The module layering inside `forge-engine`
 
 Leaves: `types/`, `error.rs`, `util/`, `text.rs`, `toolchain.rs`, `git.rs`, `process.rs`. Then the stores
-(`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`), `knowledge/` and `reviews/` (import only types,
+(`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`, `usage_hold`), `knowledge/` and `reviews/` (import only types,
 util, git, projects, questions), the `engine/`, and on top `chat/`, `overseer`, `triggers/`, `worker_runs` and `backlog/`, which may import the engine
 and not the other way round. `crates/forge-engine/tests/layering.rs` guards this.
 
@@ -366,6 +382,7 @@ Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
   models/                         local embedding model (FORGE_KNOWLEDGE_MODEL_DIR)
   deploy/                         self-deploy checkout, last.json, deploy.log (Windows)
   instance_id                     this Forge's id (written into a checkout under review as .git/forge-instance)
+  usage-hold.json                 the Forge-wide Claude usage hold, while there is one (usage_hold.rs)
 ```
 
 Deleted projects are renamed `projects/.deleted-<id>-<time>`, not removed. The

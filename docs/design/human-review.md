@@ -295,7 +295,7 @@ Line comments:
 **Definition.** A run is *parked* when all of these hold:
 
 - the joinset is not empty;
-- every running node is either a `human_review` execution in its wait (step 5), or a `pipeline` node whose child run is parked;
+- every running node is either a `human_review` execution in its wait (step 5), an agent node waiting for the Claude usage hold (`usage_wait`, docs/design/usage-limits.md section 6.4), or a `pipeline` node whose child run is parked;
 - no step is ready.
 
 `RunCtx` gets a `park_check: Notify`. The review step pokes it when it starts waiting, and the sub-pipeline mirror pokes it when its child's `parked` changes. `drive_run`'s `select!` also waits on it, then re-evaluates the condition.
@@ -326,7 +326,7 @@ pub struct Checkpoint {
 - **Other runs.** Every other `Running` run is failed as today.
 - **Cleanup of open reviews.** After all runs are loaded, an `Open` review is set to `Cancelled` ("run interrupted") only if its run is missing from the registry, or is not `Running` (it was failed or finished). Reviews of parked runs that are loaded but not yet resumed are never touched. Their questions stay open.
 
-**Deploy guard.** `deploy.rs` counts only runs that are `Running && !parked` as active. The refusal text and Prime's notice list the parked runs separately: "N runs wait for a human review; they survive the restart".
+**Deploy guard.** `deploy.rs` counts only runs that are `Running && !parked` as active. The refusal text and Prime's notice list the parked runs separately: "N runs wait for a human review or the usage limit; they survive the restart".
 
 **Pause and cancel.** Pausing a parked run changes nothing. Cancelling it cancels the review (5.3 step 6).
 

@@ -1,6 +1,34 @@
 # Usage limits: detect them, hold agent work, resume at the reset
 
-Status: design, round 2. Based on `coder/usage-limit` at 59cc061.
+Status: built (steps 1-9 of section 12 on `coder/usage-limit`). The design below is as reviewed in round 2; where the
+code differs, the "As built" list says how.
+
+**As built:**
+
+- **Backoff setting (5.3).** `forge serve --usage-limit-backoff <minutes>` (`FORGE_USAGE_LIMIT_BACKOFF`, 1-1440,
+  default 30) calls `UsageHold::set_backoff` on the engine's hold instead of adding a field to `EngineConfig` (every
+  `EngineConfig` literal in the tests would have needed it).
+- **Log order (4.4).** The runtime logs the `usage limit reached (…)` system line *before* the `AgentResult` entry, so
+  `ChatSink` knows the result answers nothing and records no verdict (`LIMIT_LOG_PREFIX`). Text of synthetic assistant
+  messages (`model: "<synthetic>"`) is logged as a system line, not as the agent's text, so it neither counts as
+  "progressed" nor becomes Prime's reply.
+- **CLI fixtures (open question 1).** No limited session could be observed while building this; the fixture table uses
+  the sample text of the request and the formats of 2.1 (result text, synthetic message, `rate_limit_event`, unix
+  seconds on stderr).
+- **Worker session at the limit (6.1).** The interrupted session and its running total are kept in the attempts'
+  result (`limited_session`) and stored on the worker when the node ends, on every way out (the lease writes on
+  drop), so a node cancelled during its wait still leaves the worker able to resume it.
+- **`RunSummary.usage_held` (6.3)** is computed from the executions alone: some live node shows a `usage_wait` whose
+  `until` is still ahead (or a sub-run is held). A node that waits while a probe is out shows as not held.
+- **Chats (7.2).** A turn that starts while a hold is already in force posts one notice ("Agent sessions are paused for
+  the Claude usage limit; this turn starts when it resets …"). After a restart, a held turn is re-queued with its
+  resume prompt as the turn's prompt; if it hits the limit again, that prompt is what the next resume repeats.
+- **Backlog test (10).** "Lapse with no waiters" uses task pipelines: a lapsed hold no longer blocks new work, so the
+  driver starts the item at `until` without a probe; the probe itself is covered by the agent-node tests.
+- **Server.** `usage_hold::CancellationToken` is re-exported for callers outside the engine. The overseer's
+  end-of-hold message starts an overseer turn (it is a `[forge]` message), which the server test records through a
+  fake runtime.
+- **UI (9).** The backlog page also shows a note ("no items start until the hold ends") while a hold is in force.
 
 Scope:
 

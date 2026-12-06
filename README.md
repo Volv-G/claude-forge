@@ -78,6 +78,7 @@ type coder  ->  role coder (project "shop", extra: "Your area: ui/")
 * [Triggers](#triggers)
 * [The overseer](#the-overseer)
 * [Models, effort and the advisor](#models-effort-and-the-advisor)
+* [Claude usage limits](#claude-usage-limits)
 * [Self-improvement reports and proposals](#self-improvement-reports-and-proposals)
 * [Questions to the human](#questions-to-the-human)
 * [Human reviews](#human-reviews)
@@ -409,6 +410,26 @@ curl -X PATCH http://127.0.0.1:7300/api/projects/demo-app \
 
 ![The Models section of a project: the model and effort of each built-in type in this project, the selection mode and the allowed models](docs/images/models.png)
 
+### Claude usage limits
+
+A Claude subscription has usage limits (a 5-hour window, weekly limits, model limits). When a session hits one, the
+Claude Code CLI ends it with an ordinary result such as `You've hit your 5-hour limit · resets 1pm
+(America/Los_Angeles)`. Forge recognises that, reads the reset time and holds all agent work Forge-wide, because the
+limit belongs to the one Claude account every session runs under:
+
+* No new agent session starts until the reset (plus a minute); task nodes keep running. When the reset time can't be
+  read, the hold lasts `--usage-limit-backoff` minutes (default 30).
+* Nothing fails or is counted: an agent node waits and then resumes its own session, without using a retry, a
+  reminder or a dev-loop round; a Prime or overseer turn is paused (your message is kept, messages sent meanwhile
+  queue) and resumes; backlogs start no new items. Node timeouts leave the wait out.
+* At the reset exactly one session checks whether the limit is gone; if not, the hold is renewed. Nothing polls.
+* The hold survives a restart, and so do runs that only wait for it.
+* A banner under the top bar shows the hold. Users with the prime role can **Resume now** (e.g. after upgrading the
+  plan) or **Pause agents until…** a time of their choice (user menu). Prime and the overseer read the hold with
+  `get_usage_hold`; the overseer is told when a hold starts and ends.
+
+Details: [docs/design/usage-limits.md](docs/design/usage-limits.md).
+
 ### Self-improvement reports and proposals
 
 The built-in `self-improve` pipeline (schedule it weekly with a trigger)
@@ -593,6 +614,7 @@ Key options (`forge serve --help` lists all):
 | `--inline-role`, `--prime-role` | `admin`, `admin` | minimum role to run pasted YAML / to create projects and chat with Prime |
 | `--sessions-dir DIR` | none | extra folder searched for Claude Code sessions a project's Prime can resume (repeatable) |
 | `--model-advisor` (`FORGE_MODEL_ADVISOR`), `--model-advisor-timeout` | `rules` | who picks the model of `auto` turns: `rules`, `claude` or `http:<url>` (a local OpenAI-compatible endpoint) |
+| `--usage-limit-backoff MIN` (`FORGE_USAGE_LIMIT_BACKOFF`) | `30` | how long agent work waits after a Claude usage limit whose reset time can't be read ([usage limits](#claude-usage-limits)) |
 | `--self-deploy` | off | let Prime redeploy Forge ([docs/self-deploy.md](docs/self-deploy.md), Windows) |
 | `--dev-cors` | off | permissive CORS for the UI dev server |
 

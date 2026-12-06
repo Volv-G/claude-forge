@@ -68,6 +68,24 @@ interrupted again, it is only marked `interrupted` and flagged in the chat (no
 loop). Worker executions that were running get `interrupted` on their worker's
 `last_turn` (their run is already marked failed).
 
+## Usage limits
+
+A session that ends at a Claude usage limit (docs/design/usage-limits.md) is no turn end: no verdict, no reminder.
+The turn waits for the Forge-wide usage hold and then resumes the same session with a `[forge]` prompt
+(`turn::usage_resume_prompt`):
+
+* the attempt made a tool call or wrote text: "A Claude usage limit paused this session at <time>; it has reset.
+  Continue the task where you left off (don't redo finished steps), then end your turn as usual. The task began
+  with: <first 500 chars>";
+* it didn't: "(Sent again: a Claude usage limit stopped the session before it could answer.)" and the original prompt;
+* chats add the messages steered into the session that were not answered ("Messages that arrived while you were
+  working, not answered yet: ...").
+
+Worker executions do this inside their node (`WorkerTurn::attempt`, `Step::Restart`): no reminder, no node attempt.
+Chats do it inside the attempt (`run_attempt`) and store the paused turn as `held_turn`; on startup a `running` turn
+with a `held_turn` is not treated as a crash: it is queued again with the resume prompt (notice "Restart during a
+usage-limit pause") instead of the generic recovery prompt.
+
 ## Prompts
 
 Prime, the overseer and the default worker guidance say: always finish a turn with
