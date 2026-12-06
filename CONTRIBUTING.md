@@ -44,11 +44,13 @@ on every push and pull request.
 
 * [ARCHITECTURE.md](ARCHITECTURE.md) is the full overview: crates, the engine,
   runs, chats, the server and the UI.
-* [CLAUDE.md](CLAUDE.md) holds the working conventions (written for agents, and
-  they apply to humans too): the crate dependency direction, where things live,
-  the terminology (type / role / worker), how tests are organised, and rules such
-  as "tests delete only directories they created" and "kill processes by PID,
-  never by image name".
+* [AGENTS.md](AGENTS.md) holds the working conventions (written for coding agents
+  such as Claude Code, Codex, Cursor or Forge's own workers, and they apply to
+  humans too): the crate dependency direction, where things live, the terminology
+  (type / role / worker), how tests are organised, the definition of done (which
+  docs and safety-net tests to update, how to regenerate the README screenshots),
+  and rules such as "tests delete only directories they created" and "kill
+  processes by PID, never by image name". [CLAUDE.md](CLAUDE.md) only points to it.
 * Design docs per subsystem are in [docs/](docs).
 
 In short:
@@ -60,8 +62,9 @@ In short:
   `tests/mcp_surfaces.rs`.
 * Don't add dependencies lightly; prefer the standard library and what is
   already used.
-* Update the docs (README, `docs/`, ARCHITECTURE.md) when you change behaviour
-  they describe.
+* Update the docs (README, `docs/`, ARCHITECTURE.md, this file) in the same
+  change when you change behaviour they describe; see "Definition of done" in
+  [AGENTS.md](AGENTS.md).
 * Never commit machine-specific details (absolute paths, hostnames, account
   names), secrets, a data directory or `forge.env`.
 

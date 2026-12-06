@@ -163,5 +163,8 @@ mod tests {
         assert!(worker_type("nope").is_none());
         let coder = worker_type("coder").unwrap().role;
         assert!(coder.contains("image name") && coder.contains("HARD RULES"));
+        // Coders follow the repository's agent instructions and update docs as part of done.
+        assert!(coder.contains("AGENTS.md") && coder.contains("CLAUDE.md") && coder.contains("docs are part of done"));
+        assert!(worker_type("reviewer").unwrap().role.contains("AGENTS.md"));
     }
 }

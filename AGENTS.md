@@ -1,0 +1,146 @@
+# AGENTS.md
+
+Instructions for every coding agent working on this repository (Claude Code, Codex, Cursor, Forge workers, ...),
+and for humans too. This file is the single source; `CLAUDE.md` only points here. For the full overview read
+`ARCHITECTURE.md`; `README.md` covers usage, `CONTRIBUTING.md` the contribution workflow.
+
+## What this is
+
+Claude Forge is a local orchestrator for coding agents. It runs agents (Claude Code and other runtimes) through
+declarative pipelines (graphs of agent, command and control nodes) in git worktrees, keeps run state and events, lets agents
+ask the human questions, and serves a web UI plus an HTTP/MCP API. It ships as a single `forge` binary with the UI embedded.
+
+## Terminology
+
+Use these words in the UI, MCP tools, REST, YAML, docs and prompts: a **type** is a built-in template (coder, reviewer, ...);
+a **role** is a named definition in a project (instructions, model, tools; typed or custom); a **worker** is a role at work in one
+place (the main workspace or one worktree) with its own session memory, labels and busy state. One role has several workers in
+parallel. The Rust code keeps older names (`Worker` = role, `WorkerInstance`/`instances` = worker, `worker_type` = type);
+don't rename them, and never write "instance" in user- or agent-facing text.
+
+## Crates (dependency direction: left is depended on by right)
+
+`forge-pipeline` <- `forge-engine` <- `forge-server` <- `forge-app`, plus `ui/`.
+
+- `crates/forge-pipeline`: the pipeline language (spec, graph, expressions, templates, validation, wire/view types). Pure: no I/O.
+- `crates/forge-engine`: runs, runtimes, worktrees, stores, questions, knowledge, triggers, overseer, Prime chat.
+- `crates/forge-server`: HTTP API, auth, MCP endpoints, pages, deploy; wraps the engine.
+- `crates/forge-app`: the `forge` binary (`main.rs`): wiring, CLI, serving.
+- `ui/`: React + Vite front end (`ui/src`, tests in `ui/tests`): `api/types/` (by domain), `components/{ui,project,chat}/`, `util/`,
+  `state/`, `pages/`.
+
+Never make a lower crate depend on a higher one.
+
+## Where things live (`crates/forge-engine/src`)
+
+- `engine/`: the `Engine` facade (`mod.rs`) and its parts: `sched.rs` (scheduling), `drive.rs` (`drive_run`/nodes), `task.rs`
+  (command nodes), `agent.rs` + `agent_mcp.rs` (agent nodes and their MCP registration), `approval.rs` (knowledge approval questions).
+- `worktrees/`: git worktree handling (`manager.rs`, `housekeeping.rs`, `status_cache.rs`). `triggers/`: triggers (model, store,
+  matching, schedule, firing, loops, webhook auth).
+- `types/`: shared leaf types (turn, events, cleanup, knowledge config). `util/`: small helpers (paths, ids, fsx, rate, secrets).
+  `error.rs`: the error types. `knowledge/`: the knowledge base (store, files, search, recall, write, approval, consolidation).
+- Layering (guarded by `crates/forge-engine/tests/layering.rs`): `types`/`error`/`util`/`git`/`process` are leaves; the stores
+  (`projects`, `questions`, `store`, `pages`, `deliveries`, `events`) don't import `engine`, `chat`, `overseer` or `triggers`;
+  `knowledge` imports only `types`, `util`, `git`, `projects`, `questions`; `engine` doesn't import `chat`, `overseer` or `triggers`.
+- `chat/`: Prime and overseer chats: `manager.rs` (`ChatManager`), `delivery.rs` (`route`, event/worker delivery), `steer.rs`,
+  `recovery.rs` (`end_turn`, interrupted turns), `watchers.rs`, `sink.rs`, `images.rs`, `prime_store.rs`, `progress.rs`; `ChatKind` in `mod.rs`.
+- `worker_runs.rs`: worker turns outside a pipeline (a run of a one-node pipeline); engine side, used by triggers, event
+  delivery and Prime's `run_worker`. `text.rs`: small text helpers. `turn.rs` + `turn/driver.rs`: turn status and the attempt
+  loop shared by chats and workers.
+- `run_registry.rs`: every run's live handle (state, events, persistence) and the controls on runs and executions.
+- `exec_sessions.rs`: per-execution MCP tokens and the `end_turn` call an agent recorded.
+- `run_questions.rs`: questions that runs, Prime and the overseer ask the human; answer delivery.
+- `worker_types.rs` + `worker_types/*.md`: built-in types and their role texts (coder, reviewer, ...).
+- `prime_prompt.md`, `overseer_prompt.md`: system prompts for Prime and the overseer.
+- `process.rs`: spawning and killing child processes.
+- `runtime/`: agent runtimes (e.g. `claude_code.rs`).
+- `crates/forge-server/src`: `*_api.rs` handlers by area, `mcp/` (Prime, overseer-adjacent and human endpoints), `error.rs`
+  (typed engine errors -> HTTP), `support.rs` (shared helpers, `ToolErr`).
+- Repo-root `docs/*.md` (outside that directory): design docs per subsystem (turns, events, worktrees, triggers, pages,
+  knowledge, ...); `docs/design/` for larger designs. `ARCHITECTURE.md` at the root is the full overview.
+
+## Testing
+
+- Rust: `cargo test --workspace` (and `cargo build --workspace`).
+- UI, in `ui/`: `npm test` and `npm run build`.
+- Targeted runs while you work: `cargo test -p <crate> --test <file>` or `cargo test -p <crate> <name filter>`;
+  `cargo check -p <crate>` for a fast compile check; `npm run typecheck` in `ui/`.
+- Docs-only changes need no build.
+
+### Tests (convention)
+
+- **Unit tests of private items:** `#[cfg(test)] mod tests;` with the tests in `<module>/tests.rs`, inside the module's
+  directory once it has one, or an inline `mod tests { … }` for small modules.
+- **Integration tests through the public API:** `crates/<crate>/tests/*.rs`; shared helpers in `tests/common/mod.rs`.
+- **No `include!`.** No `_v2` names: files are named by topic. No `#[path]` siblings in `src/` once the module has a directory.
+- Server safety nets: `forge-server/tests/route_policy.rs` (status of every `/api` route per role) and
+  `tests/mcp_surfaces.rs` (tool sets and response shapes of the three MCP endpoints). A new route or MCP tool needs a row there.
+- No test needs the Claude Code CLI, a login or the network: use the fake runtimes and local git repositories.
+
+## Conventions
+
+- Tests may delete only directories they created themselves (a unique subfolder), never a shared root such as the temp dir.
+- Windows is the primary platform. Kill process trees only through `process.rs` (job objects / `taskkill /PID <pid> /T /F`),
+  never by image name.
+- Don't add dependencies lightly (Rust crates or npm packages); prefer the standard library and what is already used.
+- Keep role and prompt texts of built-in types (`worker_types/*.md`, `prime_prompt.md`, `overseer_prompt.md`) project-agnostic:
+  no paths, ports, accounts or tooling specific to one project. Project-specific rules belong in the project's
+  `worker_context` setting.
+- Keep changes focused; follow the existing style (`cargo fmt` for Rust). Don't refactor unrelated code.
+
+## Definition of done
+
+A change is done when all of this is true, in the same change (commit or pull request):
+
+1. **Code and tests.** The behaviour is implemented and covered by tests (unit tests next to the module, integration tests
+   in `crates/<crate>/tests/`, UI tests in `ui/tests/`). Fix what you broke.
+2. **Targeted tests pass.** Run the tests of what you touched (see [Testing](#testing)); run the full suites
+   (`cargo test --workspace`, `npm test`, `npm run build`) before asking for review if your setup doesn't run them for you.
+   Report failures honestly, with the relevant output.
+3. **Docs follow the code.** Update every document the change affects:
+   - `README.md`: user-facing features, the feature list and its screenshots, Concepts, quick start / installation,
+     commands and options.
+   - `ARCHITECTURE.md`: structure, modules, crates and flows.
+   - `docs/*.md` (and `docs/design/` when a design changes): the subsystem docs; `docs/projects-api.md` for REST routes,
+     events and MCP tools.
+   - `CONTRIBUTING.md`: build, test or tooling changes.
+   - This file: new conventions, moved modules, new layering rules.
+4. **Safety nets.** A new `/api` route gets a row in `crates/forge-server/tests/route_policy.rs`; a new or changed MCP tool
+   gets one in `crates/forge-server/tests/mcp_surfaces.rs`.
+5. **Screenshots.** When the UI of a screen shown in the README changes visibly, regenerate its screenshot; add one when a
+   new featured screen deserves it (see [Screenshots](#screenshots)).
+6. **No changelog notes.** There is no CHANGELOG; don't add release notes or "what changed" sections to docs. Docs describe
+   the current state; history lives in git.
+
+## Screenshots
+
+README screenshots live in `docs/images/` and come from a **throwaway demo instance**, never from a Forge with real data:
+
+- Build Forge, then start a separate instance on a free port (not the port of a Forge you rely on; the default is 7300)
+  with its own new data directory, e.g. `forge serve --port <free port> --data-dir <new temp dir> -w <demo workspace>`.
+  Without users it serves local requests without a login.
+- Seed a demo project through the UI or the REST API (`docs/projects-api.md`): a neutral name such as `demo-app`, a demo
+  workspace, task-only pipelines (no agent calls, no tokens), runs and backlog items that show the feature.
+- Capture with a headless browser, e.g. Edge or Chrome:
+  `msedge --headless --disable-gpu --window-size=1600,1000 --virtual-time-budget=10000 --screenshot=<out>.png <url>`.
+- Check every image for private project names, absolute paths of your machine, hostnames, user or account names and
+  secrets. Keep each PNG under 400 KB (crop or reduce the window size; optimize the PNG if needed).
+- Stop exactly the process you started (by its PID) and delete only the data directory you created.
+
+## Commits
+
+- One topic per commit or pull request; branch from `main`. Leave the working tree clean.
+- Summary line prefixed with the area, in the style of the history (`engine: …`, `server: …`, `ui: …`, `docs: …`), then a
+  body that says what changed and why.
+- Commit only what belongs to the change: no build output, data directories, `forge.env`, local settings or editor files.
+- Commit, push or deploy only when your task says so.
+
+## Safety
+
+- **No secrets and no machine-specific details** in the repository, tests, docs, commit messages or screenshots: no tokens or
+  passwords, no absolute paths of your machine, hostnames, account names, or the port and service name of a real deployment.
+  Use placeholders (`<data-dir>`, `C:/work/demo-app`, `127.0.0.1:<port>`).
+- **Never touch a production Forge.** You may run as the same account as a running Forge service. Never stop, restart,
+  reconfigure or send requests to it, and never use its port or data directory. Test servers get their own free port and
+  their own data directory; record the PID you started and stop exactly that PID.
+- Never kill processes by image name (no `taskkill /IM`, no `pkill <name>`), only by the PID of a process you started.

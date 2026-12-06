@@ -286,7 +286,7 @@ spec, the node kinds, expressions and semantics are in
 
 ![The run view: a task-only pipeline with a retry loop, one node's activation selected](docs/images/run-graph.png)
 
-More docs: [ARCHITECTURE.md](ARCHITECTURE.md) and [CONTRIBUTING.md](CONTRIBUTING.md) (contributors),
+More docs: [ARCHITECTURE.md](ARCHITECTURE.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) (contributors and coding agents),
 [SECURITY.md](SECURITY.md) (threat model, reporting a vulnerability),
 [docs/worktrees.md](docs/worktrees.md), [docs/ask-human.md](docs/ask-human.md),
 [docs/overseer.md](docs/overseer.md), [docs/triggers.md](docs/triggers.md),
@@ -320,7 +320,10 @@ examples/          example pipelines and components
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together and
-[CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute. Before
+[CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute. Coding agents (Claude
+Code, Codex, Cursor, Forge workers, ...) and humans working on the repository
+follow [AGENTS.md](AGENTS.md): conventions, the definition of done and how to
+regenerate the screenshots. Before
 publishing or deploying your own copy, skim
 [docs/open-source-checklist.md](docs/open-source-checklist.md).
 
