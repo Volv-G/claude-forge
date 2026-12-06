@@ -22,6 +22,9 @@ import type {
   OverseerCard,
   OverseerSnapshot,
   Diagnostic,
+  LibraryEntry,
+  Published,
+  SharedMeta,
   EventEnvelope,
   ForgeEvent,
   KnowledgeHit,
@@ -245,6 +248,27 @@ export const api = {
   pageEvents: (id: string, page: string) => request<{ events: ForgeEvent[] }>("GET", `api/projects/${enc(id)}/pages/${enc(page)}/events`),
   projectPipeline: (id: string, name: string) =>
     request<PipelineDetail>("GET", `api/projects/${enc(id)}/pipelines/${enc(name)}`),
+  /** Save a project copy (admin): "copy to project". */
+  saveProjectPipeline: (id: string, name: string, yaml: string) =>
+    request<{ saved: string; warnings: Diagnostic[] }>("PUT", `api/projects/${enc(id)}/pipelines/${enc(name)}`, { yaml }),
+  deleteProjectPipeline: (id: string, name: string) => request<{ deleted: string }>("DELETE", `api/projects/${enc(id)}/pipelines/${enc(name)}`),
+  /** Every library entry; with `project`, as that project sees it. */
+  library: (project: string | null) => request<{ pipelines: LibraryEntry[] }>("GET", project ? `api/library?project=${enc(project)}` : "api/library"),
+  sharedMeta: (name: string) => request<SharedMeta>("GET", `api/library/shared/${enc(name)}`),
+  sharedVersion: (name: string, version: number) => request<PipelineDetail>("GET", `api/library/shared/${enc(name)}/${version}`),
+  /** Publish a new shared version (admin). */
+  publishShared: (name: string, body: { yaml: string; notes?: string; shadow?: boolean; owner?: string }) =>
+    request<Published>("POST", `api/library/shared/${enc(name)}`, body),
+  deleteShared: (name: string, version: number | null, opts: { force?: boolean; purge?: boolean } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.force) q.set("force", "true");
+    if (opts.purge) q.set("purge", "true");
+    const qs = q.toString() ? `?${q}` : "";
+    return request<{ versions: number[]; purged: boolean; mentioned_by: string[] }>("DELETE", `api/library/shared/${enc(name)}${version === null ? "" : `/${version}`}${qs}`);
+  },
+  /** Pin a shared name to a version (`null`: follow latest). */
+  pinShared: (project: string, name: string, version: number | null) =>
+    request<unknown>("PATCH", `api/projects/${enc(project)}`, { library: { pins: { [name]: version } } }),
   /** The models and efforts the pickers offer. */
   models: () => request<ModelsInfo>("GET", "api/models"),
   /** Set a worker's own model and/or effort; "" clears it (inherit). */

@@ -287,6 +287,8 @@ export interface Execution {
 export interface Run {
   id: string;
   pipeline_name: string;
+  /** The canonical id of the pipeline that ran (`project/x`, `shared/x@3`, `builtin/x`); absent for inline pipelines. */
+  pipeline_source?: string;
   label?: string;
   created_by?: string;
   project_id?: string;
@@ -386,6 +388,12 @@ export interface PipelineListItem {
   file: string;
   inputs: InputSpec[];
   diagnostics: Diagnostic[];
+  /** Where it comes from (see `LibraryEntry`). */
+  scope?: import("./library").LibraryScope;
+  canonical?: string;
+  version?: number;
+  /** Project copies of a built-in name: how they compare to it. */
+  compared_to_builtin?: import("./library").BuiltinComparison;
 }
 
 export interface PipelineDetail {
@@ -395,6 +403,9 @@ export interface PipelineDetail {
   graph?: GraphView;
   yaml: string;
   diagnostics: Diagnostic[];
+  scope?: import("./library").LibraryScope;
+  canonical?: string;
+  version?: number;
 }
 
 export interface ValidateResponse {

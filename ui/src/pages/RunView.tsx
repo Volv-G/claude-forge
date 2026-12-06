@@ -15,6 +15,7 @@ import { QuestionDialog } from "../components/QuestionDialog";
 import { useAuth } from "../state/auth";
 import { elapsed, fmtCost, useNow } from "../util/format";
 import { nodeOfExec } from "../util/runNode";
+import { sourceText } from "../util/library";
 import { NodeInspector } from "../graph/PipelineGraphView";
 import { PinToggle } from "../components/PinToggle";
 import { useScopePins } from "../state/useScopePins";
@@ -173,6 +174,11 @@ export function RunView({
               </span>
             )}
             {(run.label || subNode) && <span className="muted">{run.pipeline_name}</span>}
+            {sourceText(run.pipeline_source) && (
+              <span className="tag" title={`The pipeline that ran: ${run.pipeline_source}`}>
+                {sourceText(run.pipeline_source)}
+              </span>
+            )}
             <span className="mono muted small">{run.id}</span>
             {run.created_by && <span className="muted small">by {run.created_by}</span>}
             {run.worktree && (

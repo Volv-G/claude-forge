@@ -172,7 +172,20 @@ pub(crate) async fn create_project(
 
 pub(crate) async fn get_project(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let project = s.engine.projects().get(&id).ok_or_else(|| not_found(&id))?;
-    let pipelines = s.engine.project_pipelines(&id).list_pipelines();
+    // The project's own copies, each compared with the built-in of its name (if there is one).
+    let own = s.engine.project_pipelines(&id);
+    let builtin = s.engine.builtin_library();
+    let pipelines: Vec<Value> = own
+        .list_pipelines()
+        .iter()
+        .map(|e| {
+            let mut v = serde_json::to_value(e).unwrap_or_default();
+            if let Some(c) = forge_engine::library::compare_to_builtin(&own, &builtin, &e.name) {
+                v["compared_to_builtin"] = serde_json::to_value(c).unwrap_or_default();
+            }
+            v
+        })
+        .collect();
     let chat: ChatStatus = s.chat.status(&id);
     let worktrees = if project.worktrees.is_empty() {
         vec![]

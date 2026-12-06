@@ -14,6 +14,7 @@ import { OverseerPage } from "./pages/OverseerPage";
 import { BacklogView } from "./pages/BacklogView";
 import { ImprovementsPage } from "./pages/ImprovementsPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
+import { LibraryPage } from "./pages/LibraryPage";
 import { AgentView } from "./components/AgentView";
 import { ActivityIndicator } from "./components/ActivityIndicator";
 import { UserMenu } from "./components/UserMenu";
@@ -108,6 +109,9 @@ function Shell() {
       case "runs":
         page = <RunsList />;
         break;
+      case "library":
+        page = <LibraryPage key={path + (route.projectId ?? "")} projectId={route.projectId} initialName={route.name} />;
+        break;
       case "agent":
         page = <AgentView key={path} projectId={route.projectId} name={route.name} focusPlace={route.place} />;
         break;
@@ -141,6 +145,9 @@ function Shell() {
             </a>
             <a className={`topnav-item ${section === "knowledge" ? "active" : ""}`} href="#/knowledge">
               <Icon name="knowledge" size={16} /> Knowledge
+            </a>
+            <a className={`topnav-item ${section === "library" ? "active" : ""}`} href="#/library">
+              <Icon name="pipelines" size={16} /> Library
             </a>
           </nav>
         )}

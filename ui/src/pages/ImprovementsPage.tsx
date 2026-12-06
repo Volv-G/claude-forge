@@ -14,12 +14,12 @@ import {
   evidenceHref,
   headlinePairs,
   improvementsHref,
-  lineDiff,
   measurementText,
   proposalActions,
   savingsText,
   statusTone,
 } from "../util/improvements";
+import { lineDiff } from "../util/diff";
 import "./improvements.css";
 
 /**

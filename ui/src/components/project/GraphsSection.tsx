@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { useAuth } from "../../state/auth";
 import { navigate } from "../../util/nav";
-import { pipelineHref, subPipelineHref } from "../../util/routes";
+import { libraryHref, pipelineHref, subPipelineHref } from "../../util/routes";
+import { comparisonText } from "../../util/library";
 import { PipelineDetailBody } from "./PipelineDetailBody";
 import { Modal } from "../ui/Modal";
 import type { PipelineDetail, PipelineListItem } from "../../api/types";
@@ -54,6 +55,10 @@ export function GraphsSection({ projectId, pipelines }: { projectId: string; pip
         <div className="pdetail-section">
           <div className="pdetail-h">
             <Icon name="pipelines" size={16} /> Graphs <span className="muted">{pipelines.length}</span>
+            <div className="spacer" />
+            <a className="small" href={libraryHref(projectId)} title="Every pipeline this project can use: its own, shared, library and built-in">
+              Library →
+            </a>
           </div>
           {pipelines.length === 0 && <div className="muted small">No graphs yet — ask Prime to build one.</div>}
           {pipelines.map((pl) => (
@@ -61,6 +66,11 @@ export function GraphsSection({ projectId, pipelines }: { projectId: string; pip
               <div className="pgraph-top">
                 <span className="mono strong">{pl.name}</span>
                 {pl.diagnostics.length > 0 && <span className="warn small">⚠ {pl.diagnostics.length}</span>}
+                {comparisonText(pl.compared_to_builtin) && (
+                  <span className="pgraph-badge" title={pl.compared_to_builtin?.status === "defaults_only" ? (pl.compared_to_builtin.hint ?? `defaults of: ${pl.compared_to_builtin.inputs.join(", ")}`) : "compared with the built-in pipeline of this name"}>
+                    {comparisonText(pl.compared_to_builtin)}
+                  </span>
+                )}
               </div>
               {pl.description && <div className="muted small">{pl.description}</div>}
             </div>

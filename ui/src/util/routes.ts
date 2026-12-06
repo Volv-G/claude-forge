@@ -1,7 +1,7 @@
 /** The hash routes of the app: parsing a location hash into a route, and building hrefs. */
 export { agentHref } from "./agents.ts";
 
-export type Section = "overseer" | "runs" | "users" | "knowledge" | "projects";
+export type Section = "overseer" | "runs" | "users" | "knowledge" | "library" | "projects";
 
 export type Route =
   | { kind: "users" }
@@ -12,6 +12,8 @@ export type Route =
   /** A pipeline's definition; `projectId` null: the global library. `via`: the pipelines it was opened from, outermost first. */
   | { kind: "pipeline"; projectId: string | null; name: string; via: string[] }
   | { kind: "runs" }
+  /** The pipeline library (every scope); `projectId`: as that project sees it; `name`: the entry to show. */
+  | { kind: "library"; projectId: string | null; name: string | null }
   | { kind: "agent"; projectId: string; name: string; place: string | null }
   | { kind: "overseer"; msg: number | null }
   | { kind: "backlog"; projectId: string; backlog: string }
@@ -94,7 +96,9 @@ export function parseRoute(hash: string): ParsedRoute {
           ? "users"
           : path === "/knowledge"
             ? "knowledge"
-            : "projects";
+            : path === "/library"
+              ? "library"
+              : "projects";
   /** `?msg=<seq>`: a chat message or log entry to scroll to. */
   const msgParam = Number(params.get("msg"));
   const msg = Number.isInteger(msgParam) && msgParam > 0 ? msgParam : null;
@@ -120,6 +124,7 @@ export function parseRoute(hash: string): ParsedRoute {
   const pp = path.match(/^\/projects\/([^/]+)\/pipelines\/([^/]+)$/);
   if (pp) return done({ kind: "pipeline", projectId: dec(pp[1]), name: dec(pp[2]), via });
   if (path === "/runs") return done({ kind: "runs" });
+  if (path === "/library") return done({ kind: "library", projectId: params.get("project"), name: params.get("name") });
   const am = path.match(/^\/projects\/([^/]+)\/agents\/([^/]+)$/);
   if (am) return done({ kind: "agent", projectId: dec(am[1]), name: dec(am[2]), place: params.get("place") ?? params.get("instance") });
   if (section === "overseer") return done({ kind: "overseer", msg });
@@ -135,4 +140,13 @@ export function chatMsgHref(chatId: string, seq: number): string {
 /** The link to one entry of an execution's log. */
 export function logMsgHref(runId: string, execId: string, seq: number): string {
   return `${runHref(runId)}?exec=${encodeURIComponent(execId)}&msg=${seq}`;
+}
+
+/** The pipeline library page; `projectId`: as that project sees it; `name`: an entry to open. */
+export function libraryHref(projectId?: string | null, name?: string | null): string {
+  const q = new URLSearchParams();
+  if (projectId) q.set("project", projectId);
+  if (name) q.set("name", name);
+  const qs = q.toString();
+  return qs ? `#/library?${qs}` : "#/library";
 }
