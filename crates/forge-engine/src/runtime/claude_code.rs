@@ -423,13 +423,15 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                 if let Some(t) = context_tokens_of(ev.pointer("/message/usage")) {
                                     last_context = Some(t);
                                 }
+                                // A message the CLI made up (e.g. the usage-limit text) is not the agent's.
+                                let synthetic = ev.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>");
                                 let blocks = ev.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
                                 for b in blocks {
                                     match b.get("type").and_then(Value::as_str) {
                                         Some("text") => {
                                             let t = b.get("text").and_then(Value::as_str).unwrap_or("");
                                             if !t.trim().is_empty() {
-                                                sink.log(LogBody::AgentText { text: t.to_string() });
+                                                sink.log(if synthetic { LogBody::System { text: t.to_string() } } else { LogBody::AgentText { text: t.to_string() } });
                                             }
                                         }
                                         Some("thinking") => {
@@ -480,6 +482,13 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     context_tokens: last_context,
                                 };
                                 r.usage = crate::types::usage::Usage::from_result_event(&ev, last_context.take());
+                                // A limit reads like an ordinary (successful) result: tell it apart. The
+                                // line comes first, so a sink can tell the result that follows is no answer.
+                                limit = watch.verdict(r.result.as_deref(), Utc::now(), local);
+                                watch = LimitWatch::default();
+                                if let Some(l) = &limit {
+                                    sink.log(LogBody::System { text: l.log_line() });
+                                }
                                 sink.log(LogBody::AgentResult {
                                     subtype: r.subtype.clone(),
                                     is_error: r.is_error,
@@ -497,12 +506,6 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     a.cost_usd += cost;
                                     a.num_turns = turns;
                                 });
-                                // A limit reads like an ordinary (successful) result: tell it apart.
-                                limit = watch.verdict(r.result.as_deref(), Utc::now(), local);
-                                watch = LimitWatch::default();
-                                if let Some(l) = &limit {
-                                    sink.log(LogBody::System { text: l.log_line() });
-                                }
                                 last_result = Some(r);
                                 // The turn is over. Close stdin so the session ends.
                                 // Claude Code folds follow-ups sent mid-turn into the

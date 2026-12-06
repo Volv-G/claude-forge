@@ -62,6 +62,26 @@ impl UsageLimit {
             Some(t) => format!("resets {}", t.format("%Y-%m-%d %H:%M UTC")),
             None => "reset time unknown".to_string(),
         };
-        format!("usage limit reached ({}); {when}", self.scope.label())
+        format!("{LIMIT_LOG_PREFIX}{}); {when}", self.scope.label())
     }
+}
+
+/// How the runtime's log line about a limit starts ([`UsageLimit::log_line`]); it comes right
+/// before the session's result, so a sink knows that result is no answer.
+pub const LIMIT_LOG_PREFIX: &str = "usage limit reached (";
+
+/// A Prime/overseer turn paused by a usage limit, kept so that a restart re-delivers it
+/// (docs/design/usage-limits.md section 7.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeldTurn {
+    /// The turn's merged prompt (the user's messages included).
+    pub prompt: String,
+    /// Messages steered into the session that were not answered (as sent to the agent).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steered: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub progressed: bool,
+    pub paused_at: DateTime<Utc>,
 }

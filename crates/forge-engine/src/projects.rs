@@ -175,6 +175,9 @@ pub struct PrimeInfo {
     /// How Prime's latest turn ended (see docs/turns.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn: Option<crate::types::turn::TurnStatus>,
+    /// A turn paused by a Claude usage limit (docs/design/usage-limits.md section 7.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_turn: Option<crate::types::usage_limit::HeldTurn>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -187,7 +190,7 @@ fn default_can_edit() -> bool {
 
 impl Default for PrimeInfo {
     fn default() -> Self {
-        PrimeInfo { session_id: None, model: None, effort: None, fork_from: None, resumed_from: None, can_edit: true, session_cost_usd: 0.0, last_turn: None }
+        PrimeInfo { session_id: None, model: None, effort: None, fork_from: None, resumed_from: None, can_edit: true, session_cost_usd: 0.0, last_turn: None, held_turn: None }
     }
 }
 

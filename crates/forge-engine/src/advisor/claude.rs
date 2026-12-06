@@ -18,12 +18,21 @@ pub struct ClaudeAdvisor {
     handle: tokio::runtime::Handle,
     model: String,
     cwd: std::path::PathBuf,
+    /// The usage hold: read, and told about limits; the advisor never waits for it
+    /// (docs/design/usage-limits.md section 6.7).
+    hold: Option<Arc<crate::usage_hold::UsageHold>>,
 }
 
 impl ClaudeAdvisor {
     /// Needs to be created inside a Tokio runtime (it drives the async runtime call from a blocking thread).
     pub fn new(runtime: Arc<dyn AgentRuntime>) -> ClaudeAdvisor {
-        ClaudeAdvisor { runtime, handle: tokio::runtime::Handle::current(), model: "haiku".into(), cwd: std::env::temp_dir() }
+        ClaudeAdvisor { runtime, handle: tokio::runtime::Handle::current(), model: "haiku".into(), cwd: std::env::temp_dir(), hold: None }
+    }
+
+    /// Skip advice while a usage hold exists, and record a limit the advisor's own call hits.
+    pub fn with_usage_hold(mut self, hold: Arc<crate::usage_hold::UsageHold>) -> Self {
+        self.hold = Some(hold);
+        self
     }
 
     /// The JSON Schema of the answer.
@@ -76,10 +85,26 @@ impl ModelAdvisor for ClaudeAdvisor {
     }
 
     fn advise(&self, req: &AdviceRequest) -> anyhow::Result<Advice> {
+        // During a hold (in force, probing or lapsed) the advice falls back to the rules: a lapsed
+        // hold's probe is left to a real session.
+        if let Some(h) = &self.hold {
+            if h.view().hold.is_some() {
+                anyhow::bail!("agent sessions wait for the Claude usage limit; using the rules");
+            }
+        }
         let areq = self.request(req);
         let (_tx, rx) = mpsc::unbounded_channel();
         let io = AgentIo { sink: Arc::new(Quiet), input: rx, cancel: CancellationToken::new() };
-        let result = self.handle.block_on(self.runtime.run(areq, io)).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let result = match self.handle.block_on(self.runtime.run(areq, io)) {
+            Ok(r) => r,
+            Err(crate::runtime::AgentError::UsageLimit { limit, .. }) => {
+                if let Some(h) = &self.hold {
+                    h.record_limit(&limit, crate::usage_hold::HitBy::default());
+                }
+                anyhow::bail!("{}", limit.failure_text());
+            }
+            Err(e) => anyhow::bail!("{e:?}"),
+        };
         if result.is_error {
             anyhow::bail!("the advisor turn failed: {}", result.result.unwrap_or_default());
         }

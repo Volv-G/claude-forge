@@ -99,7 +99,7 @@ impl Engine {
             AdvisorSpec::Rules => Arc::new(RulesAdvisor),
             AdvisorSpec::Claude => {
                 let rt = self.inner.runtimes.read().unwrap().get(crate::runtime::DEFAULT_RUNTIME).cloned().ok_or_else(|| anyhow::anyhow!("the claude advisor needs the Claude Code runtime, which isn't available"))?;
-                Arc::new(ClaudeAdvisor::new(rt))
+                Arc::new(ClaudeAdvisor::new(rt).with_usage_hold(self.inner.usage_hold.clone()))
             }
             AdvisorSpec::Http(url) => Arc::new(HttpAdvisor::new(url, allow_remote, timeout.unwrap_or(std::time::Duration::from_secs(3)))?),
         };

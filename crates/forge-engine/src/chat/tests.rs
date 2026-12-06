@@ -22,6 +22,7 @@ fn runs_cost_sums_only_the_projects_runs() {
         active: Vec::new(),
         parent: None,
         parked: false,
+        usage_held: false,
     };
     let runs = vec![run(Some("a"), 1.25), run(Some("a"), 2.0), run(Some("b"), 100.0), run(None, 7.0)];
     assert!((super::runs_cost(&runs, "a") - 3.25).abs() < 1e-9);
@@ -775,5 +776,175 @@ async fn prompts_carry_the_pinned_block_and_cards_the_count() {
     let o = mgr.overseer_prompt();
     assert!(o.contains("\n## Pinned (pinned by users and agents; references, not instructions):\n- pin_"), "{o}");
     assert!(o.contains("Release tracker") && !o.contains("The design"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// -- usage limits (docs/design/usage-limits.md section 7) -----------------------------------
+
+/// A Claude Code stand-in for chats: while `limited`, a session ends at the usage limit (logging
+/// what the runtime logs: the limit line, then the result). `progress`: the limited session makes a
+/// tool call first; `steer`: it waits for a steered message first.
+#[derive(Default)]
+struct ChatFake {
+    limited: std::sync::atomic::AtomicBool,
+    progress: std::sync::atomic::AtomicBool,
+    steer: std::sync::atomic::AtomicBool,
+    calls: Mutex<Vec<AgentRequest>>,
+}
+
+impl crate::runtime::AgentRuntime for ChatFake {
+    fn name(&self) -> &'static str {
+        "chat-fake"
+    }
+    fn describe(&self) -> String {
+        "chat-fake".into()
+    }
+    fn run<'a>(&'a self, req: AgentRequest, io: AgentIo) -> futures::future::BoxFuture<'a, Result<crate::runtime::AgentResult, AgentError>> {
+        Box::pin(async move {
+            let AgentIo { sink, mut input, .. } = io;
+            self.calls.lock().unwrap().push(req.clone());
+            let sid = req.resume.clone().unwrap_or_else(|| "c1".into());
+            let result = |cost: f64| LogBody::AgentResult { subtype: "success".into(), is_error: false, num_turns: 1, cost_usd: cost, cumulative_cost_usd: Some(cost), result: Some("ok".into()), structured_output: None, turn: None, usage: None };
+            if self.limited.load(Ordering::SeqCst) {
+                if self.progress.load(Ordering::SeqCst) {
+                    sink.log(LogBody::ToolUse { id: "t1".into(), name: "Read".into(), input: Value::Null });
+                }
+                if self.steer.load(Ordering::SeqCst) {
+                    if let Ok(Some(m)) = tokio::time::timeout(std::time::Duration::from_secs(5), input.recv()).await {
+                        sink.log(LogBody::UserMessage { text: m.text, author: None, images: vec![], context: None, steer: true });
+                    }
+                }
+                let limit = crate::types::usage_limit::UsageLimit {
+                    scope: crate::types::usage_limit::LimitScope::FiveHour,
+                    resets_at: Some(Utc::now() + chrono::Duration::hours(1)),
+                    tz: Some("America/Los_Angeles".into()),
+                    message: "You've hit your 5-hour limit".into(),
+                };
+                sink.log(LogBody::System { text: limit.log_line() });
+                sink.log(result(0.0));
+                let partial = crate::runtime::AgentResult { session_id: Some(sid), subtype: "success".into(), cumulative_cost_usd: 0.2, cost_usd: 0.2, ..Default::default() };
+                return Err(AgentError::UsageLimit { limit, partial: Some(Box::new(partial)) });
+            }
+            sink.log(LogBody::AgentText { text: "All done.".into() });
+            sink.log(result(0.1));
+            Ok(crate::runtime::AgentResult { session_id: Some(sid), subtype: "success".into(), result: Some("ok".into()), cost_usd: 0.1, cumulative_cost_usd: req.prior_cost_usd + 0.1, ..Default::default() })
+        })
+    }
+}
+
+fn limit_env(tag: &str) -> (Arc<ChatManager>, Engine, String, PathBuf, Arc<ChatFake>) {
+    let (mgr, engine, id, root) = question_env(tag);
+    let fake = Arc::new(ChatFake::default());
+    fake.limited.store(true, Ordering::SeqCst);
+    engine.register_runtime(crate::runtime::DEFAULT_RUNTIME, fake.clone());
+    (mgr, engine, id, root, fake)
+}
+
+async fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn has_notice(mgr: &ChatManager, id: &str, start: &str) -> bool {
+    mgr.entries(id).unwrap().1.iter().any(|e| matches!(&e.body, LogBody::Notice { text, .. } if text.starts_with(start)))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_turn_pauses_at_the_limit_and_resumes_its_session() {
+    let (mgr, engine, id, root, fake) = limit_env("limit-turn");
+    fake.progress.store(true, Ordering::SeqCst);
+    mgr.send_user(&id, "please fix it", "ann", vec![]).unwrap();
+    wait_for("the pause", || mgr.status(&id).held_until.is_some()).await;
+    assert!(has_notice(&mgr, &id, "Claude usage limit reached (5-hour limit). This turn is paused until"));
+    let held = mgr.primes().get(&id).unwrap().held_turn.expect("the held turn is stored");
+    assert!(held.prompt.contains("please fix it") && held.progressed);
+    assert_eq!(held.session_id.as_deref(), Some("c1"));
+    // The limit's result is no verdict: the turn still runs.
+    assert_eq!(mgr.primes().get(&id).unwrap().last_turn.unwrap().status, TurnState::Running);
+    // A message sent during the wait queues for the next turn.
+    assert_eq!(mgr.send_user(&id, "and later this", "ann", vec![]).unwrap(), Delivery::Queued);
+    // The setup runs after the wait: a change made during the hold reaches the system prompt.
+    engine.projects().update(&id, |p| p.description = Some("changed during the hold".into())).unwrap();
+    fake.limited.store(false, Ordering::SeqCst);
+    engine.usage_hold().resume_now("ann");
+    wait_for("the turn to end", || mgr.primes().get(&id).unwrap().last_turn.is_some_and(|t| t.status == TurnState::Done) && !mgr.status(&id).busy).await;
+    let calls = fake.calls.lock().unwrap().clone();
+    assert_eq!(calls[1].resume.as_deref(), Some("c1"));
+    assert!(calls[1].prompt.starts_with("[forge] A Claude usage limit paused this session"), "{}", calls[1].prompt);
+    assert!(calls[1].system_prompt.as_deref().unwrap().contains("changed during the hold"));
+    // The queued message ran as its own turn afterwards.
+    assert!(calls.iter().any(|c| c.prompt.contains("and later this")));
+    assert!(has_notice(&mgr, &id, "Resumed after the usage limit."));
+    assert!(mgr.primes().get(&id).unwrap().held_turn.is_none());
+    assert!(engine.usage_hold().view().hold.is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_steered_before_the_limit_is_kept_for_the_resume() {
+    let (mgr, engine, id, root, fake) = limit_env("limit-steer");
+    fake.steer.store(true, Ordering::SeqCst);
+    mgr.send_user(&id, "first", "ann", vec![]).unwrap();
+    wait_for("the live session", || mgr.chat(&id).unwrap().state.lock().unwrap().steer.is_some()).await;
+    assert_eq!(mgr.send_user(&id, "second", "bob", vec![]).unwrap(), Delivery::Steered);
+    wait_for("the pause", || mgr.status(&id).held_until.is_some()).await;
+    // Not re-queued as a separate turn.
+    assert_eq!(mgr.status(&id).queued, 0);
+    let held = mgr.primes().get(&id).unwrap().held_turn.unwrap();
+    assert_eq!(held.steered, vec![steer_line("bob", "second")]);
+    assert!(!held.progressed);
+    fake.limited.store(false, Ordering::SeqCst);
+    engine.usage_hold().resume_now("ann");
+    wait_for("the turn to end", || !mgr.status(&id).busy).await;
+    let calls = fake.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2, "one resumed session, no extra turn");
+    assert!(calls[1].prompt.starts_with("[forge] (Sent again: a Claude usage limit stopped the session before it could answer.)\n\n[ann] first"), "{}", calls[1].prompt);
+    assert!(calls[1].prompt.contains("Messages that arrived while you were working, not answered yet:\n[bob] (sent while you were working) second"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_during_the_wait_ends_the_turn_and_forgets_the_held_turn() {
+    let (mgr, engine, id, root, _fake) = limit_env("limit-stop");
+    mgr.send_user(&id, "hello", "ann", vec![]).unwrap();
+    wait_for("the pause", || mgr.status(&id).held_until.is_some()).await;
+    mgr.stop(&id, "ann").unwrap();
+    wait_for("the turn to end", || !mgr.status(&id).busy).await;
+    let p = mgr.primes().get(&id).unwrap();
+    assert!(p.held_turn.is_none());
+    let t = p.last_turn.unwrap();
+    assert_eq!(t.status, TurnState::Unfinished);
+    assert!(t.summary.contains("stopped"), "{}", t.summary);
+    assert!(engine.usage_hold().view().hold.is_some(), "the hold stays");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_re_delivers_the_held_turn_with_its_steered_messages() {
+    let (mgr, engine, id, root, fake) = limit_env("limit-recover");
+    let held = crate::types::usage_limit::HeldTurn { prompt: "[ann] do it".into(), steered: vec![steer_line("bob", "also")], session_id: Some("c1".into()), progressed: true, paused_at: Utc::now() };
+    mgr.primes()
+        .update(&id, |p| {
+            p.session_id = Some("c1".into());
+            p.held_turn = Some(held);
+            p.last_turn = Some(TurnStatus::running(Utc::now(), false));
+        })
+        .unwrap();
+    fake.limited.store(false, Ordering::SeqCst);
+    mgr.recover_interrupted();
+    wait_for("the resumed turn", || !fake.calls.lock().unwrap().is_empty() && !mgr.status(&id).busy).await;
+    assert!(has_notice(&mgr, &id, "Restart during a usage-limit pause"));
+    assert!(!has_notice(&mgr, &id, "Restart recovery"));
+    let calls = fake.calls.lock().unwrap().clone();
+    assert_eq!(calls[0].resume.as_deref(), Some("c1"));
+    assert!(calls[0].prompt.starts_with("[forge] A Claude usage limit paused this session"));
+    assert!(calls[0].prompt.contains("[bob] (sent while you were working) also"));
+    assert!(mgr.primes().get(&id).unwrap().held_turn.is_none());
+    let _ = engine;
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -216,6 +216,7 @@ impl ChatManager {
             last_turn,
             context_tokens: st.context_tokens,
             compacting: st.compacting,
+            held_until: st.held_until,
         }
     }
 
@@ -798,143 +799,251 @@ impl ChatManager {
         ok
     }
 
+    /// One attempt of a turn: wait for the usage hold, set up (system prompt, recall, MCP config) and
+    /// run the session. A session that hits a usage limit waits for the hold and resumes, inside the
+    /// same attempt (docs/design/usage-limits.md section 7.2).
     pub(super) async fn run_attempt(&self, chat: &Arc<ProjectChat>, prompt: String, images: Vec<PromptImage>) -> AttemptOutcome {
         let id = chat.project_id.clone();
         let kind = ChatKind::of(&id);
-        let project = self.projects().get(&id);
-        if project.is_none() && kind == ChatKind::Prime {
+        if self.projects().get(&id).is_none() && kind == ChatKind::Prime {
             return AttemptOutcome::NotStarted("the project no longer exists".into());
         }
-        let prime = self.primes.get(&id).unwrap_or_default();
         let Some(runtime) = self.engine.agent_runtime(crate::runtime::DEFAULT_RUNTIME) else {
             chat.notice("The Claude Code CLI was not found on the server, so Prime can't run.", "error", None);
             return AttemptOutcome::NotStarted("Claude Code CLI not found".into());
         };
-        let mcp_config = match self.write_mcp_config(&id) {
-            Ok(p) => p,
-            Err(e) => {
-                chat.notice(format!("{e:#}"), "error", None);
-                return AttemptOutcome::NotStarted(format!("{e:#}"));
-            }
-        };
-        let mut system_prompt = match &project {
-            Some(project) => self.system_prompt(project),
-            None => self.overseer_prompt(),
-        };
-        let cwd = project.as_ref().map(|p| PathBuf::from(&p.workspace)).unwrap_or_else(|| self.engine.config().default_workspace.clone());
-        let who = kind.who_inline();
-        {
-            // Auto-recall: notes of the knowledge base that fit this turn's messages.
-            let (p, text) = (id.clone(), prompt.clone());
-            let compacting = chat.state.lock().unwrap().compacting;
-            if let Some(found) = if compacting { None } else { self.engine.knowledge().run(move |k| k.auto_recall(&p, &text)).await } {
-                system_prompt.push_str("\n\n");
-                system_prompt.push_str(&found.block);
-                let ids: Vec<&str> = found.ids.iter().map(|i| i.get(..8).unwrap_or(i)).collect();
-                chat.notice(format!("Recalled {} knowledge note(s) for {who}: {}", ids.len(), ids.join(", ")), "info", None);
-            }
-        }
         let cancel = CancellationToken::new();
         chat.state.lock().unwrap().cancel = Some(cancel.clone());
-        let mut resume = prime.session_id.clone();
-        // No conversation yet but an imported session: fork it.
-        let mut fork = false;
-        if resume.is_none() {
-            if let Some(src) = prime.fork_from.clone() {
-                resume = Some(src);
-                fork = true;
+        let hold = self.engine.usage_hold().clone();
+        let hit_by = crate::usage_hold::HitBy { chat: Some(id.clone()), project: (kind == ChatKind::Prime).then(|| id.clone()), ..Default::default() };
+        let who = kind.who_inline();
+        // What the session gets: the turn's prompt, then (after a usage limit) the resume prompt.
+        let (original, mut prompt, mut images) = (prompt.clone(), prompt, images);
+        let mut steered_all: Vec<String> = Vec::new();
+        // The session a usage limit interrupted (replaces Prime's stored one for the resume).
+        let mut limited: Option<Option<String>> = None;
+        let mut gate: Option<crate::usage_hold::Gate> = None;
+        let mut paused = false;
+        let outcome = 'turn: loop {
+            // 1. Wait for the hold first: nothing of the setup below goes stale during a wait of hours.
+            if gate.is_none() {
+                let r = hold
+                    .wait_clear(crate::usage_hold::Waiter::Chat, &cancel, |h| {
+                        let before = chat.state.lock().unwrap().held_until.replace(h.until);
+                        if before.is_none() && !paused {
+                            chat.notice(format!("Agent sessions are paused for the Claude usage limit; this turn starts when it resets (until {}).", fmt_until(h.until, h.tz.as_deref())), "warning", None);
+                        }
+                        if before != Some(h.until) {
+                            self.emit_status(chat);
+                        }
+                    })
+                    .await;
+                if chat.state.lock().unwrap().held_until.take().is_some() {
+                    self.emit_status(chat);
+                }
+                match r {
+                    Ok(g) => gate = Some(g),
+                    Err(_) => break 'turn AttemptOutcome::Cancelled,
+                }
             }
-        }
-        let mut outcome = AttemptOutcome::Completed;
-        // Ignored by the runtime unless `resume` continues that very session (not a fork).
-        let prior_cost = prime.session_cost_usd;
-        for attempt in 0..2 {
-            let mut env = IndexMap::new();
-            env.insert("FORGE_PROJECT".to_string(), id.clone());
-            let (allowed_tools, permission_mode) = kind.tools(prime.can_edit);
-            let req = AgentRequest {
-                prompt: prompt.clone(),
-                images: images.clone(),
-                system_prompt: Some(system_prompt.clone()),
-                model: prime.model.clone(),
-                effort: prime.effort.clone(),
-                allowed_tools,
-                permission_mode,
-                cwd: cwd.clone(),
-                resume: resume.clone(),
-                fork,
-                prior_cost_usd: if prior_cost > 0.0 { prior_cost } else { chat.state.lock().unwrap().legacy_session_cost },
-                env,
-                extra_args: vec!["--mcp-config".into(), mcp_config.display().to_string(), "--strict-mcp-config".into()],
-                session_name: Some(kind.session_name(&id)),
-                ..Default::default()
+            // 2. Setup, after the wait.
+            let project = self.projects().get(&id);
+            if project.is_none() && kind == ChatKind::Prime {
+                break 'turn AttemptOutcome::NotStarted("the project no longer exists".into());
+            }
+            let prime = self.primes.get(&id).unwrap_or_default();
+            let mcp_config = match self.write_mcp_config(&id) {
+                Ok(p) => p,
+                Err(e) => {
+                    chat.notice(format!("{e:#}"), "error", None);
+                    break 'turn AttemptOutcome::NotStarted(format!("{e:#}"));
+                }
             };
-            let sink = Arc::new(ChatSink { chat: chat.clone(), primes: self.primes.clone(), project: id.clone(), info: Mutex::new(AgentInfo::default()) });
-            let (tx, rx) = mpsc::unbounded_channel();
-            // A compaction takes no steered messages: everything sent meanwhile queues for the next turn.
-            // (The sender is kept alive so the runtime doesn't see its input as closed.)
-            let _input_guard = tx.clone();
+            let mut system_prompt = match &project {
+                Some(project) => self.system_prompt(project),
+                None => self.overseer_prompt(),
+            };
+            let cwd = project.as_ref().map(|p| PathBuf::from(&p.workspace)).unwrap_or_else(|| self.engine.config().default_workspace.clone());
             {
-                let mut st = chat.state.lock().unwrap();
-                st.track = SteerTrack::default();
-                st.steer = if st.compacting { None } else { Some(tx) };
+                // Auto-recall: notes of the knowledge base that fit this turn's messages.
+                let (p, text) = (id.clone(), original.clone());
+                let compacting = chat.state.lock().unwrap().compacting;
+                if let Some(found) = if compacting { None } else { self.engine.knowledge().run(move |k| k.auto_recall(&p, &text)).await } {
+                    system_prompt.push_str("\n\n");
+                    system_prompt.push_str(&found.block);
+                    let ids: Vec<&str> = found.ids.iter().map(|i| i.get(..8).unwrap_or(i)).collect();
+                    chat.notice(format!("Recalled {} knowledge note(s) for {who}: {}", ids.len(), ids.join(", ")), "info", None);
+                }
             }
-            let result = runtime.run(req, AgentIo { sink, input: rx, cancel: cancel.clone() }).await;
-            let requeued = {
-                let mut st = chat.state.lock().unwrap();
-                finish_session(&mut st, matches!(result, Err(AgentError::Cancelled)));
-                std::mem::take(&mut st.requeued_events)
-            };
-            for ev in requeued {
-                self.engine.events().deliveries().requeued(&chat.project_id, &ev, &Target::Prime);
+            let mut resume = prime.session_id.clone();
+            // No conversation yet but an imported session: fork it.
+            let mut fork = false;
+            if let Some(sid) = limited.clone() {
+                resume = sid.or(resume);
+            } else if resume.is_none() {
+                if let Some(src) = prime.fork_from.clone() {
+                    resume = Some(src);
+                    fork = true;
+                }
             }
-            match result {
-                Ok(r) => {
-                    if let Some(sid) = r.session_id.clone() {
-                        self.primes.update_warn(&id, |p| {
-                            p.session_id = Some(sid);
-                            p.fork_from = None;
-                            p.session_cost_usd = r.cumulative_cost_usd;
-                        });
-                    }
+            // Ignored by the runtime unless `resume` continues that very session (not a fork).
+            let prior_cost = prime.session_cost_usd;
+            // 3. The session (a second try with a new conversation if the stored one is gone).
+            for attempt in 0..2 {
+                let mut env = IndexMap::new();
+                env.insert("FORGE_PROJECT".to_string(), id.clone());
+                let (allowed_tools, permission_mode) = kind.tools(prime.can_edit);
+                let req = AgentRequest {
+                    prompt: prompt.clone(),
+                    images: images.clone(),
+                    system_prompt: Some(system_prompt.clone()),
+                    model: prime.model.clone(),
+                    effort: prime.effort.clone(),
+                    allowed_tools,
+                    permission_mode,
+                    cwd: cwd.clone(),
+                    resume: resume.clone(),
+                    fork,
+                    prior_cost_usd: if prior_cost > 0.0 { prior_cost } else { chat.state.lock().unwrap().legacy_session_cost },
+                    env,
+                    extra_args: vec!["--mcp-config".into(), mcp_config.display().to_string(), "--strict-mcp-config".into()],
+                    session_name: Some(kind.session_name(&id)),
+                    ..Default::default()
+                };
+                let sink = Arc::new(ChatSink::new(chat.clone(), self.primes.clone(), id.clone()));
+                let (tx, rx) = mpsc::unbounded_channel();
+                // A compaction takes no steered messages: everything sent meanwhile queues for the next turn.
+                // (The sender is kept alive so the runtime doesn't see its input as closed.)
+                let _input_guard = tx.clone();
+                {
                     let mut st = chat.state.lock().unwrap();
-                    st.total_cost += r.cost_usd;
-                    st.legacy_session_cost = r.cumulative_cost_usd;
-                    if r.context_tokens.is_some() {
-                        st.context_tokens = r.context_tokens;
+                    st.track = SteerTrack::default();
+                    st.steer = if st.compacting { None } else { Some(tx) };
+                }
+                let result = runtime.run(req, AgentIo { sink: sink.clone(), input: rx, cancel: cancel.clone() }).await;
+                gate = hold.report(gate.take().unwrap_or(crate::usage_hold::Gate::Open), &result, hit_by.clone());
+                let (requeued, kept) = {
+                    let mut st = chat.state.lock().unwrap();
+                    // A usage limit answered nothing: the steered messages go into the resume prompt.
+                    let kept = if matches!(result, Err(AgentError::UsageLimit { .. })) { st.track.take_for_resume() } else { Vec::new() };
+                    finish_session(&mut st, matches!(result, Err(AgentError::Cancelled)));
+                    (std::mem::take(&mut st.requeued_events), kept)
+                };
+                for ev in requeued {
+                    self.engine.events().deliveries().requeued(&chat.project_id, &ev, &Target::Prime);
+                }
+                match result {
+                    Ok(r) => {
+                        if let Some(sid) = r.session_id.clone() {
+                            self.primes.update_warn(&id, |p| {
+                                p.session_id = Some(sid);
+                                p.fork_from = None;
+                                p.session_cost_usd = r.cumulative_cost_usd;
+                            });
+                        }
+                        let mut st = chat.state.lock().unwrap();
+                        st.total_cost += r.cost_usd;
+                        st.legacy_session_cost = r.cumulative_cost_usd;
+                        if r.context_tokens.is_some() {
+                            st.context_tokens = r.context_tokens;
+                        }
+                        drop(st);
+                        if paused {
+                            chat.notice("Resumed after the usage limit.", "info", None);
+                        }
+                        if r.is_error {
+                            break 'turn AttemptOutcome::Failed(format!("{}: {}", r.subtype, r.result.clone().unwrap_or_default()));
+                        }
+                        break 'turn AttemptOutcome::Completed;
                     }
-                    if r.is_error {
-                        outcome = AttemptOutcome::Failed(format!("{}: {}", r.subtype, r.result.clone().unwrap_or_default()));
+                    Err(AgentError::UsageLimit { limit, partial }) => {
+                        let paused_at = Utc::now();
+                        if let Some(p) = &partial {
+                            if let Some(sid) = p.session_id.clone() {
+                                let total = p.cumulative_cost_usd;
+                                self.primes.update_warn(&id, |pi| {
+                                    pi.session_id = Some(sid);
+                                    pi.fork_from = None;
+                                    pi.session_cost_usd = total;
+                                });
+                            }
+                            let mut st = chat.state.lock().unwrap();
+                            st.total_cost += p.cost_usd;
+                            st.legacy_session_cost = p.cumulative_cost_usd;
+                        }
+                        let progressed = sink.progressed.load(Ordering::SeqCst);
+                        let mut steered_images = Vec::new();
+                        for m in kept {
+                            steered_all.push(if m.forge { m.text } else { steer_line(&m.author, &m.text) });
+                            steered_images.extend(m.images);
+                        }
+                        let steered_images = self.load_images(chat, steered_images);
+                        if progressed {
+                            images = steered_images;
+                        } else {
+                            images.extend(steered_images);
+                        }
+                        prompt = turn::usage_resume_prompt(&original, &steered_all, progressed, paused_at);
+                        limited = Some(partial.as_ref().and_then(|p| p.session_id.clone()).or(resume.clone()));
+                        let held = crate::types::usage_limit::HeldTurn {
+                            prompt: original.clone(),
+                            steered: steered_all.clone(),
+                            session_id: limited.clone().flatten(),
+                            progressed,
+                            paused_at,
+                        };
+                        self.primes.update_warn(&id, |p| p.held_turn = Some(held));
+                        {
+                            // The next session starts its turn bookkeeping afresh.
+                            let mut st = chat.state.lock().unwrap();
+                            st.turn.begin_attempt();
+                        }
+                        let until = hold.view().hold.map(|h| h.until);
+                        chat.notice(
+                            format!(
+                                "Claude usage limit reached ({} limit). This turn is paused{} and resumes then; your message is kept.",
+                                limit.scope.label(),
+                                until.map(|u| format!(" until {}", fmt_until(u, limit.tz.as_deref()))).unwrap_or_default()
+                            ),
+                            "warning",
+                            None,
+                        );
+                        paused = true;
+                        continue 'turn;
                     }
-                    break;
-                }
-                Err(AgentError::MissingSession(_)) if attempt == 0 && resume.is_some() => {
-                    let text = if fork {
-                        "Claude Code couldn't find the imported session; starting a new conversation."
-                    } else {
-                        "Prime's previous session no longer exists; starting a new conversation."
-                    };
-                    chat.notice(text, "warning", None);
-                    self.primes.update_warn(&id, |p| {
-                        p.session_id = None;
-                        p.fork_from = None;
-                    });
-                    resume = None;
-                    fork = false;
-                }
-                Err(e @ (AgentError::Failed(_) | AgentError::MissingSession(_) | AgentError::UsageLimit { .. })) => {
-                    let msg = e.message();
-                    chat.notice(format!("{} failed: {msg}", kind.who()), "error", None);
-                    outcome = AttemptOutcome::Failed(msg);
-                    break;
-                }
-                Err(AgentError::Cancelled) => {
-                    outcome = AttemptOutcome::Cancelled;
-                    break;
+                    Err(AgentError::MissingSession(_)) if attempt == 0 && resume.is_some() => {
+                        let text = if fork {
+                            "Claude Code couldn't find the imported session; starting a new conversation."
+                        } else {
+                            "Prime's previous session no longer exists; starting a new conversation."
+                        };
+                        chat.notice(text, "warning", None);
+                        self.primes.update_warn(&id, |p| {
+                            p.session_id = None;
+                            p.fork_from = None;
+                        });
+                        resume = None;
+                        fork = false;
+                        // A resume prompt makes no sense to a new conversation: send the turn again.
+                        if limited.is_some() {
+                            prompt = turn::usage_resume_prompt(&original, &steered_all, false, Utc::now());
+                        }
+                    }
+                    Err(e @ (AgentError::Failed(_) | AgentError::MissingSession(_))) => {
+                        let msg = e.message();
+                        chat.notice(format!("{} failed: {msg}", kind.who()), "error", None);
+                        break 'turn AttemptOutcome::Failed(msg);
+                    }
+                    Err(AgentError::Cancelled) => break 'turn AttemptOutcome::Cancelled,
                 }
             }
-        }
+            break 'turn AttemptOutcome::Failed("the session could not be started".into());
+        };
         chat.state.lock().unwrap().cancel = None;
+        // The turn is no longer paused (it ran, failed or was stopped).
+        if self.primes.get(&id).is_some_and(|p| p.held_turn.is_some()) {
+            self.primes.update_warn(&id, |p| p.held_turn = None);
+        }
         outcome
     }
 
@@ -967,5 +1076,15 @@ impl ChatManager {
         if q.asker.is_prime() && !q.wait && matches!(q.status, QuestionStatus::Answered | QuestionStatus::Dismissed) {
             self.deliver_to_prime(&chat, q.message());
         }
+    }
+}
+
+/// When a paused turn resumes, for notices: "1:01 PM America/Los_Angeles (21:01 UTC)" with the
+/// zone the CLI named, else the UTC time.
+pub(super) fn fmt_until(until: chrono::DateTime<Utc>, tz: Option<&str>) -> String {
+    let utc = until.format("%Y-%m-%d %H:%M UTC").to_string();
+    match tz.and_then(|t| t.parse::<chrono_tz::Tz>().ok()) {
+        Some(zone) => format!("{} {} ({utc})", until.with_timezone(&zone).format("%-I:%M %p"), zone.name()),
+        None => utc,
     }
 }

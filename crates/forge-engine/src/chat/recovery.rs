@@ -43,6 +43,15 @@ impl ChatManager {
                 continue;
             }
             let Ok(chat) = self.chat(&id) else { continue };
+            // A turn paused by a usage limit is no crash: it is delivered again, with the messages
+            // it had not answered, and waits for the hold (docs/design/usage-limits.md section 7.3).
+            if let Some(held) = self.primes.get(&id).and_then(|p| p.held_turn) {
+                let text = turn::usage_resume_prompt(&held.prompt, &held.steered, held.progressed, held.paused_at);
+                chat.notice("Restart during a usage-limit pause: this turn resumes when the limit resets.", "warning", None);
+                chat.state.lock().unwrap().queue.push_back(Pending::Forge { text });
+                self.kick(&chat);
+                continue;
+            }
             let mut t = last.clone();
             t.status = TurnState::Interrupted;
             t.ended_at = Some(Utc::now());

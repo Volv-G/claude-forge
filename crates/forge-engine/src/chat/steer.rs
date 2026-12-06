@@ -24,6 +24,9 @@ pub(super) struct SteerMsg {
 pub(super) struct SteerTrack {
     pub(super) sent: VecDeque<SteerMsg>,
     pub(super) written: Vec<SteerMsg>,
+    /// What the last result treated as answered: kept until the session ends, because a usage
+    /// limit's result answers nothing (docs/design/usage-limits.md section 7.2).
+    pub(super) last_answered: Vec<SteerMsg>,
 }
 
 impl SteerTrack {
@@ -34,9 +37,10 @@ impl SteerTrack {
         }
     }
 
-    /// The session produced a result: what was written before it is answered.
+    /// The session produced a result: what was written before it is answered (unless the result
+    /// was a usage limit: see [`Self::take_for_resume`]).
     pub(super) fn on_result(&mut self) {
-        self.written.clear();
+        self.last_answered = std::mem::take(&mut self.written);
     }
 
     /// Unanswered messages, oldest first (and forget them).
@@ -62,5 +66,15 @@ pub(super) fn finish_session(st: &mut ChatState, cancelled: bool) {
     }
     for m in lost.into_iter().rev() {
         st.queue.push_front(if m.forge { Pending::Forge { text: m.text } } else { Pending::User { text: m.text, author: m.author, images: m.images } });
+    }
+}
+
+impl SteerTrack {
+    /// The session ended at a usage limit: the messages its last result "answered" and those it
+    /// never saw, oldest first, for the resume prompt (and forget them).
+    pub(super) fn take_for_resume(&mut self) -> Vec<SteerMsg> {
+        let mut out: Vec<SteerMsg> = std::mem::take(&mut self.last_answered);
+        out.extend(self.take_unanswered());
+        out
     }
 }

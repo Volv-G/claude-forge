@@ -24,6 +24,8 @@ pub(super) struct ChatState {
     pub(super) compacting: bool,
     /// See [`ChatStatus::context_tokens`].
     pub(super) context_tokens: Option<u64>,
+    /// See [`ChatStatus::held_until`].
+    pub(super) held_until: Option<chrono::DateTime<Utc>>,
 }
 
 /// One project's chat: transcript, live events and Prime's turn state.
