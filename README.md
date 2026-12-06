@@ -117,7 +117,7 @@ once the build is green, and review comments, build or test failures loop back
 into the same coder (same session, so it remembers) until the reviewer approves
 and build and tests pass on the same version:
 
-![The dev-loop pipeline as a run graph: code, then review and build in parallel, then tests, with the loop back to the coder; the coder's second round is selected and shows the reviewer's feedback as its input](docs/images/dev-loop-run.png)
+![The middle of a dev-loop run graph: the code node (worker coder, 2 activations) feeds review and build in parallel; build feeds the 'build: red?' check and then 'run tests'; the blue wires on the left are the loop back into the coder's feedback input](docs/images/dev-loop-run.png)
 
 A minimal pipeline of your own (build, then an agent reviews; the `reviewer`
 role keeps its memory across activations and runs):
@@ -170,10 +170,11 @@ nodes:
       test_command: { from: pipeline.test_command, required: false }
 ```
 
-Double-click a sub-pipeline node in the run view to open its sub-run; the
-breadcrumb leads back. Design: [docs/design/subpipelines.md](docs/design/subpipelines.md).
+Double-click a sub-pipeline node in the run view (here `design`; further right,
+`dev` runs `dev-loop` the same way) to open its sub-run; the breadcrumb leads
+back. Design: [docs/design/subpipelines.md](docs/design/subpipelines.md).
 
-![The feature pipeline's run: the design and dev nodes are sub-pipelines, the human approval was skipped; the hint above the graph says double-click a sub-pipeline to open its sub-run](docs/images/feature-run.png)
+![The start of a feature run graph: the design node is a sub-pipeline (design-loop, with the sub-run icon), followed by 'design approved?' and 'human approval wanted?'; the human approval node is greyed out because approve_design was off](docs/images/feature-run.png)
 
 ### The run view
 
@@ -185,7 +186,9 @@ chosen, turns and cost), its **inputs** (with the wire each came from), its
 its result and how long it took. Runs can be paused, resumed and cancelled, and
 you can message a running agent. Click the background for the run itself.
 
-![The run view of a task-only CI pipeline with a retry loop: the second activation of the test node is selected, with its command, inputs, outputs and log](docs/images/run-graph.png)
+![Part of a task-only CI run graph with a retry loop: build feeds the 'attempt' any-node, the test check ran twice (x2), the skipped retry node is greyed out, and the blue wire loops the attempt count back into test](docs/images/run-graph.png)
+
+![The details pane of the test node's second activation: id, start time, duration, command, working directory, exit code, its three inputs with the wires they came from, its outputs and its log](docs/images/node-details.png)
 
 ![An agent node's transcript in the run view: Read, Grep, Edit and Bash calls with their durations, then end_turn and the turn's result and cost](docs/images/agent-transcript.png)
 

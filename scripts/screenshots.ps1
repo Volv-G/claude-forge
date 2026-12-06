@@ -52,6 +52,8 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $repo 'docs\images' }
 $inv = [cultureinfo]::InvariantCulture
+# `-File` passes `-Only a,b` as one string.
+$Only = @($Only | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
 # ---------------------------------------------------------------------------------------------
 # Tools
@@ -114,7 +116,8 @@ function Wait-Run([string]$id, [int]$seconds = 300) {
     return Invoke-Api GET "/api/runs/$id"
 }
 function Write-Utf8([string]$path, [string]$text) {
-    New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+    $dir = Split-Path $path
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
     [System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))
 }
 
@@ -212,10 +215,29 @@ function Invoke-Js([string]$expr) {
 }
 function Open-Page([string]$hash, [string]$waitFor, [int]$height = 1000, [int]$settleMs = 1500, [int]$width = 1600) {
     Send-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = $width; height = $height; deviceScaleFactor = 1; mobile = $false } | Out-Null
+    # Via about:blank: a hash-only change would not reload the app (state and injected styles would stay).
+    Send-Cdp 'Page.navigate' @{ url = 'about:blank' } | Out-Null
+    Start-Sleep -Milliseconds 200
     Send-Cdp 'Page.navigate' @{ url = "$script:base/$hash" } | Out-Null
     $sel = $waitFor.Replace("'", "\'")
     Wait-Until { Invoke-Js "!!document.querySelector('$sel')" } 30 "'$waitFor' on $hash"
     Start-Sleep -Milliseconds $settleMs
+}
+# A run graph readable at README width (about 880 px): hides the side pane (the graph refits to the
+# wider canvas, at most at zoom 1), renders at device scale 2 and crops to the given nodes (pipeline
+# node ids; `*` = all, for finding a crop) and the wires between them. Open the page with a viewport
+# wide enough for zoom 1. Keep crops to a few nodes: a whole pipeline is too wide to read.
+function Save-GraphShot([string]$name, [string[]]$nodes, [int]$pad = 40) {
+    if ($Only -and ($Only -notcontains $name)) { return }
+    Invoke-Js "(() => { const s = document.createElement('style'); s.textContent = '.side-pane, .panel-resizer { display: none !important; }'; document.head.appendChild(s); return true; })()" | Out-Null
+    $vp = Invoke-Js '[innerWidth, innerHeight]'
+    Send-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = $vp[0]; height = $vp[1]; deviceScaleFactor = 2; mobile = $false } | Out-Null
+    Start-Sleep -Milliseconds 1500
+    $ids = ($nodes | ForEach-Object { "'$_'" }) -join ','
+    $missing = Invoke-Js "(() => { const miss = []; const want = [$ids]; if (want[0] === '*') { for (const e of document.querySelectorAll('.react-flow__node')) e.setAttribute('data-shot', '$name'); return ''; } for (const id of want) { const e = document.querySelector('.react-flow__node[data-id=""' + id + '""]'); if (e) e.setAttribute('data-shot', '$name'); else miss.push(id); } return miss.join(','); })()"
+    if ($missing) { throw "no graph node(s) $missing for $name" }
+    Save-Shot $name "[data-shot=$name]" $pad
+    Send-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = $vp[0]; height = $vp[1]; deviceScaleFactor = 1; mobile = $false } | Out-Null
 }
 # Marks the first element matching `selector` whose text starts with `text` as data-shot=<name>, for Save-Shot.
 function Set-Mark([string]$name, [string]$selector, [string]$text) {
@@ -445,17 +467,29 @@ function Invoke-Capture([string]$pid_) {
     Set-Mark 'models' '.pdetail-section' 'Models'
     Save-Shot 'models' '[data-shot=models]'
 
-    # Runs: a task-only pipeline, dev-loop with the coder's second round selected, its transcript, feature.
-    Open-Page "#/runs/$($ci.id)?exec=test%232" '.react-flow__node' 820 2500
-    Save-Shot 'run-graph'
-    Open-Page "#/runs/$($dev.id)?exec=code%232" '.react-flow__node' 900 2500 2100
-    Save-Shot 'dev-loop-run'
-    Open-Page "#/runs/$($dev.id)?exec=code%232" '.react-flow__node' 1500 2500
-    Invoke-Js "(() => { const h = [...document.querySelectorAll('.side-pane *')].find(e => e.children.length <= 2 && e.textContent.trim().startsWith('Transcript')); h.scrollIntoView({ block: 'start' }); return true; })()" | Out-Null
-    Start-Sleep -Milliseconds 800
-    Save-Shot 'agent-transcript' '.side-pane'
-    Open-Page "#/runs/$($feat.id)" '.react-flow__node' 760 2500 2000
-    Save-Shot 'feature-run'
+    # Runs: graphs at 1:1, cropped to the nodes that tell the story (readable at README width), the
+    # details pane of a task node, an agent's transcript.
+    Open-Page "#/runs/$($ci.id)" '.react-flow__node' 1100 2500 3000
+    Save-GraphShot 'run-graph' @('build', 'test', 'retry', 'attempt')
+    Open-Page "#/runs/$($ci.id)?exec=test%232" '.react-flow__node' 1100 2500
+    Save-Shot 'node-details' '.side-pane' 0 800
+    Open-Page "#/runs/$($dev.id)" '.react-flow__node' 1100 2500 3400
+    Save-GraphShot 'dev-loop-run' @('code', 'build', 'review', 'build_red', 'tests')
+    if (-not $Only -or $Only -contains 'agent-transcript') {
+        Open-Page "#/runs/$($dev.id)?exec=code%232" '.react-flow__node' 1500 2500
+        # The logs request can wait behind the page's event streams (browsers allow 6 connections per
+        # host); reload once if the transcript doesn't arrive.
+        $loaded = "(() => { const p = document.querySelector('.side-pane'); return !!p && p.textContent.includes('end_turn') && !p.textContent.includes('loading'); })()"
+        try { Wait-Until { Invoke-Js $loaded } 15 'the transcript' } catch {
+            Send-Cdp 'Page.reload' @{ ignoreCache = $true } | Out-Null
+            Wait-Until { Invoke-Js $loaded } 30 'the transcript (after a reload)'
+        }
+        Invoke-Js "(() => { const h = [...document.querySelectorAll('.side-pane *')].find(e => e.children.length <= 2 && e.textContent.trim().startsWith('Transcript')); h.scrollIntoView({ block: 'start' }); return true; })()" | Out-Null
+        Start-Sleep -Milliseconds 800
+        Save-Shot 'agent-transcript' '.side-pane'
+    }
+    Open-Page "#/runs/$($feat.id)" '.react-flow__node' 1100 2500 3000
+    Save-GraphShot 'feature-run' @('design', 'design_ok', 'need_human', 'approve')
 
     Open-Page "#/projects/$pid_/backlogs/release-0-2" '.backlog-view, main' 860 2000
     Save-Shot 'backlog-list'

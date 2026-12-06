@@ -131,6 +131,7 @@ Regenerate them with `scripts/screenshots.ps1` (how it works and its options: `C
   `README.md` with alt text.
 - Check every image for private project names, absolute paths of your machine, hostnames, user or account names and
   secrets. Keep each PNG under 400 KB (the script warns).
+
 ## Commits
 
 - One topic per commit or pull request; branch from `main`. Leave the working tree clean.

@@ -72,6 +72,9 @@ captures every screen with headless Edge, stops exactly the processes it started
   downloads one.
 * A new featured screen: add its seeding to the script and a `Save-Shot` line
   in `Invoke-Capture` (an element crop by CSS selector keeps images small).
+  For a run graph use `Save-GraphShot` with a few node ids: GitHub shows README
+  images about 880 px wide, so a whole pipeline is unreadable; it renders the
+  graph at zoom 1 and device scale 2 and crops to those nodes.
 * Look at every image before you commit it: no private project names, absolute
   paths of your machine, hostnames, user or account names or secrets, and each
   PNG under 400 KB. Give each image alt text in the README.
