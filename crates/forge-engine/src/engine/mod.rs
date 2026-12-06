@@ -193,6 +193,8 @@ struct Inner {
     excerpts: Mutex<HashMap<String, u32>>,
     /// Human reviews (docs/design/human-review.md).
     reviews: Arc<ReviewHost>,
+    /// The Forge-wide usage hold (docs/design/usage-limits.md).
+    usage_hold: Arc<crate::usage_hold::UsageHold>,
 }
 
 /// Pipelines shipped inside the binary, `(name, yaml)`: the knowledge pipelines and the
@@ -251,8 +253,10 @@ impl Engine {
         let advisor = Arc::new(crate::advisor::Advisor::new(Arc::new(crate::advisor::RulesAdvisor), None, crate::advisor::DecisionLog::new(config.data_dir.clone())));
         advisor.seed(&projects.list().into_iter().map(|p| p.id).collect::<Vec<_>>());
         let shared = Arc::new(crate::shared_library::SharedLibrary::new(&config.data_dir));
+        let usage_hold = crate::usage_hold::UsageHold::open(&config.data_dir, crate::usage_hold::DEFAULT_BACKOFF);
         let inner = Arc::new(Inner {
             reviews,
+            usage_hold,
             advisor: RwLock::new(advisor),
             improvements,
             excerpts: Mutex::new(HashMap::new()),
@@ -279,6 +283,12 @@ impl Engine {
         engine.load_existing_runs();
         engine.cancel_orphan_reviews();
         Ok(engine)
+    }
+
+    /// The Forge-wide usage hold: agent sessions wait while a Claude usage limit is in force
+    /// (docs/design/usage-limits.md).
+    pub fn usage_hold(&self) -> &Arc<crate::usage_hold::UsageHold> {
+        &self.inner.usage_hold
     }
 
     // -- human reviews (docs/design/human-review.md) -------------------------

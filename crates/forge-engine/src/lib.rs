@@ -34,6 +34,7 @@ pub mod toolchain;
 pub mod triggers;
 pub mod turn;
 pub mod types;
+pub mod usage_hold;
 pub mod util;
 pub mod worker_types;
 #[cfg(test)]

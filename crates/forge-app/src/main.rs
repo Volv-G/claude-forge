@@ -72,6 +72,9 @@ enum Command {
         /// Allow an `http:` advisor that is not on this machine (task text is sent to it).
         #[arg(long)]
         model_advisor_allow_remote: bool,
+        /// Minutes agent sessions wait after a Claude usage limit whose reset time can't be read.
+        #[arg(long, env = "FORGE_USAGE_LIMIT_BACKOFF", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=1440))]
+        usage_limit_backoff: u64,
     },
     /// Used by the deploy pipeline: copy a build into the staging folder and write its manifest.
     DeployStage {
@@ -315,13 +318,14 @@ async fn main() -> Result<()> {
             }
         }
         Command::User { action, data_dir } => user_command(action, data_dir.unwrap_or_else(|| home().join(".claude-forge"))),
-        Command::Serve { engine, host, port, ui_dir, require_auth, secure_cookies, workspace_roots, inline_role, prime_role, session_dirs, dev_cors, self_deploy, deploy_target_dir, model_advisor, model_advisor_timeout, model_advisor_allow_remote } => {
+        Command::Serve { engine, host, port, ui_dir, require_auth, secure_cookies, workspace_roots, inline_role, prime_role, session_dirs, dev_cors, self_deploy, deploy_target_dir, model_advisor, model_advisor_timeout, model_advisor_allow_remote, usage_limit_backoff } => {
             let config = engine.config(None)?;
             for d in &config.pipeline_dirs {
                 tracing::info!("pipelines: {}", d.display());
             }
             tracing::info!("data dir: {}", config.data_dir.display());
             let engine = Engine::new(config)?;
+            engine.usage_hold().set_backoff(std::time::Duration::from_secs(usage_limit_backoff * 60));
             let addr: SocketAddr = format!("{host}:{port}").parse().context("invalid host/port")?;
             let ui = ui_dir.or_else(default_ui_dir);
             if ui.is_none() {

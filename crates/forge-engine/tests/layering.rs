@@ -28,7 +28,10 @@ fn only_allowed() -> Vec<(&'static str, &'static [&'static str])> {
         // The reviews store sits beside the questions (docs/design/human-review.md section 5.1).
         ("reviews", &["types", "util", "git", "projects", "questions"]),
         // The model advisor sits beside the stores and knows nothing of the engine (docs/design/self-improvement.md section 3).
-        ("advisor", &["types", "util", "runtime", "projects", "model"]),
+        // It reads the usage hold and records limits; it never waits (docs/design/usage-limits.md section 5.4).
+        ("advisor", &["types", "util", "runtime", "projects", "model", "usage_hold"]),
+        // The usage hold sits beside the stores (docs/design/usage-limits.md section 5.4).
+        ("usage_hold", &["types", "util", "runtime"]),
         ("text", &[]),
         // Toolchain settings and detection (docs/design/pipeline-library.md section 3).
         ("toolchain", &[]),
@@ -51,6 +54,7 @@ fn forbidden() -> Vec<(&'static str, Vec<&'static str>)> {
         ("pins", stores_no.clone()),
         ("deliveries", stores_no.clone()),
         ("shared_library", stores_no.clone()),
+        ("usage_hold", stores_no.clone()),
         ("events", stores_no),
         ("engine", engine_no),
         // Beside the stores: reads run and chat files directly (docs/design/self-improvement.md section 3).
