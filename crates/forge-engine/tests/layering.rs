@@ -25,6 +25,8 @@ fn only_allowed() -> Vec<(&'static str, &'static [&'static str])> {
         // `error` names the question errors it converts from.
         ("error", &["questions"]),
         ("knowledge", &["types", "util", "git", "projects", "questions"]),
+        // The reviews store sits beside the questions (docs/design/human-review.md section 5.1).
+        ("reviews", &["types", "util", "git", "projects", "questions"]),
         // The model advisor sits beside the stores and knows nothing of the engine (docs/design/self-improvement.md section 3).
         ("advisor", &["types", "util", "runtime", "projects", "model"]),
         ("text", &[]),

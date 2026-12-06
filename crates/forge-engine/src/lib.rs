@@ -22,6 +22,7 @@ pub mod pins;
 pub mod process;
 pub mod projects;
 pub mod questions;
+pub mod reviews;
 pub mod sessions;
 pub mod run_questions;
 pub mod run_registry;
