@@ -102,3 +102,34 @@ async fn scopes_do_not_share_ids_and_concurrent_asks_get_distinct_ids() {
     assert_eq!(other.id, "Q1");
     assert_eq!(engine.questions().list(&p.id).len(), 40);
 }
+
+/// A backlog takes its answers through a store observer, not through a live node, so its
+/// questions are never shown as "the asker is gone" (also when the item's run has ended).
+#[tokio::test]
+async fn backlog_questions_are_never_shown_as_gone() {
+    let root = std::env::temp_dir().join(format!("forge-q-backlog-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let engine = Engine::new(EngineConfig {
+        data_dir: root.join("data"),
+        pipeline_dirs: vec![],
+        component_dirs: vec![],
+        claude_bin: None,
+        max_parallel_agents: 1,
+        max_parallel_tasks: 1,
+        strip_api_key: true,
+        default_workspace: root.clone(),
+    })
+    .unwrap();
+    let p = engine.projects().create("Demo", None, &root, None).unwrap();
+    let n = NewQuestion { question: "Retry, skip or stop?".into(), options: vec!["retry".into(), "skip".into()], wait: false, ..Default::default() };
+    engine.questions().ask(Some(p.id.clone()), None, Asker::backlog("release", "e2e"), &n).unwrap();
+    let gone = Asker { kind: "agent".into(), run_id: Some("gone-run".into()), exec_id: Some("x#1".into()), worker: None, instance: None, backlog: None };
+    engine.questions().ask(Some(p.id.clone()), Some("gone-run".into()), gone, &n).unwrap();
+
+    let views = engine.question_views(&p.id, None);
+    assert!(!views[0].asker_gone, "a backlog item's question can still be answered");
+    assert!(views[1].asker_gone, "an agent whose run is gone can't");
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&root);
+}

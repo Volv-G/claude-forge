@@ -175,6 +175,10 @@ impl RunQuestions {
     }
 
     fn asker_live(&self, q: &Question) -> bool {
+        // A backlog is persisted and takes its answers through a store observer, also after a restart.
+        if q.asker.kind == AskerKind::Backlog {
+            return true;
+        }
         let (Some(r), Some(e)) = (&q.asker.run_id, &q.asker.exec_id) else { return false };
         self.registry.find(r).is_some_and(|h| h.controls.lock().unwrap().contains_key(e))
     }
