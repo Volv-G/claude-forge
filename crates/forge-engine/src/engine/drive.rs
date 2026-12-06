@@ -95,9 +95,10 @@ pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: 
                             continue;
                         }
                         let token = cancel.child_token();
+                        let room = sched.feedback_room(&id);
                         let (exec_id, rn, effects) = sched.begin(&id, stamp, consumed, token.clone());
                         apply_effects(&ctx.run, effects);
-                        let fut = exec_node(ctx.clone(), exec_id, rn, inputs, token);
+                        let fut = exec_node(ctx.clone(), exec_id, rn, inputs, token, room);
                         let id2 = id.clone();
                         let handle = joinset.spawn(async move {
                             let out = AssertUnwindSafe(fut)
@@ -269,7 +270,7 @@ pub(super) fn emit_run_finished(events: &Events, run: &crate::model::Run) {
 }
 
 /// Execute one activation of a node (with retries and timeout) and record its result.
-pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<ResolvedNode>, inputs: Map<String, Value>, cancel: CancellationToken) -> Outcome {
+pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<ResolvedNode>, inputs: Map<String, Value>, cancel: CancellationToken, room: FeedbackRoom) -> Outcome {
     let sink = ctx.sink(&exec_id);
     let finish = |outcome: Outcome| {
         let now = Utc::now();
@@ -328,7 +329,7 @@ pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<Resolve
             let mut controls = ctx.run.controls.lock().unwrap();
             controls.insert(exec_id.clone(), ExecControl { cancel: attempt_token.clone(), input: None });
         }
-        let fut = run_impl(ctx.clone(), exec_id.clone(), rn.clone(), scope.clone(), attempt_token.clone());
+        let fut = run_impl(ctx.clone(), exec_id.clone(), rn.clone(), scope.clone(), attempt_token.clone(), room);
         outcome = match rn.timeout_secs {
             Some(secs) => {
                 let mut fut = fut;
@@ -369,13 +370,13 @@ pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<Resolve
     finish(outcome)
 }
 
-pub(super) fn run_impl(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<ResolvedNode>, scope: Value, cancel: CancellationToken) -> BoxFuture<'static, Outcome> {
+pub(super) fn run_impl(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<ResolvedNode>, scope: Value, cancel: CancellationToken, room: FeedbackRoom) -> BoxFuture<'static, Outcome> {
     async move {
         match &rn.imp {
             NodeImpl::Task(t) | NodeImpl::If(t) => run_task(&ctx, &exec_id, t, &rn.declared_outputs, scope, cancel).await,
             NodeImpl::Agent(a) => run_agent(&ctx, &exec_id, a, &rn.declared_outputs, scope, cancel).await,
             NodeImpl::Any(_) => Outcome::failed(Value::Null, "an `any` node has nothing to run"),
-            NodeImpl::HumanReview(_) => Outcome::failed(Value::Null, "`human_review` nodes are not implemented yet"),
+            NodeImpl::HumanReview(h) => run_human_review(&ctx, &exec_id, h, scope, cancel, room).await,
             NodeImpl::Pipeline { name, spec } => run_subpipeline(&ctx, &exec_id, &rn, name, spec, scope, cancel).await,
         }
     }

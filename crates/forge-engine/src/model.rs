@@ -238,6 +238,9 @@ pub struct Execution {
     /// A sub-pipeline execution: the child run of this activation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subrun: Option<SubRunInfo>,
+    /// A human review step: the review it opened (`R<n>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
 }
 
 /// The child run of a sub-pipeline execution, mirrored on the parent's execution.
@@ -329,6 +332,7 @@ impl Execution {
             waits: vec![],
             human_since: None,
             subrun: None,
+            review: None,
         }
     }
 }
@@ -381,6 +385,17 @@ pub struct Run {
     /// `self-improve` runs: whose data they analyse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insights_scope: Option<InsightsScope>,
+    /// The human review policy of the run family (only meaningful on a root run): set by
+    /// "approve going forward", the run view or Prime (docs/design/human-review.md section 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_policy: Option<crate::types::review::ReviewPolicy>,
+    /// `<backlog>/<item>` of a run a backlog started (child runs inherit it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backlog_item: Option<String>,
+    /// `HEAD` of the run's checkout when it started (child runs inherit it): the base of a
+    /// main-workspace change under review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_commit: Option<String>,
     /// A child run: the run and sub-pipeline execution that started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<RunParent>,

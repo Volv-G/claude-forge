@@ -76,7 +76,9 @@ impl RunQuestions {
             let weak = weak.clone();
             this.store.add_pre_hook(Arc::new(move |q, waiting| {
                 let Some(this) = weak.upgrade() else { return };
-                if q.asker.is_prime() {
+                // Prime's questions and a review step's own question don't drive the flag:
+                // the review step alone owns its execution's "waiting for you".
+                if q.asker.is_prime() || q.asker.kind == AskerKind::Review {
                     return;
                 }
                 let (Some(run_id), Some(exec_id)) = (q.asker.run_id.as_deref(), q.asker.exec_id.as_deref()) else { return };
@@ -103,6 +105,9 @@ impl RunQuestions {
         emit_question(&self.events, q);
         if q.asker.is_prime() {
             return; // the chat manager follows Prime's questions
+        }
+        if q.asker.kind == AskerKind::Review {
+            return; // the reviews observer decides the review; the step owns its flag
         }
         let (Some(run_id), Some(exec_id)) = (q.asker.run_id.as_deref(), q.asker.exec_id.as_deref()) else { return };
         let handle = self.registry.find(run_id);
@@ -149,7 +154,7 @@ impl RunQuestions {
             let e = st.executions.get(exec_id).ok_or_else(|| QuestionError::NotFound(format!("execution `{exec_id}` not found")))?;
             (e.agent.as_ref().and_then(|a| a.worker.clone()), st.worktree.clone().unwrap_or_default(), st.project_id.clone())
         };
-        let asker = Asker { kind: AskerKind::Agent, run_id: Some(run_id.into()), exec_id: Some(exec_id.into()), instance: worker.is_some().then_some(instance), worker, backlog: None };
+        let asker = Asker { kind: AskerKind::Agent, run_id: Some(run_id.into()), exec_id: Some(exec_id.into()), instance: worker.is_some().then_some(instance), worker, backlog: None, review: None };
         self.store.ask(project, Some(run_id.to_string()), asker, n)
     }
 
@@ -175,8 +180,9 @@ impl RunQuestions {
     }
 
     fn asker_live(&self, q: &Question) -> bool {
-        // A backlog is persisted and takes its answers through a store observer, also after a restart.
-        if q.asker.kind == AskerKind::Backlog {
+        // A backlog is persisted and takes its answers through a store observer, also after a
+        // restart; so is a review (its question is cancelled when the review closes).
+        if matches!(q.asker.kind, AskerKind::Backlog | AskerKind::Review) {
             return true;
         }
         let (Some(r), Some(e)) = (&q.asker.run_id, &q.asker.exec_id) else { return false };

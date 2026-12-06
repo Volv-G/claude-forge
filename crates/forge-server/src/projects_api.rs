@@ -250,6 +250,9 @@ pub(crate) struct ProjectPatchBody {
     /// Toolchain settings `{commands?: {<key>: string | null}, env?, test_wrapper?}`.
     #[serde(default)]
     toolchain: Option<Value>,
+    /// Human review policy: `always`, `until_waived`, `never`; empty or `inherit` clears it.
+    #[serde(default)]
+    human_review: Option<String>,
 }
 
 pub(crate) async fn update_project(
@@ -278,6 +281,7 @@ pub(crate) async fn update_project(
         git_identity: b.git_identity,
         knowledge: b.knowledge,
         worker_context: b.worker_context,
+        human_review: b.human_review,
         prime_effort: b.prime_effort,
         models: b.models,
         library: b.library,

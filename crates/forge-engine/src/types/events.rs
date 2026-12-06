@@ -16,6 +16,8 @@ pub enum EventSourceKind {
     Question,
     Pin,
     Improvement,
+    /// A human review (docs/design/human-review.md).
+    Review,
     Manual,
     System,
 }
@@ -31,6 +33,7 @@ impl EventSourceKind {
             Self::Pin => "pin",
             Self::Backlog => "backlog",
             Self::Improvement => "improvement",
+            Self::Review => "review",
             Self::Manual => "manual",
             Self::System => "system",
         }

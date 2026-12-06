@@ -188,7 +188,7 @@ async fn prime_status_line_and_cancel_question_tools() {
         .s
         .engine
         .questions()
-        .ask(Some("demo".into()), Some("r1".into()), forge_engine::questions::Asker { kind: "agent".into(), run_id: Some("r1".into()), exec_id: Some("n#1".into()), worker: None, instance: None, backlog: None }, &forge_engine::questions::NewQuestion { question: "x".into(), allow_free_text: true, ..Default::default() })
+        .ask(Some("demo".into()), Some("r1".into()), forge_engine::questions::Asker { kind: "agent".into(), run_id: Some("r1".into()), exec_id: Some("n#1".into()), worker: None, instance: None, backlog: None, review: None }, &forge_engine::questions::NewQuestion { question: "x".into(), allow_free_text: true, ..Default::default() })
         .unwrap();
     assert!(ctx.call("cancel_question", &json!({"qid": other.id})).await.unwrap_err().contains("not asked by you"));
     // the overseer's own questions

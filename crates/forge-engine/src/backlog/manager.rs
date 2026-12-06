@@ -188,6 +188,8 @@ impl BacklogManager {
                 let _ = tx.send(Command::Question(q.clone()));
             }
         }));
+        // Review steps of backlog runs read and waive the backlog's policy through these hooks.
+        shared.engine.set_review_policy_hooks(Arc::new(ReviewHooks(Arc::downgrade(&shared))));
         BacklogManager { shared }
     }
 
@@ -372,6 +374,51 @@ impl BacklogManager {
     /// The newest `limit` lines of the audit log.
     pub fn log(&self, project: &str, backlog: &str, limit: usize) -> Vec<LogLine> {
         self.shared.store.read_log(project, backlog, limit)
+    }
+}
+
+/// The backlog side of human review policies (docs/design/human-review.md section 7).
+struct ReviewHooks(std::sync::Weak<Shared>);
+
+impl ReviewHooks {
+    fn view(&self, project: &str, backlog: &str) -> Option<Backlog> {
+        let shared = self.0.upgrade()?;
+        let h = shared.drivers.lock().unwrap().get(&(project.to_string(), backlog.to_string())).map(|h| h.view.clone());
+        h.map(|v| v.read().unwrap().clone()).or_else(|| shared.store.load(project, backlog).ok())
+    }
+}
+
+impl crate::engine::ReviewPolicyHooks for ReviewHooks {
+    fn backlog_policy(&self, project: &str, backlog: &str) -> Option<crate::types::review::ReviewPolicy> {
+        self.view(project, backlog)?.settings.human_review
+    }
+
+    fn waive_backlog(&self, project: &str, backlog: &str, actor: &str) -> Result<(), String> {
+        let shared = self.0.upgrade().ok_or("the backlogs are shut down")?;
+        let settings = Some(serde_json::json!({"human_review": "never"}));
+        let tx = shared.drivers.lock().unwrap().get(&(project.to_string(), backlog.to_string())).map(|h| h.tx.clone());
+        match tx {
+            // The driver applies it like any settings change (event, `rev`); not waited for, as
+            // this runs inside a decision that may be on the runtime's thread.
+            Some(tx) => {
+                let (reply, _rx) = oneshot::channel();
+                let op = Op::Update(BacklogPatch { settings, ..Default::default() });
+                tx.send(Command::Mutate(Mutation { op, expected_rev: None, actor: actor.into(), reply })).map_err(|_| "the backlog is stopped".to_string())
+            }
+            None => {
+                let mut b = shared.store.load(project, backlog).map_err(|_| format!("backlog `{backlog}` not found"))?;
+                b.settings.human_review = Some(crate::types::review::ReviewPolicy::Never);
+                b.rev += 1;
+                shared.store.save(&b).map_err(|e| format!("{e:#}"))
+            }
+        }
+    }
+
+    fn merges(&self, project: &str, backlog_item: &str) -> bool {
+        let Some((backlog, item)) = backlog_item.split_once('/') else { return false };
+        let Some(b) = self.view(project, backlog) else { return false };
+        let policy = b.items.get(item).and_then(|i| i.merge).unwrap_or(b.settings.merge);
+        matches!(policy, super::model::MergePolicy::Ask | super::model::MergePolicy::OnSuccess)
     }
 }
 

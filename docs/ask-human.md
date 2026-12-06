@@ -53,6 +53,25 @@ everything while the overseer is unavailable. See docs/overseer.md.
 
 The answer text is the chosen options joined by `; `, then `other: <text>` for free text.
 
+### Review questions
+
+A `human_review` pipeline step (see [design/human-review.md](design/human-review.md)) asks its
+person through an ordinary question: asker kind `review` (label `review R3 (run …)`), `direct` (never
+triaged by the overseer), `wait: false`. Its options are `Approve` (`Approve (merges)` when approving
+lets a backlog item merge), `Approve — no more reviews for <scope>` (only under the `until_waived`
+policy), and `Request changes` or, once the loop's change-request budget is used up, `Give up`; free
+text is the message. The context links the run page (`?review=R3`) and VS Code
+(`vscode://claude-forge.forge-vscode/review?...`).
+
+* Answering decides the review (free text alone = request changes). A decision made elsewhere (VS
+  Code, the run page) cancels the question.
+* **Dismissing does not decide the review**: the question goes away, the review stays open (in VS
+  Code and on the run page) and the explanation is added to it as a comment. Neither "later" nor
+  "can't do that" ever becomes a rejection.
+* The review step alone owns its execution's *waiting for you* flag and human wait time: asking,
+  answering or dismissing the question doesn't change them. Review questions never count as
+  `asker_gone`; when the review closes, its open question is cancelled.
+
 ## Storing
 
 `<project>/questions.jsonl` for a project's questions (Prime's and those of its runs),

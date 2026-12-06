@@ -53,6 +53,8 @@ crate::util::wire::string_enum! {
         Agent = "agent",
         /// A backlog item (failure or merge decision); see `Asker::backlog`.
         Backlog = "backlog",
+        /// A human review step (docs/design/human-review.md); see `Asker::review`.
+        Review = "review",
     }
 }
 
@@ -80,15 +82,18 @@ pub struct Asker {
     /// `<backlog id>/<item id>` of a backlog asker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backlog: Option<String>,
+    /// The review (`R<n>`) of a review step's question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
 }
 
 impl Asker {
     pub fn prime() -> Self {
-        Asker { kind: AskerKind::Prime, run_id: None, exec_id: None, worker: None, instance: None, backlog: None }
+        Asker { kind: AskerKind::Prime, run_id: None, exec_id: None, worker: None, instance: None, backlog: None, review: None }
     }
     /// The asker of a backlog item's question, shown as `backlog:<backlog>/<item>`.
     pub fn backlog(backlog: &str, item: &str) -> Self {
-        Asker { kind: AskerKind::Backlog, run_id: None, exec_id: None, worker: None, instance: None, backlog: Some(format!("{backlog}/{item}")) }
+        Asker { kind: AskerKind::Backlog, run_id: None, exec_id: None, worker: None, instance: None, backlog: Some(format!("{backlog}/{item}")), review: None }
     }
 
     pub fn is_prime(&self) -> bool {
@@ -102,6 +107,9 @@ impl Asker {
         }
         if let Some(b) = &self.backlog {
             return format!("backlog:{b}");
+        }
+        if let (Some(rv), Some(r)) = (&self.review, &self.run_id) {
+            return format!("review {rv} (run {r})");
         }
         match (&self.worker, &self.run_id) {
             // A role's worker: `coder` in the main workspace, `coder@coder/x` in a worktree.
@@ -714,7 +722,7 @@ mod tests {
     }
 
     fn agent(run: &str, exec: &str) -> Asker {
-        Asker { kind: AskerKind::Agent, run_id: Some(run.into()), exec_id: Some(exec.into()), worker: None, instance: None, backlog: None }
+        Asker { kind: AskerKind::Agent, run_id: Some(run.into()), exec_id: Some(exec.into()), worker: None, instance: None, backlog: None, review: None }
     }
 
     #[test]

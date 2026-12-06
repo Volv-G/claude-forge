@@ -23,7 +23,7 @@ this contract; neither needs changes to the types below.
 }
 ```
 
-* `source.kind`: `schedule | webhook | run | page | question | pin | backlog | manual | system`.
+* `source.kind`: `schedule | webhook | run | page | question | pin | backlog | improvement | review | manual | system`.
   `source.id` names the concrete source (run id, question id, page id, webhook
   id, schedule id, …).
 * `actor.kind`: `user | guest | agent | system`. `actor.name` is the user name,
@@ -55,6 +55,8 @@ Names in use:
 | `backlog.item.waiting` | the backlog driver, when an item waits for the user | the above + `question_id, reason (failure \| merge)` |
 | `backlog.paused` / `.resumed` / `.idle` / `.done` | the backlog driver | `backlog, reason, counts (items per status), cost_usd` - source `backlog/<backlog id>`, actor the user or agent that paused/resumed, else system. Edits emit nothing: the SSE stream and the audit log show them |
 | `improvement.report` / `improvement.applied` / `improvement.reverted` | the self-improvement reports, see [design/self-improvement.md](design/self-improvement.md), for reports and proposals of a project (not the all-projects scope) | `report_id, findings, proposals, estimated_savings {usd_per_week, minutes_per_week}` / `report_id, proposal_id, change (role_extras, role_model, type_default, prime_model, worker_context, pipeline or setting), title` - source `improvement/<report id>`, actor `system` for a report and the user who decided for applied/reverted |
+| `review.requested` / `review.decided` | the human review step, see [design/human-review.md](design/human-review.md), for reviews of a project | `review, project, run, title, round, policy` / `review, project, run, decision (approved \| approved_forward \| changes_requested \| given_up), by, via (vscode \| web \| question), converted` - source `review/<R id>`, actor system / the deciding user |
+| `review.waived` | "approve going forward" on a review | `scope (run \| backlog \| project), id, by, review` - source `review/<R id>`, actor the deciding user |
 | `trigger.fired` | the trigger system, on every firing | `trigger, name, source, outcome, run_id, reason` - source `system/<trigger id>`, carries `cause` |
 | `webhook.received` | webhooks (reserved) | request summary |
 | `schedule.tick` | schedules (reserved) | schedule-defined |

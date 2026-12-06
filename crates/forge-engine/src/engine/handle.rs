@@ -40,6 +40,11 @@ pub(super) struct RunCtx {
     pub(super) advisor: Arc<crate::advisor::Advisor>,
     /// Starts and controls the child runs of sub-pipeline nodes.
     pub(super) children: Arc<dyn ChildRuns>,
+    /// Human reviews: the store, policies and deciding.
+    pub(super) reviews: Arc<ReviewHost>,
+    /// Poked when a node starts or stops waiting only for a human, so `drive_run` checks
+    /// whether the run is parked.
+    pub(super) park_check: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Debug, Clone)]

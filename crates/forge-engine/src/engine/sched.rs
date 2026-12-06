@@ -415,6 +415,28 @@ impl Sched {
         }
     }
 
+    /// For a `human_review` node: can every `any` node that consumes its `feedback` still fire
+    /// from that input? (Not wired at all: yes.)
+    pub(super) fn feedback_room(&self, id: &str) -> FeedbackRoom {
+        let mut room = FeedbackRoom::default();
+        if self.nodes.get(id).is_none_or(|n| n.rn.kind != NodeKind::HumanReview) {
+            return room;
+        }
+        for (any_id, n) in &self.nodes {
+            let NodeImpl::Any(a) = &n.rn.imp else { continue };
+            for def in &n.rn.inputs {
+                let InputSource::Wire(w) = &def.source else { continue };
+                if w.node == id && w.output == "feedback" {
+                    room.rounds = room.rounds.max(if a.is_exempt(&def.name) { a.max_exempt() } else { a.max_activations });
+                    if !self.can_fire_from(any_id, &def.name) {
+                        room.open = false;
+                    }
+                }
+            }
+        }
+        room
+    }
+
     pub(super) fn plan_any(&self, id: &str) -> Step {
         let n = &self.nodes[id];
         let mut skip_enabled: Option<String> = None;

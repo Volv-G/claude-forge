@@ -86,6 +86,9 @@ pub struct BacklogSettings {
     /// When merging a worktree hits rebase conflicts, let the item's role resolve them once
     /// (a worker run in the worktree) before asking the user (docs/design/backlog.md, 6.3).
     pub auto_resolve_conflicts: bool,
+    /// Human review policy of the items' runs (docs/design/human-review.md section 7); unset
+    /// (`null`) inherits the project's.
+    pub human_review: Option<crate::types::review::ReviewPolicy>,
 }
 
 impl Default for BacklogSettings {
@@ -102,6 +105,7 @@ impl Default for BacklogSettings {
             notify: NotifyLevel::All,
             yield_to_interactive: true,
             auto_resolve_conflicts: true,
+            human_review: None,
         }
     }
 }

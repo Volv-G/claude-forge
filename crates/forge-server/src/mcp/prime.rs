@@ -403,6 +403,7 @@ impl Ctx {
             resolved: None,
             resolved_source: None,
             parent: None,
+            backlog_item: None,
         };
         let run = self.s.engine.start_run(req).map_err(|e| e.to_string())?;
         self.s.chat.log_run_started(&self.project, &run.id, &run.pipeline_name, run.label.clone());
@@ -485,6 +486,7 @@ impl Ctx {
             resolved: None,
             resolved_source: None,
             parent: None,
+            backlog_item: None,
         };
         let run = self.s.engine.start_run(req).map_err(|e| match e {
             forge_engine::EngineError::Invalid { message, diagnostics } if !diagnostics.is_empty() => format!(

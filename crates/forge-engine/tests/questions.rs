@@ -23,7 +23,7 @@ async fn answer_for_a_gone_worker_is_queued_in_its_memory() {
     let p = engine.projects().create("Demo", None, &root, None).unwrap();
     engine.projects().define_worker(&p.id, WorkerDefaults { role: "r".into(), ..Default::default() }, "coder").unwrap();
 
-    let asker = Asker { kind: "agent".into(), run_id: Some("gone-run".into()), exec_id: Some("dev#1".into()), worker: Some("coder".into()), instance: Some(String::new()), backlog: None };
+    let asker = Asker { kind: "agent".into(), run_id: Some("gone-run".into()), exec_id: Some("dev#1".into()), worker: Some("coder".into()), instance: Some(String::new()), backlog: None, review: None };
     let n = NewQuestion { question: "Tabs or spaces?".into(), options: vec!["tabs".into(), "spaces".into()], allow_free_text: true, wait: false, ..Default::default() };
     let (q, pending) = engine.questions().ask(Some(p.id.clone()), Some("gone-run".into()), asker.clone(), &n).unwrap();
     assert!(pending.is_none());
@@ -85,7 +85,7 @@ async fn scopes_do_not_share_ids_and_concurrent_asks_get_distinct_ids() {
     .unwrap();
     let p = engine.projects().create("Demo", None, &root, None).unwrap();
     let n = NewQuestion { question: "Which?".into(), allow_free_text: true, wait: false, ..Default::default() };
-    let asker = Asker { kind: "agent".into(), run_id: None, exec_id: None, worker: None, instance: None, backlog: None };
+    let asker = Asker { kind: "agent".into(), run_id: None, exec_id: None, worker: None, instance: None, backlog: None, review: None };
 
     let mut threads = Vec::new();
     for _ in 0..4 {
@@ -124,7 +124,7 @@ async fn backlog_questions_are_never_shown_as_gone() {
     let p = engine.projects().create("Demo", None, &root, None).unwrap();
     let n = NewQuestion { question: "Retry, skip or stop?".into(), options: vec!["retry".into(), "skip".into()], wait: false, ..Default::default() };
     engine.questions().ask(Some(p.id.clone()), None, Asker::backlog("release", "e2e"), &n).unwrap();
-    let gone = Asker { kind: "agent".into(), run_id: Some("gone-run".into()), exec_id: Some("x#1".into()), worker: None, instance: None, backlog: None };
+    let gone = Asker { kind: "agent".into(), run_id: Some("gone-run".into()), exec_id: Some("x#1".into()), worker: None, instance: None, backlog: None, review: None };
     engine.questions().ask(Some(p.id.clone()), Some("gone-run".into()), gone, &n).unwrap();
 
     let views = engine.question_views(&p.id, None);

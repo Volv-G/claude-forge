@@ -502,6 +502,7 @@ impl Driver {
                         worktree,
                         created_by: Some(created_by),
                         origin: Some(RunOrigin::Backlog),
+                        backlog_item: Some(format!("{}/{}", self.b.id, item.id)),
                         ..Default::default()
                     })
                     .map_err(|e| e.to_string())
@@ -1616,6 +1617,12 @@ fn merge_settings(cur: &BacklogSettings, patch: &Value) -> Result<BacklogSetting
     for (k, val) in p {
         if !o.contains_key(k) {
             return Err(format!("unknown setting `{k}`"));
+        }
+        // `human_review` takes the policy names; `""`/`inherit` (or null) inherit the project's.
+        if let (true, Some(s)) = (k == "human_review", val.as_str()) {
+            let p = crate::types::review::ReviewPolicy::parse(s)?;
+            o.insert(k.clone(), serde_json::to_value(p).unwrap_or(Value::Null));
+            continue;
         }
         o.insert(k.clone(), val.clone());
     }

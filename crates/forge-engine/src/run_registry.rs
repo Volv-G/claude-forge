@@ -527,6 +527,9 @@ mod tests {
             outputs: Value::Null,
             executions: IndexMap::new(),
             insights_scope: None,
+            review_policy: None,
+            backlog_item: None,
+            base_commit: None,
             parent: None,
         }
     }

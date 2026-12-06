@@ -58,11 +58,14 @@ mod shared;
 mod toolchain;
 pub use toolchain::ToolchainInfo;
 pub use shared::SharedDeleted;
+mod review;
 #[cfg(test)]
 mod tests;
 
 pub use handle::{ExecSink};
 pub use agent_mcp::{HUMAN_MCP_SERVER, HUMAN_TOOL, KNOWLEDGE_TOOLS, INVESTIGATOR_TOOLS, OPTIMIZER_TOOLS};
+pub use review::{ReviewPolicyHooks, VSCODE_EXTENSION_ID};
+use review::*;
 use handle::*;
 use sched::*;
 use drive::*;
@@ -137,6 +140,10 @@ pub struct StartRunRequest {
     /// A child run: the run and sub-pipeline execution starting it. Set by the engine, never from the body.
     #[serde(skip)]
     pub parent: Option<RunParent>,
+    /// `<backlog>/<item>` of a run a backlog starts. Set by the backlog (and inherited by child
+    /// runs), never from the body.
+    #[serde(skip)]
+    pub backlog_item: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -184,6 +191,8 @@ struct Inner {
     advisor: RwLock<Arc<crate::advisor::Advisor>>,
     /// Excerpts handed out per run (the analysis agent's limit).
     excerpts: Mutex<HashMap<String, u32>>,
+    /// Human reviews (docs/design/human-review.md).
+    reviews: Arc<ReviewHost>,
 }
 
 /// Pipelines shipped inside the binary, `(name, yaml)`: the knowledge pipelines and the
@@ -229,12 +238,21 @@ impl Engine {
         let registry = Arc::new(RunRegistry::new(store.clone()));
         let worktrees = crate::worktrees::WorktreeManager::new(projects.clone(), config.data_dir.clone(), registry.clone());
         let run_questions = RunQuestions::install(questions.clone(), projects.clone(), registry.clone(), events.clone());
+        let reviews = ReviewHost::new(
+            crate::reviews::ReviewStore::new(projects.clone(), &config.data_dir),
+            questions.clone(),
+            registry.clone(),
+            projects.clone(),
+            events.clone(),
+            config.data_dir.clone(),
+        );
         let pins = crate::pins::Pins::new(projects.clone(), events.clone(), config.data_dir.clone());
         let improvements = Arc::new(crate::insights::ReportStore::new(projects.clone(), config.data_dir.clone()));
         let advisor = Arc::new(crate::advisor::Advisor::new(Arc::new(crate::advisor::RulesAdvisor), None, crate::advisor::DecisionLog::new(config.data_dir.clone())));
         advisor.seed(&projects.list().into_iter().map(|p| p.id).collect::<Vec<_>>());
         let shared = Arc::new(crate::shared_library::SharedLibrary::new(&config.data_dir));
         let inner = Arc::new(Inner {
+            reviews,
             advisor: RwLock::new(advisor),
             improvements,
             excerpts: Mutex::new(HashMap::new()),
@@ -259,7 +277,86 @@ impl Engine {
         let engine = Engine { inner };
         engine.install_improvement_observer();
         engine.load_existing_runs();
+        engine.cancel_orphan_reviews();
         Ok(engine)
+    }
+
+    // -- human reviews (docs/design/human-review.md) -------------------------
+
+    /// The reviews store.
+    pub fn reviews(&self) -> &Arc<crate::reviews::ReviewStore> {
+        &self.inner.reviews.reviews
+    }
+
+    /// This Forge's instance id (the marker written into a checkout under review).
+    pub fn instance_id(&self) -> &str {
+        &self.inner.reviews.instance_id
+    }
+
+    /// Install what the engine asks the backlog about policies (the backlog manager does).
+    pub fn set_review_policy_hooks(&self, hooks: Arc<dyn ReviewPolicyHooks>) {
+        self.inner.reviews.set_hooks(hooks);
+    }
+
+    /// Decide an open review: the single entry point for REST, questions and VS Code.
+    pub fn decide_review(&self, scope: &str, id: &str, decision: crate::reviews::Decision, message: Option<String>, actor: &str, via: &str) -> Result<crate::reviews::Review, crate::reviews::ReviewError> {
+        self.inner.reviews.decide(scope, id, decision, message, actor, via)
+    }
+
+    /// The options a review offers (the labels of its question).
+    pub fn review_options(&self, review: &crate::reviews::Review) -> Vec<String> {
+        self.inner.reviews.options(review)
+    }
+
+    /// The changed files of a change review (empty for a document).
+    pub fn review_files(&self, review: &crate::reviews::Review) -> Result<Vec<crate::reviews::ChangedFile>, crate::reviews::ReviewError> {
+        self.inner.reviews.files_of(review)
+    }
+
+    /// The policy a review step of this run would get now (its `human_review` argument as the input).
+    pub fn review_policy(&self, run_id: &str) -> Result<crate::types::review::ResolvedPolicy, EngineError> {
+        let h = self.inner.registry.handle(run_id)?;
+        let input = h.state.lock().unwrap().arguments.get("human_review").and_then(Value::as_str).map(String::from);
+        Ok(self.inner.reviews.resolve_policy(run_id, input.as_deref()))
+    }
+
+    /// Set (`None`: clear) the human review policy of a run family, on its root run.
+    pub fn set_run_review_policy(&self, run_id: &str, policy: Option<crate::types::review::ReviewPolicy>, actor: &str) -> Result<RunSummary, EngineError> {
+        let root = self.inner.reviews.set_run_policy(run_id, policy, actor)?;
+        Ok(self.inner.registry.handle(&root)?.state.lock().unwrap().summary())
+    }
+
+    /// The root of a run's family (the top-most ancestor).
+    pub fn root_run(&self, run_id: &str) -> String {
+        self.inner.reviews.root_run(run_id)
+    }
+
+    /// Does the run's pipeline (or one it runs as a sub-pipeline) have a `human_review` node?
+    pub fn has_review_step(&self, run: &Run) -> bool {
+        let library: FileLibrary = match run.project_id.as_deref() {
+            Some(p) => self.project_library(p),
+            None => self.library(),
+        };
+        fn walk(spec: &ComponentSpec, lib: &FileLibrary, depth: usize) -> bool {
+            let Ok((nodes, _)) = spec.as_graph() else { return false };
+            nodes.values().any(|n| {
+                n.human_review.is_some()
+                    || n.component.as_deref().and_then(|c| lib.get(c)).is_some_and(|c| c.body.human_review.is_some())
+                    || (depth < forge_pipeline::validate::MAX_PIPELINE_DEPTH && n.pipeline.as_deref().and_then(|p| lib.get(p)).is_some_and(|p| walk(&p, lib, depth + 1)))
+            })
+        }
+        walk(&run.spec, &library, 0)
+    }
+
+    /// After loading the runs: open reviews of runs that are gone or not running are cancelled.
+    fn cancel_orphan_reviews(&self) {
+        let mut scopes: Vec<String> = self.inner.projects.list().into_iter().map(|p| p.id).collect();
+        for h in self.inner.registry.handles() {
+            if h.project_id.is_none() {
+                scopes.push(crate::reviews::ReviewStore::scope_of(None, &h.id));
+            }
+        }
+        self.inner.reviews.cancel_orphans(&scopes);
     }
 
     // -- ask a human -------------------------------------------------------
@@ -786,6 +883,7 @@ impl Engine {
             insights_scope,
             parent: req.parent.clone(),
             toolchain: None,
+            backlog_item: req.backlog_item.clone().filter(|b| !b.trim().is_empty()),
         })
     }
 
@@ -819,7 +917,16 @@ impl Engine {
 
     /// Build, register and spawn a planned run (needs a tokio runtime).
     pub fn launch(&self, plan: RunPlan) -> Run {
-        let RunPlan { project, library, pipeline_name, pipeline_source, spec, arguments, worktree, workspace, label, created_by, origin, trigger, insights_scope, parent, toolchain } = plan;
+        let RunPlan { project, library, pipeline_name, pipeline_source, spec, arguments, worktree, workspace, label, created_by, origin, trigger, insights_scope, parent, toolchain, backlog_item } = plan;
+        // A child run belongs to its parent's backlog item and shares its base commit.
+        let parent_run = parent.as_ref().and_then(|p| self.inner.registry.find(&p.run_id)).map(|h| {
+            let st = h.state.lock().unwrap();
+            (st.backlog_item.clone(), st.base_commit.clone())
+        });
+        let (backlog_item, base_commit) = match parent_run {
+            Some((item, base)) => (item.or(backlog_item), base),
+            None => (backlog_item, crate::reviews::git::head_commit(&workspace)),
+        };
         let id = format!("{}-{:04x}", Utc::now().format("%Y%m%d-%H%M%S"), rand::random::<u16>());
         let mut root = Execution::new(ROOT_EXECUTION_ID.into(), None, ROOT_EXECUTION_ID.into(), pipeline_name.clone(), ExecKind::Pipeline);
         root.status = ExecStatus::Running;
@@ -851,6 +958,9 @@ impl Engine {
             outputs: Value::Null,
             executions,
             insights_scope,
+            review_policy: None,
+            backlog_item,
+            base_commit,
             parent,
         };
         let handle = RunHandle::new(run.clone(), self.inner.registry.persister(), self.inner.global.clone());
@@ -881,6 +991,8 @@ impl Engine {
             insights_projects,
             advisor: self.inner.advisor.read().unwrap().clone(),
             children: Arc::new(EngineChildren(Arc::downgrade(&self.inner))),
+            reviews: self.inner.reviews.clone(),
+            park_check: Arc::new(tokio::sync::Notify::new()),
         });
         if let Some(tc) = &toolchain {
             // Once per run, on the root execution: which commands its nodes get, and from where.
@@ -929,6 +1041,7 @@ pub struct RunPlan {
     /// The project's effective toolchain at the final placement ([`Engine::finish_placement`]); `None`
     /// for project-less runs and plans that only `plan_run` made.
     toolchain: Option<crate::toolchain::EffectiveToolchain>,
+    backlog_item: Option<String>,
 }
 
 fn dunce_canonicalize(p: &Path) -> PathBuf {

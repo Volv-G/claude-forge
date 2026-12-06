@@ -246,6 +246,9 @@ pub struct Project {
     /// or passwords here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_context: Option<String>,
+    /// Human review policy of the project's runs (docs/design/human-review.md section 7); unset = `never`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_review: Option<crate::types::review::ReviewPolicy>,
     /// Model settings: per-type defaults and the optimizer's mode (docs/design/self-improvement.md).
     #[serde(default, skip_serializing_if = "crate::types::models::ModelSettings::is_default")]
     pub models: crate::types::models::ModelSettings,
@@ -365,6 +368,8 @@ pub struct ProjectPatch {
     /// `{auto_recall?, k?}`.
     pub knowledge: Option<serde_json::Value>,
     pub worker_context: Option<String>,
+    /// Human review policy (`always`, `until_waived`, `never`); empty or `inherit` clears it.
+    pub human_review: Option<String>,
     /// `{type_defaults?: {<type>: {model?, effort?} | null}, selection?, allowed?}`: `type_defaults` entries
     /// are merged (`null` or `{}` removes one), `allowed` replaces the list.
     pub models: Option<serde_json::Value>,
@@ -705,6 +710,7 @@ impl ProjectStore {
             git_identity: None,
             knowledge: Default::default(),
             worker_context: None,
+            human_review: None,
             models: Default::default(),
             library: Default::default(),
             toolchain: Default::default(),
@@ -759,6 +765,10 @@ impl ProjectStore {
             Some(e) => Some(crate::types::models::normalize_effort(e).map_err(invalid)?),
             None => None,
         };
+        let human_review = match &patch.human_review {
+            Some(p) => Some(crate::types::review::ReviewPolicy::parse(p).map_err(invalid)?),
+            None => None,
+        };
         {
             let m = prime_model.clone().unwrap_or_else(|| current.prime.model.clone());
             let e = prime_effort.clone().unwrap_or_else(|| current.prime.effort.clone());
@@ -811,6 +821,9 @@ impl ProjectStore {
             }
             if let Some(c) = worker_context {
                 proj.worker_context = c;
+            }
+            if let Some(p) = human_review {
+                proj.human_review = p;
             }
             if let Some((a, k)) = knowledge {
                 if let Some(a) = a {

@@ -420,6 +420,7 @@ async fn run_headless(pipeline: String, args: Vec<String>, verbose: bool, engine
         resolved: None,
         resolved_source: None,
         parent: None,
+        backlog_item: None,
     };
     let run = match engine.start_run(req) {
         Ok(r) => r,
