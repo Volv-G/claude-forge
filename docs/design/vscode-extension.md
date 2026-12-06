@@ -1,6 +1,12 @@
 # VS Code extension: ask Prime about code
 
-Status: design, round 1.
+Status: implemented (steps 1-8 below). Decisions on the open questions: keybinding `ctrl+alt+q` /
+`cmd+alt+q`; no scripted screenshot of VS Code (and the Forge-side screenshots of the tokens dialog
+and the quote card are not generated yet); default token expiry 90 days, "never" allowed; the CI job
+runs on ubuntu only. Differences from the text below: a whole-file question sends one range over all
+lines (with code up to the cap) rather than no ranges; Prime's text puts the `path:lines` line before
+each fenced block instead of a comment inside it; the UI also accepts deep links whose `?msg=` arrived
+percent-encoded (VS Code may encode URL fragments).
 
 ## Problem
 
