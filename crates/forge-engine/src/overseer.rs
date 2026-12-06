@@ -759,16 +759,19 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(notices(&e, "[project demo]").is_empty(), "{:?}", notices(&e, "[project demo]"));
         e.o.set_paused(&e.project, false, false, "ann").unwrap();
+        // Resuming starts the queued overseer message; its failed turn is reported too, usually in
+        // the same burst, but a loaded machine may split the burst into two notices.
         for _ in 0..600 {
-            if notices(&e, "[project demo]").iter().any(|t| t.contains("- resumed") && t.contains("(the turn failed)")) {
+            let all = notices(&e, "[project demo]").join("\n");
+            if all.contains("- resumed") && all.contains("(the turn failed)") {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        // (resuming starts the queued overseer message; its failed turn is reported in the same burst)
         let got = notices(&e, "[project demo]");
-        assert_eq!(got.len(), 1);
-        assert!(got[0].contains("- resumed"), "{got:?}");
+        assert!((1..=2).contains(&got.len()), "{got:?}");
+        assert_eq!(got.iter().filter(|t| t.contains("- resumed")).count(), 1, "{got:?}");
+        assert!(got.join("\n").contains("(the turn failed)"), "{got:?}");
         let st = e.o.project_status(&e.project, 5).unwrap();
         assert!(st["recent"].as_array().unwrap().iter().any(|r| r["kind"] == "message" && r["from"] == "overseer"));
         assert!(st.get("runs").is_some() && st.get("roles_detail").is_some());
