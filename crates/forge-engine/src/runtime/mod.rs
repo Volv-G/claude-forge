@@ -7,6 +7,7 @@
 //! trait.
 
 pub mod claude_code;
+pub mod usage_limit;
 
 use crate::model::{AgentInfo, LogBody};
 use futures::future::BoxFuture;
@@ -79,6 +80,20 @@ pub enum AgentError {
     Failed(String),
     /// The session to resume does not exist (any more); the message is what the runtime said.
     MissingSession(String),
+    /// The account hit a usage limit. `partial` is the result of the session as far as it got (session id,
+    /// costs, turns) when there was a `result` event, so the caller can resume it and count its cost.
+    UsageLimit { limit: crate::types::usage_limit::UsageLimit, partial: Option<Box<AgentResult>> },
+}
+
+impl AgentError {
+    /// The error as text, for callers that report any error the same way.
+    pub fn message(&self) -> String {
+        match self {
+            AgentError::Cancelled => "cancelled".into(),
+            AgentError::Failed(m) | AgentError::MissingSession(m) => m.clone(),
+            AgentError::UsageLimit { limit, .. } => limit.failure_text(),
+        }
+    }
 }
 
 /// Where a runtime reports a session: an execution of a run, or a project chat.

@@ -411,7 +411,7 @@ async fn run_with_turn_enforcement(ctx: &RunCtx, exec_id: &str, sink: &ExecSink,
         (None, _) if enforce => {
             let why = match &result {
                 Err(AgentError::Cancelled) => "stopped before it finished".to_string(),
-                Err(AgentError::Failed(m) | AgentError::MissingSession(m)) => m.clone(),
+                Err(e @ (AgentError::Failed(_) | AgentError::MissingSession(_) | AgentError::UsageLimit { .. })) => e.message(),
                 Ok(r) => format!("ended with `{}`", r.subtype),
             };
             Some(TurnStatus::finished(if matches!(result, Err(AgentError::Cancelled)) { TurnState::Interrupted } else { TurnState::Unfinished }, why, turn_ctx.started_at.unwrap_or_else(Utc::now), turn_ctx.retries, false))
@@ -425,7 +425,7 @@ async fn run_with_turn_enforcement(ctx: &RunCtx, exec_id: &str, sink: &ExecSink,
 fn map_result(result: Result<crate::runtime::AgentResult, AgentError>, attempts_cost: f64, has_schema: bool, declared: &[OutputSpec]) -> Outcome {
     match result {
         Err(AgentError::Cancelled) => Outcome::cancelled(),
-        Err(AgentError::Failed(msg) | AgentError::MissingSession(msg)) => Outcome::failed(Value::Null, msg),
+        Err(e @ (AgentError::Failed(_) | AgentError::MissingSession(_) | AgentError::UsageLimit { .. })) => Outcome::failed(Value::Null, e.message()),
         Ok(r) => {
             let mut outputs = Map::new();
             outputs.insert("result".into(), r.result.clone().map(Value::String).unwrap_or(Value::Null));

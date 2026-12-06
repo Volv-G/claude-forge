@@ -44,11 +44,7 @@ pub fn parse_cron(expr: &str) -> Result<Cron, String> {
         .map_err(|e| format!("invalid cron `{expr}`: {e}"))
 }
 
-/// The server's local IANA zone (UTC when it can't be determined).
-pub fn local_tz() -> Tz {
-    static TZ: OnceLock<Tz> = OnceLock::new();
-    *TZ.get_or_init(|| iana_time_zone::get_timezone().ok().and_then(|n| n.parse().ok()).unwrap_or(Tz::UTC))
-}
+pub use crate::util::time::local_tz;
 
 pub fn parse_tz(name: Option<&str>) -> Result<Tz, String> {
     match name.map(str::trim).filter(|n| !n.is_empty()) {

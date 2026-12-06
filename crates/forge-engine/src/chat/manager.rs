@@ -922,7 +922,8 @@ impl ChatManager {
                     resume = None;
                     fork = false;
                 }
-                Err(AgentError::Failed(msg) | AgentError::MissingSession(msg)) => {
+                Err(e @ (AgentError::Failed(_) | AgentError::MissingSession(_) | AgentError::UsageLimit { .. })) => {
+                    let msg = e.message();
                     chat.notice(format!("{} failed: {msg}", kind.who()), "error", None);
                     outcome = AttemptOutcome::Failed(msg);
                     break;

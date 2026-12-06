@@ -8,9 +8,13 @@
 //! * Declared outputs are requested through `--json-schema`; the validated
 //!   object arrives as `structured_output` on the `result` event.
 
+use super::usage_limit;
 use super::{AgentError, AgentIo, AgentMessage, AgentRequest, AgentResult, AgentRuntime, PromptImage};
 use crate::model::LogBody;
 use crate::process;
+use crate::types::usage_limit::{LimitScope, UsageLimit};
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use futures::future::BoxFuture;
 use futures::FutureExt;
 use serde_json::{json, Value};
@@ -333,6 +337,10 @@ impl AgentRuntime for ClaudeCodeRuntime {
             let mut costs = super::ResultCosts::default();
             let mut session_id = new_session_id.clone().or(req.resume.clone());
             let mut input_open = true;
+            let mut watch = LimitWatch::default();
+            // The usage limit the last result amounts to, if any.
+            let mut limit: Option<UsageLimit> = None;
+            let local = crate::util::time::local_tz();
 
             loop {
                 // NB: `buf` is only cleared after a complete line was consumed:
@@ -385,6 +393,9 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                 let id = id.to_string();
                                 sink.update_agent(|a| a.session_id = Some(id));
                             }
+                        }
+                        if let Some(warning) = watch.observe(&ev, Utc::now(), local) {
+                            sink.log(LogBody::System { text: warning });
                         }
                         match ev.get("type").and_then(Value::as_str) {
                             Some("system") => {
@@ -486,6 +497,12 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     a.cost_usd += cost;
                                     a.num_turns = turns;
                                 });
+                                // A limit reads like an ordinary (successful) result: tell it apart.
+                                limit = watch.verdict(r.result.as_deref(), Utc::now(), local);
+                                watch = LimitWatch::default();
+                                if let Some(l) = &limit {
+                                    sink.log(LogBody::System { text: l.log_line() });
+                                }
                                 last_result = Some(r);
                                 // The turn is over. Close stdin so the session ends.
                                 // Claude Code folds follow-ups sent mid-turn into the
@@ -531,7 +548,10 @@ impl AgentRuntime for ClaudeCodeRuntime {
                 // The cost of everything this process reported, not only of the last result.
                 Some(mut r) => {
                     r.cost_usd = costs.total;
-                    Ok(r)
+                    match limit {
+                        Some(limit) => Err(AgentError::UsageLimit { limit, partial: Some(Box::new(r)) }),
+                        None => Ok(r),
+                    }
                 }
                 None => {
                     let tail: Vec<String> = stderr_tail.lock().unwrap().iter().cloned().collect();
@@ -547,9 +567,77 @@ impl AgentRuntime for ClaudeCodeRuntime {
     }
 }
 
-/// A failure of the process: a resumed session that does not exist is told apart by what
-/// Claude Code printed.
+
+/// Collects the usage-limit signals of one session while its stream is read
+/// (docs/design/usage-limits.md, section 4.4). Pure, so it is tested with recorded lines.
+#[derive(Default)]
+struct LimitWatch {
+    /// A `rate_limit_event` with status `rejected`: the best source (exact time and scope).
+    event: Option<UsageLimit>,
+    /// A synthetic assistant message (`model: "<synthetic>"` or `error: "rate_limit"`) that reads as a limit.
+    synthetic: Option<UsageLimit>,
+}
+
+impl LimitWatch {
+    /// Look at one stream-json event. Returns a line to log, if any (a warning before the limit).
+    fn observe(&mut self, ev: &Value, now: DateTime<Utc>, local: Tz) -> Option<String> {
+        match ev.get("type").and_then(Value::as_str) {
+            Some("rate_limit_event") => {
+                let info = ev.get("rate_limit_info")?;
+                let scope = LimitScope::from_rate_limit_type(info.get("rateLimitType").and_then(Value::as_str).unwrap_or(""));
+                match info.get("status").and_then(Value::as_str) {
+                    Some("rejected") => {
+                        let resets_at = info.get("resetsAt").and_then(Value::as_i64).and_then(usage_limit::from_unix).and_then(|t| usage_limit::sane_reset(t, now));
+                        self.event = Some(UsageLimit { scope, resets_at, tz: None, message: format!("Claude {} limit reached", scope.label()) });
+                        None
+                    }
+                    Some("allowed_warning") => Some(format!("approaching the Claude {} limit", scope.label())),
+                    _ => None,
+                }
+            }
+            Some("assistant") => {
+                let synthetic = ev.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>") || ev.get("error").and_then(Value::as_str) == Some("rate_limit");
+                if synthetic {
+                    let text: Vec<&str> = ev
+                        .pointer("/message/content")
+                        .and_then(Value::as_array)
+                        .map(|blocks| blocks.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect())
+                        .unwrap_or_default();
+                    if let Some(l) = usage_limit::parse_limit_text(&text.join("\n"), now, local) {
+                        self.synthetic = Some(l);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// At a `result` event: is the session's end a usage limit?
+    fn verdict(&self, result_text: Option<&str>, now: DateTime<Utc>, local: Tz) -> Option<UsageLimit> {
+        let text = result_text.and_then(|t| usage_limit::parse_limit_text(t, now, local)).or_else(|| self.synthetic.clone());
+        match (text, &self.event) {
+            (Some(mut t), Some(e)) => {
+                t.scope = e.scope;
+                if e.resets_at.is_some() {
+                    t.resets_at = e.resets_at;
+                }
+                Some(t)
+            }
+            (Some(t), None) => Some(t),
+            (None, Some(e)) => Some(e.clone()),
+            (None, None) => None,
+        }
+    }
+}
+
+/// A failure of the process: a resumed session that does not exist and a usage limit (older CLI
+/// versions print it and exit) are told apart by what Claude Code printed.
 fn classify_failure(msg: String) -> AgentError {
+    let (now, local) = (Utc::now(), crate::util::time::local_tz());
+    if let Some(limit) = msg.lines().find_map(|l| usage_limit::parse_limit_text(l, now, local)) {
+        return AgentError::UsageLimit { limit, partial: None };
+    }
     let m = msg.to_ascii_lowercase();
     if m.contains("no conversation found") || m.contains("session not found") {
         AgentError::MissingSession(msg)
@@ -576,6 +664,65 @@ mod tests {
         assert!(matches!(classify_failure("agent exited (exit code: 1) without a result:\nError: No conversation found with session ID: x".into()), AgentError::MissingSession(_)));
         assert!(matches!(classify_failure("Session not found".into()), AgentError::MissingSession(_)));
         assert!(matches!(classify_failure("agent exited (exit code: 1) without a result".into()), AgentError::Failed(_)));
+    }
+
+    #[test]
+    fn a_usage_limit_on_stderr_is_told_apart() {
+        let e = classify_failure("agent exited (exit code: 1) without a result:\nClaude AI usage limit reached|1796602800".into());
+        assert!(matches!(e, AgentError::UsageLimit { partial: None, ref limit } if limit.scope == LimitScope::Other), "{e:?}");
+        let e = classify_failure("agent exited (exit code: 1) without a result:\nI've hit your 5-hour limit before".into());
+        assert!(matches!(e, AgentError::Failed(_)));
+    }
+
+    /// Feeds recorded stream-json lines to a watch and returns its verdict at the result.
+    fn watch_lines(lines: &[&str]) -> (Option<UsageLimit>, Vec<String>) {
+        let now = DateTime::parse_from_rfc3339("2026-12-06T18:00:00Z").unwrap().with_timezone(&Utc);
+        let mut w = LimitWatch::default();
+        let mut logged = Vec::new();
+        let mut verdict = None;
+        for l in lines {
+            let ev: Value = serde_json::from_str(l).unwrap();
+            if ev["type"] == "result" {
+                verdict = w.verdict(ev["result"].as_str(), now, chrono_tz::UTC);
+            } else if let Some(line) = w.observe(&ev, now, chrono_tz::UTC) {
+                logged.push(line);
+            }
+        }
+        (verdict, logged)
+    }
+
+    const LIMIT_RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0,"session_id":"s1","result":"You've hit your 5-hour limit · resets 1pm (America/Los_Angeles)"}"#;
+    const SYNTHETIC: &str = r#"{"type":"assistant","session_id":"s1","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"You've hit your 5-hour limit · resets 1pm (America/Los_Angeles)"}]},"error":"rate_limit"}"#;
+    const REJECTED: &str = r#"{"type":"rate_limit_event","session_id":"s1","rate_limit_info":{"status":"rejected","resetsAt":1796602800,"rateLimitType":"seven_day_opus"}}"#;
+    const WARNING: &str = r#"{"type":"rate_limit_event","session_id":"s1","rate_limit_info":{"status":"allowed_warning","resetsAt":1796602800,"rateLimitType":"five_hour"}}"#;
+    const ORDINARY: &str = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":3,"total_cost_usd":0.2,"session_id":"s1","result":"Done. Note that the 5-hour limit reached its threshold yesterday; you've hit your limit only when the banner says so."}"#;
+
+    #[test]
+    fn limit_watch_reads_the_signals_of_a_stream() {
+        let reset_text = DateTime::parse_from_rfc3339("2026-12-06T21:00:00Z").unwrap().with_timezone(&Utc);
+        let reset_event = DateTime::from_timestamp(1796602800, 0).unwrap();
+        // The event and the text: time and scope come from the event.
+        let (v, _) = watch_lines(&[REJECTED, SYNTHETIC, LIMIT_RESULT]);
+        let v = v.unwrap();
+        assert_eq!((v.scope, v.resets_at), (LimitScope::WeeklyOpus, Some(reset_event)));
+        assert!(v.message.starts_with("You've hit your 5-hour limit"));
+        // The result text only.
+        let (v, _) = watch_lines(&[LIMIT_RESULT]);
+        let v = v.unwrap();
+        assert_eq!((v.scope, v.resets_at, v.tz.as_deref()), (LimitScope::FiveHour, Some(reset_text), Some("America/Los_Angeles")));
+        // The synthetic assistant message, with an empty result.
+        let empty = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0,"session_id":"s1","result":""}"#;
+        let (v, _) = watch_lines(&[SYNTHETIC, empty]);
+        assert_eq!(v.unwrap().resets_at, Some(reset_text));
+        // A rejected event alone counts too.
+        let (v, _) = watch_lines(&[REJECTED, empty]);
+        assert_eq!(v.unwrap().scope, LimitScope::WeeklyOpus);
+        // A warning only logs a line.
+        let (v, logged) = watch_lines(&[WARNING, ORDINARY]);
+        assert!(v.is_none());
+        assert_eq!(logged, ["approaching the Claude 5-hour limit"]);
+        // An ordinary result that talks about limits is no limit.
+        assert!(watch_lines(&[ORDINARY]).0.is_none());
     }
 
     #[test]
