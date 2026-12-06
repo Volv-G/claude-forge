@@ -256,6 +256,9 @@ pub struct SubRunInfo {
     /// An execution of the child waits for a human.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_human: bool,
+    /// The child is parked: it only waits for a human (docs/design/human-review.md section 6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parked: bool,
     #[serde(default)]
     pub cost_usd: f64,
     /// Child run ids of earlier attempts (retries), oldest first.
@@ -396,9 +399,59 @@ pub struct Run {
     /// main-workspace change under review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_commit: Option<String>,
+    /// Set while the run only waits for a human: its scheduler state, so it survives a
+    /// restart (docs/design/human-review.md section 6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked: Option<Checkpoint>,
     /// A child run: the run and sub-pipeline execution that started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<RunParent>,
+}
+
+/// The scheduler state of a parked run (written only while nothing but human waits is live).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub at: DateTime<Utc>,
+    pub seq: u64,
+    pub vals: Vec<CheckpointVal>,
+    pub nodes: IndexMap<String, NodeCheckpoint>,
+}
+
+/// The latest value of one output (`value: None` = skipped).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckpointVal {
+    pub node: String,
+    pub output: String,
+    #[serde(default)]
+    pub value: Option<Value>,
+    #[serde(default)]
+    pub stamp: std::collections::BTreeMap<String, u32>,
+    pub seq: u64,
+}
+
+/// The scheduler's counters and marks of one node.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NodeCheckpoint {
+    pub activations: u32,
+    pub firings: u32,
+    #[serde(default)]
+    pub exempt_firings: u32,
+    #[serde(default)]
+    pub rounds_since_exempt: u32,
+    #[serde(default)]
+    pub consumed: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub consumed_stamp: std::collections::BTreeMap<String, u32>,
+    #[serde(default)]
+    pub last_skip: Option<std::collections::BTreeMap<String, u32>>,
+    #[serde(default)]
+    pub out_skipped: bool,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub run_stamp: std::collections::BTreeMap<String, u32>,
+    #[serde(default)]
+    pub run_exec: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -432,6 +485,9 @@ pub struct RunSummary {
     /// A child run: the run and sub-pipeline execution that started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<RunParent>,
+    /// The run only waits for a human (a parked run survives restarts and doesn't block deploys).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parked: bool,
 }
 
 impl Run {
@@ -469,6 +525,7 @@ impl Run {
             cost_usd: cost,
             active,
             parent: self.parent.clone(),
+            parked: self.parked.is_some(),
         }
     }
 }
@@ -677,6 +734,7 @@ mod tests {
             status: RunStatus::Running,
             active: vec!["review#2".into()],
             awaiting_human: true,
+            parked: true,
             cost_usd: 0.5,
             attempts: vec!["child-0".into()],
         });

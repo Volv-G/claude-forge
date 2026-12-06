@@ -448,7 +448,12 @@ impl Engine {
         let mut runs = self.inner.store.load_runs();
         runs.reverse(); // oldest first so the index map stays chronological
         for mut run in runs {
-            if run.status == RunStatus::Running {
+            if run.status == RunStatus::Running && run.parked.is_some() {
+                // Parked: it only waited for a human; `resume_parked_runs` picks it up again.
+                for e in run.executions.values_mut().filter(|e| e.awaiting_human && !e.status.is_terminal()) {
+                    e.human_since = Some(Utc::now());
+                }
+            } else if run.status == RunStatus::Running {
                 let now = Utc::now();
                 run.status = RunStatus::Failed;
                 run.error = Some("interrupted: the server stopped while this run was in progress".into());
@@ -961,6 +966,7 @@ impl Engine {
             review_policy: None,
             backlog_item,
             base_commit,
+            parked: None,
             parent,
         };
         let handle = RunHandle::new(run.clone(), self.inner.registry.persister(), self.inner.global.clone());
@@ -973,9 +979,26 @@ impl Engine {
         // FORGE_CMD_* and toolchain.env first, so the worktree env (more specific) wins.
         let mut extra_env = toolchain.as_ref().map(|t| t.run_env()).unwrap_or_default();
         extra_env.extend(worktree.map(|(_, env)| env).unwrap_or_default());
+        let ctx = self.run_ctx(handle, workspace, library, extra_env, insights_projects);
+        if let Some(tc) = &toolchain {
+            // Once per run, on the root execution: which commands its nodes get, and from where.
+            ctx.sink(ROOT_EXECUTION_ID).system(tc.log_line());
+        }
+        let inner = self.inner.clone();
+        let run_id = id.clone();
+        tokio::spawn(async move {
+            drive_run(ctx, spec, Value::Object(arguments)).await;
+            // The analysis agent's excerpt count of a finished run is not needed any more.
+            inner.excerpts.lock().unwrap().remove(&run_id);
+        });
+        run
+    }
+
+    /// What a run's nodes work with.
+    fn run_ctx(&self, handle: Arc<RunHandle>, workspace: PathBuf, library: Arc<FileLibrary>, extra_env: Vec<(String, String)>, insights_projects: String) -> Arc<RunCtx> {
         let worktree = handle.state.lock().unwrap().worktree.clone().unwrap_or_default();
-        let ctx = Arc::new(RunCtx {
-            run: handle.clone(),
+        Arc::new(RunCtx {
+            run: handle,
             worktree,
             sessions: self.inner.sessions.clone(),
             slots: Slots { agent: self.inner.agent_slots.clone(), task: self.inner.task_slots.clone() },
@@ -993,19 +1016,51 @@ impl Engine {
             children: Arc::new(EngineChildren(Arc::downgrade(&self.inner))),
             reviews: self.inner.reviews.clone(),
             park_check: Arc::new(tokio::sync::Notify::new()),
-        });
-        if let Some(tc) = &toolchain {
-            // Once per run, on the root execution: which commands its nodes get, and from where.
-            ctx.sink(ROOT_EXECUTION_ID).system(tc.log_line());
+        })
+    }
+
+    /// Resume the runs that were parked (only waiting for a human) when Forge stopped
+    /// (docs/design/human-review.md section 6). Call once at startup, inside a Tokio runtime,
+    /// after the backlogs are loaded. Returns how many runs were resumed.
+    pub fn resume_parked_runs(&self) -> usize {
+        let mut n = 0;
+        for handle in self.inner.registry.handles() {
+            let run = {
+                let st = handle.state.lock().unwrap();
+                if st.status != RunStatus::Running || st.parked.is_none() {
+                    continue;
+                }
+                st.clone()
+            };
+            let cp = run.parked.clone().unwrap();
+            let project = run.project_id.as_deref().and_then(|p| self.inner.projects.get(p));
+            let library: Arc<FileLibrary> = match &project {
+                Some(p) => Arc::new(self.project_library(&p.id)),
+                None => Arc::new(self.library()),
+            };
+            // As at launch: FORGE_CMD_* and toolchain.env first, then the worktree env.
+            let workspace = PathBuf::from(&run.workspace);
+            let wt = match (&project, run.worktree.as_deref()) {
+                (Some(p), Some(id)) => p.worktrees.get(id).cloned(),
+                _ => None,
+            };
+            let mut extra_env = project
+                .as_ref()
+                .and_then(|p| crate::toolchain::effective(&p.toolchain, &workspace, &toolchain::scope(wt.as_ref(), &workspace)).ok())
+                .map(|t| t.run_env())
+                .unwrap_or_default();
+            if let (Some(p), Some(w)) = (&project, &wt) {
+                extra_env.extend(crate::worktrees::run_env(p, w).unwrap_or_default());
+            }
+            let insights_projects = crate::insights::scope::projects_env(run.insights_scope, project.as_ref().map(|p| p.id.as_str()), &[]);
+            let ctx = self.run_ctx(handle, workspace, library, extra_env, insights_projects);
+            tokio::spawn(resume_run(ctx, run.spec, run.arguments, cp));
+            n += 1;
         }
-        let inner = self.inner.clone();
-        let run_id = id.clone();
-        tokio::spawn(async move {
-            drive_run(ctx, spec, Value::Object(arguments)).await;
-            // The analysis agent's excerpt count of a finished run is not needed any more.
-            inner.excerpts.lock().unwrap().remove(&run_id);
-        });
-        run
+        if n > 0 {
+            tracing::info!("resumed {n} parked run(s) waiting for a human review");
+        }
+        n
     }
 }
 

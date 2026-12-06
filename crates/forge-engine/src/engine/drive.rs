@@ -12,21 +12,86 @@ pub(super) fn lost_activation(e: &tokio::task::JoinError) -> String {
 }
 
 pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: Value) {
-    let cancel = ctx.run.cancel.clone();
+    match Sched::build(ctx.library.as_ref(), &spec, &arguments) {
+        Ok(s) => drive(ctx, s, Vec::new()).await,
+        Err(e) => {
+            ctx.sink(ROOT_EXECUTION_ID).system(format!("invalid graph: {e}"));
+            finish_run(&ctx, ExecStatus::Failed, Value::Null, Some(e))
+        }
+    }
+}
+
+/// Resume a parked run after a restart (docs/design/human-review.md section 6): the scheduler
+/// is rebuilt from the spec, the checkpoint put back, and every node it marks running (a review
+/// step in its wait, or a sub-pipeline node whose child is parked) spawned again with its id.
+pub(super) async fn resume_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: Value, cp: Checkpoint) {
     let mut sched = match Sched::build(ctx.library.as_ref(), &spec, &arguments) {
         Ok(s) => s,
         Err(e) => {
-            ctx.sink(ROOT_EXECUTION_ID).system(format!("invalid graph: {e}"));
-            return finish_run(&ctx, ExecStatus::Failed, Value::Null, Some(e));
+            ctx.sink(ROOT_EXECUTION_ID).system(format!("cannot resume: invalid graph: {e}"));
+            return finish_run(&ctx, ExecStatus::Failed, Value::Null, Some(format!("cannot resume after a restart: {e}")));
         }
     };
+    if let Err(e) = sched.restore(&cp) {
+        ctx.sink(ROOT_EXECUTION_ID).system(format!("cannot resume: {e}"));
+        return finish_run(&ctx, ExecStatus::Failed, Value::Null, Some(format!("cannot resume after a restart: {e}")));
+    }
+    let running: Vec<(String, String)> = sched.nodes.iter().filter(|(_, n)| n.running).map(|(id, n)| (id.clone(), n.run_exec.clone())).collect();
+    ctx.sink(ROOT_EXECUTION_ID).system(format!("resumed after a restart: {} waiting for a human", running.iter().map(|(_, e)| e.as_str()).collect::<Vec<_>>().join(", ")));
+    drive(ctx, sched, running).await
+}
+
+/// Does the run only wait for humans? Every running node is a review step in its wait or a
+/// sub-pipeline node whose child is parked (and at least one node runs).
+fn only_human_waits(ctx: &RunCtx, sched: &Sched) -> bool {
+    let st = ctx.run.state.lock().unwrap();
+    let mut any = false;
+    for n in sched.nodes.values().filter(|n| n.running) {
+        any = true;
+        let Some(e) = st.executions.get(&n.run_exec) else { return false };
+        let waiting = !n.superseded
+            && e.status == ExecStatus::Running
+            && match e.kind {
+                ExecKind::HumanReview => e.awaiting_human,
+                ExecKind::Subpipeline => e.subrun.as_ref().is_some_and(|s| s.parked && s.status == RunStatus::Running),
+                _ => false,
+            };
+        if !waiting {
+            return false;
+        }
+    }
+    any
+}
+
+type Spawned = (JoinSet<(String, Outcome)>, HashMap<tokio::task::Id, String>);
+
+fn spawn_exec(tasks: &mut Spawned, ctx: &Arc<RunCtx>, id: &str, exec_id: String, rn: Arc<ResolvedNode>, inputs: Map<String, Value>, token: CancellationToken, opts: ExecOpts) {
+    let fut = exec_node(ctx.clone(), exec_id, rn, inputs, token, opts);
+    let id2 = id.to_string();
+    let handle = tasks.0.spawn(async move {
+        let out = AssertUnwindSafe(fut).catch_unwind().await.unwrap_or_else(|_| Outcome::lost("internal error: executor panicked"));
+        (id2, out)
+    });
+    tasks.1.insert(handle.id(), id.to_string());
+}
+
+async fn drive(ctx: Arc<RunCtx>, mut sched: Sched, resume: Vec<(String, String)>) {
+    let cancel = ctx.run.cancel.clone();
     let order = sched.order.clone();
-    let mut joinset: JoinSet<(String, Outcome)> = JoinSet::new();
-    // Which node each spawned task runs, so a lost task (abort/panic) is attributed.
-    let mut task_nodes: HashMap<tokio::task::Id, String> = HashMap::new();
+    // The running activations, and which node each spawned task runs (so a lost task is attributed).
+    let mut tasks: Spawned = (JoinSet::new(), HashMap::new());
     let mut paused_rx = ctx.run.paused_tx.subscribe();
     let (mut failed, mut cancelled, mut halted) = (false, false, false);
     let mut guard_error: Option<String> = None;
+    for (id, exec_id) in resume {
+        let token = cancel.child_token();
+        sched.nodes.get_mut(&id).unwrap().run_cancel = Some(token.clone());
+        let rn = sched.nodes[&id].rn.clone();
+        let inputs = ctx.run.state.lock().unwrap().executions.get(&exec_id).and_then(|e| e.inputs.as_object().cloned()).unwrap_or_default();
+        let opts = ExecOpts { room: sched.feedback_room(&id), resume: true };
+        spawn_exec(&mut tasks, &ctx, &id, exec_id, rn, inputs, token, opts);
+    }
+    let mut parked = ctx.run.state.lock().unwrap().parked.is_some();
 
     loop {
         let paused = *paused_rx.borrow_and_update();
@@ -95,19 +160,10 @@ pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: 
                             continue;
                         }
                         let token = cancel.child_token();
-                        let room = sched.feedback_room(&id);
+                        let opts = ExecOpts { room: sched.feedback_room(&id), resume: false };
                         let (exec_id, rn, effects) = sched.begin(&id, stamp, consumed, token.clone());
                         apply_effects(&ctx.run, effects);
-                        let fut = exec_node(ctx.clone(), exec_id, rn, inputs, token, room);
-                        let id2 = id.clone();
-                        let handle = joinset.spawn(async move {
-                            let out = AssertUnwindSafe(fut)
-                                .catch_unwind()
-                                .await
-                                .unwrap_or_else(|_| Outcome::lost("internal error: executor panicked"));
-                            (id2, out)
-                        });
-                        task_nodes.insert(handle.id(), id.clone());
+                        spawn_exec(&mut tasks, &ctx, &id, exec_id, rn, inputs, token, opts);
                         progressed = true;
                     }
                 }
@@ -117,7 +173,7 @@ pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: 
             }
         }
 
-        if joinset.is_empty() {
+        if tasks.0.is_empty() {
             if cancel.is_cancelled() || halted {
                 break;
             }
@@ -139,16 +195,29 @@ pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: 
             break;
         }
 
+        // Parked: only human waits are live and nothing is ready. The checkpoint lets the run
+        // survive a restart; it is dropped as soon as anything moves again.
+        let now_parked = !held && !halted && !cancel.is_cancelled() && only_human_waits(&ctx, &sched);
+        if now_parked != parked {
+            parked = now_parked;
+            let cp = now_parked.then(|| sched.checkpoint());
+            ctx.run.update_run(|r| r.parked = cp);
+        }
+
         tokio::select! {
-            Some(res) = joinset.join_next_with_id() => {
+            Some(res) = tasks.0.join_next_with_id() => {
+                if parked {
+                    parked = false;
+                    ctx.run.update_run(|r| r.parked = None);
+                }
                 let (node, outcome) = match res {
                     Ok((tid, (node, outcome))) => {
-                        task_nodes.remove(&tid);
+                        tasks.1.remove(&tid);
                         (node, outcome)
                     }
                     // The task was aborted or panicked outside the executor's own guard:
                     // the activation is lost; mark it failed rather than leaving it running.
-                    Err(e) => match task_nodes.remove(&e.id()) {
+                    Err(e) => match tasks.1.remove(&e.id()) {
                         Some(node) => (node, Outcome::lost(lost_activation(&e))),
                         None => continue,
                     },
@@ -188,6 +257,7 @@ pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: 
             }
             _ = paused_rx.changed() => {}
             _ = cancel.cancelled(), if !cancel.is_cancelled() => {}
+            _ = ctx.park_check.notified() => {}
         }
     }
 
@@ -220,6 +290,7 @@ pub(super) fn finish_run(ctx: &RunCtx, status: ExecStatus, outputs: Value, out_e
         r.outputs = outputs;
         r.ended_at = Some(now);
         r.paused = false;
+        r.parked = None;
         if r.status == RunStatus::Failed {
             r.error = out_err.or_else(|| {
                 let failed: Vec<String> = r
@@ -269,8 +340,16 @@ pub(super) fn emit_run_finished(events: &Events, run: &crate::model::Run) {
     );
 }
 
+/// How an activation runs: the feedback budget of a review step, and whether it is resumed
+/// after a restart (the execution exists and keeps its start time and attempt).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ExecOpts {
+    pub(super) room: FeedbackRoom,
+    pub(super) resume: bool,
+}
+
 /// Execute one activation of a node (with retries and timeout) and record its result.
-pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<ResolvedNode>, inputs: Map<String, Value>, cancel: CancellationToken, room: FeedbackRoom) -> Outcome {
+pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<ResolvedNode>, inputs: Map<String, Value>, cancel: CancellationToken, opts: ExecOpts) -> Outcome {
     let sink = ctx.sink(&exec_id);
     let finish = |outcome: Outcome| {
         let now = Utc::now();
@@ -304,16 +383,21 @@ pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<Resolve
     set_path(&mut scope, "inputs", Value::Object(inputs.clone()));
     set_path(&mut scope, "node", json!({"id": exec_id, "name": rn.display_name.clone().unwrap_or_else(|| exec_id.clone())}));
 
-    let started = Utc::now();
-    ctx.run.update_exec(&exec_id, |e| {
-        e.status = ExecStatus::Running;
-        e.started_at = Some(started);
-        e.inputs = Value::Object(inputs);
-    });
+    let mut first = 1;
+    if opts.resume {
+        first = ctx.run.state.lock().unwrap().executions.get(&exec_id).map(|e| e.attempt).unwrap_or(1).max(1);
+    } else {
+        let started = Utc::now();
+        ctx.run.update_exec(&exec_id, |e| {
+            e.status = ExecStatus::Running;
+            e.started_at = Some(started);
+            e.inputs = Value::Object(inputs);
+        });
+    }
 
-    let attempts = rn.retries + 1;
+    let attempts = (rn.retries + 1).max(first);
     let mut outcome = Outcome::cancelled();
-    for attempt in 1..=attempts {
+    for attempt in first..=attempts {
         if cancel.is_cancelled() {
             outcome = Outcome::cancelled();
             break;
@@ -329,7 +413,7 @@ pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<Resolve
             let mut controls = ctx.run.controls.lock().unwrap();
             controls.insert(exec_id.clone(), ExecControl { cancel: attempt_token.clone(), input: None });
         }
-        let fut = run_impl(ctx.clone(), exec_id.clone(), rn.clone(), scope.clone(), attempt_token.clone(), room);
+        let fut = run_impl(ctx.clone(), exec_id.clone(), rn.clone(), scope.clone(), attempt_token.clone(), ExecOpts { resume: opts.resume && attempt == first, ..opts });
         outcome = match rn.timeout_secs {
             Some(secs) => {
                 let mut fut = fut;
@@ -370,14 +454,14 @@ pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<Resolve
     finish(outcome)
 }
 
-pub(super) fn run_impl(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<ResolvedNode>, scope: Value, cancel: CancellationToken, room: FeedbackRoom) -> BoxFuture<'static, Outcome> {
+pub(super) fn run_impl(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<ResolvedNode>, scope: Value, cancel: CancellationToken, opts: ExecOpts) -> BoxFuture<'static, Outcome> {
     async move {
         match &rn.imp {
             NodeImpl::Task(t) | NodeImpl::If(t) => run_task(&ctx, &exec_id, t, &rn.declared_outputs, scope, cancel).await,
             NodeImpl::Agent(a) => run_agent(&ctx, &exec_id, a, &rn.declared_outputs, scope, cancel).await,
             NodeImpl::Any(_) => Outcome::failed(Value::Null, "an `any` node has nothing to run"),
-            NodeImpl::HumanReview(h) => run_human_review(&ctx, &exec_id, h, scope, cancel, room).await,
-            NodeImpl::Pipeline { name, spec } => run_subpipeline(&ctx, &exec_id, &rn, name, spec, scope, cancel).await,
+            NodeImpl::Pipeline { name, spec } => run_subpipeline(&ctx, &exec_id, &rn, name, spec, scope, cancel, opts.resume).await,
+            NodeImpl::HumanReview(h) => run_human_review(&ctx, &exec_id, h, scope, cancel, opts.room).await,
         }
     }
     .boxed()

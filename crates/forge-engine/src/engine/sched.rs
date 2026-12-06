@@ -415,6 +415,67 @@ impl Sched {
         }
     }
 
+    /// The state a parked run keeps (design section 6): every value and every node's counters.
+    pub(super) fn checkpoint(&self) -> Checkpoint {
+        let mut vals: Vec<CheckpointVal> = self
+            .vals
+            .iter()
+            .map(|((node, output), v)| CheckpointVal { node: node.clone(), output: output.clone(), value: v.v.clone(), stamp: v.stamp.clone(), seq: v.seq })
+            .collect();
+        vals.sort_by(|a, b| (&a.node, &a.output).cmp(&(&b.node, &b.output)));
+        let nodes = self
+            .nodes
+            .iter()
+            .map(|(id, n)| {
+                let cp = NodeCheckpoint {
+                    activations: n.activations,
+                    firings: n.firings,
+                    exempt_firings: n.exempt_firings,
+                    rounds_since_exempt: n.rounds_since_exempt,
+                    consumed: n.consumed.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+                    consumed_stamp: n.consumed_stamp.clone(),
+                    last_skip: n.last_skip.clone(),
+                    out_skipped: n.out_skipped,
+                    running: n.running,
+                    run_stamp: n.run_stamp.clone(),
+                    run_exec: n.run_exec.clone(),
+                };
+                (id.clone(), cp)
+            })
+            .collect();
+        Checkpoint { at: Utc::now(), seq: self.seq, vals, nodes }
+    }
+
+    /// Put a checkpoint back into a scheduler built from the same spec.
+    pub(super) fn restore(&mut self, cp: &Checkpoint) -> Result<(), String> {
+        for id in cp.nodes.keys() {
+            if !self.nodes.contains_key(id) {
+                return Err(format!("the checkpoint names node `{id}`, which the pipeline doesn't have"));
+            }
+        }
+        self.seq = cp.seq;
+        for v in &cp.vals {
+            self.vals.insert((v.node.clone(), v.output.clone()), Val { v: v.value.clone(), stamp: v.stamp.clone(), seq: v.seq });
+        }
+        for (id, c) in &cp.nodes {
+            let n = self.nodes.get_mut(id).unwrap();
+            n.activations = c.activations;
+            n.firings = c.firings;
+            n.exempt_firings = c.exempt_firings;
+            n.rounds_since_exempt = c.rounds_since_exempt;
+            n.consumed = c.consumed.iter().map(|(k, v)| (k.clone(), *v)).collect();
+            n.consumed_stamp = c.consumed_stamp.clone();
+            n.last_skip = c.last_skip.clone();
+            n.out_skipped = c.out_skipped;
+            n.running = c.running;
+            n.run_stamp = c.run_stamp.clone();
+            n.run_exec = c.run_exec.clone();
+            n.run_cancel = None;
+            n.superseded = false;
+        }
+        Ok(())
+    }
+
     /// For a `human_review` node: can every `any` node that consumes its `feedback` still fire
     /// from that input? (Not wired at all: yes.)
     pub(super) fn feedback_room(&self, id: &str) -> FeedbackRoom {
@@ -1031,6 +1092,38 @@ nodes:
         assert_eq!(v(&s, "given_up"), None);
         assert_eq!(v(&s, "decision"), Some(json!("approved")));
         assert!(matches!(s.plan("n", false, &HashSet::new()), Step::Skip { .. }));
+    }
+
+    #[test]
+    fn checkpoints_round_trip() {
+        let mut s = sched("nodes:
+  w: { any: { max_activations: 2, exempt: [h], max_exempt: 3 }, inputs: { a: f.stdout, h: r.feedback } }
+  f: { task: { script: x }, inputs: { n: w.count } }
+  r: { human_review: {}, inputs: { v: f.stdout } }
+");
+        let (_, _) = s.fire("w", Step::Fire { source: "h".into(), value: json!("fix"), stamp: Stamp::new(), consumed: HashMap::new() });
+        let (_, _) = s.fire("w", Step::Fire { source: "a".into(), value: json!(1), stamp: Stamp::new(), consumed: HashMap::new() });
+        set(&mut s, "f", "stdout", Some(json!("out")), stamp(&[("w", 2)]), 9);
+        set(&mut s, "r", "approved", None, stamp(&[("w", 2)]), 10);
+        let (exec, _, _) = s.begin("r", stamp(&[("w", 2)]), HashMap::from([("v".to_string(), 9)]), CancellationToken::new());
+        let cp = s.checkpoint();
+        assert_eq!((cp.nodes["w"].exempt_firings, cp.nodes["w"].rounds_since_exempt, cp.nodes["w"].firings), (1, 1, 2));
+        assert!(cp.nodes["r"].running && cp.nodes["r"].run_exec == exec);
+        // Through JSON, into a fresh scheduler, and out again: the same state.
+        let cp: Checkpoint = serde_json::from_value(serde_json::to_value(&cp).unwrap()).unwrap();
+        let mut again = sched("nodes:
+  w: { any: { max_activations: 2, exempt: [h], max_exempt: 3 }, inputs: { a: f.stdout, h: r.feedback } }
+  f: { task: { script: x }, inputs: { n: w.count } }
+  r: { human_review: {}, inputs: { v: f.stdout } }
+");
+        again.restore(&cp).unwrap();
+        let mut cp2 = again.checkpoint();
+        cp2.at = cp.at;
+        assert_eq!(cp2, cp);
+        assert_eq!(again.vals[&("r".to_string(), "approved".to_string())].v, None, "a skipped value stays skipped");
+        // A checkpoint of another graph is refused.
+        let mut other = sched(LOOP);
+        assert!(other.restore(&cp).is_err());
     }
 
     #[test]

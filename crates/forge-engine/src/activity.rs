@@ -305,6 +305,7 @@ mod tests {
             review_policy: None,
             backlog_item: None,
             base_commit: None,
+            parked: None,
             parent: None,
         }
     }

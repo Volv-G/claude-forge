@@ -63,7 +63,17 @@ Engine
   A `RunPlan` is the checked product of the first half.
 * On startup `load_existing_runs` reloads persisted runs; anything that was
   running is marked failed ("interrupted: the server stopped") and its live
-  executions are cancelled.
+  executions are cancelled, **except parked runs** (below).
+* **Restarts and parked runs.** A run whose only live work is human waits (a
+  `human_review` step in its wait, or a sub-pipeline node whose child is parked) and
+  that has nothing ready is *parked*: `drive_run` writes `Run.parked`, a checkpoint of
+  the scheduler (`Sched::checkpoint`: every value and every node's counters), and drops
+  it as soon as anything moves. A parked run stays `running` across a restart;
+  `Engine::resume_parked_runs` (called at startup after the backlogs load) rebuilds its
+  scheduler from the spec, `restore`s the checkpoint and spawns the waiting nodes again
+  with their ids (a review step picks up a decision made meanwhile; a sub-pipeline node
+  re-attaches to its child). No agent session or process is ever resumed. The deploy
+  guard doesn't count parked runs. See [docs/design/human-review.md](docs/design/human-review.md).
 
 ### The scheduler (`Sched`) and `drive_run`
 
@@ -199,6 +209,18 @@ node, and delivery of answers to **non-blocking** askers as messages. Blocking
 askers hold an open tool call (`Pending`) that is completed by the answer.
 See [docs/ask-human.md](docs/ask-human.md).
 
+### Human reviews
+
+`reviews/` (`ReviewStore`) sits beside the questions: reviews per scope as append-only
+`reviews.jsonl` (last line per id wins), document snapshots in `reviews/R<n>.md`, and
+`reviews/git.rs` for reading a checkout under review (changed files, one file's content,
+the patch, a tree fingerprint built on a copy of the index). The engine side is
+`engine/review.rs`: the `human_review` step, policy resolution (run family > step input >
+backlog > project > `never`), waivers, and `Engine::decide_review`, the one entry point
+for REST, the review's Forge question and the VS Code extension. The backlog provides its
+policy and merge setting through `ReviewPolicyHooks`. See
+[docs/design/human-review.md](docs/design/human-review.md).
+
 ### Projects, roles, workers and worktrees
 
 Terminology: a **type** is a built-in template (`worker_types.rs`); a **role** is a
@@ -294,8 +316,8 @@ See [docs/knowledge.md](docs/knowledge.md).
 ### The module layering inside `forge-engine`
 
 Leaves: `types/`, `error.rs`, `util/`, `text.rs`, `toolchain.rs`, `git.rs`, `process.rs`. Then the stores
-(`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`), `knowledge/` (imports only types, util, git, projects,
-questions), the `engine/`, and on top `chat/`, `overseer`, `triggers/`, `worker_runs` and `backlog/`, which may import the engine
+(`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`), `knowledge/` and `reviews/` (import only types,
+util, git, projects, questions), the `engine/`, and on top `chat/`, `overseer`, `triggers/`, `worker_runs` and `backlog/`, which may import the engine
 and not the other way round. `crates/forge-engine/tests/layering.rs` guards this.
 
 ### The UI layout
@@ -323,12 +345,14 @@ Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
     raw/<exec>.jsonl              raw agent runtime output
     work/<exec>/                  task working/output files
     questions.jsonl               questions asked in this run
+    reviews.jsonl, reviews/       human reviews of a run without a project (+ document snapshots)
   projects/<project-id>/
     project.json                  workspace, Prime info, roles (`workers`, each with its per-place `instances`), settings
     chat.jsonl                    Prime chat transcript
     mcp.json                      Prime's MCP config (carries its token)
     pipelines/*.yaml              the project's pipelines (scope `project`)
     questions.jsonl               project-level questions
+    reviews.jsonl, reviews/R<n>.md   human reviews of the project's runs and their document snapshots
     triggers.json, triggers/<id>.jsonl   triggers and their history
     events.jsonl (+ events.N.jsonl rotations)   the event bus log (events.rs)
     pages/<page>/                 page.json, v<N>.tsx, state.json
@@ -341,6 +365,7 @@ Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
   knowledge/                      global notes + index
   models/                         local embedding model (FORGE_KNOWLEDGE_MODEL_DIR)
   deploy/                         self-deploy checkout, last.json, deploy.log (Windows)
+  instance_id                     this Forge's id (written into a checkout under review as .git/forge-instance)
 ```
 
 Deleted projects are renamed `projects/.deleted-<id>-<time>`, not removed. The

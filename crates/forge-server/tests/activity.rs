@@ -54,6 +54,7 @@ fn run(id: &str, project: &str, worktree: Option<&str>, execs: Vec<Execution>) -
         review_policy: None,
         backlog_item: None,
         base_commit: None,
+        parked: None,
         parent: None,
     }
 }

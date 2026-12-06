@@ -75,4 +75,7 @@ pub(crate) fn start_background(s: &AppState) {
     s.chat.set_project_context(std::sync::Arc::new(move |project| backlogs.prime_lines(project)));
     // The engine has marked runs cut short by a restart as failed, so the drivers can re-queue their items.
     s.backlogs.load();
+    // Runs that only waited for a human review when Forge stopped carry on (their backlog items
+    // are followed, not retried: they are still running).
+    s.engine.resume_parked_runs();
 }

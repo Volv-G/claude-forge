@@ -22,6 +22,8 @@ pub(super) struct ChildState {
     /// Running executions, e.g. `review#2` (at most [`MAX_ACTIVE`]).
     pub(super) active: Vec<String>,
     pub(super) awaiting_human: bool,
+    /// The child only waits for a human (its checkpoint is written).
+    pub(super) parked: bool,
     pub(super) cost_usd: f64,
     pub(super) outputs: Value,
     pub(super) error: Option<String>,
@@ -34,6 +36,7 @@ impl ChildState {
             status: run.status,
             active: execs().filter(|e| e.status == ExecStatus::Running).map(|e| e.id.clone()).take(MAX_ACTIVE).collect(),
             awaiting_human: execs().any(|e| e.awaiting_human && !e.status.is_terminal()),
+            parked: run.parked.is_some(),
             cost_usd: run.summary().cost_usd,
             outputs: run.outputs.clone(),
             error: run.error.clone(),
@@ -105,8 +108,10 @@ pub(super) fn child_arguments(rn: &ResolvedNode, spec: &ComponentSpec, inputs: &
         .collect()
 }
 
-/// Run one attempt of a sub-pipeline node: start the child run and follow it to its end.
-pub(super) async fn run_subpipeline(ctx: &RunCtx, exec_id: &str, rn: &ResolvedNode, name: &str, spec: &ComponentSpec, scope: Value, cancel: CancellationToken) -> Outcome {
+/// Run one attempt of a sub-pipeline node: start the child run and follow it to its end. With
+/// `resume` (a parked run after a restart) the node re-attaches to the child it already started.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_subpipeline(ctx: &RunCtx, exec_id: &str, rn: &ResolvedNode, name: &str, spec: &ComponentSpec, scope: Value, cancel: CancellationToken, resume: bool) -> Outcome {
     let sink = ctx.sink(exec_id);
     let inputs = scope.get("inputs").and_then(Value::as_object).cloned().unwrap_or_default();
     let node_id = exec_id.split('#').next().unwrap_or(exec_id).to_string();
@@ -149,49 +154,82 @@ pub(super) async fn run_subpipeline(ctx: &RunCtx, exec_id: &str, rn: &ResolvedNo
 
     // Subscribe before the start, so a very fast child can't end unseen.
     let mut rx = ctx.children.subscribe();
-    let child = match ctx.children.start(request) {
-        Ok(run) => run,
-        Err(e) => return Outcome::failed(Value::Null, format!("sub-pipeline `{name}` couldn't start: {e}")),
+    let existing = match resume {
+        true => ctx.run.state.lock().unwrap().executions.get(exec_id).and_then(|e| e.subrun.as_ref().map(|s| s.run_id.clone())),
+        false => None,
     };
-    sink.system(format!("sub-run {} started (pipeline `{name}`{})", child.id, if attempt > 1 { format!(", attempt {attempt}") } else { String::new() }));
-    ctx.run.update_exec(exec_id, |e| {
-        // A retry: the earlier attempt's child moves to `attempts`.
-        let attempts = e.subrun.take().map(|s| [s.attempts, vec![s.run_id]].concat()).unwrap_or_default();
-        e.subrun = Some(SubRunInfo {
-            run_id: child.id.clone(),
-            pipeline: name.to_string(),
-            status: RunStatus::Running,
-            active: vec![],
-            awaiting_human: false,
-            cost_usd: 0.0,
-            attempts,
-        });
-    });
-    // A child started while its parent is paused starts paused (`launch` sees most of these already).
-    if *ctx.run.paused_tx.borrow() && !child.paused {
-        ctx.children.set_paused(&child.id, true);
-    }
+    let child_id = match existing.filter(|id| ctx.children.status(id).is_some()) {
+        Some(id) => {
+            sink.system(format!("re-attached to sub-run {id} after a restart"));
+            id
+        }
+        None => {
+            let child = match ctx.children.start(request) {
+                Ok(run) => run,
+                Err(e) => return Outcome::failed(Value::Null, format!("sub-pipeline `{name}` couldn't start: {e}")),
+            };
+            sink.system(format!("sub-run {} started (pipeline `{name}`{})", child.id, if attempt > 1 { format!(", attempt {attempt}") } else { String::new() }));
+            ctx.run.update_exec(exec_id, |e| {
+                // A retry: the earlier attempt's child moves to `attempts`.
+                let attempts = e.subrun.take().map(|s| [s.attempts, vec![s.run_id]].concat()).unwrap_or_default();
+                e.subrun = Some(SubRunInfo {
+                    run_id: child.id.clone(),
+                    pipeline: name.to_string(),
+                    status: RunStatus::Running,
+                    active: vec![],
+                    awaiting_human: false,
+                    parked: false,
+                    cost_usd: 0.0,
+                    attempts,
+                });
+            });
+            // A child started while its parent is paused starts paused (`launch` sees most of these already).
+            if *ctx.run.paused_tx.borrow() && !child.paused {
+                ctx.children.set_paused(&child.id, true);
+            }
+            child.id
+        }
+    };
 
     let mirror = |s: &ChildState| {
-        ctx.run.update_exec(exec_id, |e| {
-            if let Some(sub) = e.subrun.as_mut() {
-                sub.status = s.status;
-                sub.active = s.active.clone();
-                sub.awaiting_human = s.awaiting_human;
-                sub.cost_usd = s.cost_usd;
-            }
-            e.awaiting_human = s.awaiting_human;
-        });
+        let parked_changed = ctx
+            .run
+            .update_exec_with(exec_id, |e| {
+                let mut changed = false;
+                if let Some(sub) = e.subrun.as_mut() {
+                    sub.status = s.status;
+                    sub.active = s.active.clone();
+                    sub.awaiting_human = s.awaiting_human;
+                    changed = sub.parked != s.parked;
+                    sub.parked = s.parked;
+                    sub.cost_usd = s.cost_usd;
+                }
+                e.awaiting_human = s.awaiting_human;
+                changed
+            })
+            .unwrap_or(false);
+        // The parent may be parked (or not any more) now.
+        if parked_changed {
+            ctx.park_check.notify_one();
+        }
     };
-    let end = match follow(ctx.children.as_ref(), &child.id, &mut rx, &cancel, &mirror).await {
+    let already = ctx.children.status(&child_id).filter(|s| s.status.is_terminal() || (resume && s.parked));
+    if let Some(s) = &already {
+        mirror(s);
+    }
+    let followed = match already.filter(|s| s.status.is_terminal()) {
+        Some(s) => Followed::Ended(s),
+        None => follow(ctx.children.as_ref(), &child_id, &mut rx, &cancel, &mirror).await,
+    };
+    let end = match followed {
         Followed::Ended(s) => s,
         Followed::Cancelled => {
             let reason = cancel_reason(ctx, exec_id);
-            ctx.children.cancel(&child.id, &format!("cancelled: parent `{parent_pipeline}` node `{node_id}` {reason}"));
-            sink.system(format!("sub-run {} cancelled: this node {reason}", child.id));
-            let ended = match ctx.children.status(&child.id).filter(|s| s.status.is_terminal()) {
+            ctx.children.cancel(&child_id, &format!("cancelled: parent `{parent_pipeline}` node `{node_id}` {reason}"));
+            sink.system(format!("sub-run {} cancelled: this node {reason}", child_id));
+            let ended = match ctx.children.status(&child_id).filter(|s| s.status.is_terminal()) {
                 Some(s) => Some(s),
-                None => match tokio::time::timeout(CANCEL_GRACE, follow(ctx.children.as_ref(), &child.id, &mut rx, &CancellationToken::new(), &mirror)).await {
+                None => match tokio::time::timeout(CANCEL_GRACE, follow(ctx.children.as_ref(), &child_id, &mut rx, &CancellationToken::new(), &mirror)).await {
                     Ok(Followed::Ended(s)) => Some(s),
                     _ => None,
                 },
@@ -199,7 +237,7 @@ pub(super) async fn run_subpipeline(ctx: &RunCtx, exec_id: &str, rn: &ResolvedNo
             if let Some(s) = &ended {
                 mirror(s);
             } else {
-                sink.system(format!("sub-run {} didn't report its end within {}s", child.id, CANCEL_GRACE.as_secs()));
+                sink.system(format!("sub-run {} didn't report its end within {}s", child_id, CANCEL_GRACE.as_secs()));
             }
             return Outcome::cancelled();
         }
@@ -208,15 +246,16 @@ pub(super) async fn run_subpipeline(ctx: &RunCtx, exec_id: &str, rn: &ResolvedNo
     match end.status {
         RunStatus::Succeeded => {
             let mut outputs = end.outputs.as_object().cloned().unwrap_or_default();
-            outputs.insert("run_id".into(), json!(child.id));
+            outputs.insert("run_id".into(), json!(child_id));
             outputs.insert("status".into(), json!("succeeded"));
             outputs.insert("cost_usd".into(), json!(end.cost_usd));
             Outcome::ok(Value::Object(outputs))
         }
         RunStatus::Failed => Outcome::failed(Value::Null, format!("sub-pipeline `{name}` failed: {}", end.error.unwrap_or_else(|| "run failed".into()))),
-        RunStatus::Cancelled | RunStatus::Running => Outcome { error: Some(format!("sub-run {} was cancelled", child.id)), ..Outcome::cancelled() },
+        RunStatus::Cancelled | RunStatus::Running => Outcome { error: Some(format!("sub-run {} was cancelled", child_id)), ..Outcome::cancelled() },
     }
 }
+
 
 /// Why this attempt's token fired, as a predicate of "node `x` …".
 fn cancel_reason(ctx: &RunCtx, exec_id: &str) -> String {
@@ -273,7 +312,15 @@ pub(super) async fn follow(children: &dyn ChildRuns, child: &str, rx: &mut broad
             continue;
         }
         let Some(state) = children.status(child) else {
-            return Followed::Ended(ChildState { status: RunStatus::Failed, active: vec![], awaiting_human: false, cost_usd: 0.0, outputs: Value::Null, error: Some(format!("sub-run {child} disappeared")) });
+            return Followed::Ended(ChildState {
+                status: RunStatus::Failed,
+                active: vec![],
+                awaiting_human: false,
+                parked: false,
+                cost_usd: 0.0,
+                outputs: Value::Null,
+                error: Some(format!("sub-run {child} disappeared")),
+            });
         };
         if state.status.is_terminal() {
             return Followed::Ended(state);

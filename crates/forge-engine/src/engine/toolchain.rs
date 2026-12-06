@@ -14,7 +14,7 @@ pub struct ToolchainInfo {
 
 /// The `{{ worktree.* }}` scope of `toolchain.env`: the worktree's, or empty names and the
 /// workspace path in the main workspace.
-fn scope(worktree: Option<&Worktree>, workspace: &Path) -> Value {
+pub(super) fn scope(worktree: Option<&Worktree>, workspace: &Path) -> Value {
     match worktree {
         Some(wt) => {
             let id = wt.id();

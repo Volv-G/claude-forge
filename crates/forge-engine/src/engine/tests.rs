@@ -514,7 +514,7 @@ impl ChildRuns for EndedChild {
         unreachable!()
     }
     fn status(&self, _: &str) -> Option<ChildState> {
-        Some(ChildState { status: RunStatus::Succeeded, active: vec![], awaiting_human: false, cost_usd: 0.25, outputs: json!({"v": 1}), error: None })
+        Some(ChildState { status: RunStatus::Succeeded, active: vec![], awaiting_human: false, parked: false, cost_usd: 0.25, outputs: json!({"v": 1}), error: None })
     }
     fn cancel(&self, _: &str, _: &str) {}
     fn set_paused(&self, _: &str, _: bool) {}

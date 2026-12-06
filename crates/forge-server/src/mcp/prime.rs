@@ -407,7 +407,8 @@ impl Ctx {
         };
         let run = self.s.engine.start_run(req).map_err(|e| e.to_string())?;
         self.s.chat.log_run_started(&self.project, &run.id, &run.pipeline_name, run.label.clone());
-        self.s.chat.notice(&self.project, format!("Prime started a Forge deploy of `{git_ref}`; Forge will restart when the build is done"), "warning", Some(run.id.clone()));
+        let parked = crate::deploy::parked_note(&self.s.engine.list_runs()).map(|n| format!(" ({n})")).unwrap_or_default();
+        self.s.chat.notice(&self.project, format!("Prime started a Forge deploy of `{git_ref}`; Forge will restart when the build is done{parked}"), "warning", Some(run.id.clone()));
         tracing::warn!("Prime ({}) started a Forge deploy of {git_ref} (run {}, force={force})", self.project, run.id);
         Ok(json!({
             "run_id": run.id,

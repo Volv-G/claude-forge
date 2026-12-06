@@ -164,7 +164,8 @@ pub fn safe_path_arg(p: &Path) -> Result<String, String> {
 /// other work refuses unless `force`. `backlogs` describes the active backlogs: they are named in the refusal (the
 /// runs of their items are what refuses; a backlog between two items just carries on after the restart).
 pub fn check_allowed(runs: &[RunSummary], primes: &[(String, bool)], this_project: &str, force: bool, backlogs: &[String]) -> Result<(), String> {
-    let active: Vec<&RunSummary> = runs.iter().filter(|r| r.status == RunStatus::Running).collect();
+    // Parked runs only wait for a human review: they survive the restart (docs/design/human-review.md section 6).
+    let active: Vec<&RunSummary> = runs.iter().filter(|r| r.status == RunStatus::Running && !r.parked).collect();
     if active.iter().any(|r| r.pipeline_name == DEPLOY_PIPELINE_NAME) {
         return Err("a deploy is already in progress".into());
     }
@@ -190,8 +191,21 @@ pub fn check_allowed(runs: &[RunSummary], primes: &[(String, bool)], this_projec
     for b in backlogs {
         why.push_str(&format!("\n- {b}: pause it first (backlog_control with state pause); it carries on after the restart"));
     }
+    if let Some(note) = parked_note(runs) {
+        why.push_str(&format!("\n({note})"));
+    }
     why.push_str("\nWait for them to finish (or cancel them), or call deploy_forge again with force: true if the user accepts losing that work.");
     Err(why)
+}
+
+/// "2 runs wait for a human review; they survive the restart", when any does.
+pub fn parked_note(runs: &[RunSummary]) -> Option<String> {
+    let n = runs.iter().filter(|r| r.status == RunStatus::Running && r.parked && r.parent.is_none()).count();
+    match n {
+        0 => None,
+        1 => Some("1 run waits for a human review; it survives the restart".into()),
+        n => Some(format!("{n} runs wait for a human review; they survive the restart")),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -402,6 +416,13 @@ mod tests {
         let dep = run("r3", DEPLOY_PIPELINE_NAME, RunStatus::Running);
         assert!(check_allowed(&[dep], &[], "demo", true, &[]).unwrap_err().contains("already"));
         // active backlogs are named, with what to do about them
+        // A parked run doesn't refuse; it is named as surviving the restart.
+        let mut parked = busy_run.clone();
+        parked.parked = true;
+        assert!(check_allowed(&[parked.clone(), done.clone()], &[], "demo", false, &[]).is_ok());
+        assert_eq!(parked_note(&[parked.clone()]).as_deref(), Some("1 run waits for a human review; it survives the restart"));
+        let e = check_allowed(&[busy_run.clone(), parked], &[], "demo", false, &[]).unwrap_err();
+        assert!(e.contains("1 run waits for a human review"), "{e}");
         let e = check_allowed(&[busy_run.clone()], &[], "demo", false, &["backlog `main` of project `demo` (1 running, 2 queued)".to_string()]).unwrap_err();
         assert!(e.contains("backlog `main`") && e.contains("backlog_control") && e.contains("r1"), "{e}");
     }
