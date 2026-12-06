@@ -1,7 +1,7 @@
 //! Resolving nodes: which implementation, which inputs (and where they come
 //! from), which outputs. Shared by validation and the engine.
 
-use crate::library::ComponentLibrary;
+use crate::library::{ComponentLibrary, PipelineRef, ORIGIN_SHARED};
 use crate::spec::{
     builtin_outputs, AgentImpl, AnyImpl, ComponentSpec, ImplRef, InputSpec, InputWire, NodeImplRef, NodeKind, NodeSpec, OutputSpec, TaskImpl, ValueType,
     SUBPIPELINE_RESERVED_OUTPUTS,
@@ -80,9 +80,13 @@ impl ResolvedNode {
 }
 
 /// "pipeline `dev-loop` (project copy)": a referenced pipeline named with the
-/// copy the library resolves it to, for diagnostics.
+/// copy the library resolves it to, for diagnostics ("(shared v3)" for a shared one).
 pub fn pipeline_label(name: &str, lib: &dyn ComponentLibrary) -> String {
     match lib.origin(name) {
+        Some(ORIGIN_SHARED) => match lib.canonical(name).as_deref().and_then(|c| c.rsplit_once('@')) {
+            Some((_, v)) => format!("pipeline `{name}` ({ORIGIN_SHARED} v{v})"),
+            None => format!("pipeline `{name}` ({ORIGIN_SHARED})"),
+        },
         Some(origin) => format!("pipeline `{name}` ({origin})"),
         None => format!("pipeline `{name}`"),
     }
@@ -129,6 +133,7 @@ pub fn resolve_node(node: &NodeSpec, lib: &dyn ComponentLibrary) -> Result<Resol
             if !node.outputs.is_empty() {
                 return Err("a component node takes its outputs from the component; remove `outputs`".into());
             }
+            PipelineRef::parse(name)?;
             let c = lib.get(name).ok_or_else(|| format!("unknown component `{name}`"))?;
             let (kind, imp) = match c.body.implementation()? {
                 ImplRef::Task(t) => (NodeKind::Task, NodeImpl::Task(t.clone())),
@@ -143,6 +148,7 @@ pub fn resolve_node(node: &NodeSpec, lib: &dyn ComponentLibrary) -> Result<Resol
             if !node.outputs.is_empty() {
                 return Err("a pipeline node takes its outputs from the pipeline; remove `outputs`".into());
             }
+            PipelineRef::parse(name)?;
             let p = lib.get(name).ok_or_else(|| format!("unknown pipeline `{name}`"))?;
             let label = pipeline_label(name, lib);
             let declared = match p.body.implementation().map_err(|e| format!("{label} is invalid: {e}"))? {

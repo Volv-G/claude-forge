@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
 pub use crate::library::{ComponentLibrary, EmptyLibrary};
+use crate::library::base_name;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Diagnostic {
@@ -33,14 +34,28 @@ pub const MAX_PIPELINE_DEPTH: usize = 4;
 
 /// Where validation is in a chain of sub-pipelines.
 struct Nesting {
-    /// Pipeline names, outermost first (the root only when it has a name).
+    /// Canonical ids of the pipelines ([`ComponentLibrary::canonical`]), outermost
+    /// first (the root only when it has an id or a name).
     chain: Vec<String>,
     /// Nesting level of the graph being validated (the root is 0).
     depth: usize,
 }
 
 pub fn validate_component(spec: &ComponentSpec, lib: &dyn ComponentLibrary) -> Vec<Diagnostic> {
-    let mut nesting = Nesting { chain: spec.name.iter().cloned().collect(), depth: 0 };
+    validate_component_as(spec, lib, None)
+}
+
+/// [`validate_component`] for a pipeline whose canonical id is `root_id` (e.g.
+/// `project/dev-loop`, `shared/x@3`): sub-pipeline cycles are found by canonical id,
+/// so `project/dev-loop` -> plain `dev-loop` (resolving to itself) is a cycle and
+/// `project/dev-loop` -> `builtin/dev-loop` is not. `None` seeds the chain with the
+/// YAML `name:`.
+pub fn validate_component_as(spec: &ComponentSpec, lib: &dyn ComponentLibrary, root_id: Option<&str>) -> Vec<Diagnostic> {
+    let chain = match root_id {
+        Some(id) => vec![id.to_string()],
+        None => spec.name.iter().cloned().collect(),
+    };
+    let mut nesting = Nesting { chain, depth: 0 };
     validate_nested(spec, lib, &mut nesting)
 }
 
@@ -164,8 +179,10 @@ fn check_impl(diags: &mut Vec<Diagnostic>, path: &str, rn: &ResolvedNode) {
 /// referenced pipeline must itself be valid.
 fn check_subpipeline(diags: &mut Vec<Diagnostic>, path: &str, id: &str, rn: &ResolvedNode, lib: &dyn ComponentLibrary, nesting: &mut Nesting) {
     let Some((name, spec)) = rn.pipeline() else { return };
-    let trail = |nesting: &Nesting| nesting.chain.iter().map(String::as_str).chain(std::iter::once(name)).collect::<Vec<_>>().join(" → ");
-    if nesting.chain.iter().any(|n| n == name) {
+    // Cycles are found by canonical id: two spellings of one entry are the same pipeline.
+    let cid = lib.canonical(name).unwrap_or_else(|| name.to_string());
+    let trail = |nesting: &Nesting| nesting.chain.iter().map(String::as_str).chain(std::iter::once(cid.as_str())).collect::<Vec<_>>().join(" → ");
+    if nesting.chain.iter().any(|n| *n == cid) {
         push(diags, path, format!("pipeline cycle: {}", trail(nesting)));
         return;
     }
@@ -173,7 +190,7 @@ fn check_subpipeline(diags: &mut Vec<Diagnostic>, path: &str, id: &str, rn: &Res
         push(diags, path, format!("pipelines nest deeper than {MAX_PIPELINE_DEPTH} levels: {}", trail(nesting)));
         return;
     }
-    if let (true, Some(input)) = (name == "self-improve", rn.input("scope")) {
+    if let (true, Some(input)) = (base_name(name) == "self-improve", rn.input("scope")) {
         // `scope: all` must stay a project-less run that the overseer or a prime-role user starts.
         // Unset (unwired or `null`) means the inner default.
         let scope = match &input.source {
@@ -186,7 +203,7 @@ fn check_subpipeline(diags: &mut Vec<Diagnostic>, path: &str, id: &str, rn: &Res
         }
     }
     let label = pipeline_label(name, lib);
-    nesting.chain.push(name.to_string());
+    nesting.chain.push(cid.clone());
     nesting.depth += 1;
     let inner = validate_nested(spec, lib, nesting);
     nesting.depth -= 1;
@@ -575,5 +592,70 @@ output_values:
         assert!(chain(4).is_empty(), "{:?}", chain(4));
         let d = chain(5);
         assert!(d.iter().any(|m| m.contains("pipelines nest deeper than 4 levels: p0 → p1 → p2 → p3 → p4 → p5")), "{d:?}");
+    }
+
+    /// A library resolving references to entries by canonical id: `(ref, canonical id, origin, yaml)`.
+    struct Scoped(Vec<(String, String, &'static str, ComponentSpec)>);
+    impl Scoped {
+        fn new(entries: &[(&str, &str, &'static str, &str)]) -> Self {
+            Scoped(entries.iter().map(|(r, c, o, y)| (r.to_string(), c.to_string(), *o, parse_component(y).unwrap())).collect())
+        }
+        fn find(&self, name: &str) -> Option<&(String, String, &'static str, ComponentSpec)> {
+            self.0.iter().find(|(r, ..)| r == name)
+        }
+    }
+    impl ComponentLibrary for Scoped {
+        fn get(&self, name: &str) -> Option<ComponentSpec> {
+            self.find(name).map(|e| e.3.clone())
+        }
+        fn origin(&self, name: &str) -> Option<&'static str> {
+            self.find(name).map(|e| e.2)
+        }
+        fn canonical(&self, name: &str) -> Option<String> {
+            self.find(name).map(|e| e.1.clone())
+        }
+    }
+
+    fn scoped_messages(spec: &str, lib: &Scoped, root: &str) -> Vec<String> {
+        validate_component_as(&parse_component(spec).unwrap(), lib, Some(root)).into_iter().map(|d| format!("{}: {}", d.path, d.message)).collect()
+    }
+
+    #[test]
+    fn cycles_compare_canonical_ids() {
+        let refers = |to: &str| format!("name: dev-loop\nnodes:\n  n: {{ pipeline: {to} }}\noutput_values: {{ r: n.run_id }}\n");
+        let leaf = "name: dev-loop\nnodes:\n  a: { task: { script: x } }\noutput_values: { o: a.stdout }\n";
+        // A project copy that embeds plain `dev-loop`, which resolves to itself: a cycle at the first level.
+        let copy = refers("dev-loop");
+        let lib = Scoped::new(&[("dev-loop", "project/dev-loop", ORIGIN_PROJECT, &copy), ("builtin/dev-loop", "builtin/dev-loop", ORIGIN_BUILTIN, leaf)]);
+        assert_eq!(scoped_messages(&copy, &lib, "project/dev-loop"), ["nodes/n: pipeline cycle: project/dev-loop → project/dev-loop"]);
+        // A project copy that wraps the built-in: no cycle.
+        let wrapper = refers("builtin/dev-loop");
+        let lib = Scoped::new(&[("dev-loop", "project/dev-loop", ORIGIN_PROJECT, &wrapper), ("builtin/dev-loop", "builtin/dev-loop", ORIGIN_BUILTIN, leaf)]);
+        assert!(scoped_messages(&wrapper, &lib, "project/dev-loop").is_empty());
+        // x -> shared/x -> x: a cycle through two spellings.
+        let (x, sx) = (refers("shared/x"), refers("x"));
+        let lib = Scoped::new(&[("x", "project/x", ORIGIN_PROJECT, &x), ("shared/x", "shared/x@1", ORIGIN_SHARED, &sx)]);
+        let d = scoped_messages(&x, &lib, "project/x");
+        assert!(d.iter().any(|m| m.contains("pipeline cycle: project/x → shared/x@1 → project/x")), "{d:?}");
+    }
+
+    use crate::library::{ORIGIN_BUILTIN, ORIGIN_PROJECT, ORIGIN_SHARED};
+
+    #[test]
+    fn shared_label_and_scoped_guards() {
+        let lib = Scoped::new(&[
+            ("dev", "shared/dev@3", ORIGIN_SHARED, DEV),
+            ("builtin/self-improve", "builtin/self-improve", ORIGIN_BUILTIN, "name: self-improve\ninputs: [{ name: scope, default: project }]\nnodes:\n  a: { task: { script: x } }\n"),
+            ("self-improve@1", "shared/self-improve@1", ORIGIN_SHARED, "name: self-improve\ninputs: [{ name: scope, default: project }]\nnodes:\n  a: { task: { script: x } }\n"),
+        ]);
+        let d = scoped_messages("nodes:\n  d: { pipeline: dev, inputs: { task: { value: x }, build_command: y } }\n", &lib, "project/p");
+        assert!(d.iter().any(|m| m.starts_with("nodes/d: pipeline `dev` (shared v3) has no input `build_command`")), "{d:?}");
+        for r in ["builtin/self-improve", "self-improve@1"] {
+            let d = scoped_messages(&format!("nodes:\n  s: {{ pipeline: {r}, inputs: {{ scope: {{ value: all }} }} }}\n"), &lib, "project/p");
+            assert!(d.iter().any(|m| m.contains("`self-improve` can only run as a sub-pipeline")), "{r}: {d:?}");
+        }
+        let d = scoped_messages("nodes:\n  s: { pipeline: bogus/x }\n  t: { component: builtin/x@2 }\n", &lib, "project/p");
+        assert!(d.iter().any(|m| m.starts_with("nodes/s: unknown scope `bogus`")), "{d:?}");
+        assert!(d.iter().any(|m| m.starts_with("nodes/t: `builtin/x@2`: only shared")), "{d:?}");
     }
 }
