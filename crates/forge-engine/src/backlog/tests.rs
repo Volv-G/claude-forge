@@ -1414,3 +1414,45 @@ async fn cancelling_or_stopping_ends_the_automatic_resolution() {
     assert_eq!((a.status, a.resolutions[0].status), (ItemStatus::MergeConflict, AttemptStatus::Cancelled));
     assert!(a.question.is_some());
 }
+
+// -- usage holds (docs/design/usage-limits.md section 6.6) ----------------------------------
+
+async fn all_succeed(fx: &Fx, backlog: &str, within: Duration) -> bool {
+    let end = std::time::Instant::now() + within;
+    while std::time::Instant::now() < end {
+        if fx.mgr.get("demo", backlog).unwrap().items.values().all(|i| i.status == ItemStatus::Succeeded) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+fn all_queued(fx: &Fx, backlog: &str) -> bool {
+    fx.mgr.get("demo", backlog).unwrap().items.values().all(|i| i.status == ItemStatus::Queued)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_usage_hold_keeps_items_queued_and_resume_now_starts_them_at_once() {
+    let fx = fixture("hold-resume");
+    fx.engine.usage_hold().hold_until(chrono::Utc::now() + chrono::Duration::hours(1), None, "me").unwrap();
+    fx.mgr.create("demo", None, "Main", None, None, "me").unwrap();
+    fx.mgr.add_items("demo", "main", vec![pipeline_item("a", "ok", &[]), pipeline_item("b", "ok", &[])], None, "me").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(all_queued(&fx, "main"), "nothing starts during the hold");
+    assert_eq!(fx.mgr.get("demo", "main").unwrap().state, BacklogState::Active, "the backlog is not paused");
+    fx.engine.usage_hold().resume_now("me");
+    // Long before the 60 s reconcile tick.
+    assert!(all_succeed(&fx, "main", Duration::from_secs(15)).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hold_that_lapses_with_nobody_waiting_wakes_the_backlog() {
+    let fx = fixture("hold-lapse");
+    fx.engine.usage_hold().hold_until(chrono::Utc::now() + chrono::Duration::milliseconds(800), None, "me").unwrap();
+    fx.mgr.create("demo", None, "Main", None, None, "me").unwrap();
+    fx.mgr.add_items("demo", "main", vec![pipeline_item("a", "ok", &[])], None, "me").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(all_queued(&fx, "main"));
+    assert!(all_succeed(&fx, "main", Duration::from_secs(15)).await, "the driver woke at `until`");
+}

@@ -20,11 +20,13 @@ pub struct Env {
     pub worktrees_existing: BTreeSet<String>,
     /// Cost of the backlog so far; compared with `budget_usd`.
     pub spent: f64,
+    /// A Claude usage hold blocks new agent work: no item starts (docs/design/usage-limits.md section 6.6).
+    pub usage_held: bool,
 }
 
 impl Default for Env {
     fn default() -> Env {
-        Env { free_agent_slots: usize::MAX, busy_checkouts: BTreeMap::new(), worktrees_open: 0, worktrees_existing: BTreeSet::new(), spent: 0.0 }
+        Env { free_agent_slots: usize::MAX, busy_checkouts: BTreeMap::new(), worktrees_open: 0, worktrees_existing: BTreeSet::new(), spent: 0.0, usage_held: false }
     }
 }
 
@@ -115,6 +117,10 @@ pub fn plan(b: &Backlog, env: &Env) -> Vec<Effect> {
     let mut may_start = b.state == BacklogState::Active;
     if may_start && b.settings.budget_usd.is_some_and(|limit| env.spent > limit) {
         effects.push(Effect::PauseBacklog { reason: "budget".into() });
+        may_start = false;
+    }
+    // Running items keep their runs (which wait in place); queued ones wait for the hold to go.
+    if env.usage_held {
         may_start = false;
     }
     let mut occupied: BTreeMap<String, String> = env.busy_checkouts.clone();

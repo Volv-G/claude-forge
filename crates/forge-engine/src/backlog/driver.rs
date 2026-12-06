@@ -87,8 +87,38 @@ impl Driver {
         self.settle();
         let mut tick = tokio::time::interval(RECONCILE_EVERY);
         tick.tick().await;
+        // The usage hold: settle when it starts or ends blocking, and at its `until` (a lapsed
+        // hold lets the next item start, whose agent node then probes).
+        let mut hold_rx = self.engine().usage_hold().subscribe();
+        let mut hold_open = true;
+        let mut held = hold_rx.borrow_and_update().blocks_new_work(chrono::Utc::now());
         loop {
+            let lapse = {
+                let v = self.engine().usage_hold().view();
+                v.hold.filter(|h| !v.probing && h.until > chrono::Utc::now()).map(|h| h.until)
+            };
+            let hold_sleep = async {
+                match lapse {
+                    Some(t) => tokio::time::sleep((t - chrono::Utc::now()).to_std().unwrap_or_default()).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
+                r = hold_rx.changed(), if hold_open => {
+                    if r.is_err() {
+                        hold_open = false;
+                    } else {
+                        let now = hold_rx.borrow_and_update().blocks_new_work(chrono::Utc::now());
+                        if now != held {
+                            held = now;
+                            self.settle();
+                        }
+                    }
+                }
+                _ = hold_sleep => {
+                    held = self.engine().usage_hold().blocks_new_work();
+                    self.settle();
+                }
                 _ = cancel.cancelled() => break,
                 cmd = commands.recv() => match cmd {
                     Some(Command::Question(q)) => {
@@ -164,7 +194,7 @@ impl Driver {
             for _ in 0..MAX_ROUNDS {
                 let busy_checkouts = occupancy.iter().filter(|((p, b), _)| *p == key.0 && *b != key.1).flat_map(|(_, m)| m.clone()).collect();
                 let (worktrees_open, worktrees_existing) = self.worktree_facts();
-                let env = Env { free_agent_slots: self.engine().free_agent_slots().saturating_sub(started), busy_checkouts, worktrees_open, worktrees_existing, spent: self.b.spent() + self.live_spent() };
+                let env = Env { free_agent_slots: self.engine().free_agent_slots().saturating_sub(started), busy_checkouts, worktrees_open, worktrees_existing, spent: self.b.spent() + self.live_spent(), usage_held: self.engine().usage_hold().blocks_new_work() };
                 let effects = sched::plan(&self.b, &env);
                 let mut any = false;
                 for e in effects {

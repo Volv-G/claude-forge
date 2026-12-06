@@ -304,3 +304,16 @@ fn an_existing_worktree_is_adopted_without_room() {
     env.worktrees_existing.insert("coder/main-a".into());
     assert_eq!(plan(&b, &env), vec![start("a")]);
 }
+
+#[test]
+fn a_usage_hold_starts_nothing_and_fails_nothing() {
+    // docs/design/usage-limits.md section 6.6: queued items wait, running ones keep running.
+    let mut b = backlog(&[("a", Running, &[]), ("b", Queued, &[]), ("c", Queued, &[])]);
+    b.settings.max_concurrency = 3;
+    let held = Env { usage_held: true, ..Env::default() };
+    assert_eq!(plan(&b, &held), vec![]);
+    assert_eq!(plan(&b, &Env::default()), vec![start("b"), start("c")]);
+    b.items.get_mut("a").unwrap().status = Queued;
+    b.items.get_mut("b").unwrap().status = Running;
+    assert_eq!(plan(&b, &held), vec![]);
+}
