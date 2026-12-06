@@ -135,7 +135,9 @@ async fn worktree_endpoints() {
     assert_eq!(p["worktrees_dir"], wtroot.display().to_string());
     let (st, b) = call(&app, "POST", "/api/projects/demo/worktrees", Some(json!({"worker": "coder", "name": "moved"}))).await;
     assert_eq!(st, StatusCode::CREATED, "{b}");
-    assert!(Path::new(b["path"].as_str().unwrap()).starts_with(wtroot.join("demo")), "{b}");
+    // Canonical compare: CI temp dirs can be 8.3 short names while the recorded path is the long one.
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    assert!(canon(Path::new(b["path"].as_str().unwrap())).starts_with(canon(&wtroot.join("demo"))), "{b}");
     let (st, _) = call(&app, "DELETE", "/api/projects/demo/worktrees/coder/moved", None).await;
     assert_eq!(st, StatusCode::OK);
     let (st, p) = call(&app, "PATCH", "/api/projects/demo", Some(json!({"worktrees_dir": ""}))).await;
