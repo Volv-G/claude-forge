@@ -1,8 +1,21 @@
 # Shared pipeline library and project toolchain settings
 
-Status: design, round 2 (it addresses the round-1 review). Request: backlog item "Shared pipeline library, per-project
-build/test settings, human review in VS Code". This design covers parts (1) and (2) of the brief. The brief has no details
-on "human review in VS Code", so that part is out of scope here (section 11, Q1).
+Status: implemented (steps 1-8 of section 9; the migration of this project's `dev-loop` copy is Prime's, section 8).
+Request: backlog item "Shared pipeline library, per-project build/test settings, human review in VS Code". This design
+covers parts (1) and (2) of the brief. The brief has no details on "human review in VS Code", so that part is out of
+scope here (section 11, Q1).
+
+Where the implementation differs from the text below:
+
+- `FileLibrary::list_pipelines` keeps returning one effective entry per name (what `GET /api/pipelines` and the project
+  detail have always listed); the full list with `effective` / `shadowed_by` and components is `list_entries`.
+- `dev-loop` keeps `given_cmd` as the gate and adds a plain `commands` task (section 3.5), because a negative `if`
+  skips all its declared outputs.
+- The migration's `classify` / `compared_to_builtin` landed with step 3, whose list response needs it.
+- `library.published` / `library.deleted` events go to the publisher's project only; publishes and deletes by admins
+  and the overseer have no project feed.
+- Step 8's screenshots (a Library page image, a regenerated project details image) are not generated yet: they need a
+  release build and the screenshot script, which this run did not do.
 
 Words used in this document:
 

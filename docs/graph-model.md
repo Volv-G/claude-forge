@@ -205,6 +205,35 @@ Used as `lint: { component: run-command, arguments: { command: pipeline.cmd } }`
 Pipelines (graphs) cannot be used as components (`component: x` naming a
 graph fails with "`x` is a pipeline: use `pipeline: x`"); use a sub-pipeline.
 
+## References and scopes
+
+`pipeline:` and `component:` (and a run's pipeline, triggers, backlog items) take a
+**reference** (design: [design/pipeline-library.md](design/pipeline-library.md)):
+
+```
+ref     := [scope "/"] name ["@" version]
+scope   := project | shared | library | builtin
+version := 1, 2, ...        (shared only; "name@3" means shared/name@3)
+```
+
+* A plain `name` resolves **project > shared > library > built-in**: the
+  project's own copy, else the Forge-wide shared library at the project's pin
+  (or the latest version), else the `--pipelines` / `--components` folders, else
+  the pipelines shipped with Forge. A pin whose version is gone is an error, not
+  a fallback.
+* `shared/x` (pin or latest), `shared/x@2` (exactly v2), `library/x`,
+  `builtin/x` and `project/x` (only in a project) name one copy. A project copy
+  of `dev-loop` can embed `builtin/dev-loop` without a cycle.
+* References resolve in the **running project's view**, wherever the
+  referencing pipeline came from: a shared or built-in pipeline that embeds plain
+  `dev-loop` gets the project's copy if it has one.
+* Each entry has a canonical id (`project/x`, `shared/x@3`, `library/x`,
+  `builtin/x`): runs record it as `pipeline_source`, and the cycle checks compare
+  canonical ids. Checks tied to a name (`self-improve`'s `scope`) apply to every
+  spelling of that name.
+* A bad reference (unknown scope, a version on a non-shared scope) is a node
+  diagnostic.
+
 ## Sub-pipelines
 
 A `pipeline:` node runs another pipeline by name. Each activation (and each
@@ -215,7 +244,7 @@ parent's project, worktree (or workspace) and trigger. Design:
 ```yaml
 nodes:
   dev:
-    pipeline: dev-loop          # project copy first, then the library, then the built-ins
+    pipeline: dev-loop          # project copy, else shared (pin or latest), else library, else built-in
     inputs:                     # the inner pipeline's inputs (`arguments:` is an alias)
       task: compose.task
       test_command: { from: pipeline.test_command, required: false }
@@ -236,8 +265,8 @@ nodes:
   `run_id` (the sub-run), `status` and `cost_usd`. Those three names are
   reserved for inner outputs.
 * **Validation** validates the inner pipeline too and names the copy used
-  (project copy, library or built-in) in contract errors. Reference cycles
-  ("pipeline cycle: feature → dev-loop → feature") and nesting deeper than 4
+  (project copy, shared vN, library or built-in) in contract errors. Reference cycles
+  ("pipeline cycle: builtin/feature → project/dev-loop → builtin/feature", by canonical id) and nesting deeper than 4
   levels are errors; the engine checks both again when a sub-run starts.
   `self-improve` is refused unless `scope` is the literal `project`.
 * **Outcome:** the node succeeds, fails ("sub-pipeline `dev-loop` failed: …",
@@ -265,6 +294,17 @@ nodes:
 `stdin`, `allow_failure` (a non-zero exit does not fail the node, handy for test
 steps inside loops). Declared outputs are read from files written to
 `{{ outputs.<name> }}` / `$FORGE_OUTPUT_<NAME>` (JSON-parsed when possible).
+
+**Toolchain env.** Every node of a project run (tasks and agents) gets the project's
+toolchain commands: `FORGE_CMD_BUILD`, `FORGE_CMD_TEST`, `FORGE_CMD_LINT`,
+`FORGE_CMD_FORMAT`, `FORGE_CMD_TYPECHECK` (empty when there is none),
+`FORGE_TOOLCHAIN` (the detected ecosystem, or `settings`) and the project's
+`toolchain.env`; worktree runs add `FORGE_WORKTREE*` and `worktree_env`, which wins
+over `toolchain.env`. They come from the project setting `toolchain`, or are
+detected from the repository root when unset ([projects-api.md](projects-api.md),
+"Toolchain"), for the run's own folder. A pipeline opts in by reading them, as the
+built-in `dev-loop` does when its command inputs are empty:
+`t="$TEST_IN"; [ -n "$t" ] || t="${FORGE_CMD_TEST:-}"`. Project-less runs have none.
 
 **Agent options:** `prompt`, `system_prompt` (appended), `model`, `effort`,
 `permission_mode`, `allowed_tools`, `disallowed_tools`, `cwd`, `resume`

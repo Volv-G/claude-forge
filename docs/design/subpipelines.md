@@ -40,7 +40,7 @@ Status: design, round 2 (addresses design review 1; changelog at the end). Groun
 ```yaml
 nodes:
   dev:
-    pipeline: dev-loop                 # a pipeline by name: project copy first, then the library and built-ins
+    pipeline: dev-loop                 # a reference: project copy, else shared (pin or latest), else library, else built-in
     inputs:                            # the inner pipeline's inputs (`arguments:` is an alias, as for components)
       task: compose.task
       test_command: pipeline.test_command
@@ -65,7 +65,7 @@ nodes:
 - **New `NodeKind::Pipeline`** (serde `pipeline`) and `NodeImpl::Pipeline { name: String, spec: Box<ComponentSpec> }`. The **resolved inner spec is part of the resolved node**, so the parent run uses one snapshot of the **directly referenced** pipelines for its whole life.
   - **The snapshot is one level deep.** The snapshot's own `pipeline:` nodes aren't resolved by the parent. Each child resolves them again when it starts (its own `Sched::build`), against the library at that moment.
   - A project copy can therefore change between validation, the parent's start and a child's start. That is why section 4.2 adds a runtime cycle and depth guard on top of validation.
-- **Which copy is used.** `pipeline: <name>` resolves like every pipeline name: **the project's own copy first**, then the configured library, then the built-ins. That is intended: it makes a project's own dev-loop, with its project-specific test command, apply inside `feature` too. It has a consequence for built-ins (section 6): **a built-in that references another pipeline by name should wire only long-standing inputs and read only long-standing outputs**, because it is validated against whatever copy the project has.
+- **Which copy is used.** `pipeline: <ref>` resolves like every pipeline reference, in the **running project's view**, wherever the referencing pipeline came from: **the project's own copy first**, then the shared library (the project's pin, else the latest version), then the configured library, then the built-ins; `shared/x@2`, `builtin/x` or `project/x` name one copy exactly ([pipeline-library.md](pipeline-library.md) 2.2). That is intended: it makes a project's own dev-loop apply inside `feature` too (project-specific commands now belong in the project's `toolchain` settings instead of a copy). It has a consequence for built-ins (section 6): **a built-in that references another pipeline by name should wire only long-standing inputs and read only long-standing outputs**, because it is validated against whatever copy the project has.
 - **Inputs** are checked against the inner pipeline's `inputs` with the component rules (`resolve_node`'s component branch):
   - unknown input → error;
   - missing required input (no default, not optional) → error;
@@ -84,11 +84,11 @@ nodes:
 1. The referenced pipeline must exist and have a graph body.
 2. **The inner pipeline is validated too.** Its blocking diagnostics are reported on the node as "pipeline `dev-loop` (node `dev`) is invalid: …".
    - **Contract errors name the copy that was used,** so the user knows whether to fix their project copy or the built-in, e.g. "pipeline `dev-loop` (project copy) has no input `build_command`" or "output `rounds` of pipeline `dev-loop` (built-in) doesn't exist (read by `output_values.dev_rounds`)".
-   - The copy label is `project copy`, `library` or `built-in`. `FileLibrary` knows where each entry came from, so `ComponentLibrary` gains a defaulted `origin(name) -> Option<&str>`.
-3. **Cycle detection:** a DFS over pipeline references with a stack of names. A pipeline that reaches itself is an error showing the path, e.g. "pipeline cycle: feature → dev-loop → feature".
+   - The copy label is `project copy`, `shared vN`, `library` or `built-in`. `FileLibrary` knows where each entry came from, so `ComponentLibrary` gains a defaulted `origin(name) -> Option<&str>`.
+3. **Cycle detection:** a DFS over pipeline references with a stack of **canonical ids** (`ComponentLibrary::canonical`; `validate_component_as` seeds the root with its own id). A pipeline that reaches itself is an error showing the path, e.g. "pipeline cycle: project/dev-loop → project/dev-loop"; a project copy that embeds `builtin/dev-loop` is not a cycle.
 4. **Depth limit:** nesting deeper than **4** levels is an error, against runaway composition and to bound the UI crumb.
 5. **Refused targets:**
-   - `self-improve` with `scope` wired to anything but the literal `project`, because `scope: all` must stay a project-less, prime-role run (`docs/design/self-improvement.md` 5.1);
+   - `self-improve` (any spelling: `builtin/self-improve`, `self-improve@1`) with `scope` wired to anything but the literal `project`, because `scope: all` must stay a project-less, prime-role run (`docs/design/self-improvement.md` 5.1);
    - pipelines whose preconditions can't be checked statically are fine; they are checked again at start (4.2).
 
 Validation resolves against the library at validation time. The run resolves again at start (`Sched::build`) and the child run at its own start. Section 4.2 adds a runtime cycle and depth check, because a project copy can change between validation and start.
@@ -99,7 +99,7 @@ Validation resolves against the library at validation time. The run resolves aga
 
 ```rust
 // model.rs
-pub struct RunParent { pub run_id: String, pub exec_id: String, pub depth: u8, pub chain: Vec<String> /* pipeline names, outermost first */ }
+pub struct RunParent { pub run_id: String, pub exec_id: String, pub depth: u8, pub chain: Vec<String> /* canonical ids (project/x, shared/x@3, builtin/x), outermost first; older runs: bare names */ }
 pub struct Run      { ..., pub parent: Option<RunParent> }           // also on RunSummary
 pub enum  ExecKind  { ..., Subpipeline }                             // serde "subpipeline"
 pub struct SubRunInfo {                                              // Execution.subrun, like agent/task
@@ -123,7 +123,7 @@ All fields are additive and optional on the wire.
    - **preconditions run by name** (`check_run_preconditions`: investigate/consolidate need an investigator; `self-improve` with `scope: all` is refused for any run with a parent);
    - arguments are coerced to the inner input types as for any run;
    - the worktree and `worktree_env` resolve as for the parent.
-3. **Runtime guard:** `plan_run` refuses a child whose `parent.chain` already contains `name` or whose `depth > 4`. Validation alone isn't enough, because the snapshot is one level deep (section 3.2): a grandchild is resolved only when its parent child starts, after a project copy may have changed.
+3. **Runtime guard:** `plan_run` refuses a child whose `parent.chain` already contains its **canonical id** or whose `depth > 4`. The parent hands the id of its snapshot over as `resolved_source` (never set by the server); the child records it as `pipeline_source` and the parent pushes its own `pipeline_source` into the chain, so `project/x` and plain `x` are one pipeline. Chain entries without `/` (runs from before canonical ids) are compared by base name. Validation alone isn't enough, because the snapshot is one level deep (section 3.2): a grandchild is resolved only when its parent child starts, after a project copy may have changed.
 4. **No slot is held.** The sub-pipeline execution acquires neither an agent nor a task slot; only the child's own nodes do. Otherwise a parent holding a slot while its child waits for one could deadlock under `--max-agents 1`.
 5. **Workers:** child nodes take the (role, worktree) locks themselves. A role has one worker per place, so the `coder` role's worker in that worktree is shared by the parent's and the child's nodes, with one memory. That is intended: in `feature`, design-loop's designer and dev-loop's coder each keep their worker's context for the worktree across the whole feature.
 

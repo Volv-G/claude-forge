@@ -47,6 +47,11 @@ installing, options and running as a service: [Installation](#installation-from-
 * **Worker**: a role at work in one place, either the main workspace or one worktree. Each worker has its own session memory, labels and busy state, so one role has several workers working in parallel.
 * **Worktree**: a git worktree with its own branch, owned by a role (id `<role>/<name>`). Its work is merged back or abandoned.
 * **Pipeline**: a YAML graph of task, agent and control nodes. An agent node with `role: <name>` runs as that role's worker in the run's place.
+* **Scope**: where a pipeline comes from: the **project**'s own copies, the Forge-wide **shared** library (numbered
+  versions, each name owned by a project or by `forge`), the read-only **library** folders (`--pipelines`) or the
+  **built-ins**. A plain name resolves in that order; `shared/dev-loop@2` or `builtin/dev-loop` names one exactly.
+* **Toolchain**: a project's build, test, lint, format and typecheck commands. The built-in pipelines use them when
+  their inputs are empty; unset ones are detected from the repository.
 * **Run**: one execution of a pipeline, either in the main workspace or in one worktree.
 * **Backlog**: a persisted graph of work items. Forge starts each item as a run once its dependencies and limits allow.
 * **Pin**: an entry in the project's (or the overseer's) short list of what matters right now, such as a PR, a run, a message or a file.
@@ -62,6 +67,7 @@ type coder  ->  role coder (project "shop", extra: "Your area: ui/")
 * [Prime: chat and delegation](#prime-chat-and-delegation)
 * [Pipelines as graphs](#pipelines-as-graphs)
 * [Sub-pipelines and the feature pipeline](#sub-pipelines-and-the-feature-pipeline)
+* [Pipeline library: shared pipelines and project toolchains](#pipeline-library-shared-pipelines-and-project-toolchains)
 * [The run view](#the-run-view)
 * [Roles, workers and worktrees](#roles-workers-and-worktrees)
 * [Backlogs](#backlogs)
@@ -148,8 +154,9 @@ output_values:
 ```
 
 Library pipelines live in `--pipelines` directories (see [`examples/`](examples)),
-project pipelines under `<data-dir>/projects/<id>/pipelines/`; a project's own
-copy of a built-in replaces it. `forge validate my-pipeline.yaml` checks a file,
+project pipelines under `<data-dir>/projects/<id>/pipelines/`, shared ones under
+`<data-dir>/shared/pipelines/`; a project's own copy of a built-in replaces it in
+that project (see [Pipeline library](#pipeline-library-shared-pipelines-and-project-toolchains)). `forge validate my-pipeline.yaml` checks a file,
 `forge run hello-tasks -a name=Ada -v` runs one in the terminal without a server
 (`role:` nodes need a project run). `{{ }}` templates see only the node's own
 `inputs`.
@@ -165,7 +172,7 @@ approved design as the task.
 ```yaml
 nodes:
   dev:
-    pipeline: dev-loop          # project copy first, then the library, then the built-ins
+    pipeline: dev-loop          # project copy, else shared (pin or latest), else library, else built-in
     inputs:
       task: compose.task           # the approved design, composed into a task
       test_command: { from: pipeline.test_command, required: false }
@@ -176,6 +183,40 @@ Double-click a sub-pipeline node in the run view (here `design`; further right,
 back. Design: [docs/design/subpipelines.md](docs/design/subpipelines.md).
 
 ![The start of a feature run graph: the design node is a sub-pipeline (design-loop, with the sub-run icon), followed by 'design approved?' and 'human approval wanted?'; the human approval node is greyed out because approve_design was off](docs/images/feature-run.png)
+
+### Pipeline library: shared pipelines and project toolchains
+
+A pipeline that is useful beyond one project can be **published to the shared library**: Prime's
+`publish_pipeline`, the overseer, or an admin on the **Library** page (nav entry). Every publish
+makes a new numbered version that never changes; projects follow the latest version unless they
+**pin** one (`update_project {"library": {"pins": {"review": 2}}}`). A name belongs to the project
+that first published it (or to `forge` for admins and the overseer): Prime can only publish new
+names and new versions of its own, and only admins and the overseer may shadow a built-in or
+library pipeline. A plain name resolves **project > shared > library > built-in**; a reference can
+be exact: `shared/review@2`, `builtin/dev-loop`, `project/dev-loop` (so a project copy can wrap
+the built-in without a cycle). Runs record what they ran (`pipeline_source`, shown in the run
+header). The Library page shows every entry with a scope badge, its owner, which one is effective
+and what it shadows, how a project copy differs from the built-in, and offers "publish to shared",
+"copy to project", diffs and pins.
+
+The built-in pipelines work in any language without a project copy: a project's **toolchain**
+settings give the commands, and whatever is unset is detected from the repository root (cargo,
+npm/pnpm/yarn, python with uv/poetry, go, dotnet, gradle, maven, make; a small deterministic
+detector, no agent). `dev-loop` (and `feature` through it) uses them when its `test_command` /
+`build_command` inputs are empty, runs the lint command after the build and tells the coder the
+typecheck and format commands. Every project run gets them as `FORGE_CMD_BUILD`, `FORGE_CMD_TEST`,
+`FORGE_CMD_LINT`, `FORGE_CMD_FORMAT` and `FORGE_CMD_TYPECHECK`, so your own pipelines can use them
+too. Ask Prime, or patch the project:
+
+```bash
+curl -u admin -X PATCH http://127.0.0.1:7300/api/projects/demo-app -H 'Content-Type: application/json' \
+  -d '{"toolchain": {"commands": {"test": "npm test -- --run", "lint": ""},
+       "env": {"CI": "1"}, "test_wrapper": "bash scripts/slot.sh {{ command }}"}}'
+```
+
+The project details show the effective commands and where each comes from (setting, detected,
+none). Design: [docs/design/pipeline-library.md](docs/design/pipeline-library.md); API:
+[docs/projects-api.md](docs/projects-api.md).
 
 ### The run view
 
@@ -593,7 +634,9 @@ are in [SECURITY.md](SECURITY.md).
   can choose workspaces only under `--workspace-root`. `admin` also manages
   users, runs pasted YAML (`--inline-role`), creates projects and chats with
   Prime (`--prime-role`), and may use any workspace. Because Prime and inline
-  YAML can run arbitrary commands, both default to **admin**.
+  YAML can run arbitrary commands, both default to **admin**. Writing the
+  shared library and project pipeline copies over REST is admin-only too, and
+  Prime can only change shared names its own project owns.
 * **Share links.** Interactive pages have a secret URL (`/p/<project>/<page>/<secret>`)
   that anyone holding it can open without a Forge account; they run in a sandboxed
   iframe with an opaque origin and no Forge session, with rate limits. Webhook

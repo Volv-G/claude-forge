@@ -37,7 +37,8 @@ and CLI use.
 ```
 Engine
  ├─ Store            file persistence of runs (store.rs)
- ├─ FileLibrary      pipelines + components from directories (library.rs)
+ ├─ FileLibrary      pipelines + components by scope: project > shared > library > built-in (library.rs)
+ ├─ SharedLibrary    the Forge-wide shared scope: versions, owners, publish/delete (shared_library.rs)
  ├─ RunRegistry      live handles of all runs and controls on them (run_registry.rs)
  ├─ RunQuestions     asker/answer plumbing between runs and the question store (run_questions.rs)
  ├─ ExecSessions     per-execution MCP tokens + recorded end_turn (exec_sessions.rs)
@@ -89,8 +90,30 @@ tests are in `engine/tests.rs`; end-to-end ones in
 `forge-engine/tests/pipelines.rs`.
 
 Built-in pipelines are embedded YAML (`forge-engine/src/pipelines/*.yaml` and the
-knowledge pipelines), listed in `engine::BUILTIN_PIPELINES`; a project or library
-pipeline of the same name shadows them. `feature.yaml` composes `design-loop` and
+knowledge pipelines), listed in `engine::BUILTIN_PIPELINES`; a project, shared or library
+pipeline of the same name shadows them for plain names.
+
+**Scopes and identity** (docs/design/pipeline-library.md). `FileLibrary` resolves a reference
+(`forge_pipeline::library::PipelineRef`: `[scope/]name[@version]`) in a view:
+`Engine::project_library(p)` = the project's folder, the shared scope at the project's pins
+(else latest), the library folders, the built-ins; `Engine::library()` is the neutral view
+without a project; `builtin_library()` only the built-ins. Every resolved entry has a canonical
+id (`project/x`, `shared/x@3`, `library/x`, `builtin/x`): runs record it as `pipeline_source`,
+`validate_component_as` seeds the sub-pipeline cycle check with it, and `RunParent.chain`
+holds canonical ids so `check_child_nesting` sees through spellings (a child gets its id from
+the parent as `StartRunRequest.resolved_source`). Checks keyed on a name (`self-improve`'s scope,
+the knowledge preconditions) compare `base_name`. The shared scope's store is
+`shared_library.rs` (owners, numbered versions, publish/delete rules); `engine/shared.rs` adds
+shadow detection, neutral-view validation, pins and events.
+
+**Toolchain.** `toolchain.rs` (a leaf) holds the project setting `toolchain` and the
+deterministic detector. `start_run` calls `Engine::finish_placement` after the final
+`resolve_placement` (`engine/toolchain.rs`), so `RunPlan.toolchain` matches the run's folder;
+`launch` puts `FORGE_CMD_*`, `FORGE_TOOLCHAIN` and `toolchain.env` before the worktree env in
+every node's `extra_env` and logs one `toolchain:` line on the root execution. The built-in
+`dev-loop` reads them when its command inputs are empty. Server side: `forge-server/library_api.rs`
+(the `/api/library` routes, project copy `PUT`/`DELETE`, and the helpers behind the Prime and
+overseer library tools); UI: `pages/LibraryPage.tsx`, `components/project/ToolchainSection.tsx`. `feature.yaml` composes `design-loop` and
 `dev-loop` as sub-pipelines (docs/design/subpipelines.md section 6) and wires only
 inputs every dev-loop version has (`task`, `test_command`), because it is validated
 against the project's copy when there is one. Its tests are in
@@ -270,8 +293,8 @@ See [docs/knowledge.md](docs/knowledge.md).
 
 ### The module layering inside `forge-engine`
 
-Leaves: `types/`, `error.rs`, `util/`, `text.rs`, `git.rs`, `process.rs`. Then the stores
-(`projects`, `questions`, `store`, `pages`, `deliveries`, `events`), `knowledge/` (imports only types, util, git, projects,
+Leaves: `types/`, `error.rs`, `util/`, `text.rs`, `toolchain.rs`, `git.rs`, `process.rs`. Then the stores
+(`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`), `knowledge/` (imports only types, util, git, projects,
 questions), the `engine/`, and on top `chat/`, `overseer`, `triggers/`, `worker_runs` and `backlog/`, which may import the engine
 and not the other way round. `crates/forge-engine/tests/layering.rs` guards this.
 
@@ -304,7 +327,7 @@ Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
     project.json                  workspace, Prime info, roles (`workers`, each with its per-place `instances`), settings
     chat.jsonl                    Prime chat transcript
     mcp.json                      Prime's MCP config (carries its token)
-    pipelines/*.yaml              the project's pipelines
+    pipelines/*.yaml              the project's pipelines (scope `project`)
     questions.jsonl               project-level questions
     triggers.json, triggers/<id>.jsonl   triggers and their history
     events.jsonl (+ events.N.jsonl rotations)   the event bus log (events.rs)
@@ -314,6 +337,7 @@ Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
     knowledge/                    project notes (notes/<id>.md) + search index
     worktrees/<role>/<name>/    git worktrees (or under the project's worktrees_dir)
   overseer/                       overseer chat, state.json, questions.jsonl
+  shared/pipelines/<name>/        the shared scope: meta.json (kind, owner, versions) + v<N>.yaml (never changed)
   knowledge/                      global notes + index
   models/                         local embedding model (FORGE_KNOWLEDGE_MODEL_DIR)
   deploy/                         self-deploy checkout, last.json, deploy.log (Windows)
@@ -365,17 +389,20 @@ The response carries the entry's `seq`; the extension follows the same chat over
 
 1. `POST /api/runs` (REST), an MCP `start_run`, a trigger or `forge run` builds a
    `StartRunRequest`.
-2. `Engine::plan_run`: load the pipeline (project pipelines shadow the library),
-   validate it (`forge-pipeline`), coerce arguments to the declared input types,
-   check that `role:` nodes have a project, resolve the workspace (default,
+2. `Engine::plan_run`: resolve the pipeline reference in the project's view (project >
+   shared > library > built-in) and record its canonical id, check sub-run nesting by
+   canonical id, validate it (`forge-pipeline`), coerce arguments to the declared input
+   types, check that `role:` nodes have a project, resolve the workspace (default,
    allowed `--workspace-root`, or a worktree id) and `worktree_env`.
-3. `Engine::launch`: create the root `Execution` and `Run`, `RunHandle::new`
+3. `Engine::finish_placement` (in `start_run`, after the worktree lock): the project's
+   effective toolchain for the run's final folder.
+4. `Engine::launch`: create the root `Execution` and `Run`, `RunHandle::new`
    (persists the first snapshot), publish `GlobalEvent::Run`, register it in the
    `RunRegistry`, `tokio::spawn(drive_run)`.
-4. `drive_run` loops over `Sched` (above); each node activation runs in
+5. `drive_run` loops over `Sched` (above); each node activation runs in
    `exec_node`; events go to the run's broadcast channel; the persistence thread
    writes `run.json`/logs. SSE clients receive `snapshot` then `event`s.
-5. `finish_run` sets the final status and emits the run's last events. For project
+6. `finish_run` sets the final status and emits the run's last events. For project
    runs `ChatManager::watch_runs` then publishes `run.finished` / `run.failed` /
    `run.cancelled` on the event bus (which can fire triggers) and sends Prime its
    `[forge]` outcome message.

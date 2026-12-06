@@ -43,12 +43,13 @@ Never make a lower crate depend on a higher one.
   matching, schedule, firing, loops, webhook auth).
 - `types/`: shared leaf types (turn, events, cleanup, knowledge config). `util/`: small helpers (paths, ids, fsx, rate, secrets).
   `error.rs`: the error types. `knowledge/`: the knowledge base (store, files, search, recall, write, approval, consolidation).
-- Layering (guarded by `crates/forge-engine/tests/layering.rs`): `types`/`error`/`util`/`git`/`process` are leaves; the stores
+- Layering (guarded by `crates/forge-engine/tests/layering.rs`): `types`/`error`/`util`/`git`/`process`/`toolchain` are leaves; the stores
   (`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`) don't import `engine`, `chat`, `overseer` or `triggers`;
   `knowledge` imports only `types`, `util`, `git`, `projects`, `questions`; `engine` doesn't import `chat`, `overseer` or `triggers`.
 - `library.rs`: pipeline and component lookup by scope (`FileLibrary`: project > shared > library > built-in, refs like
   `shared/x@2`, canonical ids). `shared_library.rs`: the Forge-wide shared scope store (versions, owners, publish/delete);
-  `engine/shared.rs` adds what needs the engine (shadowing, neutral-view validation, pins, events).
+  `engine/shared.rs` adds what needs the engine (shadowing, neutral-view validation, pins, events). `toolchain.rs`
+  (a leaf): the project toolchain setting and the deterministic detector; `engine/toolchain.rs` computes it per run.
 - `chat/`: Prime and overseer chats: `manager.rs` (`ChatManager`), `delivery.rs` (`route`, event/worker delivery), `steer.rs`,
   `recovery.rs` (`end_turn`, interrupted turns), `watchers.rs`, `sink.rs`, `images.rs`, `prime_store.rs`, `progress.rs`; `ChatKind` in `mod.rs`.
 - `worker_runs.rs`: worker turns outside a pipeline (a run of a one-node pipeline); engine side, used by triggers, event
@@ -96,6 +97,9 @@ Never make a lower crate depend on a higher one.
 - Keep role and prompt texts of built-in types (`worker_types/*.md`, `prime_prompt.md`, `overseer_prompt.md`) project-agnostic:
   no paths, ports, accounts or tooling specific to one project. Project-specific rules belong in the project's
   `worker_context` setting.
+- Keep built-in pipelines language-agnostic too: they take build/test commands from their inputs or the project's
+  `toolchain` (`FORGE_CMD_*`), never hard-coded for one ecosystem. A project changes its commands with `toolchain`
+  settings, not with a copy of a built-in.
 - Keep changes focused; follow the existing style (`cargo fmt` for Rust). Don't refactor unrelated code.
 
 ## Definition of done
