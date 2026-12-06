@@ -48,6 +48,8 @@ import type {
   TriggerOutcome,
   Me,
   Role,
+  ApiTokenInfo,
+  CreatedApiToken,
   StartRunRequest,
   UserInfo,
   ValidateResponse,
@@ -136,6 +138,12 @@ export const api = {
   logout: () => request<{ ok: boolean }>("POST", "api/auth/logout"),
   changePassword: (current: string, next: string) =>
     request<{ ok: boolean }>("POST", "api/auth/password", { current, new: next }),
+  /** Own personal API tokens. */
+  listTokens: () => request<{ tokens: ApiTokenInfo[] }>("GET", "api/auth/tokens"),
+  /** `expiresDays`: 30, 90, 365 or null (never). */
+  createToken: (name: string, expiresDays: number | null) =>
+    request<CreatedApiToken>("POST", "api/auth/tokens", expiresDays === null ? { name } : { name, expires_days: expiresDays }),
+  revokeToken: (id: string) => request<{ ok: boolean }>("DELETE", `api/auth/tokens/${enc(id)}`),
   users: () => request<UserInfo[]>("GET", "api/users"),
   addUser: (username: string, password: string, role: Role) =>
     request<UserInfo>("POST", "api/users", { username, password, role }),

@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import { useAuth } from "../state/auth";
 import { navigate } from "../util/nav";
 import { Modal } from "./ui/Modal";
+import { ApiTokensDialog } from "./ApiTokensDialog";
 
 function ChangePassword({ onClose }: { onClose: () => void }) {
   const [current, setCurrent] = useState("");
@@ -61,11 +62,12 @@ function ChangePassword({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Current user, role, and the account menu (password, users, sign out). */
+/** Current user, role, and the account menu (password, API tokens, users, sign out). */
 export function UserMenu({ extra }: { extra?: React.ReactNode }) {
   const { me, logout, can } = useAuth();
   const [open, setOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
+  const [tokensOpen, setTokensOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -140,6 +142,15 @@ export function UserMenu({ extra }: { extra?: React.ReactNode }) {
             className="menu-item"
             onClick={() => {
               setOpen(false);
+              setTokensOpen(true);
+            }}
+          >
+            API tokens
+          </button>
+          <button
+            className="menu-item"
+            onClick={() => {
+              setOpen(false);
               void logout();
             }}
           >
@@ -148,6 +159,7 @@ export function UserMenu({ extra }: { extra?: React.ReactNode }) {
         </div>
       )}
       {pwOpen && <ChangePassword onClose={() => setPwOpen(false)} />}
+      {tokensOpen && <ApiTokensDialog onClose={() => setTokensOpen(false)} />}
     </div>
   );
 }

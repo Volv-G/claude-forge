@@ -1276,6 +1276,39 @@ textarea {
 .users-table tr.row-disabled td {
   opacity: 0.6;
 }
+/* API tokens dialog (user menu). */
+.modal.api-tokens {
+  width: min(720px, 94vw);
+}
+.tokens-table .row-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.tokens-table tr.row-disabled td {
+  opacity: 0.6;
+}
+.token-created {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.token-value {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.token-value code {
+  word-break: break-all;
+  user-select: all;
+  color: var(--text);
+}
+.token-form {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
 .add-user {
   display: flex;
   gap: 10px;

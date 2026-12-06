@@ -34,3 +34,20 @@ export interface UserInfo {
   created_at: string;
   last_login?: string;
 }
+
+/** A personal API token as listed (never the token itself). */
+export interface ApiTokenInfo {
+  id: string;
+  name: string;
+  /** The first 12 characters of the token, to recognise it. */
+  prefix: string;
+  created_at: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+}
+
+/** `POST /api/auth/tokens`: the full token, returned only once. */
+export interface CreatedApiToken {
+  token: string;
+  info: ApiTokenInfo;
+}
