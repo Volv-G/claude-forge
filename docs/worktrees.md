@@ -19,6 +19,15 @@ workspace to be a git repository.
   two worktrees run in parallel, a worker never twice in the same place. Old `project.json`
   files (`session_id`/`cwd`/`last_used_at` on the role) migrate to the main workspace's worker (`""`).
 
+## The `forge-instance` marker
+
+When a human review of a change opens (docs/design/human-review.md), Forge writes its instance id
+(`<data>/instance_id`) into the plain file `forge-instance` in the checkout's own git directory:
+`.git/worktrees/<name>/forge-instance` for a worktree, `.git/forge-instance` for a run in the main
+workspace, which is the user's own repository. The file is never committed and is not part of any
+git config. The VS Code extension compares it with the review's `forge_instance` to tell the very
+checkout from a same-path one of another Forge.
+
 ## Storage location (`worktrees_dir`)
 
 By default new worktrees go to `<data>/projects/<project>/worktrees/<role>/<name>`.

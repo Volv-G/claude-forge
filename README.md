@@ -55,6 +55,7 @@ installing, options and running as a service: [Installation](#installation-from-
 * **Run**: one execution of a pipeline, either in the main workspace or in one worktree.
 * **Backlog**: a persisted graph of work items. Forge starts each item as a run once its dependencies and limits allow.
 * **Pin**: an entry in the project's (or the overseer's) short list of what matters right now, such as a PR, a run, a message or a file.
+* **Human review**: a pipeline step (`human_review`) where a person approves a change or a design document, or requests changes that go back to the agents. Policies (`always`, `until_waived`, `never`) per run, backlog or project decide when one is asked.
 
 ```text
 type coder  ->  role coder (project "shop", extra: "Your area: ui/")
@@ -79,6 +80,7 @@ type coder  ->  role coder (project "shop", extra: "Your area: ui/")
 * [Models, effort and the advisor](#models-effort-and-the-advisor)
 * [Self-improvement reports and proposals](#self-improvement-reports-and-proposals)
 * [Questions to the human](#questions-to-the-human)
+* [Human reviews](#human-reviews)
 * [VS Code extension: ask Prime about code](#vs-code-extension-ask-prime-about-code)
 * [Self-deploy](#self-deploy)
 
@@ -165,9 +167,11 @@ that project (see [Pipeline library](#pipeline-library-shared-pipelines-and-proj
 
 A `pipeline:` node runs another pipeline as a **sub-run**, in the same project
 and workspace (or worktree). The built-in **`feature`** pipeline is built that
-way: `design-loop` (designer and design reviewer until approved), an optional
-human approval of the design (`approve_design`), then `dev-loop` with the
-approved design as the task.
+way: `design-loop` (designer and design reviewer until approved, then an
+optional human review of the design), then `dev-loop` with the approved design
+as the task (and an optional human review of the change). Its `human_review`
+input sets the review policy for both (`approve_design: true` still asks for the
+design review only).
 
 ```yaml
 nodes:
@@ -439,6 +443,38 @@ their next turn.
 ![A question from a backlog: the end-to-end tests failed, retry, skip or stop the backlog?](docs/images/question.png)
 
 Details: [docs/ask-human.md](docs/ask-human.md).
+
+### Human reviews
+
+`dev-loop`, `design-loop` and `feature` can wait for a person before a run counts
+as done: after the reviewer agent approved and build and tests are green, the
+change waits for a **human review** (`design-loop`: the design document). The
+request opens in VS Code through the Forge extension (the diff against the
+base, line comments, approve or request changes), and shows as an ordinary
+Forge question with a link to the run page otherwise. Requested changes and
+line comments go back to the coder (or designer) with a fresh round budget; the
+reviewer agent, build and tests check the result again before the next human
+round. Editing the checkout during a review turns an approval into "request
+changes", so nothing untested is approved.
+
+* **Policies:** `always`, `until_waived` (offers "approve — no more reviews for
+  this run / backlog / project") or `never` (the default). The most specific
+  level that is set wins: the run (run view menu, or Prime's
+  `set_review_policy`), the run's `human_review` argument, the backlog's
+  setting, the project's setting. The run and backlog views show the policy in
+  effect.
+* **Backlogs:** an item waiting for its review keeps its worktree but frees its
+  concurrency slot; approving it ("Approve (merges)") merges it without the merge
+  question.
+* **Restarts:** a review never times out, and a run that only waits for one
+  survives restarts and self-deploys.
+* Forge writes its instance id into the reviewed checkout's git directory
+  (`.git/forge-instance`, or `.git/worktrees/<name>/forge-instance` for a
+  worktree; for runs in the main workspace that is your own repository's `.git`)
+  so the extension can tell whether it sees the very checkout. The file is never
+  committed or part of the git config.
+
+Design: [docs/design/human-review.md](docs/design/human-review.md).
 
 ### VS Code extension: ask Prime about code
 

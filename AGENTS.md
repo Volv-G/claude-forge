@@ -29,8 +29,8 @@ don't rename them, and never write "instance" in user- or agent-facing text.
 - `ui/`: React + Vite front end (`ui/src`, tests in `ui/tests`): `api/types/` (by domain), `components/{ui,project,chat}/`, `util/`,
   `state/`, `pages/`.
 - `extensions/vscode/`: the VS Code extension (TypeScript, esbuild, vsce; tests in `test/`). Modules that need no VS Code
-  (`api`, `sse`, `context`, `mapping`, `thread`, `refs`, `markdown`) must not import `vscode`, so `node:test` can test them;
-  `extension.ts`, `panel.ts`, `git.ts`, `codelens.ts` and `media/panel.js` (the webview) are the VS Code layer. It talks to
+  (`api`, `sse`, `context`, `mapping`, `thread`, `refs`, `markdown`, `review`) must not import `vscode`, so `node:test` can test them;
+  `extension.ts`, `panel.ts`, `git.ts`, `codelens.ts`, `reviews.ts` and `media/panel.js` (the webview) are the VS Code layer. It talks to
   Forge over REST/SSE only.
 
 Never make a lower crate depend on a higher one.
@@ -38,14 +38,14 @@ Never make a lower crate depend on a higher one.
 ## Where things live (`crates/forge-engine/src`)
 
 - `engine/`: the `Engine` facade (`mod.rs`) and its parts: `sched.rs` (scheduling), `drive.rs` (`drive_run`/nodes), `task.rs`
-  (command nodes), `agent.rs` + `agent_mcp.rs` (agent nodes and their MCP registration), `approval.rs` (knowledge approval questions).
+  (command nodes), `agent.rs` + `agent_mcp.rs` (agent nodes and their MCP registration), `approval.rs` (knowledge approval questions), `review.rs` (the human review step, policies, deciding reviews).
 - `worktrees/`: git worktree handling (`manager.rs`, `housekeeping.rs`, `status_cache.rs`). `triggers/`: triggers (model, store,
   matching, schedule, firing, loops, webhook auth).
 - `types/`: shared leaf types (turn, events, cleanup, knowledge config). `util/`: small helpers (paths, ids, fsx, rate, secrets).
   `error.rs`: the error types. `knowledge/`: the knowledge base (store, files, search, recall, write, approval, consolidation).
 - Layering (guarded by `crates/forge-engine/tests/layering.rs`): `types`/`error`/`util`/`git`/`process`/`toolchain` are leaves; the stores
   (`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`) don't import `engine`, `chat`, `overseer` or `triggers`;
-  `knowledge` imports only `types`, `util`, `git`, `projects`, `questions`; `engine` doesn't import `chat`, `overseer` or `triggers`.
+  `knowledge` and `reviews` import only `types`, `util`, `git`, `projects`, `questions`; `engine` doesn't import `chat`, `overseer` or `triggers`.
 - `library.rs`: pipeline and component lookup by scope (`FileLibrary`: project > shared > library > built-in, refs like
   `shared/x@2`, canonical ids). `shared_library.rs`: the Forge-wide shared scope store (versions, owners, publish/delete);
   `engine/shared.rs` adds what needs the engine (shadowing, neutral-view validation, pins, events). `toolchain.rs`
@@ -58,6 +58,8 @@ Never make a lower crate depend on a higher one.
 - `run_registry.rs`: every run's live handle (state, events, persistence) and the controls on runs and executions.
 - `exec_sessions.rs`: per-execution MCP tokens and the `end_turn` call an agent recorded.
 - `run_questions.rs`: questions that runs, Prime and the overseer ask the human; answer delivery.
+- `reviews/`: the human reviews store (`reviews.jsonl` per scope, comments, document snapshots) and
+  `reviews/git.rs` (reading a checkout under review); the review step itself is `engine/review.rs`.
 - `worker_types.rs` + `worker_types/*.md`: built-in types and their role texts (coder, reviewer, ...).
 - `prime_prompt.md`, `overseer_prompt.md`: system prompts for Prime and the overseer.
 - `process.rs`: spawning and killing child processes.

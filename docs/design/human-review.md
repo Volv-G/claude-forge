@@ -1,6 +1,16 @@
 # Human review: a review step in pipelines, policies, and reviewing in VS Code
 
-Status: design, round 3 (addresses design reviews 1 and 2). Based on `main` at c5f587a.
+Status: implemented (steps 1-9 of section 11). Based on `main` at c5f587a.
+
+**As built**, where it differs from the text below:
+
+- **feature → dev-loop policy.** `feature` doesn't wire `human_review` into `dev` (8.3): older project copies of dev-loop don't declare that input, and wiring it would make the built-in `feature` invalid in those projects. Instead, a review step with no policy input of its own inherits the nearest ancestor run's `human_review` argument (source `input`). `design` is still wired, through `design_policy`.
+- **Policy sources.** `PolicySource` has an `input` kind next to `run`, `backlog`, `project` and `default`; a waiver from `input` sets the run family, like `run`.
+- **`ReviewPolicyHooks`** has a third method, `merges(project, backlog_item)`, for the "Approve (merges)" label.
+- **Question link.** The run page link in the review question is the UI's hash route `#/runs/<run>?review=R3` (5.2 shows `<ui>/projects/<p>/runs/<run>`).
+- **Dismissed questions** add a comment without a path (a comment on the review as a whole).
+- **Output values** are plain wires (`human_review: human.decision`); a skipped value reads as `null`, so no `{from, required}` form is needed.
+- **UI.** The backlog view has no per-item "no human review step" warning (it would need a run fetch per item); the run view shows it. **VS Code.** "Approve (merges)" is a separate command (menu titles are static); a design review is local only when its checkout already carries the marker (only change reviews write it), otherwise it opens the read-only snapshot.
 
 Scope:
 
