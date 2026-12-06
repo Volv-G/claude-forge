@@ -533,6 +533,13 @@ fn worktrees_dir_validation() {
     assert!(e.validate_worktrees_dir("nope", &ok.display().to_string()).is_err());
 }
 
+/// `a` lies under `b`, comparing canonical paths (CI temp dirs can be 8.3 short names
+/// while the paths Forge records are long ones).
+fn under(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
+    let c = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    c(a.as_ref()).starts_with(c(b.as_ref()))
+}
+
 #[test]
 fn new_worktrees_go_to_the_configured_root_and_old_ones_stay_usable() {
     let f = fixture("wtdir-move");
@@ -541,7 +548,7 @@ fn new_worktrees_go_to_the_configured_root_and_old_ones_stay_usable() {
     let old = e.create_worktree("demo", "coder", "old", None).unwrap();
     let old_gone = e.create_worktree("demo", "coder", "gone", None).unwrap();
     let old_path = PathBuf::from(&old.path);
-    assert!(old_path.starts_with(f.root.join("data")));
+    assert!(under(&old_path, f.root.join("data")), "{}", old.path);
 
     let root = f.root.join("d-drive").join("wts");
     let v = e.validate_worktrees_dir("demo", &root.display().to_string()).unwrap();
@@ -549,7 +556,7 @@ fn new_worktrees_go_to_the_configured_root_and_old_ones_stay_usable() {
 
     let new = e.create_worktree("demo", "coder", "new", None).unwrap();
     let new_path = PathBuf::from(&new.path);
-    assert!(new_path.starts_with(root.join("demo").join("coder")) && new_path.join("a.txt").is_file(), "{}", new.path);
+    assert!(under(&new_path, root.join("demo").join("coder")) && new_path.join("a.txt").is_file(), "{}", new.path);
     assert_eq!(e.list_worktrees("demo", None).unwrap().len(), 3);
 
     // The old worktree still resolves to its stored path: work in it, merge it.
@@ -575,7 +582,7 @@ fn new_worktrees_go_to_the_configured_root_and_old_ones_stay_usable() {
     let keep = e.create_worktree("demo", "coder", "keep", None).unwrap();
     e.projects().update("demo", |p| p.worktrees_dir = None).unwrap();
     let dflt = e.create_worktree("demo", "coder", "dflt", None).unwrap();
-    assert!(PathBuf::from(&dflt.path).starts_with(f.root.join("data")));
-    assert!(PathBuf::from(&keep.path).starts_with(&root));
+    assert!(under(&dflt.path, f.root.join("data")), "{}", dflt.path);
+    assert!(under(&keep.path, &root), "{}", keep.path);
     assert!(e.remove_worktree("demo", &keep.id, true, true).unwrap().directory);
 }
