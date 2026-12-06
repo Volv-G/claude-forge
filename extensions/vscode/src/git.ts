@@ -1,7 +1,12 @@
 // Branch, commit, dirty state and remote from VS Code's built-in git extension (API version 1).
-// Without it (disabled, not a repository) every field is simply missing.
+// Without it (disabled, not a repository) every field is simply missing. Also the probe of a
+// review's checkout (plain git and fs, below).
 
+import { execFile } from "node:child_process";
+import * as fs from "node:fs";
 import * as vscode from "vscode";
+import { checkoutOf, readMarker, type MarkerFs, type Probe, type Read } from "./review";
+import type { ReviewDetail } from "./types";
 
 interface Change {
   uri: vscode.Uri;
@@ -86,4 +91,57 @@ export async function watchBranches(onBranch: () => void): Promise<vscode.Dispos
     }),
   );
   return vscode.Disposable.from(...subs);
+}
+
+// ---- the review probe (design: human review, 9.5) ----------------------------------------------
+// Is a review's checkout this very checkout? Read its marker straight from the file system and
+// ask git with `-c safe.directory=<path>`, so a checkout that belongs to another account (Forge
+// running as a service user) is still readable. `placement` in review.ts decides.
+
+const markerFs: MarkerFs = {
+  kind(path) {
+    const s = fs.statSync(path);
+    return s.isDirectory() ? "dir" : s.isFile() ? "file" : "other";
+  },
+  readText(path) {
+    return fs.readFileSync(path, "utf8");
+  },
+};
+
+/** Run git in `dir`, trusting that one directory for this call only. */
+function runGit(dir: string, args: string[]): Promise<Read> {
+  const safe = [...new Set([dir, dir.replace(/\\/g, "/")])].flatMap((d) => ["-c", `safe.directory=${d}`]);
+  return new Promise((resolve) => {
+    execFile("git", [...safe, "-C", dir, ...args], { timeout: 15_000, windowsHide: true }, (err, stdout, stderr) => {
+      if (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        resolve({ ok: false, error: (String(stderr).trim() || err.message).trim(), code: code === undefined ? undefined : String(code) });
+      } else {
+        resolve({ ok: true, value: String(stdout).trim() });
+      }
+    });
+  });
+}
+
+/** The path exists (or exists but this account may not look at it: the marker read then says why). */
+function present(path: string): boolean {
+  try {
+    fs.statSync(path);
+    return true;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === "EACCES" || code === "EPERM";
+  }
+}
+
+/** Gather what `placement` needs about a review's checkout (`local_path` for a document's file). */
+export async function probeReview(r: ReviewDetail): Promise<Probe> {
+  const checkout = checkoutOf(r);
+  const exists = present(checkout) && (r.subject.kind !== "document" || present(r.local_path));
+  if (!exists) return { exists, marker: { ok: false, error: "missing", code: "ENOENT" } };
+  const marker = readMarker(checkout, markerFs);
+  if (!marker.ok || marker.value !== r.forge_instance || r.subject.kind !== "change") return { exists, marker };
+  const branch = await runGit(checkout, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const mergeBase = branch.ok ? await runGit(checkout, ["merge-base", "HEAD", r.subject.base_commit]) : undefined;
+  return { exists, marker, branch, mergeBase };
 }

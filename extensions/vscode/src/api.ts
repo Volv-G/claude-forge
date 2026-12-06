@@ -1,12 +1,25 @@
 // The Forge REST client (no `vscode` import, so it can be tested with a fake fetch).
 
-import type { CodeContext, Me, PostChatResult, ProjectSummary, ResolveMatch } from "./types";
+import type {
+  CodeContext,
+  Decision,
+  DecisionResult,
+  Me,
+  PostChatResult,
+  ProjectSummary,
+  ResolveMatch,
+  Review,
+  ReviewComment,
+  ReviewDetail,
+} from "./types";
 
 export class ForgeError extends Error {
   constructor(
     /** HTTP status; 0 when Forge could not be reached. */
     readonly status: number,
     message: string,
+    /** The API's machine-readable `code` (e.g. a 409's `tree_changed_no_budget`). */
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -41,6 +54,16 @@ export class ForgeClient {
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const text = await this.raw(method, path, body);
+    try {
+      return (text ? JSON.parse(text) : undefined) as T;
+    } catch {
+      return undefined as T;
+    }
+  }
+
+  /** The response body as text; a non-2xx status throws a `ForgeError` with the API's message and code. */
+  private async raw(method: string, path: string, body?: unknown): Promise<string> {
     let res: Response;
     try {
       res = await this.fetchFn(`${this.base}/api/${path}`, {
@@ -59,10 +82,11 @@ export class ForgeClient {
       data = undefined;
     }
     if (!res.ok) {
-      const msg = (data as { error?: string } | undefined)?.error ?? `HTTP ${res.status} ${res.statusText}`.trim();
-      throw new ForgeError(res.status, msg);
+      const err = data as { error?: string; code?: string } | undefined;
+      const msg = err?.error ?? `HTTP ${res.status} ${res.statusText}`.trim();
+      throw new ForgeError(res.status, msg, err?.code);
     }
-    return data as T;
+    return text;
   }
 
   me(): Promise<Me> {
@@ -82,6 +106,55 @@ export class ForgeClient {
 
   postChat(project: string, text: string, context?: CodeContext): Promise<PostChatResult> {
     return this.request("POST", `projects/${encodeURIComponent(project)}/chat`, context ? { text, context } : { text });
+  }
+
+  // ---- human reviews --------------------------------------------------------------------------
+
+  /** Open reviews of every project the caller may review (403 without the Prime role). */
+  async openReviews(): Promise<Review[]> {
+    const r = await this.request<{ reviews: Review[] }>("GET", "reviews?status=open");
+    return r?.reviews ?? [];
+  }
+
+  private reviewPath(project: string, rid: string): string {
+    return `projects/${encodeURIComponent(project)}/reviews/${encodeURIComponent(rid)}`;
+  }
+
+  review(project: string, rid: string): Promise<ReviewDetail> {
+    return this.request("GET", this.reviewPath(project, rid));
+  }
+
+  /** One changed file's text (`side`: base or head); 415 binary, 403 outside the checkout. */
+  reviewFile(project: string, rid: string, path: string, side: "base" | "head"): Promise<string> {
+    return this.raw("GET", `${this.reviewPath(project, rid)}/file?${new URLSearchParams({ path, side })}`);
+  }
+
+  reviewDiff(project: string, rid: string): Promise<string> {
+    return this.raw("GET", `${this.reviewPath(project, rid)}/diff`);
+  }
+
+  /** The document snapshot of a round of the review's step (default: the review's own). */
+  reviewDocument(project: string, rid: string, round?: number): Promise<string> {
+    return this.raw("GET", `${this.reviewPath(project, rid)}/document${round ? `?round=${round}` : ""}`);
+  }
+
+  async addReviewComment(project: string, rid: string, c: { path: string; line: number; side?: "head" | "base"; body: string }): Promise<ReviewComment> {
+    return (await this.request<{ comment: ReviewComment }>("POST", `${this.reviewPath(project, rid)}/comments`, c)).comment;
+  }
+
+  async editReviewComment(project: string, rid: string, cid: string, body: string): Promise<ReviewComment> {
+    const path = `${this.reviewPath(project, rid)}/comments/${encodeURIComponent(cid)}`;
+    return (await this.request<{ comment: ReviewComment }>("PATCH", path, { body })).comment;
+  }
+
+  async deleteReviewComment(project: string, rid: string, cid: string): Promise<void> {
+    await this.request("DELETE", `${this.reviewPath(project, rid)}/comments/${encodeURIComponent(cid)}`);
+  }
+
+  decideReview(project: string, rid: string, decision: Decision, message?: string): Promise<DecisionResult> {
+    const body: Record<string, string> = { decision, via: "vscode" };
+    if (message?.trim()) body.message = message.trim();
+    return this.request("POST", `${this.reviewPath(project, rid)}/decision`, body);
   }
 
   chatEventsUrl(project: string): string {

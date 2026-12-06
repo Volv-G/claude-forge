@@ -1,7 +1,7 @@
 {
   "name": "forge-vscode",
   "displayName": "Claude Forge",
-  "description": "Ask your Claude Forge project's Prime about code, from the editor.",
+  "description": "Ask your Claude Forge project's Prime about code, and review what Forge's pipelines ask you to review, from the editor.",
   "version": "0.1.0",
   "publisher": "claude-forge",
   "license": "MIT OR Apache-2.0",
@@ -30,7 +30,8 @@
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onUri"
   ],
   "contributes": {
     "commands": [
@@ -73,12 +74,123 @@
         "command": "forge.showQuestion",
         "title": "Show question in the Prime panel",
         "category": "Forge"
+      },
+      {
+        "command": "forge.reviews.show",
+        "title": "Show open reviews",
+        "category": "Forge",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "forge.review.open",
+        "title": "Open review",
+        "category": "Forge",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "forge.review.approve",
+        "title": "Approve",
+        "category": "Forge",
+        "icon": "$(check)"
+      },
+      {
+        "command": "forge.review.approveMerges",
+        "title": "Approve (merges)",
+        "category": "Forge",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "forge.review.approveForward",
+        "title": "Approve going forward (no more reviews)",
+        "category": "Forge"
+      },
+      {
+        "command": "forge.review.requestChanges",
+        "title": "Request changes",
+        "category": "Forge",
+        "icon": "$(request-changes)"
+      },
+      {
+        "command": "forge.review.giveUp",
+        "title": "Give up",
+        "category": "Forge"
+      },
+      {
+        "command": "forge.review.createComment",
+        "title": "Comment",
+        "category": "Forge"
+      },
+      {
+        "command": "forge.review.editComment",
+        "title": "Edit",
+        "category": "Forge",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "forge.review.saveComment",
+        "title": "Save",
+        "category": "Forge"
+      },
+      {
+        "command": "forge.review.cancelEdit",
+        "title": "Cancel",
+        "category": "Forge"
+      },
+      {
+        "command": "forge.review.deleteComment",
+        "title": "Delete",
+        "category": "Forge",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
       "commandPalette": [
         {
           "command": "forge.showQuestion",
+          "when": "false"
+        },
+        {
+          "command": "forge.review.open",
+          "when": "forge.reviews.any"
+        },
+        {
+          "command": "forge.review.approve",
+          "when": "forge.reviews.any"
+        },
+        {
+          "command": "forge.review.approveMerges",
+          "when": "false"
+        },
+        {
+          "command": "forge.review.approveForward",
+          "when": "forge.reviews.any"
+        },
+        {
+          "command": "forge.review.requestChanges",
+          "when": "forge.reviews.any"
+        },
+        {
+          "command": "forge.review.giveUp",
+          "when": "forge.reviews.any"
+        },
+        {
+          "command": "forge.review.createComment",
+          "when": "false"
+        },
+        {
+          "command": "forge.review.editComment",
+          "when": "false"
+        },
+        {
+          "command": "forge.review.saveComment",
+          "when": "false"
+        },
+        {
+          "command": "forge.review.cancelEdit",
+          "when": "false"
+        },
+        {
+          "command": "forge.review.deleteComment",
           "when": "false"
         }
       ],
@@ -101,6 +213,96 @@
           "command": "forge.askPrimeFile",
           "when": "resourceScheme != untitled",
           "group": "forge@1"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "forge.review.approve",
+          "when": "forge.reviewEditor && !forge.review.merges",
+          "group": "navigation@90"
+        },
+        {
+          "command": "forge.review.approveMerges",
+          "when": "forge.reviewEditor && forge.review.merges",
+          "group": "navigation@90"
+        },
+        {
+          "command": "forge.review.requestChanges",
+          "when": "forge.reviewEditor && forge.review.feedback",
+          "group": "navigation@91"
+        },
+        {
+          "command": "forge.review.approveForward",
+          "when": "forge.reviewEditor && forge.review.forward",
+          "group": "forge-review@1"
+        },
+        {
+          "command": "forge.review.giveUp",
+          "when": "forge.reviewEditor && forge.review.giveUp",
+          "group": "forge-review@2"
+        },
+        {
+          "command": "forge.reviews.show",
+          "when": "forge.reviewEditor",
+          "group": "forge-review@3"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "forge.review.createComment",
+          "group": "inline",
+          "when": "commentController == forge-review"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "forge.review.approve",
+          "group": "navigation@1",
+          "when": "commentController == forge-review && commentThread =~ /:open/ && commentThread =~ /:plain/"
+        },
+        {
+          "command": "forge.review.approveMerges",
+          "group": "navigation@1",
+          "when": "commentController == forge-review && commentThread =~ /:open/ && commentThread =~ /:merges/"
+        },
+        {
+          "command": "forge.review.requestChanges",
+          "group": "navigation@2",
+          "when": "commentController == forge-review && commentThread =~ /:open/ && commentThread =~ /:feedback/"
+        },
+        {
+          "command": "forge.review.approveForward",
+          "group": "forge@1",
+          "when": "commentController == forge-review && commentThread =~ /:open/ && commentThread =~ /:forward/"
+        },
+        {
+          "command": "forge.review.giveUp",
+          "group": "forge@2",
+          "when": "commentController == forge-review && commentThread =~ /:open/ && commentThread =~ /:giveup/"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "forge.review.editComment",
+          "group": "inline@1",
+          "when": "commentController == forge-review && comment == forge-mine"
+        },
+        {
+          "command": "forge.review.deleteComment",
+          "group": "inline@2",
+          "when": "commentController == forge-review && comment == forge-mine"
+        }
+      ],
+      "comments/comment/context": [
+        {
+          "command": "forge.review.cancelEdit",
+          "group": "inline@1",
+          "when": "commentController == forge-review && comment == forge-mine"
+        },
+        {
+          "command": "forge.review.saveComment",
+          "group": "inline@2",
+          "when": "commentController == forge-review && comment == forge-mine"
         }
       ]
     },
@@ -162,6 +364,27 @@
           "type": "boolean",
           "default": true,
           "description": "Show \"Forge: N question(s)\" above lines you asked Prime about."
+        },
+        "forge.reviews.poll": {
+          "type": "number",
+          "default": 60,
+          "minimum": 0,
+          "markdownDescription": "Check every this many seconds for open reviews of all your projects (`GET /api/reviews?status=open`) while signed in; `0` turns the poll off. Reviews of the project a folder maps to arrive at once over its chat stream either way."
+        },
+        "forge.reviews.notify": {
+          "type": "string",
+          "enum": [
+            "all",
+            "mapped",
+            "off"
+          ],
+          "enumDescriptions": [
+            "A notification for every new open review.",
+            "Only for reviews of projects your workspace folders map to.",
+            "No notifications (the status bar still counts open reviews)."
+          ],
+          "default": "all",
+          "description": "Which new review requests show a notification."
         }
       }
     }

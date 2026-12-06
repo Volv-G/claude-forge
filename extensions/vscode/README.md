@@ -6,6 +6,10 @@ gets the file's path and lines, the selected code, your branch, commit and wheth
 and reads the file in its own workspace or worktree. The answer streams into the **Prime** panel, where code
 references such as `src/retry.rs:12-20` open the file at those lines.
 
+It also brings Forge's **human reviews** into the editor: when a pipeline step asks you to review a change
+or a design document, you get a notification, open the diff, comment on lines and approve or request
+changes without leaving VS Code (see [Reviews](#reviews)).
+
 ## Install
 
 The extension is not on the Marketplace. Get the `.vsix`:
@@ -49,6 +53,9 @@ the panel works for every role.
 | **Forge: Choose project/worktree for this folder** | command palette, status bar, the panel |
 | **Forge: Open in Forge** | command palette, the panel (also per message: `↗`) |
 | **Forge: Show the Prime panel** | command palette |
+| **Forge: Show open reviews** | command palette, the **N reviews** status bar item |
+| **Forge: Open review** | command palette, the review's quick pick, `vscode://` links in Forge questions |
+| **Forge: Approve** / **Approve (merges)** / **Approve going forward** / **Request changes** / **Give up** | the editor title of a review's documents, the comment thread title, the review's quick pick, command palette (only the ones the review offers) |
 
 The keybinding can be changed in **Keyboard Shortcuts** (`forge.askPrime`).
 
@@ -64,6 +71,70 @@ Forge (`#/projects/<id>?msg=<seq>`).
 
 Above lines you asked about, a CodeLens shows **Forge: N questions** (click: the latest in the panel). It
 marks the line numbers of the question, so after edits it may point a little off.
+
+## Reviews
+
+A `human_review` step of a Forge pipeline opens a **review** (`R3`) of a change (a worktree's diff against
+its base commit) or of a design document, and waits for a person's decision.
+
+**How they arrive.** Reviews of the project a folder maps to arrive at once over the project's chat stream;
+those of every other project come from a poll of `GET /api/reviews?status=open` (every
+`forge.reviews.poll` seconds, while signed in). Each new open review shows one notification, "Forge: review
+R3 requested — <title>", with **Open review** and **Later**. The status bar shows an eye icon with **2 reviews**
+while reviews wait; click it for a quick pick of them and their actions (open, decide, open in Forge). The
+review question in Forge also carries a `vscode://claude-forge.forge-vscode/review?project=<id>&review=R3`
+link that opens the review here. Reviewing needs the role Forge requires for the Prime chat; without it the
+extension stays quiet.
+
+**A change.** **Open review** opens all changed files in VS Code's multi-file diff editor ("Review R3:
+<title>"; on a VS Code without it, a quick pick of the files opens one diff each). The base side is a
+read-only document served by Forge (`forge-review:`). The head side is the real file when the checkout is
+on this machine (*local*, below), else read-only from Forge too (*remote*). Added files have an empty base,
+deleted files an empty head; symlinks show their link text; binary files are listed but not opened.
+
+**A design document.** Round 1 opens the document (the snapshot Forge took, read-only; the real file when
+local). Later rounds open a diff of the previous round's snapshot against this one, so you see what changed
+after your feedback.
+
+**Comments.** Hover a line of a review's head side (or of the design document) and click `+` to comment;
+comments are stored in Forge only and go to the agent with a request for changes. Your own comments can be
+edited and deleted while the review is open. Comments of earlier rounds show as collapsed threads labelled
+"R3 round 1".
+
+**Deciding.** The editor title of a review's documents, the comment threads' title and the review's quick
+pick offer what the review allows: **Approve** (**Approve (merges)** when approving lets a backlog item
+merge), **Approve going forward** (no more reviews at that level, under the `until_waived` policy),
+**Request changes** (with an optional message; the line comments go with it) while the loop can take more
+feedback, otherwise **Give up**. If the files changed during the review (for example your own edits in a
+local checkout), Forge turns an approval into a request for changes: "Your edits were sent back for review,
+build and tests". When no further round is possible, Forge refuses and says to revert the edits or give up.
+
+### Local or remote
+
+The extension takes the review's checkout as *local* only when it is the very checkout Forge reviews: the
+path exists on this machine, its git directory holds the marker file `forge-instance` with the id of the
+Forge that opened the review, it is on the review's branch, and its merge-base with HEAD is the review's
+base commit. A remote Forge with the same folder layout, or another clone at the same path, is therefore
+never taken for it. Otherwise the review is *remote*: everything is read through Forge, read-only. When the
+check fails for a reason other than "not this checkout" (permissions, git's ownership check, git missing),
+the **Claude Forge** output channel gets one line, e.g. "review R3 shown read-only: cannot read the
+checkout as this user (git: dubious ownership)". A design document is local only when its workspace carries
+the marker (Forge writes it when it reviews a change there).
+
+**The worktree is never added to your workspace on its own.** For a local review the notification and the
+quick pick offer **Add worktree to workspace** and **Open in new window**. Adding a first extra folder turns
+the window into a multi-root workspace, and VS Code restarts every extension for that, this one included, in
+the middle of the review. Once added, the git view shows the same changes natively.
+
+**Forge running as another account.** Forge often runs as a service account while you run VS Code as
+yourself, so the checkout belongs to another user:
+
+- reviews work in **remote** mode without any setup: diffs, comments and decisions all go through Forge;
+- **local** mode needs read access to the checkout (the extension runs `git -c safe.directory=<path>` for
+  that one directory, so git's ownership check doesn't stop it);
+- **editing** the head side needs write access too; without it VS Code shows the files but can't save them;
+- edits made during a review change the files under review, so an approval then becomes a request for
+  changes and goes back through review, build and tests.
 
 ## How a folder is mapped to a project
 
@@ -88,6 +159,8 @@ with the folder's path, its git remote (`origin`) and branch:
 | `forge.auth` | `token` | `token` (personal API token) or `none` (a local Forge without users). |
 | `forge.maxCodeBytes` | `16384` | At most this much selected code is sent per question (max 61440); ranges are filled in order, the rest is marked truncated. |
 | `forge.codeLens` | `true` | The "Forge: N questions" lenses. |
+| `forge.reviews.poll` | `60` | Seconds between polls for open reviews of all projects; `0` turns the poll off (the mapped project's reviews still arrive over its stream). |
+| `forge.reviews.notify` | `all` | Notifications for new reviews: `all`, `mapped` (only projects your folders map to) or `off`. |
 
 ## Remote development
 
@@ -99,7 +172,7 @@ Forge on your local machine while the workspace is remote is not supported.
 ## Privacy
 
 Questions send the selected code (up to `forge.maxCodeBytes`), the file path, language, branch, commit and
-dirty state to your Forge, and nothing anywhere else. The extension has no telemetry.
+dirty state to your Forge, and nothing anywhere else. Review comments and decisions go to your Forge only. The extension has no telemetry.
 
 ## Development
 

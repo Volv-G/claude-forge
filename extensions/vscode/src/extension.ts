@@ -1,6 +1,7 @@
 // Claude Forge for VS Code: ask the project's Prime about code, and follow the answer in a
-// side panel. See README.md. The logic that needs no VS Code lives in the pure modules
-// (api, sse, context, mapping, thread, refs, markdown); this file wires them to the editor.
+// side panel, and review what Forge's pipelines ask a human to review (reviews.ts). See README.md.
+// The logic that needs no VS Code lives in the pure modules (api, sse, context, mapping, thread,
+// refs, markdown, review); this file wires them to the editor.
 
 import * as vscode from "vscode";
 import { ForgeClient, ForgeError, forgeLink, normalizeBaseUrl } from "./api";
@@ -9,6 +10,7 @@ import { buildContext, describeRef, forgePath, normalizeRelPath, rangesFromSelec
 import { gitInfo, watchBranches } from "./git";
 import { choiceLabel, decide, fromMatch, fromProject, kindLabel, pickItems, type Choice } from "./mapping";
 import { PrimePanel, type PanelHost } from "./panel";
+import { ReviewManager } from "./reviews";
 import { SseClient } from "./sse";
 import { ThreadStore, buildItems, itemHtml } from "./thread";
 import type { ChatEvent, ChatSnapshot, Me, ResolveMatch } from "./types";
@@ -52,6 +54,7 @@ class Controller implements PanelHost, vscode.Disposable {
   private readonly status: vscode.StatusBarItem;
   readonly panel: PrimePanel;
   readonly lenses: QuestionLenses;
+  readonly reviews: ReviewManager;
   private readonly subs: vscode.Disposable[] = [];
   private resolving: Promise<void> | null = null;
 
@@ -66,10 +69,16 @@ class Controller implements PanelHost, vscode.Disposable {
     });
     this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
     this.status.show();
+    this.reviews = new ReviewManager(ctx, {
+      client: () => this.client,
+      username: () => this.me?.user?.username,
+      mappedProjects: () => new Set([...this.folders.values()].flatMap((f) => (f.choice ? [f.choice.project] : []))),
+    });
   }
 
   dispose(): void {
     this.sse?.stop();
+    this.reviews.dispose();
     this.status.dispose();
     this.subs.forEach((s) => s.dispose());
   }
@@ -93,6 +102,11 @@ class Controller implements PanelHost, vscode.Disposable {
   }
 
   private async doRefresh(): Promise<void> {
+    await this.connect();
+    this.reviews.connectionChanged();
+  }
+
+  private async connect(): Promise<void> {
     const { url, auth } = config();
     this.me = null;
     this.client = null;
@@ -171,13 +185,21 @@ class Controller implements PanelHost, vscode.Disposable {
     if (!key || !state?.choice || !this.client) return this.render();
     this.streamKey = key;
     const client = this.client;
+    const project = state.choice.project;
     this.sse = new SseClient({
       url: client.chatEventsUrl(state.choice.project),
       headers: client.headers(),
       onEvent: (ev) => {
         try {
-          if (ev.event === "snapshot") this.store.snapshot(JSON.parse(ev.data) as ChatSnapshot);
-          else if (ev.event === "event" && !this.store.event(JSON.parse(ev.data) as ChatEvent)) return;
+          if (ev.event === "snapshot") {
+            const snap = JSON.parse(ev.data) as ChatSnapshot;
+            this.store.snapshot(snap);
+            this.reviews.fromSnapshot(project, snap.reviews);
+          } else if (ev.event === "event") {
+            const e = JSON.parse(ev.data) as ChatEvent;
+            if (e.type === "review" && "review" in e) return this.reviews.fromEvent(project, e.review);
+            if (!this.store.event(e)) return;
+          }
         } catch {
           return;
         }
@@ -493,6 +515,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   cmd("forge.openInForge", () => c.openForge());
   cmd("forge.showPanel", () => c.panel.show());
   cmd("forge.showQuestion", (seq?: number) => c.panel.show(typeof seq === "number" ? seq : undefined));
+  c.reviews.register();
 
   ctx.subscriptions.push(
     vscode.window.onDidChangeActiveTextEditor(() => c.pickShown()),
