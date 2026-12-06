@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { LibraryEntry } from "../src/api/types/library.ts";
-import { comparisonText, entryActions, entryMarkers, filterEntries, ownerText, scopeBadge, sharedTag, sourceText } from "../src/util/library.ts";
+import { comparisonText, entryActions, entryMarkers, filterEntries, ownerText, scopeBadge, sharedTag, sourceText, toolchainSourceText } from "../src/util/library.ts";
 import { libraryHref, parseRoute } from "../src/util/routes.ts";
 
 function entry(p: Partial<LibraryEntry> & Pick<LibraryEntry, "name" | "scope">): LibraryEntry {
@@ -81,4 +81,11 @@ test("library route", () => {
   assert.equal(r.section, "library");
   assert.deepEqual(r.route, { kind: "library", projectId: "alpha", name: "dev-loop" });
   assert.deepEqual(parseRoute("#/library").route, { kind: "library", projectId: null, name: null });
+});
+
+test("toolchain source badges", () => {
+  assert.equal(toolchainSourceText({ source: "setting" }, "cargo"), "setting");
+  assert.equal(toolchainSourceText({ source: "detected" }, "cargo"), "detected · cargo");
+  assert.equal(toolchainSourceText({ source: "detected" }, null), "detected");
+  assert.equal(toolchainSourceText({ source: "none" }, "go"), "none");
 });

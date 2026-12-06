@@ -1,5 +1,5 @@
 /** The pipeline library page: scope badges, markers, filters and the actions an entry offers. */
-import type { BuiltinComparison, LibraryEntry, LibraryKind, LibraryScope, SharedOwner } from "../api/types/library";
+import type { BuiltinComparison, EffectiveCommand, LibraryEntry, LibraryKind, LibraryScope, SharedOwner } from "../api/types/library";
 
 export const SCOPE_LABEL: Record<LibraryScope, string> = { project: "project", shared: "shared", library: "library", builtin: "built-in" };
 
@@ -89,4 +89,10 @@ export function sourceText(source: string | undefined): string | null {
   if (!m) return null;
   if (m[1] === "shared") return m[2] ? `shared v${m[2]}` : "shared";
   return m[1] === "project" ? "project copy" : SCOPE_LABEL[m[1] as LibraryScope];
+}
+
+/** The source badge of an effective toolchain command: `setting`, `detected · cargo`, `none`. */
+export function toolchainSourceText(c: Pick<EffectiveCommand, "source">, ecosystem: string | null): string {
+  if (c.source === "detected") return ecosystem ? `detected · ${ecosystem}` : "detected";
+  return c.source;
 }

@@ -25,6 +25,7 @@ import type {
   LibraryEntry,
   Published,
   SharedMeta,
+  ToolchainInfo,
   EventEnvelope,
   ForgeEvent,
   KnowledgeHit,
@@ -266,6 +267,8 @@ export const api = {
     const qs = q.toString() ? `?${q}` : "";
     return request<{ versions: number[]; purged: boolean; mentioned_by: string[] }>("DELETE", `api/library/shared/${enc(name)}${version === null ? "" : `/${version}`}${qs}`);
   },
+  /** The project's toolchain: settings, detection and the effective commands (main workspace). */
+  toolchain: (project: string) => request<ToolchainInfo>("GET", `api/projects/${enc(project)}/toolchain`),
   /** Pin a shared name to a version (`null`: follow latest). */
   pinShared: (project: string, name: string, version: number | null) =>
     request<unknown>("PATCH", `api/projects/${enc(project)}`, { library: { pins: { [name]: version } } }),

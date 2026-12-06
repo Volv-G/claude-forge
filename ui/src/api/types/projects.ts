@@ -36,6 +36,10 @@ export interface Project {
   knowledge?: { auto_recall: boolean; k: number };
   /** Model settings; absent while at the defaults. */
   models?: ProjectModels;
+  /** Build/test/lint/format/typecheck commands, env and wrapper (docs/design/pipeline-library.md). */
+  toolchain?: import("./library").ToolchainSettings;
+  /** Shared library settings: pinned shared versions. */
+  library?: { pins?: Record<string, number> };
 }
 
 export interface ProjectSummary {

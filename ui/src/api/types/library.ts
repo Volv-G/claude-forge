@@ -61,3 +61,27 @@ export interface Published {
   warnings: Diagnostic[];
   owner: SharedOwner;
 }
+
+/** The project setting `toolchain` (docs/design/pipeline-library.md section 3). */
+export interface ToolchainSettings {
+  /** Per key: absent = auto-detect, "" = none. */
+  commands?: Partial<Record<ToolchainKey, string>>;
+  env?: Record<string, string>;
+  test_wrapper?: string;
+}
+
+export type ToolchainKey = "build" | "test" | "lint" | "format" | "typecheck";
+
+export interface EffectiveCommand {
+  key: ToolchainKey;
+  command: string | null;
+  source: "setting" | "detected" | "none";
+  wrapped: boolean;
+}
+
+/** `GET /api/projects/{id}/toolchain` (for the main workspace). */
+export interface ToolchainInfo {
+  settings: ToolchainSettings;
+  detected: { ecosystem: string | null; commands: Partial<Record<ToolchainKey, string>> };
+  effective: { commands: EffectiveCommand[]; ecosystem: string | null; env: [string, string][] };
+}

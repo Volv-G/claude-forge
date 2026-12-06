@@ -23,3 +23,9 @@
 .lib-mark { display: inline-block; width: 1.2em; user-select: none; }
 .modal-wide { width: min(1100px, 96vw); }
 .pgraph-badge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px; font-size: 11px; border: 1px solid var(--border, #ddd); }
+/* ToolchainSection (project details). */
+.tc-cmd { word-break: break-all; }
+.tc-src { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 4px; font-size: 11px; border: 1px solid var(--border, #ddd); white-space: nowrap; }
+.tc-setting { border-color: #2f7d4f; color: #2f7d4f; }
+.tc-detected { border-color: #6a4fc2; color: #6a4fc2; }
+.tc-none { color: var(--muted); }
