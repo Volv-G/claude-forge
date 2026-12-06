@@ -325,7 +325,7 @@ async fn define_role_kind_and_project_settings() {
         .unwrap_err();
     assert!(err.to_string().contains("define_role"), "{err}");
     let lib = c.call("list_pipelines", &json!({})).await.unwrap();
-    assert!(lib["library"].as_array().unwrap().iter().any(|p| p["name"] == "investigate" && p["problems"].as_array().unwrap().is_empty()));
+    assert!(lib["pipelines"].as_array().unwrap().iter().any(|p| p["canonical"] == "builtin/investigate" && p["problems"].as_array().unwrap().is_empty()));
     e.finish();
 }
 

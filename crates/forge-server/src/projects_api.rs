@@ -344,11 +344,12 @@ pub(crate) async fn get_project_pipeline(State(s): State<AppState>, Path((id, na
     if s.engine.projects().get(&id).is_none() {
         return Err(not_found(&id));
     }
-    let detail = s
-        .engine
-        .project_pipelines(&id)
+    // A plain name is the project's own copy; a reference (`shared/x@2`, `builtin/x`) resolves in
+    // the project's view.
+    let lib = if name.contains(['/', '@']) { s.engine.project_library(&id) } else { s.engine.project_pipelines(&id) };
+    let detail = lib
         .pipeline(&name)
-        .ok_or_else(|| EngineError::NotFound(format!("pipeline `{name}` not found in project `{id}`")))?;
+        .ok_or_else(|| EngineError::NotFound(lib.resolve_error(&name).unwrap_or_else(|| format!("pipeline `{name}` not found in project `{id}`"))))?;
     Ok(Json(serde_json::to_value(detail).unwrap_or_default()))
 }
 
@@ -886,7 +887,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/activity", get(activity))
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{id}", get(get_project).patch(update_project).delete(delete_project))
-        .route("/projects/{id}/pipelines/{name}", get(get_project_pipeline))
+        .route("/projects/{id}/pipelines/{name}", get(get_project_pipeline).put(crate::library_api::save_project_pipeline).delete(crate::library_api::delete_project_pipeline))
         .route("/worker-types", get(worker_types))
         .route("/models", get(models))
         // `/roles...` is the current name; `/workers...` is the same set of routes kept as an alias.

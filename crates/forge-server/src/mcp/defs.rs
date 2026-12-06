@@ -42,8 +42,39 @@ impl ToolSet for ProjectTools {
     fn defs(&self) -> Vec<Value> {
         let s = |d: &str| json!({"type": "string", "description": d});
         vec![
-            tool("list_pipelines", "List this project's pipelines and the shared library pipelines (name, description, inputs, problems).", json!({}), &[]),
-            tool("get_pipeline", "Get a pipeline's YAML (project pipelines first, then the library).", json!({"name": s("pipeline name")}), &["name"]),
+            tool(
+                "list_pipelines",
+                "List the pipelines (and components) this project can use, from every scope: `project` (its own copies), `shared` (Forge-wide, versioned), `library` (configured folders) and `builtin`. A plain name resolves project > shared (pinned or latest) > library > builtin; each entry says whether it is `effective` or `shadowed_by` another scope, and project copies say how they compare to the built-in (`compared_to_builtin`).",
+                json!({
+                    "scope": {"type": "string", "enum": ["all", "project", "shared", "library", "builtin"], "description": "only this scope (default all)"},
+                    "kind": {"type": "string", "enum": ["pipeline", "component"], "description": "only this kind"},
+                }),
+                &[],
+            ),
+            tool(
+                "get_pipeline",
+                "Get a pipeline's YAML, problems, scope, version and canonical id. `name` is a reference: a plain name (resolved project > shared > library > builtin) or `project/x`, `shared/x`, `shared/x@2`, `library/x`, `builtin/x`. Shared ones include owner and versions.",
+                json!({"name": s("pipeline reference, e.g. `dev-loop`, `builtin/dev-loop`, `shared/dev-loop@2`")}),
+                &["name"],
+            ),
+            tool(
+                "publish_pipeline",
+                "Publish a pipeline or component to the Forge-wide shared library as a new version (versions never change; projects follow the latest unless they pin one). You may publish new names (your project becomes the owner) and new versions of names your project owns; names of built-in or library entries can't be shadowed. The text must validate without any project: publish referenced pipelines first.",
+                json!({
+                    "name": s("shared name (default: the YAML `name:`)"),
+                    "yaml": s("the text to publish"),
+                    "from_project": {"type": "boolean", "description": "publish this project's own copy of `name` instead of `yaml`"},
+                    "kind": {"type": "string", "enum": ["pipeline", "component"], "description": "optional check of what the text is"},
+                    "notes": s("what changed in this version"),
+                }),
+                &[],
+            ),
+            tool(
+                "delete_shared_pipeline",
+                "Delete one version of a shared pipeline your project owns. Refused while a project pins that version. Returns the pipelines that still mention it.",
+                json!({"name": s("shared name"), "version": {"type": "integer", "description": "the version to delete"}}),
+                &["name", "version"],
+            ),
             tool("validate_pipeline", "Validate pipeline YAML without saving it.", json!({"yaml": s("pipeline YAML")}), &["yaml"]),
             tool(
                 "save_pipeline",
@@ -73,6 +104,7 @@ impl ToolSet for ProjectTools {
                     "description": s("project description (empty clears it)"),
                     "worker_context": s("deployment/operational rules added to EVERY worker's prompt (all roles) (max 4000 chars; empty clears it). Readable by every user of this Forge and part of the run logs: never put keys, tokens or passwords here"),
                     "knowledge": {"type": "object", "properties": {"auto_recall": {"type": "boolean"}, "k": {"type": "integer"}}, "description": "knowledge base settings: auto_recall (default true: relevant notes are added to every agent prompt and Prime turn) and k (notes per prompt, 1-10, default 3)"},
+                    "library": {"type": "object", "properties": {"pins": {"type": "object", "additionalProperties": {"type": ["integer", "null"]}}}, "description": "shared library settings: `pins` maps a shared name to the version this project uses (MERGED; null unpins = follow the latest version)"},
                 }),
                 &[],
             ),

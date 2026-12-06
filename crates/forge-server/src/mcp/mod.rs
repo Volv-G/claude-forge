@@ -36,7 +36,7 @@ use axum::http::{HeaderMap, StatusCode};
 #[cfg(test)]
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
-use forge_engine::projects::{valid_name, WorkerDefaults};
+use forge_engine::projects::WorkerDefaults;
 use forge_engine::{ExecKind, LogBody, Run, RunStatus, RunSummary, StartRunRequest};
 use forge_pipeline::validate::is_blocking;
 use serde_json::{json, Map, Value};

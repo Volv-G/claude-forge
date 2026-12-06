@@ -25,6 +25,7 @@ mod error;
 mod improvements_api;
 mod insights_api;
 mod knowledge_api;
+mod library_api;
 mod mcp;
 mod overseer_api;
 mod pages_api;
@@ -128,6 +129,7 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         .route("/health", get(health))
         .merge(users_api::routes())
         .merge(runs_api::routes())
+        .merge(library_api::routes())
         .merge(projects_api::routes())
         .merge(sessions_api::routes())
         .merge(overseer_api::routes())
@@ -259,6 +261,8 @@ fn required_role(method: &Method, path: &str) -> Option<Role> {
         // The overseer checks the prime role itself (it is admin-only by default, even to read).
         p if p == "/overseer" || p.starts_with("/overseer/") => Some(Role::Operator),
         _ if matches!(*method, Method::GET | Method::HEAD) => Some(Role::Viewer),
+        // Writes to the shared library and to project pipeline copies change what runs: admins only.
+        p if p.starts_with("/library/") || (p.starts_with("/projects/") && p.contains("/pipelines/")) => Some(Role::Admin),
         _ => Some(Role::Operator),
     }
 }

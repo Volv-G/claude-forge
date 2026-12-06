@@ -53,6 +53,34 @@ impl Engine {
         Ok(SharedDeleted { deleted, mentioned_by })
     }
 
+    /// Validate `yaml` as the project copy it would become and save it. `name` must match the
+    /// YAML's `name:` when both are given. Returns the name and the (non-blocking) diagnostics;
+    /// errors are messages that start with "not saved".
+    pub fn save_project_pipeline(&self, project: &str, name: Option<&str>, yaml: &str) -> std::result::Result<(String, Vec<Diagnostic>), String> {
+        let v = self.validate_in_project(Some(project), yaml);
+        if let Some(e) = v.error {
+            return Err(format!("not saved — parse error: {e}"));
+        }
+        let spec_name = v.spec.as_ref().and_then(|s| s.name.clone());
+        let name = match (name, spec_name.as_deref()) {
+            (Some(n), Some(sn)) if n != sn => return Err(format!("not saved — `name` ({n}) differs from the YAML's name ({sn})")),
+            (Some(n), _) => n.to_string(),
+            (None, Some(sn)) => sn.to_string(),
+            (None, None) => return Err("not saved — give a `name` (or set `name:` in the YAML)".into()),
+        };
+        if !crate::projects::valid_name(&name) {
+            return Err("not saved — pipeline names use lowercase letters, digits, `-` and `_`".into());
+        }
+        if v.diagnostics.iter().any(is_blocking) {
+            return Err(format!(
+                "not saved — fix these problems:\n{}",
+                v.diagnostics.iter().map(|d| format!("- {}: {}", d.path, d.message)).collect::<Vec<_>>().join("\n")
+            ));
+        }
+        self.inner.projects.save_pipeline(project, &name, yaml).map_err(|e| format!("{e:#}"))?;
+        Ok((name, v.diagnostics))
+    }
+
     /// `(project, version)` of every project that pins shared `name`.
     pub fn shared_pins(&self, name: &str) -> Vec<(String, u32)> {
         self.inner.projects.list().into_iter().filter_map(|p| p.library.pins.get(name).map(|v| (p.id.clone(), *v))).collect()

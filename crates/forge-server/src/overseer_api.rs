@@ -311,6 +311,37 @@ fn own_tool_defs() -> Vec<Value> {
             json!({"project": st("project id"), "qid": st("question id"), "note": st("one line: why the user, and your recommendation if you have one")}),
             &["project", "qid"],
         ),
+        tool(
+            "list_pipelines",
+            "List the pipeline library: shared (Forge-wide, versioned, with owners), library folders and built-ins; with `project`, that project's view (its own copies first, its pins applied, `effective`/`shadowed_by` per entry).",
+            json!({"scope": {"type": "string", "enum": ["all", "project", "shared", "library", "builtin"]}, "kind": {"type": "string", "enum": ["pipeline", "component"]}, "project": st("optional project id: list as that project sees it")}),
+            &[],
+        ),
+        tool(
+            "get_pipeline",
+            "Get a pipeline by reference (`dev-loop`, `shared/dev-loop@2`, `builtin/dev-loop`; `project/x` needs `project`): YAML, problems, scope, version, owner and versions for shared ones.",
+            json!({"name": st("pipeline reference"), "project": st("optional project id whose view to use")}),
+            &["name"],
+        ),
+        tool(
+            "publish_pipeline",
+            "Publish a pipeline or component to the shared library as a new version. New names you publish belong to `forge` unless you give `owner`. `shadow: true` lets the name hide a built-in or library entry in every project (use rarely). Reserved names (investigate, consolidate, self-improve) can't be published.",
+            json!({
+                "name": st("shared name (default: the YAML `name:`)"),
+                "yaml": st("the text"),
+                "kind": {"type": "string", "enum": ["pipeline", "component"]},
+                "notes": st("what changed in this version"),
+                "shadow": {"type": "boolean", "description": "allow hiding a built-in or library entry of the same name"},
+                "owner": st("set the owner: `forge` or a project id"),
+            }),
+            &["yaml"],
+        ),
+        tool(
+            "delete_shared_pipeline",
+            "Delete a version of a shared pipeline (or, without `version`, every version; the name keeps its owner). Pinned versions can't be deleted.",
+            json!({"name": st("shared name"), "version": {"type": "integer"}}),
+            &["name"],
+        ),
     ];
     let _ = id;
     tools
@@ -380,6 +411,16 @@ fn str_list(a: &Value, k: &str) -> Result<Vec<String>, String> {
 pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
     match name {
         "list_sessions" => crate::sessions_api::list_sessions_call(s, a).await,
+        "list_pipelines" => crate::library_api::list(s, opt_str(a, "project"), opt_str(a, "scope"), opt_str(a, "kind")),
+        "get_pipeline" => crate::library_api::get_one(s, opt_str(a, "project"), req_str(a, "name")?),
+        "publish_pipeline" => crate::library_api::publish(s, forge_engine::shared_library::LibraryActor::Overseer, a),
+        "delete_shared_pipeline" => {
+            let version = match a.get("version") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_u64().filter(|v| *v >= 1 && *v <= u32::MAX as u64).ok_or("`version` must be a number from 1")? as u32),
+            };
+            crate::library_api::delete(s, forge_engine::shared_library::LibraryActor::Overseer, req_str(a, "name")?, version, Default::default())
+        }
         "list_projects" => {
             let all = a.get("include_archived").and_then(Value::as_bool).unwrap_or(false);
             let cards: Vec<Value> = s.overseer.cards().into_iter().filter(|c| all || c["archived"] != json!(true)).collect();

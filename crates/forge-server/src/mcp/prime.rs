@@ -39,7 +39,9 @@ impl rpc::ToolHost for Ctx {
 impl Ctx {
     pub(crate) async fn call(&self, name: &str, a: &Value) -> ToolOut {
         match name {
-            "list_pipelines" => self.list_pipelines(),
+            "list_pipelines" => self.list_pipelines(a),
+            "publish_pipeline" => self.publish_pipeline(a),
+            "delete_shared_pipeline" => self.delete_shared_pipeline(a),
             "get_pipeline" => self.get_pipeline(req_str(a, "name")?),
             "validate_pipeline" => self.validate(req_str(a, "yaml")?),
             "save_pipeline" => self.save_pipeline(opt_str(a, "name"), req_str(a, "yaml")?),
@@ -104,23 +106,28 @@ impl Ctx {
         Ok(run)
     }
 
-    fn list_pipelines(&self) -> ToolOut {
-        let entry = |p: forge_engine::library::PipelineEntry| {
-            json!({
-                "name": p.name,
-                "description": p.description,
-                "inputs": p.inputs,
-                "problems": p.diagnostics.iter().map(|d| format!("{}: {}", d.path, d.message)).collect::<Vec<_>>(),
-            })
-        };
-        let project: Vec<Value> = self.s.engine.project_pipelines(&self.project).list_pipelines().into_iter().map(entry).collect();
-        let library: Vec<Value> = self.s.engine.library().list_pipelines().into_iter().map(entry).collect();
-        Ok(json!({"project": project, "library": library}))
+    fn list_pipelines(&self, a: &Value) -> ToolOut {
+        crate::library_api::list(&self.s, Some(&self.project), opt_str(a, "scope"), opt_str(a, "kind"))
     }
 
     fn get_pipeline(&self, name: &str) -> ToolOut {
-        let d = self.s.engine.project_library(&self.project).pipeline(name).ok_or_else(|| format!("pipeline `{name}` not found"))?;
-        Ok(json!({"name": d.name, "yaml": d.yaml, "problems": d.diagnostics}))
+        crate::library_api::get_one(&self.s, Some(&self.project), name)
+    }
+
+    fn library_actor(&self) -> forge_engine::shared_library::LibraryActor {
+        forge_engine::shared_library::LibraryActor::Prime { project: self.project.clone() }
+    }
+
+    fn publish_pipeline(&self, a: &Value) -> ToolOut {
+        if a.get("shadow").is_some() || a.get("owner").is_some() {
+            return Err("`shadow` and `owner` are for admins and the overseer; ask the overseer if a built-in needs replacing".into());
+        }
+        crate::library_api::publish(&self.s, self.library_actor(), a)
+    }
+
+    fn delete_shared_pipeline(&self, a: &Value) -> ToolOut {
+        let version = a.get("version").and_then(Value::as_u64).filter(|v| *v >= 1 && *v <= u32::MAX as u64).ok_or("missing `version` (a number from 1)")? as u32;
+        crate::library_api::delete(&self.s, self.library_actor(), req_str(a, "name")?, Some(version), Default::default())
     }
 
     fn validate(&self, yaml: &str) -> ToolOut {
@@ -138,29 +145,9 @@ impl Ctx {
     }
 
     fn save_pipeline(&self, name: Option<&str>, yaml: &str) -> ToolOut {
-        let v = self.s.engine.validate_in_project(Some(&self.project), yaml);
-        if let Some(e) = v.error {
-            return Err(format!("not saved — parse error: {e}"));
-        }
-        let spec_name = v.spec.as_ref().and_then(|s| s.name.clone());
-        let name = match (name, spec_name.as_deref()) {
-            (Some(n), Some(sn)) if n != sn => return Err(format!("not saved — `name` ({n}) differs from the YAML's name ({sn})")),
-            (Some(n), _) => n.to_string(),
-            (None, Some(sn)) => sn.to_string(),
-            (None, None) => return Err("not saved — give a `name` (or set `name:` in the YAML)".into()),
-        };
-        if !valid_name(&name) {
-            return Err("not saved — pipeline names use lowercase letters, digits, `-` and `_`".into());
-        }
-        if v.diagnostics.iter().any(is_blocking) {
-            return Err(format!(
-                "not saved — fix these problems:\n{}",
-                v.diagnostics.iter().map(|d| format!("- {}: {}", d.path, d.message)).collect::<Vec<_>>().join("\n")
-            ));
-        }
-        self.s.engine.projects().save_pipeline(&self.project, &name, yaml).map_err(|e| format!("{e:#}"))?;
+        let (name, warnings) = self.s.engine.save_project_pipeline(&self.project, name, yaml)?;
         self.s.chat.notice(&self.project, format!("Prime saved pipeline `{name}`"), "info", None);
-        Ok(json!({"saved": name, "warnings": v.diagnostics}))
+        Ok(json!({"saved": name, "warnings": warnings}))
     }
 
     fn delete_pipeline(&self, name: &str) -> ToolOut {
@@ -329,8 +316,12 @@ impl Ctx {
             Some(Value::String(c)) => Some(c.clone()),
             Some(_) => return Err("`worker_context` must be a string".into()),
         };
-        if model.is_none() && effort.is_none() && models.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() && worker_context.is_none() {
-            return Err("give at least one of prime_model, prime_effort, models, worktree_env, worktree_cleanup, worktrees_dir, description, git_identity, knowledge, worker_context".into());
+        let library = match a.get("library") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.clone()),
+        };
+        if model.is_none() && effort.is_none() && models.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() && worker_context.is_none() && library.is_none() {
+            return Err("give at least one of prime_model, prime_effort, models, worktree_env, worktree_cleanup, worktrees_dir, description, git_identity, knowledge, worker_context, library".into());
         }
         let patch = forge_engine::projects::ProjectPatch {
             description,
@@ -343,11 +334,12 @@ impl Ctx {
             git_identity,
             knowledge,
             worker_context,
+            library,
             ..Default::default()
         };
         let project = self.s.engine.patch_project(&self.project, patch, false).map_err(|e| e.message().to_string())?;
         self.s.chat.notice(&self.project, "Prime updated the project settings", "info", None);
-        Ok(json!({"prime_model": project.prime.model, "prime_effort": project.prime.effort, "models": project.models, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity, "worker_context": project.worker_context}))
+        Ok(json!({"prime_model": project.prime.model, "prime_effort": project.prime.effort, "models": project.models, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity, "worker_context": project.worker_context, "library": project.library}))
     }
 
     /// Build the requested ref in a clean checkout, stage it and trigger the privileged

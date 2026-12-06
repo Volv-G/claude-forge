@@ -444,5 +444,54 @@ impl ComponentLibrary for FileLibrary {
     }
 }
 
+/// How a project copy compares to the built-in of the same name (migration of project copies,
+/// docs/design/pipeline-library.md section 6).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Comparison {
+    /// The same pipeline (descriptions aside).
+    Same,
+    /// Only the defaults of these inputs differ. `hint` says what to do instead of a copy.
+    DefaultsOnly {
+        inputs: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hint: Option<String>,
+    },
+    /// The graph differs.
+    Modified,
+}
+
+/// Compare a copy with the built-in: the parsed specs as JSON values, without descriptions
+/// and with input defaults compared separately.
+pub fn classify(copy: &ComponentSpec, builtin: &ComponentSpec) -> Comparison {
+    fn strip(spec: &ComponentSpec) -> (serde_json::Value, IndexMap<String, Option<serde_json::Value>>) {
+        let mut s = spec.clone();
+        s.description = None;
+        let defaults: IndexMap<String, Option<serde_json::Value>> = s.body.inputs.iter_mut().map(|i| (i.name.clone(), i.default.take())).collect();
+        for i in &mut s.body.inputs {
+            i.description = None;
+        }
+        (serde_json::to_value(&s).unwrap_or_default(), defaults)
+    }
+    let ((a, da), (b, db)) = (strip(copy), strip(builtin));
+    if a != b {
+        return Comparison::Modified;
+    }
+    let inputs: Vec<String> = da.iter().filter(|(k, v)| db.get(*k) != Some(*v)).map(|(k, _)| k.clone()).collect();
+    if inputs.is_empty() {
+        return Comparison::Same;
+    }
+    let toolchain = inputs.iter().all(|i| i == "test_command" || i == "build_command");
+    let hint = toolchain.then(|| "move these commands to the project's `toolchain` settings (update_project) and delete the copy".to_string());
+    Comparison::DefaultsOnly { inputs, hint }
+}
+
+/// [`classify`] the project copy `name` of `view` against the built-in of that name.
+pub fn compare_to_builtin(view: &FileLibrary, builtin: &FileLibrary, name: &str) -> Option<Comparison> {
+    let copy = view.by_scope(Scope::Project, name, Some(EntryKind::Pipeline))?.spec.as_ref().ok()?;
+    let shipped = builtin.by_scope(Scope::Builtin, name, Some(EntryKind::Pipeline))?.spec.as_ref().ok()?;
+    Some(classify(copy, shipped))
+}
+
 #[cfg(test)]
 mod tests;

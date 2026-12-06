@@ -400,6 +400,63 @@ direct sub-runs as `sub_runs: [{run_id, pipeline, label, status, node, error}]`,
 
 PipelineListItem / PipelineDetail are the existing shapes from `/api/pipelines`.
 
+### Pipeline library (scopes, shared versions, project copies)
+
+Design: docs/design/pipeline-library.md. A plain pipeline name resolves **project > shared > library > built-in**;
+a reference can name a scope or a shared version: `project/x`, `shared/x` (the project's pin, else the latest
+version), `shared/x@3` (exactly v3), `library/x`, `builtin/x`. Every place that takes a pipeline or component name
+takes a reference (`pipeline:` / `component:` nodes, `POST /api/runs`, triggers, backlogs, MCP, REST); in a URL,
+encode it (`shared%2Fx%403`).
+
+```
+PipelineEntry (list item) = PipelineListItem + {
+  scope: "project" | "shared" | "library" | "builtin"; kind: "pipeline" | "component";
+  canonical: string;                    // project/x, shared/x@3, library/x, builtin/x
+  version?: number; latest?: number; pinned?: number;      // shared
+  owner?: {project: string} | "forge";                     // shared
+  effective: boolean;                   // a plain reference resolves to this entry
+  shadowed_by?: scope;                  // not effective: the scope that wins
+  problems: string[];
+  compared_to_builtin?: {status: "same"} | {status: "defaults_only", inputs: string[], hint?: string}
+                      | {status: "modified"};              // project copies of a built-in name
+}
+PipelineDetail gains { scope, canonical, version? }.
+Run gains pipeline_source?: string     // canonical id of what ran; pipeline_name stays the base name
+
+GET    /api/library?project=&scope=&kind=      -> { pipelines: PipelineEntry[] }   (viewer)
+          without `project`: the neutral view (shared at latest, library, built-in)
+GET    /api/library/shared/{name}              -> SharedMeta {name, kind, owner, latest, last_version,
+                                                  versions: [{version, published_at, published_by: {kind, name,
+                                                  project?}, notes, sha256}], pinned_by: [{project, version}]}  (viewer)
+GET    /api/library/shared/{name}/{version}    -> PipelineDetail of that version   (viewer)
+POST   /api/library/shared/{name} {yaml, kind?, notes?, shadow?, owner?} -> {name, canonical, version, unchanged,
+          warnings, owner} (201)  (admin). Validated in the neutral view; 409 when the name would hide a built-in or
+          library entry without `shadow`, is held by the other kind, or is reserved (investigate, consolidate,
+          self-improve: 400). Text identical to the latest version: `unchanged: true`, no new version.
+DELETE /api/library/shared/{name}[/{version}]?force=&purge= -> {name, versions, purged, mentioned_by}  (admin)
+          without a version: every version (the name keeps its owner unless `purge`); 409 for versions a project
+          pins unless `force`. `mentioned_by`: pipelines whose text names a deleted version.
+PUT    /api/projects/{id}/pipelines/{name} {yaml} -> {saved, warnings}  (admin; the checks of MCP save_pipeline)
+DELETE /api/projects/{id}/pipelines/{name}  -> {deleted}  (admin)
+GET    /api/pipelines/{ref}, GET /api/projects/{id}/pipelines/{ref}: accept references. On the project route a
+          plain name is the project's own copy; a reference resolves in the project's view.
+PATCH  /api/projects/{id} also takes library: {pins?: {<name>: <version> | null}} (merged; null unpins; a pin to
+          a version that doesn't exist is refused). Project.library = {pins}.
+```
+
+Who may change the shared scope: a name's **owner** is the project whose Prime first published it, or `forge`
+(admins, the overseer). Prime publishes new names and new versions of its own names, deletes unpinned versions of
+its own names, and can't use `shadow` or `owner`. Admins and the overseer publish to any name; only admins `force`
+or `purge`. Each publish and delete by Prime posts a chat notice and a `library.published` / `library.deleted`
+event in its project.
+
+MCP (Prime): `list_pipelines {scope?, kind?}` -> `{pipelines: PipelineEntry[]}` (this project's view);
+`get_pipeline {name: <ref>}` -> `{name, yaml, problems, scope, version, canonical, shadows, owner?, latest?,
+versions?}`; `publish_pipeline {name?, yaml?, from_project?, kind?, notes?}` -> the publish result;
+`delete_shared_pipeline {name, version}`; `update_project {library: {pins}}`.
+MCP (overseer): `list_pipelines {scope?, kind?, project?}`, `get_pipeline {name, project?}`,
+`publish_pipeline {name?, yaml, kind?, notes?, shadow?, owner?}`, `delete_shared_pipeline {name, version?}`.
+
 ### Interactive pages
 
 See [pages.md](pages.md). Pages of a project (`PageSummary` = `{ id, title, current_version, targets, created_by,

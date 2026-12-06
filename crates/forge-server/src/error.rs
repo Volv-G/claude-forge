@@ -3,7 +3,7 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use forge_engine::{ChatError, EngineError, PageError, ProjectError};
+use forge_engine::{ChatError, EngineError, LibraryError, PageError, ProjectError};
 use serde_json::json;
 
 pub(crate) enum ApiError {
@@ -60,4 +60,4 @@ macro_rules! api_error_from {
     )+};
 }
 
-api_error_from!(ProjectError, PageError, ChatError);
+api_error_from!(ProjectError, PageError, ChatError, LibraryError);

@@ -35,6 +35,12 @@ const ROUTES: &[Row] = &[
     ("GET", "/pipelines", [401, 200, 200, 200]),
     ("GET", "/pipelines/{name}", [401, 404, 404, 404]),
     ("POST", "/validate", [401, 403, 422, 422]),
+    ("GET", "/library", [401, 200, 200, 200]),
+    ("GET", "/library/shared/{name}", [401, 404, 404, 404]),
+    ("POST", "/library/shared/{name}", [401, 403, 403, 422]),
+    ("DELETE", "/library/shared/{name}", [401, 403, 403, 404]),
+    ("GET", "/library/shared/{name}/{v}", [401, 404, 404, 404]),
+    ("DELETE", "/library/shared/{name}/{v}", [401, 403, 403, 404]),
     ("GET", "/runs", [401, 200, 200, 200]),
     ("GET", "/runs?top_level=false", [401, 200, 200, 200]),
     ("GET", "/runs?top_level=maybe", [401, 400, 400, 400]),
@@ -58,6 +64,8 @@ const ROUTES: &[Row] = &[
     ("PATCH", "/projects/{id}", [401, 403, 403, 404]),
     ("DELETE", "/projects/{id}", [401, 403, 403, 404]),
     ("GET", "/projects/{id}/pipelines/{name}", [401, 404, 404, 404]),
+    ("PUT", "/projects/{id}/pipelines/{name}", [401, 403, 403, 422]),
+    ("DELETE", "/projects/{id}/pipelines/{name}", [401, 403, 403, 404]),
     ("GET", "/worker-types", [401, 200, 200, 200]),
     ("GET", "/models", [401, 200, 200, 200]),
     ("POST", "/projects/{id}/roles", [401, 403, 422, 422]),
@@ -242,7 +250,7 @@ fn table_covers_every_api_route() {
             }
         }
     }
-    assert_eq!(paths.len(), 110, "number of /api routes changed: update route_policy.rs");
+    assert_eq!(paths.len(), 113, "number of /api routes changed: update route_policy.rs");
     for p in &paths {
         assert!(ROUTES.iter().any(|(_, rp, _)| rp == p), "route {p} has no row in ROUTES");
     }
