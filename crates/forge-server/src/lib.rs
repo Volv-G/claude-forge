@@ -18,6 +18,8 @@
 //! PUT  /api/runs/{id}/review-policy {policy}                    (operator; the run family's human review policy)
 //! GET  /api/reviews?status=   /api/projects/{id}/reviews[/{rid}[/file|diff|document]]   (prime role; human reviews)
 //! POST /api/projects/{id}/reviews/{rid}/comments|decision  PATCH/DELETE .../comments/{cid}   (prime role)
+//! GET  /api/usage-hold                                          (viewer; the Forge-wide Claude usage hold)
+//! POST /api/usage-hold/resume   PUT /api/usage-hold {until, note?}   (prime role; resume now / pause agents until)
 //! ```
 
 pub mod auth;
@@ -41,6 +43,7 @@ mod sessions_api;
 mod state;
 mod support;
 mod triggers_api;
+mod usage_api;
 mod users_api;
 pub mod vscode_api;
 mod workspaces_api;
@@ -147,6 +150,7 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         .merge(improvements_api::routes())
         .merge(workspaces_api::routes())
         .merge(vscode_api::routes())
+        .merge(usage_api::routes())
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state.clone());
 

@@ -298,6 +298,7 @@ fn own_tool_defs() -> Vec<Value> {
             json!({"query": st("what to look for"), "project": st("limit to one project"), "k": {"type": "integer", "description": "notes per source (default 5)"}}),
             &["query"],
         ),
+        tool("get_usage_hold", "Whether Forge is waiting for a Claude usage limit to reset: the Forge-wide hold (until when, scope, who hit it), whether one session is probing, and how many agent nodes and chats wait. Read-only.", json!({}), &[]),
         tool("list_questions", "Open questions across all projects with who has to act: `overseer` (you: answer or escalate), `user` or `user (escalated)`.", json!({}), &[]),
         tool(
             "answer_question",
@@ -570,6 +571,7 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
             }
             Ok(json!({"count": notes.len(), "notes": notes}))
         }
+        "get_usage_hold" => Ok(crate::usage_api::view_json(s)),
         "list_questions" => {
             let qs = s.overseer.list_questions();
             Ok(json!({"count": qs.len(), "questions": qs}))

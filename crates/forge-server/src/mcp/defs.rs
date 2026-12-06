@@ -70,6 +70,12 @@ impl ToolSet for ProjectTools {
                 &[],
             ),
             tool(
+                "get_usage_hold",
+                "Whether Forge is waiting for a Claude usage limit to reset: the Forge-wide hold (until when, scope, who hit it), whether one session is probing, and how many agent nodes and chats wait. Read-only.",
+                json!({}),
+                &[],
+            ),
+            tool(
                 "get_toolchain",
                 "This project's toolchain: the `settings` (update_project `toolchain`), what auto-detection finds in the workspace (`detected`: ecosystem and commands) and the `effective` commands runs get (FORGE_CMD_*), each with its source (setting, detected, none) and whether the test_wrapper applies.",
                 json!({}),

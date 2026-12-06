@@ -66,6 +66,7 @@ pub(crate) fn start_background(s: &AppState) {
             }
         });
     }
+    watch_usage_hold(s);
     s.triggers.spawn_loops();
     // One coalesced message per backlog to Prime, and a line per open backlog in its prompt:
     // set before the drivers start, or their first notices would be dropped.
@@ -78,4 +79,57 @@ pub(crate) fn start_background(s: &AppState) {
     // Runs that only waited for a human review when Forge stopped carry on (their backlog items
     // are followed, not retried: they are still running).
     s.engine.resume_parked_runs();
+}
+
+/// Tell the overseer about the usage hold (docs/design/usage-limits.md section 7.4): a notice in
+/// its chat when a hold starts (a turn now would only wait), and one message when it ends, so it
+/// can check on the projects.
+fn watch_usage_hold(s: &AppState) {
+    use forge_engine::chat::OVERSEER_ID;
+    use forge_engine::usage_hold::{HoldReason, WaitCounts};
+    let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+    let chat = s.chat.clone();
+    let mut rx = s.engine.usage_hold().subscribe();
+    rt.spawn(async move {
+        // A hold that exists at startup was announced before the restart.
+        let mut last = rx.borrow_and_update().hold.clone();
+        let mut waited = WaitCounts::default();
+        while rx.changed().await.is_ok() {
+            let v = rx.borrow_and_update().clone();
+            if v.hold.is_some() {
+                waited.agent_nodes = waited.agent_nodes.max(v.waiting.agent_nodes);
+                waited.chats = waited.chats.max(v.waiting.chats);
+            }
+            match (&last, &v.hold) {
+                (None, Some(h)) => {
+                    let until = h.until.format("%Y-%m-%d %H:%M UTC");
+                    let text = match h.reason {
+                        HoldReason::Manual => format!("Agent work paused by {} until {until}{}.", h.by.as_deref().unwrap_or("a user"), if h.message.is_empty() { String::new() } else { format!(": {}", h.message) }),
+                        HoldReason::Limit => format!(
+                            "Claude usage limit reached ({}) by {}; agent sessions are paused until {until}.",
+                            h.scope.map(|s| s.label()).unwrap_or("usage"),
+                            h.hit_by.as_ref().map(|b| b.describe()).unwrap_or_else(|| "an agent session".into())
+                        ),
+                    };
+                    chat.notice(OVERSEER_ID, text, "warning", None);
+                }
+                (Some(h), None) => {
+                    let what = match h.reason {
+                        HoldReason::Manual => format!("paused by {}", h.by.as_deref().unwrap_or("a user")),
+                        HoldReason::Limit => format!("{} limit", h.scope.map(|s| s.label()).unwrap_or("usage")),
+                    };
+                    chat.notify_overseer(format!(
+                        "[forge] The Claude usage limit hold from {} to {} has ended ({what}). {} agent node(s) and {} chat turn(s) resumed.",
+                        h.since.format("%Y-%m-%d %H:%M UTC"),
+                        chrono::Utc::now().format("%Y-%m-%d %H:%M UTC"),
+                        waited.agent_nodes,
+                        waited.chats
+                    ));
+                    waited = WaitCounts::default();
+                }
+                _ => {}
+            }
+            last = v.hold;
+        }
+    });
 }

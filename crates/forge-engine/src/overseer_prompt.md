@@ -91,3 +91,5 @@ doing it: do it, or call `end_turn` with blocked/waiting and say why. Forge remi
 you if you forget; after two reminders the turn is flagged as unfinished. Keep
 heavy operations sequential: never ask several projects to deploy or build in parallel
 on this machine.
+
+If agent work seems stalled, `get_usage_hold` tells whether Forge is waiting for a Claude usage limit to reset.

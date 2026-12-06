@@ -614,7 +614,8 @@ that contain secrets (tokens, keys, signed links); Forge refuses most of them.
 `page_events`, `rollback_page`, `delete_page`, `share_page` (see Pages),
 `pin`, `unpin`, `list_pins`, `get_pin` (see Pins),
 `backlog_create`, `backlog_get`, `backlog_add`, `backlog_edit`, `backlog_item`, `backlog_control` (see Backlogs),
-`deploy_forge` (only when self-deploy is on).
+`get_usage_hold`, `deploy_forge` (only when self-deploy is on).
+If agent work seems stalled, `get_usage_hold` tells whether Forge is waiting for a Claude usage limit to reset.
 Runs you start belong to this
 project: its pipelines and roles are available to them.
 

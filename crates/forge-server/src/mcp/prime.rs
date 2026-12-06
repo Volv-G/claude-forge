@@ -41,6 +41,7 @@ impl Ctx {
         match name {
             "list_pipelines" => self.list_pipelines(a),
             "publish_pipeline" => self.publish_pipeline(a),
+            "get_usage_hold" => Ok(crate::usage_api::view_json(&self.s)),
             "get_toolchain" => self.s.engine.toolchain_info(&self.project).map(|i| serde_json::to_value(i).unwrap_or_default()).map_err(|e| e.to_string()),
             "delete_shared_pipeline" => self.delete_shared_pipeline(a),
             "get_pipeline" => self.get_pipeline(req_str(a, "name")?),

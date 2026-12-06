@@ -184,6 +184,9 @@ const ROUTES: &[Row] = &[
     ("GET", "/workspaces/resolve", [401, 200, 200, 200]),
     ("GET", "/vscode", [401, 200, 200, 200]),
     ("GET", "/vscode/forge-vscode.vsix", [401, 404, 404, 404]),
+    ("GET", "/usage-hold", [401, 200, 200, 200]),
+    ("POST", "/usage-hold/resume", [401, 403, 403, 200]),
+    ("PUT", "/usage-hold", [401, 403, 403, 422]),
 ];
 
 /// Status only: some routes answer with a never-ending SSE stream.
@@ -262,7 +265,7 @@ fn table_covers_every_api_route() {
             }
         }
     }
-    assert_eq!(paths.len(), 124, "number of /api routes changed: update route_policy.rs");
+    assert_eq!(paths.len(), 126, "number of /api routes changed: update route_policy.rs");
     for p in &paths {
         assert!(ROUTES.iter().any(|(_, rp, _)| rp == p), "route {p} has no row in ROUTES");
     }

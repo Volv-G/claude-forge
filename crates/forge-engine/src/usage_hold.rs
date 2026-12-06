@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
-use tokio_util::sync::CancellationToken;
+/// The cancel token the waits take (re-exported for callers outside the engine).
+pub use tokio_util::sync::CancellationToken;
 
 /// Added to a reset time read from the CLI before sessions start again.
 const MARGIN: Duration = Duration::seconds(60);
