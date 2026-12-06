@@ -478,6 +478,55 @@
   padding: 8px 12px;
   word-break: break-word;
 }
+.chat-bubble .code-quotes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+/* A quoted code range of a question from VS Code. */
+.code-quote {
+  border: 1px solid var(--border-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  background: var(--bg-2);
+  overflow: hidden;
+}
+.code-quote-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.code-quote-badge {
+  font-size: 11px;
+  color: var(--accent-2);
+  white-space: nowrap;
+}
+.code-quote-ref {
+  font-weight: 600;
+}
+.code-quote-code {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 280px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  border-top: 1px solid var(--border);
+}
+.code-quote-note {
+  padding: 0 8px 4px;
+}
+.code-quote-meta {
+  text-align: right;
+}
 .chat-bubble .md p {
   white-space: pre-wrap; /* single newlines in a user's message stay line breaks */
 }

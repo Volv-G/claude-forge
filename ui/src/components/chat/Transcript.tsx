@@ -15,6 +15,7 @@ import { Stamp, ToolTime } from "../Stamp";
 import { Markdown } from "../Markdown";
 import { QuestionEntry } from "../QuestionEntry";
 import { ChatPinsContext, PinMark } from "./ChatPins";
+import { CodeQuote } from "./CodeQuote";
 
 type ToolUse = Extract<LogEntry, { kind: "tool_use" }>;
 type ToolResult = Extract<LogEntry, { kind: "tool_result" }>;
@@ -251,6 +252,7 @@ function Entry({
           </div>
           <div className="chat-bubble" data-msg={entry.seq}>
             <PinMark seq={entry.seq} />
+            {entry.context && <CodeQuote context={entry.context} />}
             <UserText text={entry.text} images={entry.images ?? []} projectId={target.id} />
           </div>
         </div>

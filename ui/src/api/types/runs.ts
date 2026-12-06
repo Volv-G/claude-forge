@@ -3,7 +3,7 @@
 // snake_case as written there; `Option<T>` with skip_serializing_if becomes an
 // optional field, plain `Option<T>` may arrive as `null`.
 
-import type { ChatImage } from "./chat";
+import type { ChatImage, CodeContext } from "./chat";
 import type { ModelSource } from "./workers";
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
@@ -342,7 +342,7 @@ export type LogBody =
   | { kind: "agent_thinking"; text: string }
   | { kind: "tool_use"; id: string; name: string; input: JsonValue }
   | { kind: "tool_result"; tool_use_id: string; content: string; is_error: boolean }
-  | { kind: "user_message"; text: string; author?: string; images?: ChatImage[]; steer?: boolean }
+  | { kind: "user_message"; text: string; author?: string; images?: ChatImage[]; context?: CodeContext; steer?: boolean }
   | { kind: "notice"; text: string; level: NoticeLevel; run_id?: string; steer?: boolean }
   | { kind: "run_started"; run_id: string; pipeline: string; label?: string }
   | {

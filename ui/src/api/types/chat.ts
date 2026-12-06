@@ -9,6 +9,31 @@ export interface ChatImage {
   media_type: string;
 }
 
+/** One selected range of a code question; lines are 1-based and inclusive. */
+export interface CodeRange {
+  start_line: number;
+  end_line: number;
+  /** The selected text (capped by the client); absent when it didn't fit. */
+  code?: string;
+  truncated?: boolean;
+}
+
+/** The code a chat message is about (a question from the VS Code extension). */
+export interface CodeContext {
+  source: "vscode";
+  /** Relative to the workspace or worktree root. */
+  path: string;
+  /** Absent/empty: the whole file. */
+  ranges?: CodeRange[];
+  language?: string;
+  branch?: string;
+  commit?: string;
+  /** The file had uncommitted changes on the user's side. */
+  dirty?: boolean;
+  /** The Forge worktree id the client resolved its folder to. */
+  worktree?: string;
+}
+
 export interface ChatStatus {
   busy: boolean;
   queued: number;
