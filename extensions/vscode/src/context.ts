@@ -36,7 +36,7 @@ export function mergeRanges(ranges: LineRange[]): LineRange[] {
 
 /** The ranges of a question from the editor's selections: every non-empty selection, or the
  *  cursor line when nothing is selected. */
-export function rangesFromSelections(sels: SelectionLike[]): LineRange[] {
+export function rangesFromSelections(sels: readonly SelectionLike[]): LineRange[] {
   const nonEmpty = sels.filter((s) => !s.isEmpty);
   const picked = nonEmpty.length > 0 ? nonEmpty : sels.slice(0, 1);
   return mergeRanges(picked.map(selectionToRange));

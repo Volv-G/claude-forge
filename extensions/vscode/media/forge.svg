@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">
+  <!-- An anvil with a speech bubble: ask Prime. -->
+  <path d="M3 13h13l-2 3H6z"/>
+  <path d="M8 16v3h-2M12 16v3h2"/>
+  <path d="M3 13c0-1 1-2 2-2h9"/>
+  <path d="M15 3h6a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-3l-2 2v-2h-1a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/>
+</svg>
