@@ -5,8 +5,10 @@
 //! data moves only along *wires* (`<node>.<output>` plus an optional JSON path,
 //! or `pipeline.<input>`). Node kinds: `task`, `agent`, `component`, `if` (a
 //! script with a primary/negative output), `any` (fires each time one of its
-//! inputs receives a value; the only way to close a cycle, i.e. a loop) and
-//! `pipeline` (a sub-pipeline: runs another pipeline by name as a child run).
+//! inputs receives a value; the only way to close a cycle, i.e. a loop),
+//! `pipeline` (a sub-pipeline: runs another pipeline by name as a child run) and
+//! `human_review` (waits for a person to approve the change or a document, or to
+//! request changes; see `docs/design/human-review.md`).
 
 use indexmap::IndexMap;
 use serde::de::Error as _;
@@ -150,9 +152,64 @@ pub struct AgentImpl {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnyImpl {
-    /// How many times the node may fire (>= 1).
+    /// How many times the node may fire (>= 1). With `exempt`: the non-exempt firings since
+    /// the last exempt one (an exempt firing starts a fresh budget).
     pub max_activations: u32,
+    /// Inputs whose firings start a fresh `max_activations` budget (a human's feedback).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exempt: Vec<String>,
+    /// How many exempt firings the node allows over the whole run (default 20 with `exempt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_exempt: Option<u32>,
 }
+
+/// Default of `max_exempt` when an `any` node has `exempt` inputs.
+pub const DEFAULT_MAX_EXEMPT: u32 = 20;
+
+impl AnyImpl {
+    pub fn is_exempt(&self, input: &str) -> bool {
+        self.exempt.iter().any(|e| e == input)
+    }
+    /// The cap on exempt firings (only meaningful with `exempt`).
+    pub fn max_exempt(&self) -> u32 {
+        self.max_exempt.unwrap_or(DEFAULT_MAX_EXEMPT)
+    }
+}
+
+/// What a `human_review` node puts in front of the person.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewSubjectKind {
+    /// The run's workspace (or worktree) against its base.
+    #[default]
+    Change,
+    /// A document: `document` (a path in the workspace) or `content` (the text itself).
+    Document,
+}
+
+/// A human review step: the run waits until a person approves, approves going forward,
+/// requests changes or gives up. Never times out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HumanReviewImpl {
+    #[serde(default)]
+    pub subject: ReviewSubjectKind,
+    /// Template; the first line is shown in notifications.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Template; Markdown shown with the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// `subject: document`: path of the document in the workspace (template).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
+    /// `subject: document` without a file: the text under review (template).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+}
+
+/// The reserved input of a `human_review` node: the review policy (`""` = inherit).
+pub const REVIEW_POLICY_INPUT: &str = "policy";
 
 /// An input binding: a wire, a literal, or the long form
 /// `{ from: <wire>, required: bool, default: <value> }` /
@@ -251,6 +308,8 @@ pub struct ComponentBody {
     pub if_: Option<TaskImpl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub any: Option<AnyImpl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_review: Option<HumanReviewImpl>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub nodes: IndexMap<String, NodeSpec>,
     /// Pipeline outputs: `name: node.output.path` (wires), or literal values.
@@ -289,6 +348,8 @@ pub struct NodeSpec {
     pub if_: Option<TaskImpl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub any: Option<AnyImpl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_review: Option<HumanReviewImpl>,
     /// Input name -> wire (or literal). `enabled` is the special skip input.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub inputs: IndexMap<String, InputWire>,
@@ -316,6 +377,7 @@ pub enum NodeImplRef<'a> {
     Agent(&'a AgentImpl),
     If(&'a TaskImpl),
     Any(&'a AnyImpl),
+    HumanReview(&'a HumanReviewImpl),
 }
 
 impl NodeSpec {
@@ -335,6 +397,9 @@ impl NodeSpec {
         if let Some(a) = &self.any {
             inline.push(NodeImplRef::Any(a));
         }
+        if let Some(h) = &self.human_review {
+            inline.push(NodeImplRef::HumanReview(h));
+        }
         match (&self.component, &self.pipeline) {
             (Some(_), Some(_)) => Err("a node takes either `component` or `pipeline`, not both".into()),
             (Some(name), None) => {
@@ -350,9 +415,9 @@ impl NodeSpec {
                 Ok(NodeImplRef::Pipeline(name))
             }
             (None, None) => match inline.len() {
-                0 => Err("no implementation: give one of `task`, `agent`, `if`, `any`, `component` or `pipeline`".into()),
+                0 => Err("no implementation: give one of `task`, `agent`, `if`, `any`, `human_review`, `component` or `pipeline`".into()),
                 1 => Ok(inline.pop().unwrap()),
-                _ => Err("more than one implementation given; use exactly one of `task`, `agent`, `if`, `any`, `component`, `pipeline`".into()),
+                _ => Err("more than one implementation given; use exactly one of `task`, `agent`, `if`, `any`, `human_review`, `component`, `pipeline`".into()),
             },
         }
     }
@@ -368,6 +433,8 @@ pub enum NodeKind {
     Any,
     /// A sub-pipeline: runs another pipeline by name, as a child run per activation.
     Pipeline,
+    /// A human review step: waits for a person's decision.
+    HumanReview,
 }
 
 /// Outputs of a sub-pipeline node that an inner pipeline can't use as output names.
@@ -378,6 +445,7 @@ pub enum ImplRef<'a> {
     Agent(&'a AgentImpl),
     If(&'a TaskImpl),
     Any(&'a AnyImpl),
+    HumanReview(&'a HumanReviewImpl),
     Graph {
         nodes: &'a IndexMap<String, NodeSpec>,
         output_values: &'a IndexMap<String, Value>,
@@ -399,8 +467,21 @@ pub fn builtin_outputs(kind: NodeKind) -> &'static [(&'static str, ValueType)] {
         NodeKind::Any => &[("value", ValueType::Any), ("source", ValueType::String), ("count", ValueType::Integer), ("exhausted", ValueType::Boolean), ("enabled", ValueType::Boolean)],
         // The child run of this activation, its final status and its total agent cost.
         NodeKind::Pipeline => &[("run_id", ValueType::String), ("status", ValueType::String), ("cost_usd", ValueType::Number), ("enabled", ValueType::Boolean)],
+        // `approved`, `feedback` and `given_up` are present only for their decision (skipped otherwise).
+        NodeKind::HumanReview => &[
+            ("approved", ValueType::Boolean),
+            ("feedback", ValueType::String),
+            ("given_up", ValueType::Boolean),
+            ("decision", ValueType::String),
+            ("comments", ValueType::String),
+            ("review_id", ValueType::String),
+            ("enabled", ValueType::Boolean),
+        ],
     }
 }
+
+/// Outputs of a `human_review` node that are skipped unless the decision produced them.
+pub const REVIEW_BRANCH_OUTPUTS: &[&str] = &["approved", "feedback", "given_up"];
 
 impl ComponentBody {
     pub fn implementation(&self) -> Result<ImplRef<'_>, String> {
@@ -417,13 +498,16 @@ impl ComponentBody {
         if let Some(a) = &self.any {
             found.push(ImplRef::Any(a));
         }
+        if let Some(h) = &self.human_review {
+            found.push(ImplRef::HumanReview(h));
+        }
         if !self.nodes.is_empty() {
             found.push(ImplRef::Graph { nodes: &self.nodes, output_values: &self.output_values });
         }
         match found.len() {
-            0 => Err("no implementation: give one of `task`, `agent`, `if`, `any` or `nodes`".into()),
+            0 => Err("no implementation: give one of `task`, `agent`, `if`, `any`, `human_review` or `nodes`".into()),
             1 => Ok(found.pop().unwrap()),
-            _ => Err("more than one implementation given; use exactly one of `task`, `agent`, `if`, `any`, `nodes`".into()),
+            _ => Err("more than one implementation given; use exactly one of `task`, `agent`, `if`, `any`, `human_review`, `nodes`".into()),
         }
     }
 
@@ -433,6 +517,7 @@ impl ComponentBody {
             Ok(ImplRef::Agent(_)) => Some(NodeKind::Agent),
             Ok(ImplRef::If(_)) => Some(NodeKind::If),
             Ok(ImplRef::Any(_)) => Some(NodeKind::Any),
+            Ok(ImplRef::HumanReview(_)) => Some(NodeKind::HumanReview),
             _ => None,
         }
     }
@@ -484,6 +569,7 @@ impl ComponentSpec {
                     agent: b.agent.clone(),
                     if_: b.if_.clone(),
                     any: b.any.clone(),
+                    human_review: b.human_review.clone(),
                     inputs: b.inputs.iter().map(|i| (i.name.clone(), InputWire::wire(format!("pipeline.{}", i.name)))).collect(),
                     outputs: b.outputs.clone(),
                     ..Default::default()
@@ -497,7 +583,7 @@ impl ComponentSpec {
     }
 }
 
-const COMPONENT_KEYS: &[&str] = &["name", "description", "inputs", "outputs", "task", "agent", "if", "any", "nodes", "output_values"];
+const COMPONENT_KEYS: &[&str] = &["name", "description", "inputs", "outputs", "task", "agent", "if", "any", "human_review", "nodes", "output_values"];
 
 /// Parse a component or pipeline from YAML or JSON text.
 pub fn parse_component(text: &str) -> Result<ComponentSpec, String> {

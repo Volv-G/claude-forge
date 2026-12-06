@@ -3,8 +3,8 @@
 
 use crate::library::{ComponentLibrary, PipelineRef, ORIGIN_SHARED};
 use crate::spec::{
-    builtin_outputs, AgentImpl, AnyImpl, ComponentSpec, ImplRef, InputSpec, InputWire, NodeImplRef, NodeKind, NodeSpec, OutputSpec, TaskImpl, ValueType,
-    SUBPIPELINE_RESERVED_OUTPUTS,
+    builtin_outputs, AgentImpl, AnyImpl, ComponentSpec, HumanReviewImpl, ImplRef, InputSpec, InputWire, NodeImplRef, NodeKind, NodeSpec, OutputSpec, TaskImpl,
+    ValueType, SUBPIPELINE_RESERVED_OUTPUTS,
 };
 use crate::wire::{parse_wire, WireRef};
 use serde_json::Value;
@@ -32,6 +32,7 @@ pub enum NodeImpl {
     Agent(AgentImpl),
     If(TaskImpl),
     Any(AnyImpl),
+    HumanReview(HumanReviewImpl),
     /// A sub-pipeline. `spec` is the referenced pipeline as resolved when the
     /// node was resolved: a run keeps this one snapshot for its whole life. The
     /// snapshot's own `pipeline:` nodes are resolved again by each child run.
@@ -140,6 +141,7 @@ pub fn resolve_node(node: &NodeSpec, lib: &dyn ComponentLibrary) -> Result<Resol
                 ImplRef::Agent(a) => (NodeKind::Agent, NodeImpl::Agent(a.clone())),
                 ImplRef::If(t) => (NodeKind::If, NodeImpl::If(t.clone())),
                 ImplRef::Any(a) => (NodeKind::Any, NodeImpl::Any(a.clone())),
+                ImplRef::HumanReview(h) => (NodeKind::HumanReview, NodeImpl::HumanReview(h.clone())),
                 ImplRef::Graph { .. } => return Err(format!("`{name}` is a pipeline: use `pipeline: {name}`")),
             };
             (kind, imp, c.body.outputs.clone(), Some(c.body.inputs.clone()), "component".to_string())
@@ -167,6 +169,7 @@ pub fn resolve_node(node: &NodeSpec, lib: &dyn ComponentLibrary) -> Result<Resol
                 NodeImplRef::Agent(a) => (NodeKind::Agent, NodeImpl::Agent(a.clone())),
                 NodeImplRef::If(t) => (NodeKind::If, NodeImpl::If(t.clone())),
                 NodeImplRef::Any(a) => (NodeKind::Any, NodeImpl::Any(a.clone())),
+                NodeImplRef::HumanReview(h) => (NodeKind::HumanReview, NodeImpl::HumanReview(h.clone())),
                 NodeImplRef::Component(_) | NodeImplRef::Pipeline(_) => unreachable!(),
             };
             (kind, imp, node.outputs.clone(), None, String::new())
@@ -234,6 +237,11 @@ pub fn resolve_node(node: &NodeSpec, lib: &dyn ComponentLibrary) -> Result<Resol
         NodeKind::Any => {
             if !declared.is_empty() {
                 return Err("an `any` node has fixed outputs (`value`, `source`, `count`, `exhausted`); remove `outputs`".into());
+            }
+        }
+        NodeKind::HumanReview => {
+            if !declared.is_empty() {
+                return Err("a `human_review` node has fixed outputs (`approved`, `feedback`, `given_up`, `decision`, `comments`, `review_id`); remove `outputs`".into());
             }
         }
         NodeKind::If => {

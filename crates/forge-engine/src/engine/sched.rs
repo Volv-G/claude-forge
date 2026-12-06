@@ -76,6 +76,10 @@ pub(super) struct NodeRt {
     pub(super) activations: u32,
     /// Times an `any` node fired (its `count`).
     pub(super) firings: u32,
+    /// `any` nodes: non-exempt firings since the last exempt one (equals `firings` without `exempt`).
+    pub(super) rounds_since_exempt: u32,
+    /// `any` nodes: firings from an `exempt` input over the whole run.
+    pub(super) exempt_firings: u32,
     /// Per input: the newest value version already consumed.
     pub(super) consumed: HashMap<String, u64>,
     /// Per `any` node: the newest wave already consumed.
@@ -207,6 +211,8 @@ impl Sched {
                     exhausted_wired: false,
                     activations: 0,
                     firings: 0,
+                    rounds_since_exempt: 0,
+                    exempt_firings: 0,
                     consumed: HashMap::new(),
                     consumed_stamp: Stamp::new(),
                     running: false,
@@ -397,12 +403,20 @@ impl Sched {
         Step::Run { inputs, stamp, consumed }
     }
 
+    /// Can this `any` node still fire from `input`? Exempt inputs have their own budget
+    /// (`max_exempt`); the others count the firings since the last exempt one.
+    pub(super) fn can_fire_from(&self, id: &str, input: &str) -> bool {
+        let n = &self.nodes[id];
+        let NodeImpl::Any(a) = &n.rn.imp else { return false };
+        if a.is_exempt(input) {
+            n.exempt_firings < a.max_exempt()
+        } else {
+            n.rounds_since_exempt < a.max_activations
+        }
+    }
+
     pub(super) fn plan_any(&self, id: &str) -> Step {
         let n = &self.nodes[id];
-        let max = match &n.rn.imp {
-            NodeImpl::Any(a) => a.max_activations,
-            _ => 0,
-        };
         let mut skip_enabled: Option<String> = None;
         // Everything seen (to consume) vs. only arrivals to drop/ignore.
         let mut consumed: HashMap<String, u64> = HashMap::new();
@@ -461,7 +475,7 @@ impl Sched {
             if let Some(reason) = skip_enabled {
                 return Step::Skip { reason, stamp, consumed };
             }
-            if n.firings >= max {
+            if !self.can_fire_from(id, &name) {
                 return Step::Exhaust { stamp, consumed };
             }
             return Step::Fire { source: name, value, stamp, consumed };
@@ -631,6 +645,12 @@ impl Sched {
                 let n = self.nodes.get_mut(id).unwrap();
                 n.activations += 1;
                 n.firings += 1;
+                if matches!(&n.rn.imp, NodeImpl::Any(a) if a.is_exempt(&source)) {
+                    n.exempt_firings += 1;
+                    n.rounds_since_exempt = 0;
+                } else {
+                    n.rounds_since_exempt += 1;
+                }
                 n.out_skipped = false;
                 let (activation, count) = (n.activations, n.firings);
                 stamp.insert(id.to_string(), count);
@@ -657,9 +677,10 @@ impl Sched {
                 n.activations += 1;
                 n.out_skipped = !n.exhausted_wired;
                 let (activation, wired) = (n.activations, n.exhausted_wired);
-                let max = match &n.rn.imp {
-                    NodeImpl::Any(a) => a.max_activations,
-                    _ => 0,
+                let limit = match &n.rn.imp {
+                    NodeImpl::Any(a) if a.exempt.is_empty() => format!("its {} allowed activation(s) (max_activations)", a.max_activations),
+                    NodeImpl::Any(a) => format!("its budget ({} round(s) per exempt firing, max_activations; {} exempt firing(s), max_exempt)", a.max_activations, a.max_exempt()),
+                    _ => String::new(),
                 };
                 let mut e = self.new_exec(id, activation);
                 e.started_at = Some(Utc::now());
@@ -672,7 +693,7 @@ impl Sched {
                     (None, vec![Effect::InsertExec(e)])
                 } else {
                     e.status = ExecStatus::Failed;
-                    let error = format!("`{id}` received an input after its {max} allowed activation(s) (max_activations); wire its `exhausted` output to handle this");
+                    let error = format!("`{id}` received an input after {limit}; wire its `exhausted` output to handle this");
                     e.error = Some(error.clone());
                     e.outputs = json!({"enabled": false});
                     let exec_id = e.id.clone();
@@ -706,6 +727,12 @@ impl Sched {
                     "negative" if rn.kind == NodeKind::If => {
                         if negative {
                             values.insert("negative".into(), json!(true));
+                        }
+                    }
+                    // A review's branch outputs exist only for their decision: skipped otherwise.
+                    _ if rn.kind == NodeKind::HumanReview && forge_pipeline::REVIEW_BRANCH_OUTPUTS.contains(&name) => {
+                        if let Some(v) = map.get(name).filter(|v| !v.is_null()) {
+                            values.insert(name.to_string(), v.clone());
                         }
                     }
                     _ if declared && negative => {}
@@ -788,18 +815,18 @@ nodes:
     #[test]
     fn any_drops_arrivals_from_older_rounds() {
         let mut s = sched(LOOP);
-        s.nodes.get_mut("w").unwrap().firings = 2;
+        { let w = s.nodes.get_mut("w").unwrap(); w.firings = 2; w.rounds_since_exempt = 2; }
         // Older round of `w`: dropped (consumed), no firing, no activation slot used.
         set(&mut s, "f", "stdout", Some(json!("old")), stamp(&[("w", 1)]), 5);
         assert!(matches!(s.plan("w", false, &HashSet::new()), Step::Consume { .. }));
         // The current round fires... unless the slots are used up (then it is the guard).
         set(&mut s, "f", "stdout", Some(json!("new")), stamp(&[("w", 2)]), 6);
         assert!(matches!(s.plan("w", false, &HashSet::new()), Step::Exhaust { .. }));
-        s.nodes.get_mut("w").unwrap().firings = 1;
+        { let w = s.nodes.get_mut("w").unwrap(); w.firings = 1; w.rounds_since_exempt = 1; }
         set(&mut s, "f", "stdout", Some(json!("new")), stamp(&[("w", 1)]), 7);
         assert!(matches!(s.plan("w", false, &HashSet::new()), Step::Fire { .. }));
         // Stale arrival with the slots used up must not trip the guard.
-        s.nodes.get_mut("w").unwrap().firings = 2;
+        { let w = s.nodes.get_mut("w").unwrap(); w.firings = 2; w.rounds_since_exempt = 2; }
         set(&mut s, "f", "stdout", Some(json!("old")), stamp(&[("w", 1)]), 8);
         assert!(matches!(s.plan("w", false, &HashSet::new()), Step::Consume { .. }));
     }
@@ -931,6 +958,57 @@ nodes:
         let ex = inserted(effects);
         assert_eq!((ex.len(), ex[0].status), (1, ExecStatus::Succeeded));
         assert_eq!(ex[0].outputs, json!({"exhausted": true, "enabled": true}));
+    }
+
+    #[test]
+    fn exempt_firings_start_a_fresh_budget() {
+        let mut s = sched("nodes:
+  w: { any: { max_activations: 2, exempt: [h], max_exempt: 1 }, inputs: { a: f.stdout, h: g.stdout } }
+  f: { task: { script: x }, inputs: { n: w.count } }
+  g: { task: { script: x }, inputs: { n: w.count } }
+");
+        let fire = |s: &mut Sched, source: &str| {
+            let (err, _) = s.fire("w", Step::Fire { source: source.into(), value: json!(1), stamp: Stamp::new(), consumed: HashMap::new() });
+            assert!(err.is_none());
+        };
+        fire(&mut s, "a");
+        fire(&mut s, "a");
+        assert_eq!((s.nodes["w"].firings, s.nodes["w"].rounds_since_exempt), (2, 2));
+        // The agent budget is used up: a non-exempt arrival exhausts the node...
+        set(&mut s, "f", "stdout", Some(json!("x")), stamp(&[("w", 2)]), 10);
+        assert!(matches!(s.plan("w", false, &HashSet::new()), Step::Exhaust { .. }));
+        // ...but an exempt one fires and resets it; `count` keeps going up.
+        s.vals.remove(&("f".to_string(), "stdout".to_string()));
+        set(&mut s, "g", "stdout", Some(json!("human")), stamp(&[("w", 2)]), 11);
+        assert!(matches!(s.plan("w", false, &HashSet::new()), Step::Fire { ref source, .. } if source == "h"));
+        fire(&mut s, "h");
+        assert_eq!((s.nodes["w"].firings, s.nodes["w"].rounds_since_exempt, s.nodes["w"].exempt_firings), (3, 0, 1));
+        assert_eq!(s.vals[&("w".to_string(), "count".to_string())].v, Some(json!(3)));
+        assert!(s.can_fire_from("w", "a"));
+        // `max_exempt` is used up: another exempt arrival exhausts.
+        assert!(!s.can_fire_from("w", "h"));
+        set(&mut s, "g", "stdout", Some(json!("again")), stamp(&[("w", 3)]), 12);
+        assert!(matches!(s.plan("w", false, &HashSet::new()), Step::Exhaust { .. }));
+        // Without `exempt` nothing changes: the budget is the firing count.
+        let mut s = sched(LOOP);
+        fire(&mut s, "a");
+        assert_eq!(s.nodes["w"].rounds_since_exempt, s.nodes["w"].firings);
+    }
+
+    #[test]
+    fn review_branch_outputs_are_skipped_unless_decided() {
+        let mut s = sched("nodes:
+  r: { human_review: {} }
+  n: { task: { script: x }, inputs: { v: r.feedback } }
+");
+        s.nodes.get_mut("r").unwrap().running = true;
+        s.complete("r", &Outcome::ok(json!({"approved": true, "decision": "approved", "comments": "", "review_id": "R1"})));
+        let v = |s: &Sched, o: &str| s.vals[&("r".to_string(), o.to_string())].v.clone();
+        assert_eq!(v(&s, "approved"), Some(json!(true)));
+        assert_eq!(v(&s, "feedback"), None);
+        assert_eq!(v(&s, "given_up"), None);
+        assert_eq!(v(&s, "decision"), Some(json!("approved")));
+        assert!(matches!(s.plan("n", false, &HashSet::new()), Step::Skip { .. }));
     }
 
     #[test]

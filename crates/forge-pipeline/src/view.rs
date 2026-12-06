@@ -119,6 +119,7 @@ fn node_view(id: &str, rn: &ResolvedNode) -> GraphNode {
         NodeImpl::Task(t) | NodeImpl::If(t) => (serde_json::to_value(t).unwrap_or(Value::Null), None),
         NodeImpl::Agent(a) => (serde_json::to_value(a).unwrap_or(Value::Null), None),
         NodeImpl::Any(a) => (serde_json::to_value(a).unwrap_or(Value::Null), Some(a.max_activations)),
+        NodeImpl::HumanReview(h) => (serde_json::to_value(h).unwrap_or(Value::Null), None),
         // The inner pipeline's description and interface.
         NodeImpl::Pipeline { spec, .. } => (
             serde_json::json!({ "description": spec.description, "inputs": spec.body.inputs, "outputs": rn.declared_outputs }),

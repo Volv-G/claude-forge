@@ -89,7 +89,8 @@ All kinds share section 1 and 2 (`inputs`, `enabled`, `retries`,
 | `component` | `component: <name>` + `arguments` (wires or literals; `inputs:` is an alias) | the component's outputs |
 | `pipeline` | `pipeline: <name>` + `inputs` (wires or literals; `arguments:` is an alias) | the inner pipeline's `output_values`, `run_id`, `status`, `cost_usd` |
 | `if` | a `task` body | declared, `negative`, plus the task builtins |
-| `any` | `any: { max_activations: N }` | `value`, `source`, `count`, `exhausted` |
+| `any` | `any: { max_activations: N, exempt: [inputs], max_exempt: M }` | `value`, `source`, `count`, `exhausted` |
+| `human_review` | `human_review: { subject: change\|document, title, summary, document, content }` | `approved`, `feedback`, `given_up` (each only for its decision), `decision`, `comments`, `review_id` |
 
 * **component:** a library component with a single `task`, `agent`, `if` or
   `any` implementation. Its declared inputs are the node's inputs; unwired
@@ -109,6 +110,30 @@ All kinds share section 1 and 2 (`inputs`, `enabled`, `retries`,
   any more) the `any` node is skipped. **Guard:** one arrival beyond
   `max_activations` fails the run, unless the `exhausted` output is wired, in
   which case `exhausted` fires (value `true`) instead and the run continues.
+  * **`exempt`** names inputs (a human's feedback) whose firings start a fresh
+    budget: `max_activations` then caps the non-exempt firings *since the last
+    exempt one*, and `max_exempt` (default 20, >= 1) caps the exempt firings
+    over the whole run. `count` still goes up on every firing. An arrival on a
+    non-exempt input beyond `max_activations`, or on an exempt input beyond
+    `max_exempt`, is the guard case above. Without `exempt` nothing changes.
+* **human_review** waits for a person (see
+  [the human review design](design/human-review.md)): the run's change
+  (`subject: change`, the workspace or worktree against its base) or a
+  document (`subject: document`: `document` is a path in the workspace,
+  `content` the text itself; one is required) is reviewed in VS Code or on the
+  run page, or answered as a Forge question. `title` and `summary` are
+  templates over the node's inputs. The input `policy` (`always`,
+  `until_waived`, `never`, or `""` to inherit) is reserved; the other inputs
+  only feed the templates.
+  * `approved` (`true`) is present when the person approved (or the policy
+    skipped the step), `feedback` (text for an agent) when they requested
+    changes, `given_up` (`true`) when they gave up. Absent ones are
+    **skipped**, like a negative `if`'s declared outputs, so `feedback` can be
+    wired straight into an `any` loop and `approved` can gate what follows.
+  * `decision` is always set: `approved`, `approved_forward`,
+    `changes_requested`, `given_up` or `skipped`.
+  * The node never times out: `retries`, `timeout_secs` and declared
+    `outputs` are refused.
 * **Validation:** every cycle must pass through at least one `any` node.
 
 ## 4. Loops are cycles

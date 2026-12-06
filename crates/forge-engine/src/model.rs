@@ -114,6 +114,8 @@ pub enum ExecKind {
     Any,
     /// A sub-pipeline node: runs another pipeline as a child run.
     Subpipeline,
+    /// A human review step (waits for a person's decision).
+    HumanReview,
     /// Executions recorded by the pre-v2 graph model (graph/loop/iteration).
     #[serde(other)]
     Legacy,
@@ -127,6 +129,7 @@ impl From<forge_pipeline::NodeKind> for ExecKind {
             forge_pipeline::NodeKind::If => ExecKind::If,
             forge_pipeline::NodeKind::Any => ExecKind::Any,
             forge_pipeline::NodeKind::Pipeline => ExecKind::Subpipeline,
+            forge_pipeline::NodeKind::HumanReview => ExecKind::HumanReview,
         }
     }
 }

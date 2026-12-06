@@ -106,6 +106,12 @@ fn impl_templates(imp: &NodeImpl) -> Vec<(&'static str, String)> {
             out.extend(a.worker.clone().map(|s| ("role", s)));
             out.extend(a.env.values().cloned().map(|s| ("env", s)));
         }
+        NodeImpl::HumanReview(h) => {
+            out.extend(h.title.clone().map(|s| ("title", s)));
+            out.extend(h.summary.clone().map(|s| ("summary", s)));
+            out.extend(h.document.clone().map(|s| ("document", s)));
+            out.extend(h.content.clone().map(|s| ("content", s)));
+        }
         // Sub-pipeline inputs are wires or literals, never templates.
         NodeImpl::Any(_) | NodeImpl::Pipeline { .. } => {}
     }
@@ -169,6 +175,29 @@ fn check_impl(diags: &mut Vec<Diagnostic>, path: &str, rn: &ResolvedNode) {
         NodeImpl::Any(a) => {
             if a.max_activations == 0 {
                 push(diags, path, "`max_activations` must be at least 1");
+            }
+            for name in &a.exempt {
+                if name == "enabled" || rn.input(name).is_none() {
+                    push(diags, path, format!("`exempt` names `{name}`, which is not an input of this node"));
+                }
+            }
+            if a.max_exempt == Some(0) {
+                push(diags, path, "`max_exempt` must be at least 1");
+            }
+            if a.max_exempt.is_some() && a.exempt.is_empty() {
+                push(diags, path, "`max_exempt` needs `exempt` inputs");
+            }
+        }
+        NodeImpl::HumanReview(h) => {
+            if rn.retries > 0 {
+                push(diags, path, "a `human_review` node waits for a person: `retries` is not allowed");
+            }
+            if rn.timeout_secs.is_some() {
+                push(diags, path, "a `human_review` node never times out: remove `timeout_secs`");
+            }
+            let set = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+            if h.subject == crate::spec::ReviewSubjectKind::Document && !set(&h.document) && !set(&h.content) {
+                push(diags, path, "`subject: document` needs `document` (a path) or `content` (the text)");
             }
         }
         NodeImpl::Pipeline { .. } => {} // checked by `check_subpipeline`
@@ -479,6 +508,58 @@ nodes:
         assert!(d.iter().any(|m| m.contains("at least 1")), "{d:?}");
         assert!(d.iter().any(|m| m.contains("needs at least one declared output")), "{d:?}");
         assert!(d.iter().any(|m| m.contains("fixed outputs")), "{d:?}");
+    }
+
+    #[test]
+    fn human_review_nodes() {
+        let ok = r#"
+inputs: [{ name: task, type: string }, { name: human_review, type: string, default: "" }]
+nodes:
+  work:
+    any: { max_activations: 3, exempt: [human], max_exempt: 5 }
+    inputs: { start: pipeline.task, human: human.feedback }
+  code: { agent: { prompt: "do {{ inputs.t }}" }, inputs: { t: work.value } }
+  human:
+    human_review: { subject: change, title: "{{ inputs.task }}", summary: "{{ inputs.summary }}" }
+    inputs:
+      enabled: code.result
+      policy: { from: pipeline.human_review, required: false, default: "" }
+      task: pipeline.task
+      summary: code.result
+output_values: { decision: human.decision, ok: human.approved }
+"#;
+        assert!(diags(ok).is_empty(), "{:?}", diags(ok));
+        let d = diags(
+            r#"
+nodes:
+  a: { task: { script: x } }
+  r1: { human_review: { title: "{{ inputs.nope }}" }, inputs: { v: a.stdout }, retries: 2, timeout_secs: 5 }
+  r2: { human_review: { subject: document }, inputs: { v: a.stdout } }
+  r3: { human_review: {}, inputs: { v: a.stdout }, outputs: [{ name: o }] }
+  w: { any: { max_activations: 2, exempt: [zzz], max_exempt: 0 }, inputs: { x: a.stdout } }
+  v: { any: { max_activations: 2, max_exempt: 3 }, inputs: { x: a.stdout } }
+"#,
+        );
+        for want in [
+            "nodes/r1: a `human_review` node waits for a person: `retries`",
+            "nodes/r1: a `human_review` node never times out",
+            "nodes/r1: title: unknown input `nope`",
+            "nodes/r2: `subject: document` needs `document`",
+            "nodes/r3: a `human_review` node has fixed outputs",
+            "nodes/w: `exempt` names `zzz`",
+            "nodes/w: `max_exempt` must be at least 1",
+            "nodes/v: `max_exempt` needs `exempt` inputs",
+        ] {
+            assert!(d.iter().any(|m| m.contains(want)), "{want}: {d:?}");
+        }
+        // A single-node component can be a review step.
+        let spec = parse_component("inputs: [{ name: t }]\nhuman_review: { title: \"{{ inputs.t }}\" }\n").unwrap();
+        assert_eq!(spec.body.kind(), Some(NodeKind::HumanReview));
+        assert!(validate_component(&spec, &EmptyLibrary).is_empty());
+        let outs: Vec<String> = spec.body.effective_outputs().into_iter().map(|o| o.name).collect();
+        assert_eq!(outs, ["approved", "feedback", "given_up", "decision", "comments", "review_id", "enabled"]);
+        let view = crate::view::graph_view(&spec, &EmptyLibrary).unwrap();
+        assert_eq!(serde_json::to_value(&view.nodes[0]).unwrap()["kind"], "human_review");
     }
 
     #[test]
