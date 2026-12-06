@@ -94,6 +94,11 @@ domain_error! {
 }
 
 domain_error! {
+    /// A shared pipeline library operation was refused.
+    LibraryError
+}
+
+domain_error! {
     /// A chat operation (Prime or the overseer) was refused.
     ChatError
 }

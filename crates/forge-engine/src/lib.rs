@@ -26,6 +26,7 @@ pub mod sessions;
 pub mod run_questions;
 pub mod run_registry;
 pub mod runtime;
+pub mod shared_library;
 pub mod store;
 pub mod text;
 pub mod triggers;
@@ -40,5 +41,5 @@ pub mod worktree_cleanup;
 pub mod worktrees;
 
 pub use engine::{Engine, EngineConfig, EngineError, ExecIdentity, ExecSink, GlobalEvent, RunPlan, StartRunRequest, ValidationResult};
-pub use error::{ChatError, PageError, ProjectError};
+pub use error::{ChatError, LibraryError, PageError, ProjectError};
 pub use model::*;

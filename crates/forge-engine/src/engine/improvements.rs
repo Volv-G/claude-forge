@@ -129,7 +129,8 @@ impl Engine {
             }
             Ok(())
         };
-        let is_builtin = |name: &str| self.library().pipeline(name).is_some();
+        // Shipped means built in: the shared scope and the library directories are not.
+        let is_builtin = |name: &str| self.builtin_library().pipeline(name).is_some();
         let check_text = |text: &str| -> Result<(), String> {
             match crate::knowledge::guard::find_secret(text) {
                 Some(found) => Err(found.to_string()),

@@ -990,7 +990,10 @@ output_values:
     assert_eq!(child.label.as_deref(), Some("outer › step"));
     let parent = child.parent.as_ref().expect("parent");
     assert_eq!((parent.run_id.as_str(), parent.exec_id.as_str(), parent.depth), (run.id.as_str(), "sub#1", 1));
+    // An inline pipeline has no canonical id: the chain holds its name.
     assert_eq!(parent.chain, ["outer"]);
+    assert_eq!(child.pipeline_source.as_deref(), Some("library/inner"));
+    assert_eq!(run.pipeline_source, None);
     assert_eq!(f.engine.child_runs(&run.id).iter().map(|s| s.id.clone()).collect::<Vec<_>>(), [sub.run_id.clone()]);
 }
 

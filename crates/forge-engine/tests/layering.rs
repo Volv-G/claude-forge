@@ -46,6 +46,7 @@ fn forbidden() -> Vec<(&'static str, Vec<&'static str>)> {
         ("pages", stores_no.clone()),
         ("pins", stores_no.clone()),
         ("deliveries", stores_no.clone()),
+        ("shared_library", stores_no.clone()),
         ("events", stores_no),
         ("engine", engine_no),
         // Beside the stores: reads run and chat files directly (docs/design/self-improvement.md section 3).

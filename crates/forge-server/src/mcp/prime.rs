@@ -395,6 +395,7 @@ impl Ctx {
             trigger: self.s.triggers.prime_cause(&self.project),
             insights_all: false,
             resolved: None,
+            resolved_source: None,
             parent: None,
         };
         let run = self.s.engine.start_run(req).map_err(|e| e.to_string())?;
@@ -476,6 +477,7 @@ impl Ctx {
             trigger: self.s.triggers.prime_cause(&self.project),
             insights_all: false,
             resolved: None,
+            resolved_source: None,
             parent: None,
         };
         let run = self.s.engine.start_run(req).map_err(|e| match e {

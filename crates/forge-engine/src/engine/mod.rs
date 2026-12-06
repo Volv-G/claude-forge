@@ -1,7 +1,8 @@
 //! The engine: owns runs, executes their graphs, and exposes control/observe APIs.
 
 use crate::events::{Actor, EventSource, EventSourceKind, Events, ForgeEvent};
-use crate::library::FileLibrary;
+use crate::library::{FileLibrary, SharedView};
+use forge_pipeline::library::base_name;
 use crate::worktrees::{Housekeeping, MergeReport, Removed, WorktreeInfo};
 use crate::error::ProjectError;
 use crate::projects::{Project, ProjectPatch, ProjectStore, WorkerDefaults, Worktree};
@@ -24,7 +25,7 @@ use chrono::Utc;
 use forge_pipeline::expr::truthy;
 use forge_pipeline::graph::{resolve_node, InputDef, InputSource, NodeImpl, ResolvedNode};
 use forge_pipeline::template::render_str;
-use forge_pipeline::validate::{is_blocking, validate_component, ComponentLibrary, Diagnostic};
+use forge_pipeline::validate::{is_blocking, validate_component_as, ComponentLibrary, Diagnostic};
 use forge_pipeline::wire::{parse_wire, resolve_path, WireRef, PIPELINE};
 use forge_pipeline::{parse_component, AgentImpl, ComponentSpec, NodeKind, OutputSpec, TaskImpl, ValueType};
 use futures::future::BoxFuture;
@@ -53,6 +54,8 @@ mod advice;
 mod improvements;
 mod agent_mcp;
 mod subpipeline;
+mod shared;
+pub use shared::SharedDeleted;
 #[cfg(test)]
 mod tests;
 
@@ -125,6 +128,10 @@ pub struct StartRunRequest {
     /// name up again (preconditions still apply by name). Set by the engine, never from the body.
     #[serde(skip)]
     pub resolved: Option<ComponentSpec>,
+    /// A child run: the canonical id of `resolved` (`project/x`, `shared/x@3`, ...), recorded as
+    /// the run's `pipeline_source` and used by the cycle check. Set by the engine, never from the body.
+    #[serde(skip)]
+    pub resolved_source: Option<String>,
     /// A child run: the run and sub-pipeline execution starting it. Set by the engine, never from the body.
     #[serde(skip)]
     pub parent: Option<RunParent>,
@@ -155,6 +162,8 @@ struct Inner {
     config: EngineConfig,
     store: Store,
     library: Arc<FileLibrary>,
+    /// The Forge-wide shared pipeline scope.
+    shared: Arc<crate::shared_library::SharedLibrary>,
     runtimes: Arc<RwLock<HashMap<String, Arc<dyn AgentRuntime>>>>,
     registry: Arc<RunRegistry>,
     worktrees: crate::worktrees::WorktreeManager,
@@ -222,6 +231,7 @@ impl Engine {
         let improvements = Arc::new(crate::insights::ReportStore::new(projects.clone(), config.data_dir.clone()));
         let advisor = Arc::new(crate::advisor::Advisor::new(Arc::new(crate::advisor::RulesAdvisor), None, crate::advisor::DecisionLog::new(config.data_dir.clone())));
         advisor.seed(&projects.list().into_iter().map(|p| p.id).collect::<Vec<_>>());
+        let shared = Arc::new(crate::shared_library::SharedLibrary::new(&config.data_dir));
         let inner = Arc::new(Inner {
             advisor: RwLock::new(advisor),
             improvements,
@@ -235,6 +245,7 @@ impl Engine {
             agent_slots: Arc::new(Semaphore::new(config.max_parallel_agents.max(1))),
             task_slots: Arc::new(Semaphore::new(config.max_parallel_tasks.max(1))),
             config,
+            shared,
             store,
             library,
             runtimes: Arc::new(RwLock::new(runtimes)),
@@ -460,9 +471,21 @@ impl Engine {
         &self.inner.worktrees
     }
 
-    /// The shared library (the configured directories and the built-in pipelines), read afresh.
+    /// The neutral view (no project): the shared scope at the latest versions, the library
+    /// (the configured `--pipelines` / `--components` directories) and the built-in pipelines,
+    /// read afresh.
     pub fn library(&self) -> FileLibrary {
-        self.inner.library.as_ref().clone()
+        self.inner.library.as_ref().clone().with_shared(SharedView { root: self.inner.shared.root().to_path_buf(), pins: IndexMap::new() })
+    }
+
+    /// Only the built-in pipelines.
+    pub fn builtin_library(&self) -> FileLibrary {
+        FileLibrary::new(vec![], vec![], BUILTIN_PIPELINES)
+    }
+
+    /// The Forge-wide shared pipeline store.
+    pub fn shared_library(&self) -> &Arc<crate::shared_library::SharedLibrary> {
+        &self.inner.shared
     }
 
     pub fn projects(&self) -> &Arc<ProjectStore> {
@@ -478,11 +501,15 @@ impl Engine {
         self.inner.runtimes.read().unwrap().get(name).cloned()
     }
 
-    /// The library as seen from a project: its own pipelines first.
+    /// The library as seen from a project: its own pipelines first, then the shared scope (at
+    /// the project's pins, else the latest versions), the library directories and the built-ins.
     pub fn project_library(&self, project: &str) -> FileLibrary {
         let mut pipeline_dirs = vec![self.inner.projects.pipelines_dir(project)];
         pipeline_dirs.extend(self.inner.config.pipeline_dirs.iter().cloned());
-        FileLibrary::new(pipeline_dirs, self.inner.config.component_dirs.clone(), BUILTIN_PIPELINES).with_project_dirs(1)
+        let pins = self.inner.projects.get(project).map(|p| p.library.pins).unwrap_or_default();
+        FileLibrary::new(pipeline_dirs, self.inner.config.component_dirs.clone(), BUILTIN_PIPELINES)
+            .with_project_dirs(1)
+            .with_shared(SharedView { root: self.inner.shared.root().to_path_buf(), pins })
     }
 
     /// Only the project's own pipelines.
@@ -498,7 +525,9 @@ impl Engine {
         };
         match parse_component(text) {
             Ok(spec) => {
-                let diagnostics = validate_component(&spec, library.as_ref());
+                // In a project the text is checked as the copy it would become once saved.
+                let root = project.and(spec.name.as_deref()).map(|n| format!("project/{n}"));
+                let diagnostics = validate_component_as(&spec, library.as_ref(), root.as_deref());
                 ValidationResult { graph: forge_pipeline::view::graph_view(&spec, library.as_ref()).ok(), spec: Some(spec), diagnostics, error: None }
             }
             Err(e) => ValidationResult { spec: None, graph: None, diagnostics: vec![], error: Some(e) },
@@ -564,6 +593,9 @@ impl Engine {
         }
         if let Some(env) = &patch.worktree_env {
             crate::worktrees::validate_worktree_env(env).map_err(ProjectError::Invalid)?;
+        }
+        if let Some(v) = &patch.library {
+            self.check_library_patch(&current, v)?;
         }
         if let Some(list) = &patch.worktree_cleanup {
             self.validate_worktree_cleanup(project, list).map_err(ProjectError::Invalid)?;
@@ -662,33 +694,44 @@ impl Engine {
             Some(p) => Arc::new(self.project_library(&p.id)),
             None => Arc::new(self.library()),
         };
-        if let Some(parent) = &req.parent {
-            check_child_nesting(parent, req.pipeline.as_deref().unwrap_or_default()).map_err(invalid)?;
-        }
-        let (pipeline_name, spec) = match (&req.pipeline, &req.yaml) {
+        // The pipeline: its base name (what by-name checks and the UI use), its canonical id
+        // (`project/x`, `shared/x@3`, ...) and the spec.
+        let (pipeline_name, pipeline_source, spec) = match (&req.pipeline, &req.yaml) {
             // A child run: its parent's snapshot, still named, so the by-name checks below apply.
-            (Some(name), None) if req.resolved.is_some() => (name.clone(), req.resolved.clone().unwrap()),
+            (Some(name), None) if req.resolved.is_some() => {
+                let source = req.resolved_source.clone().or_else(|| library.canonical_pipeline(name).ok());
+                (base_name(name).to_string(), source, req.resolved.clone().unwrap())
+            }
             (Some(name), None) => {
-                let detail = library
-                    .pipeline(name)
-                    .ok_or_else(|| EngineError::NotFound(format!("pipeline `{name}` not found")))?;
+                let detail = match library.pipeline(name) {
+                    Some(d) => d,
+                    None => {
+                        let why = library.resolve_error(name).unwrap_or_else(|| format!("pipeline `{name}` not found"));
+                        return Err(if why.ends_with("not found") { EngineError::NotFound(why) } else { invalid(why) });
+                    }
+                };
                 let spec = detail.spec.ok_or_else(|| EngineError::Invalid {
                     message: format!("pipeline `{name}` failed to parse"),
                     diagnostics: detail.diagnostics.clone(),
                 })?;
-                (name.clone(), spec)
+                (base_name(name).to_string(), Some(detail.canonical), spec)
             }
             (None, Some(text)) => {
                 let spec = parse_component(text).map_err(invalid)?;
-                (spec.name.clone().unwrap_or_else(|| "inline".into()), spec)
+                (spec.name.clone().unwrap_or_else(|| "inline".into()), None, spec)
             }
             _ => return Err(invalid("give exactly one of `pipeline` or `yaml`")),
         };
         if req.parent.is_some() && req.pipeline.is_none() {
             return Err(invalid("a sub-run starts a pipeline by name"));
         }
+        if let Some(parent) = &req.parent {
+            // Never the requested spelling: `project/x` and plain `x` are one pipeline.
+            let id = pipeline_source.clone().unwrap_or_else(|| pipeline_name.clone());
+            check_child_nesting(parent, &id).map_err(invalid)?;
+        }
 
-        let diagnostics = validate_component(&spec, library.as_ref());
+        let diagnostics = validate_component_as(&spec, library.as_ref(), pipeline_source.as_deref());
         if diagnostics.iter().any(is_blocking) {
             return Err(EngineError::Invalid { message: "pipeline is invalid".into(), diagnostics });
         }
@@ -728,6 +771,7 @@ impl Engine {
             project,
             library,
             pipeline_name,
+            pipeline_source,
             spec,
             arguments,
             worktree,
@@ -771,7 +815,7 @@ impl Engine {
 
     /// Build, register and spawn a planned run (needs a tokio runtime).
     pub fn launch(&self, plan: RunPlan) -> Run {
-        let RunPlan { project, library, pipeline_name, spec, arguments, worktree, workspace, label, created_by, origin, trigger, insights_scope, parent } = plan;
+        let RunPlan { project, library, pipeline_name, pipeline_source, spec, arguments, worktree, workspace, label, created_by, origin, trigger, insights_scope, parent } = plan;
         let id = format!("{}-{:04x}", Utc::now().format("%Y%m%d-%H%M%S"), rand::random::<u16>());
         let mut root = Execution::new(ROOT_EXECUTION_ID.into(), None, ROOT_EXECUTION_ID.into(), pipeline_name.clone(), ExecKind::Pipeline);
         root.status = ExecStatus::Running;
@@ -783,6 +827,7 @@ impl Engine {
         let run = Run {
             id: id.clone(),
             pipeline_name,
+            pipeline_source,
             label,
             created_by,
             project_id: project.as_ref().map(|p| p.id.clone()),
@@ -859,6 +904,8 @@ pub struct RunPlan {
     project: Option<Project>,
     library: Arc<FileLibrary>,
     pipeline_name: String,
+    /// The canonical id of the pipeline (`None` for inline pipelines).
+    pipeline_source: Option<String>,
     spec: ComponentSpec,
     arguments: Map<String, Value>,
     worktree: Option<(Worktree, Vec<(String, String)>)>,
@@ -876,12 +923,15 @@ fn dunce_canonicalize(p: &Path) -> PathBuf {
     crate::util::paths::clean_verbatim(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
 }
 
-/// The runtime guard for a sub-run of `name`: no pipeline may reach itself and nesting stays
-/// within the validated depth. Validation alone isn't enough: a parent snapshots only the
-/// pipelines it references directly, and a project copy can change before a grandchild starts.
-fn check_child_nesting(parent: &RunParent, name: &str) -> std::result::Result<(), String> {
-    let trail = || parent.chain.iter().map(String::as_str).chain(std::iter::once(name)).collect::<Vec<_>>().join(" → ");
-    if parent.chain.iter().any(|n| n == name) {
+/// The runtime guard for a sub-run of the pipeline with canonical id `child_id`: no pipeline may
+/// reach itself and nesting stays within the validated depth. Validation alone isn't enough: a
+/// parent snapshots only the pipelines it references directly, and a project copy can change
+/// before a grandchild starts. Chain entries written before canonical ids (no `/`) are compared
+/// by base name, so a run in flight across an upgrade stays guarded.
+pub(crate) fn check_child_nesting(parent: &RunParent, child_id: &str) -> std::result::Result<(), String> {
+    let trail = || parent.chain.iter().map(String::as_str).chain(std::iter::once(child_id)).collect::<Vec<_>>().join(" → ");
+    let same = |n: &String| if n.contains('/') { n == child_id } else { n.as_str() == base_name(child_id) };
+    if parent.chain.iter().any(same) {
         return Err(format!("pipeline cycle: {}", trail()));
     }
     if parent.depth as usize > forge_pipeline::validate::MAX_PIPELINE_DEPTH {

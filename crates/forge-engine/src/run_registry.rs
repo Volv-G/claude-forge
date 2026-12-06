@@ -508,6 +508,7 @@ mod tests {
         Run {
             id: id.into(),
             pipeline_name: "p".into(),
+            pipeline_source: None,
             label: None,
             created_by: None,
             project_id: project.map(Into::into),

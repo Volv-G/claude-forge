@@ -18,7 +18,8 @@ pub const ALL_REFUSED: &str = "`scope: all` needs a project-less run by the over
 /// The scope of a run of `pipeline` with `arguments` in `project`; `None` for any other pipeline.
 /// `authorised_all` is set by the server for a caller who may start an all-projects analysis.
 pub fn resolve_scope(pipeline: &str, inline: bool, arguments: &Map<String, Value>, project: Option<&Project>, authorised_all: bool) -> Result<Option<InsightsScope>, String> {
-    if inline || pipeline != SELF_IMPROVE_PIPELINE {
+    // The base name: `builtin/self-improve` is the same pipeline.
+    if inline || forge_pipeline::library::base_name(pipeline) != SELF_IMPROVE_PIPELINE {
         return Ok(None);
     }
     match arguments.get("scope").and_then(Value::as_str).unwrap_or("project") {

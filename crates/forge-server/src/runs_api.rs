@@ -105,7 +105,7 @@ async fn start_run(
     req.origin = Some("user".into());
     // An analysis over all projects reads every project's data: only the prime role may start one, and the
     // engine records the scope itself (it refuses it in a project run).
-    if req.pipeline.as_deref() == Some(forge_engine::insights::scope::SELF_IMPROVE_PIPELINE) && req.arguments.get("scope").and_then(|v| v.as_str()) == Some("all") {
+    if req.pipeline.as_deref().map(forge_pipeline::library::base_name) == Some(forge_engine::insights::scope::SELF_IMPROVE_PIPELINE) && req.arguments.get("scope").and_then(|v| v.as_str()) == Some("all") {
         crate::support::require(&s, &p, crate::support::Need::Prime, "an analysis over all projects requires")?;
         req.insights_all = true;
     }

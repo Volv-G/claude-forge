@@ -231,6 +231,9 @@ pub(crate) struct ProjectPatchBody {
     /// signed-in user: no secrets.
     #[serde(default)]
     worker_context: Option<String>,
+    /// Shared library settings `{pins?: {<name>: <version> | null}}` (merged; `null` unpins).
+    #[serde(default)]
+    library: Option<Value>,
 }
 
 pub(crate) async fn update_project(
@@ -261,6 +264,7 @@ pub(crate) async fn update_project(
         worker_context: b.worker_context,
         prime_effort: b.prime_effort,
         models: b.models,
+        library: b.library,
     };
     let project = s.engine.patch_project(&id, patch, prime_busy).map_err(crate::ApiError::from)?;
     if let Some(a) = archive_change {

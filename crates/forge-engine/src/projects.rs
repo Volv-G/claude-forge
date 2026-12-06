@@ -249,6 +249,49 @@ pub struct Project {
     /// Model settings: per-type defaults and the optimizer's mode (docs/design/self-improvement.md).
     #[serde(default, skip_serializing_if = "crate::types::models::ModelSettings::is_default")]
     pub models: crate::types::models::ModelSettings,
+    /// Shared pipeline library settings: pinned shared versions (docs/design/pipeline-library.md 2.4).
+    #[serde(default, skip_serializing_if = "LibrarySettings::is_default")]
+    pub library: LibrarySettings,
+}
+
+/// A project's view of the shared pipeline scope.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LibrarySettings {
+    /// Shared name -> pinned version. Unpinned names follow their latest version.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub pins: IndexMap<String, u32>,
+}
+
+impl LibrarySettings {
+    pub fn is_default(&self) -> bool {
+        self.pins.is_empty()
+    }
+}
+
+/// Apply a `library` patch `{pins?: {<name>: <version> | null}}`: pins are merged, `null` removes
+/// one (back to following latest). Checks the shape only; whether the versions exist is the
+/// engine's check ([`crate::Engine::patch_project`]).
+pub fn apply_library_patch(cur: &LibrarySettings, v: &serde_json::Value) -> std::result::Result<LibrarySettings, String> {
+    let o = v.as_object().ok_or("library must be an object {pins?}")?;
+    if let Some(k) = o.keys().find(|k| k.as_str() != "pins") {
+        return Err(format!("library: unknown field `{k}`"));
+    }
+    let mut out = cur.clone();
+    if let Some(p) = o.get("pins") {
+        let p = p.as_object().ok_or("library.pins must be an object {<name>: <version> | null}")?;
+        for (name, v) in p {
+            if !valid_name(name) {
+                return Err(format!("library.pins: invalid name `{name}`"));
+            }
+            if v.is_null() {
+                out.pins.shift_remove(name);
+                continue;
+            }
+            let n = v.as_u64().filter(|n| *n >= 1 && *n <= u32::MAX as u64).ok_or_else(|| format!("library.pins.{name} must be a version number (1 or more) or null"))?;
+            out.pins.insert(name.clone(), n as u32);
+        }
+    }
+    Ok(out)
 }
 
 pub const MAX_WORKER_CONTEXT_CHARS: usize = 4000;
@@ -320,6 +363,8 @@ pub struct ProjectPatch {
     /// `{type_defaults?: {<type>: {model?, effort?} | null}, selection?, allowed?}`: `type_defaults` entries
     /// are merged (`null` or `{}` removes one), `allowed` replaces the list.
     pub models: Option<serde_json::Value>,
+    /// `{pins?: {<name>: <version> | null}}`: pins are merged, `null` removes one.
+    pub library: Option<serde_json::Value>,
 }
 
 /// Apply a `models` patch (see [ProjectPatch::models]) to `cur`, validating everything.
@@ -654,6 +699,7 @@ impl ProjectStore {
             knowledge: Default::default(),
             worker_context: None,
             models: Default::default(),
+            library: Default::default(),
         };
         self.save(&p)?;
         projects.insert(id, p.clone());
@@ -689,6 +735,10 @@ impl ProjectStore {
             Some(v) => Some(apply_models_patch(&current.models, v).map_err(invalid)?),
             None => None,
         };
+        let library = match &patch.library {
+            Some(v) => Some(apply_library_patch(&current.library, v).map_err(invalid)?),
+            None => None,
+        };
         let prime_model = match &patch.prime_model {
             Some(m) => Some(crate::types::models::normalize_model(m, false).map_err(invalid)?),
             None => None,
@@ -722,6 +772,9 @@ impl ProjectStore {
             }
             if let Some(m) = models {
                 proj.models = m;
+            }
+            if let Some(l) = library {
+                proj.library = l;
             }
             if let Some(e) = edit_change {
                 proj.prime.can_edit = e;

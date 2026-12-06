@@ -265,7 +265,9 @@ pub struct RunParent {
     pub exec_id: String,
     /// How deep the child nests: 1 for a child of a top-level run.
     pub depth: u8,
-    /// Pipeline names of the ancestors, outermost first (the parent's own pipeline last).
+    /// Canonical ids (`project/x`, `shared/x@3`, `builtin/x`; see docs/design/pipeline-library.md)
+    /// of the ancestors' pipelines, outermost first (the parent's own pipeline last). Chains
+    /// written before canonical ids hold bare names (no `/`).
     #[serde(default)]
     pub chain: Vec<String>,
 }
@@ -331,7 +333,12 @@ impl Execution {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
+    /// The pipeline's base name (`dev-loop`, whatever scope it came from).
     pub pipeline_name: String,
+    /// The canonical id of the pipeline that ran (`project/dev-loop`, `shared/dev-loop@3`,
+    /// `library/x`, `builtin/dev-loop`); absent for inline pipelines and older runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

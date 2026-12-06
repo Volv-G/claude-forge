@@ -396,15 +396,72 @@ fn a_pipeline_cycle_created_after_validation_is_refused_at_start() {
     assert!(engine.plan_run(&child_request(&engine, "b", &["a"], json!({}))).is_ok());
     // Now `b` is changed to reference `a`, after `a`'s run started: `b`'s run would start `a` again.
     std::fs::write(pipes.join("b.yaml"), "name: b\nnodes:\n  n: { pipeline: a }\n").unwrap();
-    let mut req = child_request(&engine, "a", &["a", "b"], json!({}));
+    let mut req = child_request(&engine, "a", &["project/a", "project/b"], json!({}));
     req.resolved = Some(snapshot_a);
     let e = engine.plan_run(&req).err().expect("refused").to_string();
-    assert!(e.contains("pipeline cycle: a → b → a"), "{e}");
+    assert!(e.contains("pipeline cycle: project/a → project/b → project/a"), "{e}");
     // The depth guard: a sub-run nesting deeper than the limit.
     let mut req = child_request(&engine, "b", &["p1", "p2", "p3", "p4", "p5"], json!({}));
     req.resolved = Some(parse_component("name: b\nnodes:\n  t: { task: { command: [echo, hi] } }\n").unwrap());
     let e = engine.plan_run(&req).err().expect("refused").to_string();
-    assert!(e.contains("nest deeper than 4 levels: p1 → p2 → p3 → p4 → p5 → b"), "{e}");
+    assert!(e.contains("nest deeper than 4 levels: p1 → p2 → p3 → p4 → p5 → project/b"), "{e}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_runtime_cycle_check_compares_canonical_ids_not_spellings() {
+    let (engine, root, pipes) = subrun_engine("spelling");
+    std::fs::write(pipes.join("x.yaml"), "name: x\nnodes:\n  t: { task: { command: [echo, hi] } }\n").unwrap();
+    // The parent ran `project/x`; a child asked for as plain `x` (or `project/x`) is the same pipeline.
+    for spelling in ["x", "project/x"] {
+        let mut req = child_request(&engine, spelling, &["project/x"], json!({}));
+        req.resolved_source = None; // looked up again: the canonical id of what `x` resolves to
+        let e = engine.plan_run(&req).err().unwrap_or_else(|| panic!("{spelling}: refused")).to_string();
+        assert!(e.contains("pipeline cycle: project/x → project/x"), "{spelling}: {e}");
+    }
+    // The snapshot's id handed over by the parent wins over the requested spelling.
+    let mut req = child_request(&engine, "x", &["project/x"], json!({}));
+    req.resolved_source = Some("builtin/x".into());
+    assert!(engine.plan_run(&req).is_ok());
+    // Chains written before canonical ids hold bare names: matched by base name.
+    let e = engine.plan_run(&child_request(&engine, "project/x", &["x"], json!({}))).err().expect("refused").to_string();
+    assert!(e.contains("pipeline cycle: x → project/x"), "{e}");
+    // A child records the id it got, a top-level run the one it resolved (and the base name).
+    let mut req = child_request(&engine, "x", &["project/outer"], json!({}));
+    req.resolved_source = Some("project/x".into());
+    let plan = engine.plan_run(&req).unwrap();
+    assert_eq!((plan.pipeline_name.as_str(), plan.pipeline_source.as_deref()), ("x", Some("project/x")));
+    let top = StartRunRequest { pipeline: Some("builtin/x".into()), project: Some("demo".into()), ..Default::default() };
+    assert!(engine.plan_run(&top).err().expect("no built-in x").to_string().contains("not found"));
+    std::fs::write(pipes.join("wrap.yaml"), "name: wrap\nnodes:\n  n: { pipeline: project/x }\n").unwrap();
+    let plan = engine.plan_run(&StartRunRequest { pipeline: Some("project/wrap".into()), project: Some("demo".into()), ..Default::default() }).unwrap();
+    assert_eq!((plan.pipeline_name.as_str(), plan.pipeline_source.as_deref()), ("wrap", Some("project/wrap")));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn by_name_checks_see_through_scoped_refs() {
+    // `investigate` needs an investigator, also as `builtin/investigate`.
+    let e = crate::knowledge::check_run_preconditions("builtin/investigate", false, &Map::new(), None).unwrap_err();
+    assert!(e.contains("investigator"), "{e}");
+    // `self-improve` is recognised as `builtin/self-improve` and `self-improve@1`.
+    let all = json!({"scope": "all"}).as_object().cloned().unwrap();
+    for r in ["builtin/self-improve", "self-improve@1"] {
+        assert_eq!(crate::insights::scope::resolve_scope(r, false, &all, None, true), Ok(Some(InsightsScope::All)), "{r}");
+    }
+}
+
+#[test]
+fn uses_workers_resolves_scoped_component_refs() {
+    let (engine, root, _pipes) = subrun_engine("roles");
+    let shared = engine.shared_library();
+    let comp = "name: ask\ninputs: [{ name: q }]\nagent: { role: coder, prompt: \"{{ inputs.q }}\" }\n";
+    let req = crate::shared_library::PublishRequest { kind: None, name: "ask".into(), text: comp.into(), notes: String::new(), actor: crate::shared_library::LibraryActor::Overseer, shadow: false, owner: None };
+    shared.publish(req, None, |_, _| vec![]).unwrap();
+    let spec = parse_component("nodes:\n  a: { component: shared/ask, arguments: { q: { value: hi } } }\n").unwrap();
+    assert!(uses_workers(&spec, &engine.library()));
+    let e = engine.plan_run(&StartRunRequest { yaml: Some("nodes:\n  a: { component: shared/ask, arguments: { q: { value: hi } } }\n".into()), ..Default::default() }).err().expect("refused").to_string();
+    assert!(e.contains("only work in a project run"), "{e}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

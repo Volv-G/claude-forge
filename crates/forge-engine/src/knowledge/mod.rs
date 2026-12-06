@@ -77,6 +77,8 @@ pub const NOT_INVESTIGATOR: &str = "only the investigator records knowledge; ask
 /// the project needs an investigator worker for them to run as. Other pipelines (and
 /// inline ones) pass.
 pub fn check_run_preconditions(pipeline: &str, inline: bool, arguments: &serde_json::Map<String, Value>, project: Option<&crate::projects::Project>) -> std::result::Result<(), String> {
+    // The base name: `builtin/investigate` is the same pipeline.
+    let pipeline = forge_pipeline::library::base_name(pipeline);
     if inline || (pipeline != INVESTIGATE_PIPELINE_NAME && pipeline != CONSOLIDATE_PIPELINE_NAME) {
         return Ok(());
     }

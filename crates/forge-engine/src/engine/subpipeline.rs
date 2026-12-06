@@ -124,7 +124,8 @@ pub(super) async fn run_subpipeline(ctx: &RunCtx, exec_id: &str, rn: &ResolvedNo
             Some(p) => (p.depth.saturating_add(1), p.chain.clone()),
             None => (1, Vec::new()),
         };
-        chain.push(run.pipeline_name.clone());
+        // Canonical ids, so the cycle check sees through spellings (`project/x` vs `x`).
+        chain.push(run.pipeline_source.clone().unwrap_or_else(|| run.pipeline_name.clone()));
         let req = StartRunRequest {
             pipeline: Some(name.to_string()),
             arguments: child_arguments(rn, spec, &inputs),
@@ -137,6 +138,9 @@ pub(super) async fn run_subpipeline(ctx: &RunCtx, exec_id: &str, rn: &ResolvedNo
             origin: Some(RunOrigin::Subpipeline),
             trigger: run.trigger.clone(),
             resolved: Some(spec.clone()),
+            // The parent's snapshot is what the node resolved at the parent's start; the id
+            // names that entry (the same lookup, so the same scope and version).
+            resolved_source: ctx.library.canonical_pipeline(name).ok(),
             parent: Some(RunParent { run_id: run.id.clone(), exec_id: exec_id.to_string(), depth, chain }),
             ..Default::default()
         };

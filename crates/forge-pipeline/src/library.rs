@@ -15,7 +15,8 @@ pub const ORIGIN_LIBRARY: &str = "library";
 pub const ORIGIN_BUILTIN: &str = "built-in";
 
 /// A scope a pipeline or component can come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Scope {
     /// The project's own copies.
     Project,

@@ -283,6 +283,7 @@ mod tests {
         Run {
             id: id.into(),
             pipeline_name: "build".into(),
+            pipeline_source: None,
             label: Some(format!("label {id}")),
             created_by: None,
             project_id: Some("p".into()),
