@@ -501,6 +501,7 @@ fn wait_key(k: WaitKind) -> &'static str {
         WaitKind::AgentSlot => "agent_slot",
         WaitKind::TaskSlot => "task_slot",
         WaitKind::Human => "human",
+        WaitKind::UsageLimit => "usage_limit",
     }
 }
 

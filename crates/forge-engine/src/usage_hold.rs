@@ -338,13 +338,10 @@ impl UsageHold {
         let mut ticket: Option<WaitTicket> = None;
         loop {
             let rx = self.version.subscribe();
-            let until = {
+            let hold = {
                 let g = self.inner.lock().unwrap();
                 match &g.state {
-                    State::Held(h) if !lapsed(h, Utc::now()) => {
-                        on_wait(h);
-                        h.until
-                    }
+                    State::Held(h) if !lapsed(h, Utc::now()) => h.clone(),
                     _ => return Ok(()),
                 }
             };
@@ -352,7 +349,8 @@ impl UsageHold {
                 self.count(who, 1);
                 ticket = Some(WaitTicket { hold: self, who });
             }
-            self.sleep(rx, Some(until), cancel).await?;
+            on_wait(&hold);
+            self.sleep(rx, Some(hold.until), cancel).await?;
         }
     }
 
@@ -366,7 +364,7 @@ impl UsageHold {
                 return Err(Cancelled);
             }
             let rx = self.version.subscribe();
-            let sleep_until = {
+            let (hold, sleep_until) = {
                 let mut g = self.inner.lock().unwrap();
                 let now = Utc::now();
                 match &g.state {
@@ -382,20 +380,15 @@ impl UsageHold {
                         self.changed(None);
                         return Ok(Gate::Probe(ProbeGuard { hold: self.clone(), id, reported: false }));
                     }
-                    State::Held(h) => {
-                        on_wait(h);
-                        Some(h.until)
-                    }
-                    State::Probing(h, _) => {
-                        on_wait(h);
-                        None
-                    }
+                    State::Held(h) => (h.clone(), Some(h.until)),
+                    State::Probing(h, _) => (h.clone(), None),
                 }
             };
             if ticket.is_none() {
                 self.count(who, 1);
                 ticket = Some(WaitTicket { hold: self, who });
             }
+            on_wait(&hold);
             self.sleep(rx, sleep_until, cancel).await?;
         }
     }

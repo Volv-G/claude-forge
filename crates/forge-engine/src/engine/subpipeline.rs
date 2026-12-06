@@ -24,6 +24,8 @@ pub(super) struct ChildState {
     pub(super) awaiting_human: bool,
     /// The child only waits for a human (its checkpoint is written).
     pub(super) parked: bool,
+    /// An agent node of the child waits for a usage hold in force.
+    pub(super) usage_held: bool,
     pub(super) cost_usd: f64,
     pub(super) outputs: Value,
     pub(super) error: Option<String>,
@@ -37,6 +39,7 @@ impl ChildState {
             active: execs().filter(|e| e.status == ExecStatus::Running).map(|e| e.id.clone()).take(MAX_ACTIVE).collect(),
             awaiting_human: execs().any(|e| e.awaiting_human && !e.status.is_terminal()),
             parked: run.parked.is_some(),
+            usage_held: run.usage_held(),
             cost_usd: run.summary().cost_usd,
             outputs: run.outputs.clone(),
             error: run.error.clone(),
@@ -179,6 +182,7 @@ pub(super) async fn run_subpipeline(ctx: &RunCtx, exec_id: &str, rn: &ResolvedNo
                     active: vec![],
                     awaiting_human: false,
                     parked: false,
+                    usage_held: false,
                     cost_usd: 0.0,
                     attempts,
                 });
@@ -192,25 +196,30 @@ pub(super) async fn run_subpipeline(ctx: &RunCtx, exec_id: &str, rn: &ResolvedNo
     };
 
     let mirror = |s: &ChildState| {
-        let parked_changed = ctx
+        let (parked_changed, held_changed) = ctx
             .run
             .update_exec_with(exec_id, |e| {
-                let mut changed = false;
+                let mut changed = (false, false);
                 if let Some(sub) = e.subrun.as_mut() {
                     sub.status = s.status;
                     sub.active = s.active.clone();
                     sub.awaiting_human = s.awaiting_human;
-                    changed = sub.parked != s.parked;
+                    changed = (sub.parked != s.parked, sub.usage_held != s.usage_held);
                     sub.parked = s.parked;
+                    sub.usage_held = s.usage_held;
                     sub.cost_usd = s.cost_usd;
                 }
                 e.awaiting_human = s.awaiting_human;
                 changed
             })
-            .unwrap_or(false);
+            .unwrap_or((false, false));
         // The parent may be parked (or not any more) now.
         if parked_changed {
             ctx.park_check.notify_one();
+        }
+        // The parent's summary shows the child's usage wait.
+        if held_changed {
+            ctx.run.update_run(|_| {});
         }
     };
     let already = ctx.children.status(&child_id).filter(|s| s.status.is_terminal() || (resume && s.parked));
@@ -317,6 +326,7 @@ pub(super) async fn follow(children: &dyn ChildRuns, child: &str, rx: &mut broad
                 active: vec![],
                 awaiting_human: false,
                 parked: false,
+                usage_held: false,
                 cost_usd: 0.0,
                 outputs: Value::Null,
                 error: Some(format!("sub-run {child} disappeared")),

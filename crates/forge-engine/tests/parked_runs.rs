@@ -5,7 +5,12 @@
 //! runtime (which ends every task of the old engine) and builds a new engine on the same data.
 
 use forge_engine::reviews::{Decision, ReviewStatus};
+use forge_engine::runtime::{AgentError, AgentIo, AgentRequest, AgentResult, AgentRuntime};
+use forge_engine::types::usage_limit::{LimitScope, UsageLimit};
 use forge_engine::{Engine, EngineConfig, Run, RunStatus, StartRunRequest};
+use futures::future::BoxFuture;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use serde_json::{json, Map};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -115,6 +120,7 @@ fn engine(root: &Root) -> Engine {
         std::fs::write(dir.join("review-loop.yaml"), LOOP).unwrap();
         std::fs::write(dir.join("outer.yaml"), OUTER).unwrap();
         std::fs::write(dir.join("busy.yaml"), BUSY).unwrap();
+        std::fs::write(dir.join("usage.yaml"), USAGE).unwrap();
     }
     engine
 }
@@ -280,4 +286,122 @@ fn a_run_with_other_work_in_flight_does_not_park_and_fails_on_restart() {
     // End the old run's task before the folder is removed.
     std::fs::write(workspace(&root).join("stop.flag"), "").unwrap();
     std::thread::sleep(Duration::from_secs(1));
+}
+
+// -- usage limits (docs/design/usage-limits.md section 6.4) ---------------------------------
+
+const USAGE: &str = r#"
+name: usage
+nodes:
+  work:
+    agent: { prompt: "task-park" }
+output_values:
+  result: work.result
+"#;
+
+/// Agent sessions under one Claude account: while `limited`, every session hits the usage limit.
+#[derive(Default)]
+struct Account {
+    limited: AtomicBool,
+    calls: Mutex<Vec<AgentRequest>>,
+}
+
+impl AgentRuntime for Account {
+    fn name(&self) -> &'static str {
+        "fake-account"
+    }
+    fn describe(&self) -> String {
+        "fake-account".into()
+    }
+    fn run<'a>(&'a self, req: AgentRequest, _io: AgentIo) -> BoxFuture<'a, Result<AgentResult, AgentError>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(req.clone());
+            let sid = req.resume.clone().unwrap_or_else(|| "s1".into());
+            if self.limited.load(Ordering::SeqCst) {
+                let limit = UsageLimit { scope: LimitScope::FiveHour, resets_at: Some(chrono::Utc::now() + chrono::Duration::hours(1)), tz: None, message: "You've hit your 5-hour limit".into() };
+                let partial = AgentResult { session_id: Some(sid), subtype: "success".into(), cost_usd: 0.4, cumulative_cost_usd: 0.4, ..Default::default() };
+                return Err(AgentError::UsageLimit { limit, partial: Some(Box::new(partial)) });
+            }
+            Ok(AgentResult { session_id: Some(sid), subtype: "success".into(), result: Some("done".into()), cost_usd: 0.1, cumulative_cost_usd: req.prior_cost_usd + 0.1, ..Default::default() })
+        })
+    }
+}
+
+fn account(engine: &Engine, limited: bool) -> Arc<Account> {
+    let a = Arc::new(Account::default());
+    a.limited.store(limited, Ordering::SeqCst);
+    engine.register_runtime("claude-code", a.clone());
+    a
+}
+
+#[test]
+fn a_node_waiting_after_its_limited_attempt_resumes_that_session_after_a_restart() {
+    let root = Root::new("usage-after");
+    let rt = runtime();
+    let id = rt.block_on(async {
+        let engine = engine(&root);
+        account(&engine, true);
+        let id = start(&engine, "usage", None);
+        let run = until("the run to park", || engine.get_run(&id).ok().filter(|r| r.parked.is_some())).await;
+        assert!(run.summary().parked, "the deploy guard doesn't count it");
+        assert_eq!(run.executions["work#1"].usage_wait.as_ref().unwrap().session_id.as_deref(), Some("s1"));
+        until("the checkpoint on disk", || parked_on_disk(&root, &id).then_some(())).await;
+        id
+    });
+    drop(rt);
+
+    let rt = runtime();
+    rt.block_on(async {
+        let engine = engine(&root);
+        let acct = account(&engine, false);
+        assert!(engine.usage_hold().blocks_new_work(), "the hold survives the restart");
+        let run = engine.get_run(&id).unwrap();
+        assert_eq!(run.status, RunStatus::Running);
+        assert_eq!(run.executions["work#1"].agent.as_ref().unwrap().pid, None);
+        assert_eq!(engine.resume_parked_runs(), 1);
+        // Still held: the node waits again (and keeps its session).
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(acct.calls.lock().unwrap().is_empty());
+        engine.usage_hold().resume_now("alice");
+        let run = finished(&engine, &id).await;
+        assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+        let calls = acct.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].resume.as_deref(), Some("s1"));
+        assert!((calls[0].prior_cost_usd - 0.4).abs() < 1e-9);
+        assert!(calls[0].prompt.starts_with("[forge] A Claude usage limit paused this session"), "{}", calls[0].prompt);
+        assert!(engine.usage_hold().view().hold.is_none());
+    });
+}
+
+#[test]
+fn a_node_waiting_before_its_lease_re_runs_from_its_inputs_after_a_restart() {
+    let root = Root::new("usage-before");
+    let rt = runtime();
+    let id = rt.block_on(async {
+        let engine = engine(&root);
+        account(&engine, false);
+        engine.usage_hold().hold_until(chrono::Utc::now() + chrono::Duration::hours(1), Some("maintenance".into()), "alice").unwrap();
+        let id = start(&engine, "usage", None);
+        let run = until("the run to park", || engine.get_run(&id).ok().filter(|r| r.parked.is_some())).await;
+        assert!(run.summary().parked && run.summary().usage_held);
+        assert!(run.executions["work#1"].usage_wait.as_ref().unwrap().session_id.is_none());
+        until("the checkpoint on disk", || parked_on_disk(&root, &id).then_some(())).await;
+        id
+    });
+    drop(rt);
+
+    let rt = runtime();
+    rt.block_on(async {
+        let engine = engine(&root);
+        let acct = account(&engine, false);
+        assert_eq!(engine.resume_parked_runs(), 1);
+        engine.usage_hold().resume_now("alice");
+        let run = finished(&engine, &id).await;
+        assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
+        let calls = acct.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].prompt, "task-park");
+        assert!(calls[0].resume.is_none());
+    });
 }

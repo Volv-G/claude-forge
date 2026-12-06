@@ -241,6 +241,22 @@ pub struct Execution {
     /// A human review step: the review it opened (`R<n>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
+    /// An agent node waits for the Forge-wide usage hold (docs/design/usage-limits.md section 6.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_wait: Option<UsageWait>,
+}
+
+/// An agent node waiting for the usage hold: before its worker lease, before its first attempt, or
+/// after an attempt the limit interrupted (then `session_id` is the session to resume).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageWait {
+    pub since: DateTime<Utc>,
+    /// The hold's `until` as last seen.
+    pub until: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub cumulative_cost_usd: f64,
 }
 
 /// The child run of a sub-pipeline execution, mirrored on the parent's execution.
@@ -259,6 +275,9 @@ pub struct SubRunInfo {
     /// The child is parked: it only waits for a human (docs/design/human-review.md section 6).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parked: bool,
+    /// The child waits for the usage limit (its `RunSummary.usage_held`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usage_held: bool,
     #[serde(default)]
     pub cost_usd: f64,
     /// Child run ids of earlier attempts (retries), oldest first.
@@ -291,6 +310,8 @@ pub enum WaitKind {
     TaskSlot,
     /// A question to the user.
     Human,
+    /// The Claude usage limit (docs/design/usage-limits.md).
+    UsageLimit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,6 +357,7 @@ impl Execution {
             human_since: None,
             subrun: None,
             review: None,
+            usage_wait: None,
         }
     }
 }
@@ -488,9 +510,20 @@ pub struct RunSummary {
     /// The run only waits for a human (a parked run survives restarts and doesn't block deploys).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parked: bool,
+    /// An agent node of the run (or of a child run) waits for a usage hold in force
+    /// (docs/design/usage-limits.md section 6.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usage_held: bool,
 }
 
 impl Run {
+    /// Some live agent node (or child run) waits for a usage hold that is still in force. A wait
+    /// whose `until` has passed (its node is about to start or probe) doesn't count.
+    pub fn usage_held(&self) -> bool {
+        let now = Utc::now();
+        self.executions.values().filter(|e| !e.status.is_terminal()).any(|e| e.usage_wait.as_ref().is_some_and(|w| w.until > now) || e.subrun.as_ref().is_some_and(|s| s.usage_held))
+    }
+
     pub fn summary(&self) -> RunSummary {
         let mut counts: IndexMap<String, usize> = IndexMap::new();
         let mut cost = 0.0;
@@ -526,6 +559,7 @@ impl Run {
             active,
             parent: self.parent.clone(),
             parked: self.parked.is_some(),
+            usage_held: self.usage_held(),
         }
     }
 }
@@ -735,6 +769,7 @@ mod tests {
             active: vec!["review#2".into()],
             awaiting_human: true,
             parked: true,
+            usage_held: false,
             cost_usd: 0.5,
             attempts: vec!["child-0".into()],
         });

@@ -282,6 +282,7 @@ impl Engine {
         engine.install_improvement_observer();
         engine.load_existing_runs();
         engine.cancel_orphan_reviews();
+        engine.watch_usage_hold();
         Ok(engine)
     }
 
@@ -289,6 +290,55 @@ impl Engine {
     /// (docs/design/usage-limits.md).
     pub fn usage_hold(&self) -> &Arc<crate::usage_hold::UsageHold> {
         &self.inner.usage_hold
+    }
+
+    /// `RunSummary.usage_held` depends on the clock: when the hold changes and when it lapses,
+    /// re-send the summaries of runs with waiting nodes (docs/design/usage-limits.md section 6.5).
+    /// Needs a Tokio runtime; without one (some tests) nothing is watched.
+    fn watch_usage_hold(&self) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        let weak = Arc::downgrade(&self.inner);
+        let mut rx = self.inner.usage_hold.subscribe();
+        rt.spawn(async move {
+            // What the summaries depend on: the hold's end and whether a probe is out.
+            let key = |v: &crate::usage_hold::HoldView| (v.hold.as_ref().map(|h| h.until), v.probing);
+            let mut last = key(&rx.borrow());
+            loop {
+                let lapse = {
+                    let v = rx.borrow_and_update();
+                    v.hold.as_ref().filter(|h| !v.probing && h.until > Utc::now()).map(|h| h.until)
+                };
+                let sleep = async {
+                    match lapse {
+                        Some(t) => tokio::time::sleep((t - Utc::now()).to_std().unwrap_or_default()).await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    r = rx.changed() => {
+                        if r.is_err() {
+                            break;
+                        }
+                        let now = key(&rx.borrow());
+                        if now == last {
+                            continue; // only the waiting counts changed
+                        }
+                        last = now;
+                    }
+                    _ = sleep => {}
+                }
+                let Some(inner) = weak.upgrade() else { break };
+                for h in inner.registry.handles() {
+                    let waits = {
+                        let st = h.state.lock().unwrap();
+                        st.status == RunStatus::Running && st.executions.values().any(|e| e.usage_wait.is_some() || e.subrun.as_ref().is_some_and(|s| s.usage_held))
+                    };
+                    if waits {
+                        h.update_run(|_| {});
+                    }
+                }
+            }
+        });
     }
 
     // -- human reviews (docs/design/human-review.md) -------------------------
@@ -462,6 +512,13 @@ impl Engine {
                 // Parked: it only waited for a human; `resume_parked_runs` picks it up again.
                 for e in run.executions.values_mut().filter(|e| e.awaiting_human && !e.status.is_terminal()) {
                     e.human_since = Some(Utc::now());
+                }
+                // Agent nodes that waited for the usage hold have no live process.
+                for e in run.executions.values_mut().filter(|e| e.usage_wait.is_some() && !e.status.is_terminal()) {
+                    if let Some(a) = e.agent.as_mut() {
+                        a.pid = None;
+                        a.accepts_input = false;
+                    }
                 }
             } else if run.status == RunStatus::Running {
                 let now = Utc::now();
@@ -1026,6 +1083,8 @@ impl Engine {
             children: Arc::new(EngineChildren(Arc::downgrade(&self.inner))),
             reviews: self.inner.reviews.clone(),
             park_check: Arc::new(tokio::sync::Notify::new()),
+            usage_hold: self.inner.usage_hold.clone(),
+            usage_changed: tokio::sync::watch::channel(0).0,
         })
     }
 
@@ -1068,7 +1127,7 @@ impl Engine {
             n += 1;
         }
         if n > 0 {
-            tracing::info!("resumed {n} parked run(s) waiting for a human review");
+            tracing::info!("resumed {n} parked run(s) waiting for a human review or the usage limit");
         }
         n
     }

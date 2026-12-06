@@ -148,6 +148,28 @@ pub fn announces_pending_action(text: &str) -> bool {
 
 pub const REPROMPT: &str = "[forge] Your turn ended without end_turn. If you are done, call end_turn(status=\"done\", summary=...). If you announced a step, do it now. If you are waiting, call end_turn with waiting_for_run / waiting_for_human / blocked.";
 
+/// The prompt that resumes a session a Claude usage limit interrupted (docs/design/usage-limits.md
+/// section 7.1). `progressed`: the attempt made a tool call or wrote text, so the session continues;
+/// otherwise the original prompt is sent again. `steered`: messages that arrived during the session
+/// and were not answered (chats; empty for agent nodes), already formatted.
+pub fn usage_resume_prompt(original: &str, steered: &[String], progressed: bool, paused_at: DateTime<Utc>) -> String {
+    let mut s = if progressed {
+        let began: String = original.chars().take(500).collect();
+        let more = if original.chars().count() > 500 { " …" } else { "" };
+        format!(
+            "[forge] A Claude usage limit paused this session at {}; it has reset. Continue the task where you left off (don't redo finished steps), then end your turn as usual. The task began with: {began}{more}",
+            paused_at.format("%Y-%m-%d %H:%M UTC")
+        )
+    } else {
+        format!("[forge] (Sent again: a Claude usage limit stopped the session before it could answer.)\n\n{original}")
+    };
+    if !steered.is_empty() {
+        s.push_str("\n\nMessages that arrived while you were working, not answered yet:\n");
+        s.push_str(&steered.join("\n"));
+    }
+    s
+}
+
 pub fn recovery_prompt(at: DateTime<Utc>, last_messages: &str) -> String {
     format!(
         "[forge] Your previous turn was interrupted at {} by a server restart or crash and did not finish. Its last messages were: {last_messages} Check the state (git, runs, deploys) and continue where you left off, then call end_turn.",
@@ -289,6 +311,21 @@ mod tests {
         }
         c.begin_attempt();
         assert!(!c.structured_ok);
+    }
+
+    #[test]
+    fn usage_resume_prompts() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-12-06T21:00:00Z").unwrap().with_timezone(&Utc);
+        let p = usage_resume_prompt("fix the bug", &[], true, at);
+        assert!(p.starts_with("[forge] A Claude usage limit paused this session at 2026-12-06 21:00 UTC"), "{p}");
+        assert!(p.ends_with("The task began with: fix the bug"));
+        let p = usage_resume_prompt("fix the bug", &["[bob] (sent while you were working) hi".into()], false, at);
+        assert_eq!(
+            p,
+            "[forge] (Sent again: a Claude usage limit stopped the session before it could answer.)\n\nfix the bug\n\nMessages that arrived while you were working, not answered yet:\n[bob] (sent while you were working) hi"
+        );
+        let long = "x".repeat(600);
+        assert!(usage_resume_prompt(&long, &[], true, at).ends_with("x …"));
     }
 
     #[test]

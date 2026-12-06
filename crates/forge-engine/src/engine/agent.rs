@@ -296,6 +296,79 @@ async fn enrich_with_knowledge(ctx: &RunCtx, sink: &ExecSink, req: &mut AgentReq
     investigator
 }
 
+
+/// Shows a wait for the usage hold on the execution: `usage_wait`, a log line, the park check and,
+/// when it ends, a `UsageLimit` wait (docs/design/usage-limits.md section 6.1).
+struct HoldWait<'a> {
+    ctx: &'a RunCtx,
+    sink: &'a ExecSink,
+    /// When the wait began (an earlier one of a resumed execution keeps its start).
+    since: Option<(std::time::Instant, chrono::DateTime<Utc>)>,
+    earlier: Option<chrono::DateTime<Utc>>,
+    /// The session to resume after the wait (an attempt the limit interrupted).
+    session: Option<(String, f64)>,
+}
+
+impl<'a> HoldWait<'a> {
+    /// `session`: the session to show; without one, a wait the execution already shows (a resumed
+    /// execution) keeps its session, so a second restart still resumes it.
+    fn new(ctx: &'a RunCtx, sink: &'a ExecSink, session: Option<(String, f64)>) -> Self {
+        let existing = ctx.run.state.lock().unwrap().executions.get(sink.exec_id()).and_then(|e| e.usage_wait.clone());
+        let earlier = existing.as_ref().map(|w| w.since);
+        let session = session.or_else(|| existing.and_then(|w| w.session_id.map(|s| (s, w.cumulative_cost_usd))));
+        HoldWait { ctx, sink, since: None, earlier, session }
+    }
+
+    fn on_wait(&mut self, h: &crate::usage_hold::Hold) {
+        let first = self.since.is_none();
+        let since = *self.since.get_or_insert_with(|| (std::time::Instant::now(), self.earlier.unwrap_or_else(Utc::now)));
+        let wait = crate::model::UsageWait {
+            since: since.1,
+            until: h.until,
+            session_id: self.session.as_ref().map(|s| s.0.clone()),
+            cumulative_cost_usd: self.session.as_ref().map(|s| s.1).unwrap_or(0.0),
+        };
+        let changed = self
+            .ctx
+            .run
+            .update_exec_with(self.sink.exec_id(), |e| {
+                let changed = e.usage_wait.as_ref() != Some(&wait);
+                e.usage_wait = Some(wait);
+                changed
+            })
+            .unwrap_or(false);
+        if first {
+            self.sink.system(format!("waiting for the Claude usage limit to reset (until {})", h.until.format("%Y-%m-%d %H:%M UTC")));
+        }
+        if changed {
+            usage_wait_changed(self.ctx);
+        }
+    }
+
+    fn end(self) {
+        if let Some((instant, _)) = self.since {
+            self.sink.add_wait(crate::model::WaitKind::UsageLimit, instant);
+            self.ctx.run.update_exec(self.sink.exec_id(), |e| e.usage_wait = None);
+            usage_wait_changed(self.ctx);
+        }
+    }
+}
+
+/// An execution started or stopped waiting for the hold: the run may be parked (or not any more),
+/// a timeout recomputes its deadline, and the summary's `usage_held` changes.
+fn usage_wait_changed(ctx: &RunCtx) {
+    ctx.park_check.notify_one();
+    ctx.usage_changed.send_modify(|v| *v += 1);
+    ctx.run.update_run(|_| {});
+}
+
+/// Wait while the hold is in force, before the node takes its worker lease or a slot. Err: cancelled.
+async fn wait_not_held(ctx: &RunCtx, sink: &ExecSink, cancel: &CancellationToken) -> Result<(), ()> {
+    let mut w = HoldWait::new(ctx, sink, None);
+    let r = ctx.usage_hold.wait_not_held(crate::usage_hold::Waiter::AgentNode, cancel, |h| w.on_wait(h)).await;
+    w.end();
+    r.map_err(|_| ())
+}
 /// What the attempts of one agent execution amount to.
 struct Attempts {
     result: Result<crate::runtime::AgentResult, AgentError>,
@@ -303,6 +376,9 @@ struct Attempts {
     final_turn: Option<TurnStatus>,
     /// Cost of all attempts (reprompts).
     cost: f64,
+    /// The last session a usage limit interrupted, with its running total: kept on the worker
+    /// even if the node then ends without a result (e.g. cancelled while it waits).
+    limited_session: Option<(Option<String>, f64)>,
 }
 
 /// The worker side of the shared attempt loop ([`crate::turn::drive`]): the request of the next
@@ -323,12 +399,71 @@ struct WorkerTurn<'a> {
     cost: f64,
     /// The last attempt's result.
     result: Option<Result<crate::runtime::AgentResult, AgentError>>,
+    /// The session runs under the Claude account: it waits for the usage hold.
+    gated: bool,
+    /// The hold's gate kept for the next attempt (a probe handed back after `MissingSession`).
+    gate: Option<crate::usage_hold::Gate>,
+    /// The node's prompt (what a resumed session is reminded of).
+    task_prompt: String,
+    /// The prompt of the current step of the turn (the node's prompt, then a reminder): sent again
+    /// when a limit stopped the session before it could answer.
+    base_prompt: String,
+    /// The last attempt was interrupted by a usage limit: the wait shows the session to resume.
+    interrupted: bool,
+    limited_session: Option<(Option<String>, f64)>,
+}
+
+impl WorkerTurn<'_> {
+    fn hit_by(&self) -> crate::usage_hold::HitBy {
+        crate::usage_hold::HitBy { project: self.ctx.run.project_id.clone(), run_id: Some(self.ctx.run.id.clone()), exec_id: Some(self.exec_id.to_string()), chat: None }
+    }
+
+    /// A usage limit stopped the session: resume it after the hold (same session, the resume
+    /// prompt), without counting a reminder (docs/design/usage-limits.md section 6.1).
+    fn on_usage_limit(&mut self, limit: &crate::types::usage_limit::UsageLimit, partial: Option<&crate::runtime::AgentResult>) {
+        let calls = self.turn_sink.calls.swap(0, Ordering::SeqCst);
+        let text = std::mem::take(&mut *self.turn_sink.text.lock().unwrap());
+        let progressed = calls > 0 || !text.trim().is_empty();
+        if let Some(p) = partial {
+            self.cost += p.cost_usd;
+            if p.session_id.is_some() {
+                self.req.resume = p.session_id.clone();
+            }
+            self.req.prior_cost_usd = p.cumulative_cost_usd;
+            self.limited_session = Some((p.session_id.clone(), p.cumulative_cost_usd));
+        }
+        self.sink.system(format!("{}; the node waits and then resumes its session", limit.log_line()));
+        let original = if progressed { &self.task_prompt } else { &self.base_prompt };
+        self.req.prompt = crate::turn::usage_resume_prompt(original, &[], progressed, Utc::now());
+        if progressed {
+            self.req.images = Vec::new();
+        }
+        self.req.fork = false;
+        // A session that no longer exists falls back to a fresh one (the path below).
+        self.resumed_worker_session = self.req.resume.is_some();
+        self.interrupted = true;
+    }
 }
 
 impl crate::turn::TurnHost for WorkerTurn<'_> {
     async fn attempt(&mut self) -> crate::turn::Step {
         use crate::turn::Step;
         let (ctx, exec_id) = (self.ctx, self.exec_id);
+        if self.gated && self.gate.is_none() {
+            // Right before the session, holding everything it needs: wait for the hold (and maybe probe).
+            let session = if self.interrupted { self.req.resume.clone().map(|s| (s, self.req.prior_cost_usd)) } else { None };
+            let mut w = HoldWait::new(ctx, self.sink, session);
+            let gate = ctx.usage_hold.wait_clear(crate::usage_hold::Waiter::AgentNode, self.cancel, |h| w.on_wait(h)).await;
+            w.end();
+            match gate {
+                Ok(g) => self.gate = Some(g),
+                Err(_) => {
+                    self.result = Some(Err(AgentError::Cancelled));
+                    return Step::Stop;
+                }
+            }
+        }
+        self.interrupted = false;
         let (tx, rx) = mpsc::unbounded_channel();
         if let Some(c) = ctx.run.controls.lock().unwrap().get_mut(exec_id) {
             c.input = Some(tx);
@@ -337,10 +472,17 @@ impl crate::turn::TurnHost for WorkerTurn<'_> {
         if let Some(c) = ctx.run.controls.lock().unwrap().get_mut(exec_id) {
             c.input = None;
         }
+        if let Some(gate) = self.gate.take() {
+            self.gate = ctx.usage_hold.report(gate, &result, self.hit_by());
+        }
         if let Ok(r) = &result {
             self.cost += r.cost_usd;
         }
         let step = match &result {
+            Err(AgentError::UsageLimit { limit, partial }) if self.gated => {
+                self.on_usage_limit(limit, partial.as_deref());
+                Step::Restart
+            }
             Err(AgentError::MissingSession(_)) if self.resumed_worker_session => {
                 // The worker's stored session is gone (e.g. Claude data cleared):
                 // start it fresh rather than failing the node.
@@ -374,6 +516,7 @@ impl crate::turn::TurnHost for WorkerTurn<'_> {
         };
         self.req.resume = session_id.or(self.req.resume.clone());
         self.req.prompt = crate::turn::REPROMPT.to_string();
+        self.base_prompt = crate::turn::REPROMPT.to_string();
         self.req.images = Vec::new();
         self.req.fork = false;
         self.req.prior_cost_usd = cumulative;
@@ -383,8 +526,9 @@ impl crate::turn::TurnHost for WorkerTurn<'_> {
 
 /// Run the agent; a worker that ends its turn without end_turn is reminded, up to the retry cap.
 #[allow(clippy::too_many_arguments)]
-async fn run_with_turn_enforcement(ctx: &RunCtx, exec_id: &str, sink: &ExecSink, runtime: &Arc<dyn AgentRuntime>, attempt_req: AgentRequest, cancel: &CancellationToken, enforce: bool, has_schema: bool, resumed_worker_session: bool) -> Attempts {
+async fn run_with_turn_enforcement(ctx: &RunCtx, exec_id: &str, sink: &ExecSink, runtime: &Arc<dyn AgentRuntime>, attempt_req: AgentRequest, cancel: &CancellationToken, enforce: bool, has_schema: bool, resumed_worker_session: bool, gated: bool, task_prompt: String, interrupted: bool) -> Attempts {
     let turn_sink = Arc::new(TurnSink { inner: sink.clone(), calls: AtomicU64::new(0), text: Mutex::new(String::new()) });
+    let base_prompt = attempt_req.prompt.clone();
     let mut host = WorkerTurn {
         ctx,
         exec_id,
@@ -399,12 +543,18 @@ async fn run_with_turn_enforcement(ctx: &RunCtx, exec_id: &str, sink: &ExecSink,
         turn_ctx: TurnCtx { started_at: Some(Utc::now()), ..Default::default() },
         cost: 0.0,
         result: None,
+        gated,
+        gate: None,
+        task_prompt,
+        base_prompt,
+        interrupted,
+        limited_session: None,
     };
     let final_turn = match crate::turn::drive(&mut host).await {
         crate::turn::Driven::Final(t) => Some(t),
         crate::turn::Driven::Stopped => None,
     };
-    let WorkerTurn { turn_ctx, cost, result, .. } = host;
+    let WorkerTurn { turn_ctx, cost, result, limited_session, .. } = host;
     let result = result.expect("the driver ran at least one attempt");
     let final_turn = match (final_turn, &result) {
         (Some(t), _) => Some(t),
@@ -418,7 +568,7 @@ async fn run_with_turn_enforcement(ctx: &RunCtx, exec_id: &str, sink: &ExecSink,
         }
         _ => None,
     };
-    Attempts { result, final_turn, cost }
+    Attempts { result, final_turn, cost, limited_session }
 }
 
 /// The node's outcome from how its attempts ended.
@@ -454,7 +604,7 @@ fn map_result(result: Result<crate::runtime::AgentResult, AgentError>, attempts_
     }
 }
 
-pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[OutputSpec], scope: Value, cancel: CancellationToken) -> Outcome {
+pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[OutputSpec], scope: Value, cancel: CancellationToken, resume: bool) -> Outcome {
     let sink = ctx.sink(exec_id);
     let runtime_name = a.runtime.clone().unwrap_or_else(|| crate::runtime::DEFAULT_RUNTIME.into());
     let Some(runtime) = ctx.runtimes.read().unwrap().get(&runtime_name).cloned() else {
@@ -464,6 +614,29 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
         Ok(r) => r,
         Err(e) => return Outcome::failed(Value::Null, e),
     };
+
+    // Resumed after a restart while it waited for the hold (docs/design/usage-limits.md section 6.4):
+    // with a session, it resumes the session the limit interrupted; without one, it is a plain re-run.
+    let resumed_wait = if resume { ctx.run.state.lock().unwrap().executions.get(exec_id).and_then(|e| e.usage_wait.clone()) } else { None };
+    let mut task_prompt = None;
+    let interrupted = match resumed_wait.and_then(|w| w.session_id.clone().map(|s| (s, w.cumulative_cost_usd, w.since))) {
+        Some((sid, total, since)) => {
+            task_prompt = Some(req.prompt.clone());
+            req.prompt = crate::turn::usage_resume_prompt(&req.prompt, &[], true, since);
+            req.resume = Some(sid);
+            req.prior_cost_usd = total;
+            req.fork = false;
+            true
+        }
+        None => false,
+    };
+
+    // Sessions under the Claude account wait for the usage hold (docs/design/usage-limits.md
+    // section 6.1): the runtime key decides, not the runtime's name.
+    let gated = runtime_name == crate::runtime::DEFAULT_RUNTIME;
+    if gated && wait_not_held(ctx, &sink, &cancel).await.is_err() {
+        return Outcome::cancelled();
+    }
 
     // Permanent worker: its definition supplies defaults, its session is resumed,
     // and only one node can use it at a time.
@@ -510,8 +683,10 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
         info.model_source = Some(models.source);
         info.advice_id = advice.as_ref().map(|(id, _)| id.clone());
         info.runtime = runtime_name.clone();
-        info.num_turns = 0;
-        info.cost_usd = 0.0;
+        if !resume {
+            info.num_turns = 0;
+            info.cost_usd = 0.0;
+        }
         info.worker = worker.clone();
         info.last_turn = worker.is_some().then(|| TurnStatus::running(Utc::now(), false));
     });
@@ -527,8 +702,10 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
     let has_schema = req.output_schema.is_some();
     // Workers are held to ending their turns with end_turn (see docs/turns.md).
     let enforce = worker.is_some();
-    let resumed = session.lease.as_ref().is_some_and(|l| l.resumed);
-    let Attempts { result, final_turn, cost } = run_with_turn_enforcement(ctx, exec_id, &sink, &runtime, req, &cancel, enforce, has_schema, resumed).await;
+    // A resumed session that no longer exists starts fresh.
+    let resumed = session.lease.as_ref().is_some_and(|l| l.resumed) || interrupted;
+    let task_prompt = task_prompt.unwrap_or_else(|| req.prompt.clone());
+    let Attempts { result, final_turn, cost, limited_session } = run_with_turn_enforcement(ctx, exec_id, &sink, &runtime, req, &cancel, enforce, has_schema, resumed, gated, task_prompt, interrupted).await;
     if let Some((id, key)) = &advice {
         let retries = final_turn.as_ref().map(|t| t.retries).unwrap_or(0);
         ctx.advisor.outcome(key, id, result.as_ref().is_ok_and(|r| !r.is_error), retries, cost);
@@ -539,7 +716,13 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
             l.record_turn(t);
         }
     }
-    session.record_result(result.as_ref().ok().and_then(|r| r.session_id.clone()), result.as_ref().ok().map(|r| r.cumulative_cost_usd));
+    // The session to keep on the worker: the result's, else one a usage limit interrupted.
+    let (sid, total) = match (&result, limited_session) {
+        (Ok(r), _) => (r.session_id.clone(), Some(r.cumulative_cost_usd)),
+        (Err(_), Some((sid, total))) => (sid, Some(total)),
+        (Err(_), None) => (None, None),
+    };
+    session.record_result(sid, total);
     drop(session);
     map_result(result, cost, has_schema, declared)
 }

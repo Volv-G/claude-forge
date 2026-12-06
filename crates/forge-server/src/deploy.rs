@@ -198,13 +198,13 @@ pub fn check_allowed(runs: &[RunSummary], primes: &[(String, bool)], this_projec
     Err(why)
 }
 
-/// "2 runs wait for a human review; they survive the restart", when any does.
+/// "2 runs wait for a human review or the usage limit; they survive the restart", when any does.
 pub fn parked_note(runs: &[RunSummary]) -> Option<String> {
     let n = runs.iter().filter(|r| r.status == RunStatus::Running && r.parked && r.parent.is_none()).count();
     match n {
         0 => None,
-        1 => Some("1 run waits for a human review; it survives the restart".into()),
-        n => Some(format!("{n} runs wait for a human review; they survive the restart")),
+        1 => Some("1 run waits for a human review or the usage limit; it survives the restart".into()),
+        n => Some(format!("{n} runs wait for a human review or the usage limit; they survive the restart")),
     }
 }
 
@@ -420,7 +420,7 @@ mod tests {
         let mut parked = busy_run.clone();
         parked.parked = true;
         assert!(check_allowed(&[parked.clone(), done.clone()], &[], "demo", false, &[]).is_ok());
-        assert_eq!(parked_note(&[parked.clone()]).as_deref(), Some("1 run waits for a human review; it survives the restart"));
+        assert_eq!(parked_note(&[parked.clone()]).as_deref(), Some("1 run waits for a human review or the usage limit; it survives the restart"));
         let e = check_allowed(&[busy_run.clone(), parked], &[], "demo", false, &[]).unwrap_err();
         assert!(e.contains("1 run waits for a human review"), "{e}");
         let e = check_allowed(&[busy_run.clone()], &[], "demo", false, &["backlog `main` of project `demo` (1 running, 2 queued)".to_string()]).unwrap_err();

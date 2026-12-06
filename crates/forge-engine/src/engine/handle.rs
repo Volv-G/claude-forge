@@ -45,6 +45,11 @@ pub(super) struct RunCtx {
     /// Poked when a node starts or stops waiting only for a human, so `drive_run` checks
     /// whether the run is parked.
     pub(super) park_check: Arc<tokio::sync::Notify>,
+    /// The Forge-wide usage hold (docs/design/usage-limits.md).
+    pub(super) usage_hold: Arc<crate::usage_hold::UsageHold>,
+    /// Bumped when an execution of the run starts or stops waiting for the usage hold (node
+    /// timeouts leave that time out).
+    pub(super) usage_changed: tokio::sync::watch::Sender<u64>,
 }
 
 #[derive(Debug, Clone)]

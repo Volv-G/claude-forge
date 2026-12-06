@@ -23,7 +23,8 @@ pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: 
 
 /// Resume a parked run after a restart (docs/design/human-review.md section 6): the scheduler
 /// is rebuilt from the spec, the checkpoint put back, and every node it marks running (a review
-/// step in its wait, or a sub-pipeline node whose child is parked) spawned again with its id.
+/// step in its wait, an agent node waiting for the usage hold, or a sub-pipeline node whose child
+/// is parked) spawned again with its id.
 pub(super) async fn resume_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: Value, cp: Checkpoint) {
     let mut sched = match Sched::build(ctx.library.as_ref(), &spec, &arguments) {
         Ok(s) => s,
@@ -37,13 +38,26 @@ pub(super) async fn resume_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments:
         return finish_run(&ctx, ExecStatus::Failed, Value::Null, Some(format!("cannot resume after a restart: {e}")));
     }
     let running: Vec<(String, String)> = sched.nodes.iter().filter(|(_, n)| n.running).map(|(id, n)| (id.clone(), n.run_exec.clone())).collect();
-    ctx.sink(ROOT_EXECUTION_ID).system(format!("resumed after a restart: {} waiting for a human", running.iter().map(|(_, e)| e.as_str()).collect::<Vec<_>>().join(", ")));
+    let what = {
+        let st = ctx.run.state.lock().unwrap();
+        running
+            .iter()
+            .map(|(_, e)| match st.executions.get(e) {
+                Some(x) if x.usage_wait.is_some() => format!("{e} waiting for the usage limit"),
+                Some(x) if x.kind == ExecKind::Subpipeline => format!("{e} (parked sub-run)"),
+                _ => format!("{e} waiting for a human"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    ctx.sink(ROOT_EXECUTION_ID).system(format!("resumed after a restart: {what}"));
     drive(ctx, sched, running).await
 }
 
-/// Does the run only wait for humans? Every running node is a review step in its wait or a
+/// Does the run only wait for humans or the usage hold? Every running node is a review step in its
+/// wait, an agent node waiting for the usage hold (docs/design/usage-limits.md section 6.4) or a
 /// sub-pipeline node whose child is parked (and at least one node runs).
-fn only_human_waits(ctx: &RunCtx, sched: &Sched) -> bool {
+fn only_parkable_waits(ctx: &RunCtx, sched: &Sched) -> bool {
     let st = ctx.run.state.lock().unwrap();
     let mut any = false;
     for n in sched.nodes.values().filter(|n| n.running) {
@@ -53,6 +67,7 @@ fn only_human_waits(ctx: &RunCtx, sched: &Sched) -> bool {
             && e.status == ExecStatus::Running
             && match e.kind {
                 ExecKind::HumanReview => e.awaiting_human,
+                ExecKind::Agent => e.usage_wait.is_some(),
                 ExecKind::Subpipeline => e.subrun.as_ref().is_some_and(|s| s.parked && s.status == RunStatus::Running),
                 _ => false,
             };
@@ -197,7 +212,7 @@ async fn drive(ctx: Arc<RunCtx>, mut sched: Sched, resume: Vec<(String, String)>
 
         // Parked: only human waits are live and nothing is ready. The checkpoint lets the run
         // survive a restart; it is dropped as soon as anything moves again.
-        let now_parked = !held && !halted && !cancel.is_cancelled() && only_human_waits(&ctx, &sched);
+        let now_parked = !held && !halted && !cancel.is_cancelled() && only_parkable_waits(&ctx, &sched);
         if now_parked != parked {
             parked = now_parked;
             let cp = now_parked.then(|| sched.checkpoint());
@@ -416,14 +431,33 @@ pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<Resolve
         let fut = run_impl(ctx.clone(), exec_id.clone(), rn.clone(), scope.clone(), attempt_token.clone(), ExecOpts { resume: opts.resume && attempt == first, ..opts });
         outcome = match rn.timeout_secs {
             Some(secs) => {
+                // The deadline leaves out the time the node waits for the usage hold
+                // (docs/design/usage-limits.md section 6.2).
+                let started = Utc::now();
+                let held_before = usage_held_time(&ctx, &exec_id).0;
+                let mut changed = ctx.usage_changed.subscribe();
                 let mut fut = fut;
-                tokio::select! {
-                    r = &mut fut => r,
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(secs)) => {
-                        ctx.run.cancel_reasons.lock().unwrap().insert(exec_id.clone(), format!("timed out after {secs}s"));
-                        attempt_token.cancel();
-                        let _ = fut.await;
-                        Outcome::failed(Value::Null, format!("timed out after {secs}s"))
+                loop {
+                    let (held, waiting) = usage_held_time(&ctx, &exec_id);
+                    let deadline = started + chrono::Duration::seconds(secs as i64) + (held - held_before);
+                    let left = (deadline - Utc::now()).to_std().unwrap_or_default();
+                    tokio::select! {
+                        r = &mut fut => break r,
+                        r = changed.changed() => {
+                            if r.is_err() {
+                                break fut.await;
+                            }
+                        }
+                        _ = tokio::time::sleep(left), if !waiting => {
+                            // Re-check: a wait may have begun just now.
+                            if usage_held_time(&ctx, &exec_id).1 {
+                                continue;
+                            }
+                            ctx.run.cancel_reasons.lock().unwrap().insert(exec_id.clone(), format!("timed out after {secs}s"));
+                            attempt_token.cancel();
+                            let _ = fut.await;
+                            break Outcome::failed(Value::Null, format!("timed out after {secs}s"));
+                        }
                     }
                 }
             }
@@ -454,11 +488,21 @@ pub(super) async fn exec_node(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<Resolve
     finish(outcome)
 }
 
+/// The time an execution spent waiting for the usage hold (finished waits plus the current one),
+/// and whether it waits now.
+fn usage_held_time(ctx: &RunCtx, exec_id: &str) -> (chrono::Duration, bool) {
+    let st = ctx.run.state.lock().unwrap();
+    let Some(e) = st.executions.get(exec_id) else { return (chrono::Duration::zero(), false) };
+    let done: u64 = e.waits.iter().filter(|w| w.kind == crate::model::WaitKind::UsageLimit).map(|w| w.ms).sum();
+    let current = e.usage_wait.as_ref().map(|w| Utc::now() - w.since).unwrap_or_else(chrono::Duration::zero);
+    (chrono::Duration::milliseconds(done as i64) + current.max(chrono::Duration::zero()), e.usage_wait.is_some())
+}
+
 pub(super) fn run_impl(ctx: Arc<RunCtx>, exec_id: String, rn: Arc<ResolvedNode>, scope: Value, cancel: CancellationToken, opts: ExecOpts) -> BoxFuture<'static, Outcome> {
     async move {
         match &rn.imp {
             NodeImpl::Task(t) | NodeImpl::If(t) => run_task(&ctx, &exec_id, t, &rn.declared_outputs, scope, cancel).await,
-            NodeImpl::Agent(a) => run_agent(&ctx, &exec_id, a, &rn.declared_outputs, scope, cancel).await,
+            NodeImpl::Agent(a) => run_agent(&ctx, &exec_id, a, &rn.declared_outputs, scope, cancel, opts.resume).await,
             NodeImpl::Any(_) => Outcome::failed(Value::Null, "an `any` node has nothing to run"),
             NodeImpl::Pipeline { name, spec } => run_subpipeline(&ctx, &exec_id, &rn, name, spec, scope, cancel, opts.resume).await,
             NodeImpl::HumanReview(h) => run_human_review(&ctx, &exec_id, h, scope, cancel, opts.room).await,
