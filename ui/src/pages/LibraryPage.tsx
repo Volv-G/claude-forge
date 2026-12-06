@@ -201,6 +201,17 @@ function VersionsModal({ projectId, entry, admin, onClose, onDone }: { projectId
         <div className="small muted">
           owner {ownerText(meta.owner)} · latest {meta.latest ? `v${meta.latest}` : "none"}
           {meta.pinned_by.length > 0 && <> · pinned by {meta.pinned_by.map((p) => `${p.project} (v${p.version})`).join(", ")}</>}
+          {admin && meta.versions.length === 0 && (
+            <>
+              {" "}
+              <button
+                className="btn small danger"
+                onClick={() => window.confirm(`Remove shared/${entry.name} and its owner? Anyone may then publish this name.`) && act(() => api.deleteShared(entry.name, null, { purge: true }))}
+              >
+                Remove name
+              </button>
+            </>
+          )}
         </div>
       )}
       {err && <div className="callout error small lib-pre">{err}</div>}

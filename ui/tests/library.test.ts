@@ -89,3 +89,9 @@ test("toolchain source badges", () => {
   assert.equal(toolchainSourceText({ source: "detected" }, null), "detected");
   assert.equal(toolchainSourceText({ source: "none" }, "go"), "none");
 });
+
+test("a shared name without versions only offers its version list", () => {
+  const gone: LibraryEntry = entry({ name: "gone", scope: "shared", canonical: "shared/gone", version: undefined, effective: false, owner: "forge" });
+  assert.deepEqual(entryActions(gone, [...ALL, gone], { admin: true, projectId: "alpha" }), ["versions"]);
+  assert.equal(scopeBadge(gone).label, "shared");
+});

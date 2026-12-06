@@ -67,6 +67,8 @@ export type LibraryAction = "publish" | "copy" | "diff_builtin" | "pin" | "follo
  */
 export function entryActions(e: LibraryEntry, all: LibraryEntry[], ctx: { admin: boolean; projectId: string | null }): LibraryAction[] {
   const out: LibraryAction[] = [];
+  // A shared name whose versions are all deleted: only its (empty) version list, to purge it.
+  if (e.scope === "shared" && e.version === undefined && e.problems.length === 0) return ["versions"];
   if (ctx.admin && e.scope === "project" && e.kind === "pipeline") out.push("publish");
   if (ctx.admin && ctx.projectId && e.scope !== "project" && e.kind === "pipeline") out.push("copy");
   if (e.scope !== "builtin" && all.some((o) => o.scope === "builtin" && o.name === e.name)) out.push("diff_builtin");

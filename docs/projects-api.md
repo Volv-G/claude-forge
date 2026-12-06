@@ -424,7 +424,8 @@ PipelineDetail gains { scope, canonical, version? }.
 Run gains pipeline_source?: string     // canonical id of what ran; pipeline_name stays the base name
 
 GET    /api/library?project=&scope=&kind=      -> { pipelines: PipelineEntry[] }   (viewer)
-          without `project`: the neutral view (shared at latest, library, built-in)
+          without `project`: the neutral view (shared at latest, library, built-in). A shared name whose
+          versions are all deleted is listed without `version` (not effective) until an admin purges it
 GET    /api/library/shared/{name}              -> SharedMeta {name, kind, owner, latest, last_version,
                                                   versions: [{version, published_at, published_by: {kind, name,
                                                   project?}, notes, sha256}], pinned_by: [{project, version}]}  (viewer)

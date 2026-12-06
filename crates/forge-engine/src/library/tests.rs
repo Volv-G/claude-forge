@@ -168,3 +168,33 @@ fn validation_uses_canonical_ids_per_entry() {
     std::fs::write(f.project.join("dev.yaml"), "name: dev\nnodes:\n  n: { pipeline: builtin/dev }\n").unwrap();
     assert!(f.view(&[]).pipeline("dev").unwrap().diagnostics.is_empty());
 }
+
+#[test]
+fn shared_references_never_leave_the_shared_folder() {
+    let f = Fixture::new("escape");
+    // A `meta.json` and `v1.yaml` next to the shared folder that a path name would reach.
+    let outside = f.store.root().parent().unwrap().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("meta.json"), r#"{"name": "outside", "owner": "forge", "latest": 1, "last_version": 1, "versions": [{"version": 1, "published_at": "2026-01-01T00:00:00Z", "published_by": {"kind": "user", "name": "x"}, "sha256": ""}]}"#).unwrap();
+    std::fs::write(outside.join("v1.yaml"), leaf("outside", "secret")).unwrap();
+    let lib = f.view(&[]);
+    for r in ["shared/..@1", r"shared/..\outside@1", r"..\outside@1", "shared/../outside@1", "shared/Outside@1", "shared/.@1"] {
+        assert_eq!(lib.get(r), None, "{r}");
+        assert!(lib.resolve_error(r).is_some(), "{r}");
+    }
+    assert!(shared_library::read_meta(f.store.root(), r"..\outside").is_none());
+    assert!(shared_library::read_meta(f.store.root(), "..").is_none());
+}
+
+#[test]
+fn names_without_versions_stay_listed() {
+    let f = Fixture::new("emptyname");
+    publish(&f.store, "gone", &leaf("gone", "shared"));
+    f.store.delete("gone", None, &LibraryActor::Overseer, Default::default(), &[]).unwrap();
+    let all = f.view(&[]).list_entries();
+    let e = all.iter().find(|e| e.name == "gone").expect("the owned name is listed");
+    assert_eq!((e.scope, e.version, e.effective, e.owner.clone()), (Scope::Shared, None, false, Some(Owner::forge())));
+    assert!(e.diagnostics.is_empty());
+    // It is not a pipeline a plain name reaches.
+    assert!(!f.view(&[]).list_pipelines().iter().any(|e| e.name == "gone"));
+}

@@ -169,6 +169,10 @@ pub fn version_path(root: &Path, name: &str, v: u32) -> PathBuf {
 
 /// The meta of a name, if it exists and reads.
 pub fn read_meta(root: &Path, name: &str) -> Option<SharedMeta> {
+    // The name becomes a path: never `..`, separators or anything else outside the name grammar.
+    if !crate::projects::valid_name(name) {
+        return None;
+    }
     let text = std::fs::read_to_string(name_dir(root, name).join("meta.json")).ok()?;
     serde_json::from_str(&text).ok()
 }

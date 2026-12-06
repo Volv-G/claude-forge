@@ -303,6 +303,10 @@ impl FileLibrary {
                 match pr.version {
                     None => self.shared_current(name, kind).unwrap_or_else(|| Err(not_found())),
                     Some(v) => {
+                        // The name becomes a path: only names of the shared grammar (`valid_name`).
+                        if !crate::projects::valid_name(name) {
+                            return Err(not_found());
+                        }
                         let meta = shared_library::read_meta(&view.root, name).filter(|m| m.has_version(v)).ok_or_else(|| format!("shared `{name}` has no version {v}"))?;
                         let e = shared_entry(&view.root, &meta, v);
                         if kind.is_some_and(|k| k != e.kind) {
@@ -365,7 +369,24 @@ impl FileLibrary {
         for slot in self.shared_slots() {
             match &slot.current {
                 Ok(Some(e)) => out.push(self.listed(e, Some(slot))),
-                Ok(None) => {}
+                // Every version deleted: the name keeps its owner, so it stays listed (it can be
+                // republished by its owner or purged by an admin); plain names fall through.
+                Ok(None) => out.push(PipelineEntry {
+                    name: slot.meta.name.clone(),
+                    description: Some("no versions left; the name keeps its owner".into()),
+                    file: String::new(),
+                    inputs: vec![],
+                    diagnostics: vec![],
+                    scope: Scope::Shared,
+                    kind: slot.meta.kind,
+                    canonical: format!("shared/{}", slot.meta.name),
+                    version: None,
+                    latest: None,
+                    pinned: None,
+                    owner: Some(slot.meta.owner.clone()),
+                    effective: false,
+                    shadowed_by: self.resolve(&slot.meta.name, None).ok().map(|w| w.scope),
+                }),
                 Err(err) => out.push(PipelineEntry {
                     name: slot.meta.name.clone(),
                     description: None,
