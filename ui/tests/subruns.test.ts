@@ -16,7 +16,7 @@ test("the back action links to the parent with the node focused", () => {
   const href = parentNodeHref(parent("r 1", "build#2", 1, ["feature"]));
   assert.equal(href, "#/runs/r%201?focus=build&exec=build%232");
   const r = parseRoute(href).route;
-  assert.deepEqual(r, { kind: "run", runId: "r 1", focus: "build", exec: "build#2", msg: null });
+  assert.deepEqual(r, { kind: "run", runId: "r 1", focus: "build", exec: "build#2", msg: null, review: null });
 });
 
 test("a sub-run's crumb walks its ancestors, outermost first", () => {

@@ -1,5 +1,6 @@
 import type { ForgeEvent } from "./pages";
 import type { Question } from "./questions";
+import type { Review } from "./reviews";
 import type { LogEntry, RunSummary, TurnStatus } from "./runs";
 
 /** An image attached to a chat message; the text refers to it as `[label]`. */
@@ -57,6 +58,8 @@ export interface ChatSnapshot {
   runs: RunSummary[];
   /** Open and recent questions agents asked the user. */
   questions?: Question[];
+  /** Open human reviews of the project. */
+  reviews?: Review[];
 }
 
 export type ChatEvent =
@@ -65,4 +68,6 @@ export type ChatEvent =
   | { type: "run"; run: RunSummary }
   | { type: "project"; reason: "workers" | "pipelines" | "settings" | "worktrees" | "pins" }
   | { type: "question"; question: Question }
+  /** A human review opened or changed (the chat view doesn't use it yet). */
+  | { type: "review"; review: Review }
   | { type: "forge_event"; event: ForgeEvent };

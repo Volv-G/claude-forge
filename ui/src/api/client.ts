@@ -43,7 +43,13 @@ import type {
   Project,
   ProjectDetail,
   ProjectSummary,
+  DecisionReply,
+  ResolvedPolicy,
+  ReviewDecision,
+  ReviewDetail,
+  ReviewPolicy,
   Run,
+  RunDetail,
   RunSummary,
   Snapshot,
   Trigger,
@@ -69,10 +75,13 @@ import { plainErrorMessage } from "../util/httpError";
 export class ApiError extends Error {
   status: number;
   diagnostics: Diagnostic[];
-  constructor(status: number, message: string, diagnostics: Diagnostic[] = []) {
+  /** A machine-readable reason some errors carry (`not_open`, `tree_changed_no_budget`, ...). */
+  code?: string;
+  constructor(status: number, message: string, diagnostics: Diagnostic[] = [], code?: string) {
     super(message);
     this.status = status;
     this.diagnostics = diagnostics;
+    this.code = code;
   }
 }
 
@@ -119,11 +128,11 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     }
   }
   if (!res.ok) {
-    const obj = (data && typeof data === "object" ? data : {}) as { error?: string; diagnostics?: Diagnostic[] };
+    const obj = (data && typeof data === "object" ? data : {}) as { error?: string; diagnostics?: Diagnostic[]; code?: string };
     const msg = obj.error ?? plainErrorMessage(res.status, res.statusText, typeof data === "string" ? data : "");
     // Login failures are 401s too, but those are handled by the login form.
     if (res.status === 401 && !path.startsWith("api/auth/")) onUnauthorized?.();
-    throw new ApiError(res.status, msg, obj.diagnostics ?? []);
+    throw new ApiError(res.status, msg, obj.diagnostics ?? [], typeof obj.code === "string" ? obj.code : undefined);
   }
   return data as T;
 }
@@ -163,7 +172,14 @@ export const api = {
   validate: (yaml: string) => request<ValidateResponse>("POST", "api/validate", { yaml }),
   /** Top-level runs; `withSubRuns`: sub-runs too (`top_level=false`). */
   runs: (withSubRuns = false) => request<RunSummary[]>("GET", withSubRuns ? "api/runs?top_level=false" : "api/runs"),
-  run: (id: string) => request<Run>("GET", `api/runs/${enc(id)}`),
+  /** The run plus its computed review policy, `has_review_step` and `root_run`. */
+  run: (id: string) => request<RunDetail>("GET", `api/runs/${enc(id)}`),
+  /** The run family's human review policy (set on its root run); null inherits. */
+  setRunReviewPolicy: (id: string, policy: ReviewPolicy | null) =>
+    request<{ run: RunSummary; review_policy: ResolvedPolicy }>("PUT", `api/runs/${enc(id)}/review-policy`, { policy }),
+  review: (project: string, rid: string) => request<ReviewDetail>("GET", `api/projects/${enc(project)}/reviews/${enc(rid)}`),
+  decideReview: (project: string, rid: string, decision: ReviewDecision, message?: string) =>
+    request<DecisionReply>("POST", `api/projects/${enc(project)}/reviews/${enc(rid)}/decision`, { decision, ...(message ? { message } : {}), via: "web" }),
   startRun: (req: StartRunRequest) => request<Run>("POST", "api/runs", req),
   cancelRun: (id: string) => request<RunSummary>("POST", `api/runs/${enc(id)}/cancel`),
   pauseRun: (id: string) => request<RunSummary>("POST", `api/runs/${enc(id)}/pause`),
@@ -192,6 +208,8 @@ export const api = {
       prime_can_edit?: boolean;
       worktree_env?: Record<string, string>;
       worktree_cleanup?: string[];
+      /** "" clears (the default: never). */
+      human_review?: ReviewPolicy | "";
     },
   ) =>
     request<Project>("PATCH", `api/projects/${enc(id)}`, patch),

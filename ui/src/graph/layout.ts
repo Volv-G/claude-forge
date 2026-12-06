@@ -10,8 +10,9 @@ export const ROW = 18;
 export const HEAD = 36;
 const PAD = 10;
 
-/** `pipeline`/`outputs`: the pseudo nodes of the pipeline's own inputs and outputs; `subpipeline`: a node of kind `pipeline`. */
-export type NodeShape = "pipeline" | "outputs" | "task" | "agent" | "if" | "any" | "subpipeline" | "legacy";
+/** `pipeline`/`outputs`: the pseudo nodes of the pipeline's own inputs and outputs; `subpipeline`: a node of kind `pipeline`;
+ *  `human_review`: a step that waits for a person (its own card with a person glyph). */
+export type NodeShape = "pipeline" | "outputs" | "task" | "agent" | "if" | "any" | "human_review" | "subpipeline" | "legacy";
 
 /** The card shape of a graph node (a `pipeline` node is a sub-pipeline, not the pipeline-inputs pseudo node). */
 export function shapeOf(kind: GraphNode["kind"]): NodeShape {
@@ -96,6 +97,8 @@ const BUILTIN_OUTPUTS: Record<string, string[]> = {
   agent: ["result", "session_id", "cost_usd"],
   if: ["stdout", "stderr", "exit_code"],
   pipeline: ["run_id", "status", "cost_usd"],
+  // `approved`, `feedback` and `given_up` stay on the card: they are the step's branches.
+  human_review: ["decision", "comments", "review_id"],
 };
 
 /** Height of the "+N built-in outputs" toggle row. */
@@ -111,6 +114,8 @@ function sizeOf(shape: NodeShape, inputs: PPort[], outputs: PPort[], hidden: num
       return { w: 170, h: body };
     case "any":
       return { w: 150, h: body };
+    case "human_review":
+      return { w: 220, h: body };
     case "legacy":
       return { w: 200, h: 58 };
     default:
@@ -164,6 +169,10 @@ function nodeSub(n: GraphNode, view: GraphView): { text?: string; muted?: boolea
     return { text: text || undefined, muted };
   }
   if (n.kind === "pipeline") return { text: n.pipeline };
+  if (n.kind === "human_review") {
+    const subject = (n.config as { subject?: string }).subject;
+    return { text: subject === "document" ? "reviews a document" : "reviews the change" };
+  }
   return { text: n.component ? `component ${n.component}` : undefined };
 }
 

@@ -55,6 +55,8 @@ function applySummary(run: Run, s: RunSummary): Run {
     ended_at: s.ended_at,
     error: s.error,
     label: s.label,
+    // The summary says whether the run is parked; the run keeps its checkpoint while it is.
+    parked: s.parked ? (run.parked || true) : null,
   };
 }
 

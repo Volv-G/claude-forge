@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { BacklogItem, BacklogItemAction, RunSummary, WorktreeInfo } from "../api/types";
+import type { BacklogItem, BacklogItemAction, ReviewPolicy, RunSummary, WorktreeInfo } from "../api/types";
 import { BacklogGraph } from "../components/project/BacklogGraph";
 import { BacklogItemDrawer } from "../components/project/BacklogItemDrawer";
 import { BacklogLedger } from "../components/project/BacklogLedger";
@@ -45,6 +45,9 @@ import { projectCrumbs } from "../util/crumbs";
 import { fmtCost, fmtRelative } from "../util/format";
 import { projectHref, runHref } from "../util/routes";
 import { navigate } from "../util/nav";
+import { backlogPolicy, itemReview, policyChipText, sourceLabel } from "../util/reviews";
+import { PersonGlyph } from "../components/ui/PersonGlyph";
+import "../components/review.css";
 import "../components/project/backlog.css";
 
 /** One backlog: its header, the brief and the items grouped by what they are doing (docs/design/backlog.md, section 11). */
@@ -65,6 +68,18 @@ export function BacklogView({ projectId, id }: { projectId: string; id: string }
   const items = useMemo(() => Object.values(backlog?.items ?? {}), [backlog]);
   const groups = useMemo(() => groupItems(items), [items]);
   const crumbs = projectCrumbs(projectId, project?.name, false, { label: "Backlogs", href: projectHref(projectId) });
+  // The project's human review policy: what the backlog's runs get when the backlog sets none.
+  const [projectPolicy, setProjectPolicy] = useState<ReviewPolicy | null | undefined>(undefined);
+  useEffect(() => {
+    let alive = true;
+    api
+      .project(projectId)
+      .then((d) => alive && setProjectPolicy(d.project.human_review ?? null))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [projectId]);
 
   // The live status of the inner runs and the worktrees of the items, polled while the page is open.
   const anyRun = items.some((i) => i.attempts.length > 0);
@@ -95,6 +110,7 @@ export function BacklogView({ projectId, id }: { projectId: string; id: string }
     if (order) void run(async () => (await api.reorderBacklog(projectId, id, order, rev), await reload()));
   };
   const progress = progressOf(countsOf(items));
+  const reviewPolicy = projectPolicy === undefined && !backlog.settings.human_review ? null : backlogPolicy(backlog.settings.human_review, projectPolicy, id);
 
   return (
     <>
@@ -107,6 +123,14 @@ export function BacklogView({ projectId, id }: { projectId: string; id: string }
             <span className={`pill ${stateTone(state)}`}>{stateLabel(state)}</span>
             <span className="tag" title="Items running / items at once">{concurrencyText(backlog)}</span>
             <span className="tag" title="Cost so far / budget">{costText(backlog, fmtCost)}</span>
+            {reviewPolicy && (
+              <span
+                className="tag tag-review"
+                title={`The human review policy of this backlog's runs, from ${sourceLabel(reviewPolicy.source)} (a run or an item's arguments can override it; change it in Settings)`}
+              >
+                <PersonGlyph size={10} /> {policyChipText(reviewPolicy)}
+              </span>
+            )}
             {!connected && <span className="tag st-pending" title="The live stream is reconnecting">offline</span>}
           </>
         }
@@ -302,6 +326,7 @@ function ItemRow({
   const attempt = attemptText(item);
   const at = item.status === "running" ? activeText(runSummary) : "";
   const waiting = item.status === "waiting_for_human" || item.status === "merge_conflict";
+  const review = itemReview(item);
   return (
     <div
       className={`bl-item${dragging ? " dragging" : ""}`}
@@ -322,6 +347,14 @@ function ItemRow({
           {item.title}
         </button>
         <span className={`pill ${statusTone(item.status)}`}>{STATUS_LABEL[item.status]}</span>
+        {review &&
+          (review.href ? (
+            <a className="tag tag-review-wait" href={review.href} title="Open the review in its run">
+              ⏳ {review.text}
+            </a>
+          ) : (
+            <span className="tag tag-review-wait">⏳ {review.text}</span>
+          ))}
         {at && (
           <span className="tag bl-at" title="The node of the inner pipeline working now">
             at {at}

@@ -10,6 +10,7 @@ export * from "./pages";
 export * from "./pins";
 export * from "./projects";
 export * from "./questions";
+export * from "./reviews";
 export * from "./runs";
 export * from "./triggers";
 export * from "./workers";

@@ -1,5 +1,6 @@
 import type { ChatStatus } from "./chat";
 import type { PipelineListItem, RunSummary, TurnStatus } from "./runs";
+import type { ReviewPolicy } from "./reviews";
 import type { ProjectModels, Worker, WorktreeInfo } from "./workers";
 
 export interface Project {
@@ -40,6 +41,8 @@ export interface Project {
   toolchain?: import("./library").ToolchainSettings;
   /** Shared library settings: pinned shared versions. */
   library?: { pins?: Record<string, number> };
+  /** The project's human review policy (unset: never). */
+  human_review?: ReviewPolicy | null;
 }
 
 export interface ProjectSummary {

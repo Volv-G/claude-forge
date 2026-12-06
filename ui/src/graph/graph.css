@@ -79,6 +79,15 @@ button.gnode-open:hover { color: var(--text); }
 }
 .gnode.shape-if .gnode-icon { font-size: 14px; }
 
+/* human_review: a human gate, a rounded card with a person glyph */
+.gnode.kind-human_review { --k: var(--k-human); }
+.gnode.shape-human_review {
+  background: color-mix(in srgb, var(--k) 9%, var(--bg-2));
+  border-radius: 14px;
+  border-left: 3px solid var(--k);
+}
+.gnode.shape-human_review .gnode-icon { display: inline-flex; align-items: center; }
+
 .gnode-head {
   display: flex;
   align-items: center;

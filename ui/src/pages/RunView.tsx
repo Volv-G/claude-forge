@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import { ROOT_EXECUTION_ID, type Execution, type RunSummary } from "../api/types";
+import { ROOT_EXECUTION_ID, type Execution, type ReviewPolicy, type RunReviewInfo, type RunSummary } from "../api/types";
 import { RunGraph } from "../components/RunGraph";
 import { ExecutionPanel } from "../components/ExecutionPanel";
 import { StatusPill } from "../components/common";
@@ -24,6 +24,8 @@ import { attemptOfRun, backlogCrumb, backlogOfRun } from "../util/backlog";
 import { runCostInclSubRuns, subRunCrumbs, subRunNode, subRunOf } from "../util/subruns";
 import { navigate } from "../util/nav";
 import { pipelineHref, runHref } from "../util/routes";
+import { RunReviewChip } from "../components/Review";
+import { execOfReview, openReviewExec, reviewHref } from "../util/reviews";
 
 /** Run controls report failures in a browser alert. */
 function alertError(message: string | null) {
@@ -35,6 +37,7 @@ export function RunView({
   initialFocus = null,
   initialExec,
   initialMsg = null,
+  initialReview = null,
 }: {
   runId: string;
   /** Deep link: `?focus=<node>` selects and centres a node (the back action of a sub-run). */
@@ -43,6 +46,8 @@ export function RunView({
   initialExec?: string | null;
   /** Deep link: `&msg=<seq>`, an entry of that execution's log. */
   initialMsg?: number | null;
+  /** Deep link: `?review=R3` selects the review step that opened that review. */
+  initialReview?: string | null;
 }) {
   const { state, loadLogs } = useRunStream(runId);
   const canControl = useAuth().can("operator");
@@ -101,6 +106,38 @@ export function RunView({
   }, [runId, hasSubRuns, liveRun]);
   const byId = useMemo(() => new Map((summaries ?? []).map((r) => [r.id, r])), [summaries]);
 
+  // Human review (docs/design/human-review.md 9.4): the policy a review step of this run gets now, whether
+  // the pipeline has a step to ask in, and the family's root. Only `GET /api/runs/{id}` computes them, so
+  // they are reloaded when the run or one of its review steps changes, and after the policy is set.
+  const [reviewInfo, setReviewInfo] = useState<RunReviewInfo | null>(null);
+  const [reviewTick, setReviewTick] = useState(0);
+  const reviewSig = run
+    ? `${run.status}|${run.parked ? 1 : 0}|${Object.values(run.executions)
+        .filter((e) => e.kind === "human_review")
+        .map((e) => `${e.id}:${e.status}`)
+        .join(",")}`
+    : "";
+  useEffect(() => {
+    if (!reviewSig) return;
+    let alive = true;
+    api
+      .run(runId)
+      .then((d) => {
+        if (alive && d.review_policy && typeof d.review_policy === "object") setReviewInfo({ review_policy: d.review_policy, has_review_step: !!d.has_review_step, root_run: d.root_run || runId });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [runId, reviewSig, reviewTick]);
+  const setReviewPolicy = (policy: ReviewPolicy | null) => {
+    if (!reviewInfo) return;
+    void act(async () => {
+      await api.setRunReviewPolicy(reviewInfo.root_run, policy);
+      setReviewTick((t) => t + 1);
+    });
+  };
+
   const groups = useMemo(() => (run ? nodeExecutions(run) : new Map<string, Execution[]>()), [run?.executions, run?.graph]); // eslint-disable-line react-hooks/exhaustive-deps
   const activations = selNode ? (groups.get(selNode) ?? []) : [];
   // A node of the graph that has not run yet (no activations): shown by its config, not the run's details.
@@ -122,6 +159,29 @@ export function RunView({
     },
     [groups, selectedForOpen],
   );
+
+  /** Select a node's activation and centre the view on it. */
+  const showExec = useCallback((e: Execution) => {
+    setSelNode(e.node_id);
+    setPick(e.id);
+    setFocus(e.node_id);
+  }, []);
+  // `?review=R3`: select the review step that opened it once the run is there; a review of a sub-run
+  // (not among this run's executions) opens that sub-run.
+  const reviewLinkDone = useRef(false);
+  useEffect(() => {
+    if (!initialReview || !run || reviewLinkDone.current) return;
+    reviewLinkDone.current = true;
+    const e = execOfReview(run.executions, initialReview);
+    if (e) return showExec(e);
+    if (!run.project_id) return;
+    api
+      .review(run.project_id, initialReview)
+      .then((r) => {
+        if (r.run_id !== runId) navigate(reviewHref(r.run_id, r.id));
+      })
+      .catch(() => {});
+  }, [initialReview, run, runId, showExec]);
 
   // Keep the URL shareable without triggering a route change.
   const selectedExecId = selected?.id;
@@ -187,6 +247,9 @@ export function RunView({
               </span>
             )}
             <StatusPill status={run.status} paused={run.paused} />
+            {reviewInfo && (
+              <RunReviewChip info={reviewInfo} waiting={openReviewExec(run.executions)} parked={!!run.parked} canControl={canControl && run.status === "running"} onSet={setReviewPolicy} onOpenReview={showExec} />
+            )}
             <span className="run-stat" title="Elapsed">
               ⏱ {elapsed(run.created_at, run.ended_at, now)}
             </span>

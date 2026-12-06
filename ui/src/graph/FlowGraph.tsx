@@ -20,6 +20,7 @@ import "./graph.css";
 import type { ExecStatus } from "../api/types";
 import { STATUS_ICON, elapsed } from "../util/format";
 import { ROW, type Layout, type PNode, type PPort, type PWire } from "./layout";
+import { PersonGlyph } from "../components/ui/PersonGlyph";
 
 const noop = () => {};
 const FIT_VIEW = { padding: 48, maxZoom: 1 };
@@ -113,12 +114,13 @@ const GraphNodeView = memo(function GraphNodeView({ data }: NodeProps<GNode>) {
   const outs = pn.outputs.filter((p) => !p.special);
   const head = (
     <div className="gnode-head">
-      <span className="gnode-icon">{KIND_ICON[pn.shape]}</span>
+      <span className="gnode-icon">{pn.shape === "human_review" ? <PersonGlyph title="Human review: waits for a person's decision" /> : KIND_ICON[pn.shape]}</span>
       <span className="gnode-title" title={pn.title}>
         {pn.title}
       </span>
       {pn.shape === "if" && <span className="gnode-kind">if</span>}
       {pn.shape === "any" && <span className="gnode-kind">any</span>}
+      {pn.shape === "human_review" && <span className="gnode-kind">review</span>}
       {pn.shape === "subpipeline" &&
         (open ? (
           <button

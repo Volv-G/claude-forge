@@ -7,7 +7,8 @@ export type Route =
   | { kind: "users" }
   | { kind: "knowledge"; projectId: string | null; note: string | null }
   | { kind: "newRun"; pipeline: string | null; projectId: string | null }
-  | { kind: "run"; runId: string; focus: string | null; exec: string | null; msg: number | null }
+  /** `review`: `?review=R3` selects the review step that opened that review. */
+  | { kind: "run"; runId: string; focus: string | null; exec: string | null; msg: number | null; review: string | null }
   | { kind: "page"; projectId: string; pageId: string }
   /** A pipeline's definition; `projectId` null: the global library. `via`: the pipelines it was opened from, outermost first. */
   | { kind: "pipeline"; projectId: string | null; name: string; via: string[] }
@@ -110,7 +111,10 @@ export function parseRoute(hash: string): ParsedRoute {
   if (km) return done({ kind: "knowledge", projectId: dec(km[1]), note: params.get("note") });
   if (path === "/runs/new") return done({ kind: "newRun", pipeline: params.get("pipeline"), projectId: params.get("project") });
   const m = path.match(/^\/runs\/(.+)$/);
-  if (m) return done({ kind: "run", runId: dec(m[1]), focus: params.get("focus"), exec: params.get("exec"), msg });
+  if (m) return done({ kind: "run", runId: dec(m[1]), focus: params.get("focus"), exec: params.get("exec"), msg, review: params.get("review") });
+  // A run under its project (`#/projects/<p>/runs/<run>`), as some links write it: the same run page.
+  const pr = path.match(/^\/projects\/[^/]+\/runs\/([^/]+)$/);
+  if (pr) return { route: { kind: "run", runId: dec(pr[1]), focus: params.get("focus"), exec: params.get("exec"), msg, review: params.get("review") }, path, section: "runs" };
   if (path === "/overseer/improvements") return done({ kind: "improvements", projectId: null, report: params.get("report") });
   const im = path.match(/^\/projects\/([^/]+)\/improvements$/);
   if (im) return done({ kind: "improvements", projectId: dec(im[1]), report: params.get("report") });

@@ -61,6 +61,7 @@ export const KIND_LABEL: Record<ExecKind, string> = {
   iteration: "ITER",
   if: "IF",
   any: "ANY",
+  human_review: "HUMAN REVIEW",
   subpipeline: "SUB-PIPELINE",
   legacy: "OLD",
 };
@@ -74,6 +75,8 @@ export const KIND_ICON: Record<ExecKind, string> = {
   iteration: "↻",
   if: "◇",
   any: "⤓",
+  /** Shown as a person glyph (`PersonGlyph`) where a component can render one. */
+  human_review: "",
   subpipeline: "⧉",
   legacy: "▦",
 };

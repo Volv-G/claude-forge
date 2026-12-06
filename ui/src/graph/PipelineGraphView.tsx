@@ -83,6 +83,11 @@ export function NodeInspector({ node, view, id, onOpenPipeline }: { node?: Graph
       )}
       {typeof (cfg.role ?? cfg.worker) === "string" && <div><span className="tag tag-worker">role: {String(cfg.role ?? cfg.worker)}</span></div>}
       {node.kind === "if" && <div className="muted">First output is the primary (condition); <b style={{ color: "#e0823d" }}>negative</b> carries true when it is falsy.</div>}
+      {node.kind === "human_review" && (
+        <div className="muted">
+          A human gate: waits for a person's decision, unless the human review policy is never (then it is skipped as approved). One of approved, feedback or given_up is set; decision, comments and review_id always are.
+        </div>
+      )}
       {node.kind === "any" && <div className="muted">Fires on every fresh input; max {node.max_activations} activations. Outputs value, source, count, exhausted.</div>}
       {short.length > 0 && (
         <div className="insp-sec">

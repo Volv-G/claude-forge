@@ -1,5 +1,7 @@
 // Backlogs: a live, editable graph of work items driven by Forge (docs/design/backlog.md).
 
+import type { ReviewPolicy } from "./reviews";
+
 export type BacklogState = "active" | "paused" | "stopped";
 /** The stored state plus the two the server derives. */
 export type BacklogDerivedState = BacklogState | "idle" | "done";
@@ -23,6 +25,8 @@ export interface BacklogSettings {
   yield_to_interactive: boolean;
   /** A merge that hits rebase conflicts lets the item's role resolve them once before asking (default true). */
   auto_resolve_conflicts?: boolean;
+  /** Human review policy of the items' runs; null/absent: the project's. */
+  human_review?: ReviewPolicy | null;
 }
 
 export type BacklogWork =
@@ -72,6 +76,8 @@ export interface BacklogItem {
   created_at: string;
   /** Derived by the server: queued with every dependency satisfied. */
   ready?: boolean;
+  /** The review (`R3`) the item's run is parked on. */
+  awaiting_review?: string | null;
 }
 
 export interface LedgerEntry {

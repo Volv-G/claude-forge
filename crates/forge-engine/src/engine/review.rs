@@ -240,7 +240,7 @@ impl ReviewHost {
         }
         ctx.push_str(&format!("Policy: {} (from {}).\n", r.policy.policy.label(), r.policy.source.label()));
         if let Some(p) = &r.project {
-            ctx.push_str(&format!("Review it on the run page: /projects/{p}/runs/{}?review={}\n", r.run_id, r.id));
+            ctx.push_str(&format!("Review it on the run page: #/runs/{}?review={}\n", r.run_id, r.id));
             ctx.push_str(&format!("Or in VS Code: vscode://{VSCODE_EXTENSION_ID}/review?project={p}&review={}\n", r.id));
         }
         ctx.push_str("Free text is your message (with Request changes: the changes you ask for).");

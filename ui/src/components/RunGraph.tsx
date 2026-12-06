@@ -29,7 +29,7 @@ function nodeStateOf(list: Execution[] | undefined): NodeState {
     const note = [last.awaiting_human ? "⏳ waiting for you" : undefined, sub.note].filter(Boolean).join(" · ") || undefined;
     return { count: list.length, status: sub.status, started_at: last.started_at, ended_at: last.ended_at, attempt: last.attempt, maxAttempts: last.max_attempts, note };
   }
-  const note = last.awaiting_human ? "⏳ waiting for you" : exit;
+  const note = last.awaiting_human ? (last.kind === "human_review" && last.review ? `⏳ waiting for review ${last.review}` : "⏳ waiting for you") : exit;
   return { count: list.length, status: last.status, started_at: last.started_at, ended_at: last.ended_at, attempt: last.attempt, maxAttempts: last.max_attempts, note, worker: last.agent?.worker };
 }
 
@@ -57,7 +57,9 @@ function wireStates(run: Run, layout: Layout, groups: Map<string, Execution[]>):
       else {
         const outputs = (src.outputs ?? {}) as Record<string, unknown>;
         const has = w.fromPort in outputs;
-        if (!has && kinds.get(w.from) === "if") st = { kind: "skipped", active: false };
+        // Branch outputs (an `if`'s, a review's approved/feedback/given_up) are absent when not taken.
+        const k = kinds.get(w.from);
+        if (!has && (k === "if" || k === "human_review")) st = { kind: "skipped", active: false };
         else st = { kind: "value", active: false, text: valueText(resolvePath(outputs[w.fromPort], path)) };
       }
       const target = groups.get(w.to);

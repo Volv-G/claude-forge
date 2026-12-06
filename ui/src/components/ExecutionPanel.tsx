@@ -13,6 +13,8 @@ import { useLogPins } from "../state/useLogPins";
 import { PinToggle } from "./PinToggle";
 import { runHref } from "../util/routes";
 import { subRunText } from "../util/subruns";
+import { ReviewBox } from "./Review";
+import { PersonGlyph } from "./ui/PersonGlyph";
 
 interface Props {
   run: Run;
@@ -70,7 +72,7 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
       <div className="panel-head">
         <div className="panel-title">
           <span className={`kind-badge kind-${exec.kind}`}>
-            {KIND_ICON[exec.kind]} {KIND_LABEL[exec.kind]}
+            {exec.kind === "human_review" ? <PersonGlyph size={10} /> : KIND_ICON[exec.kind]} {KIND_LABEL[exec.kind] ?? exec.kind}
           </span>
           <span className="panel-name" title={exec.id}>
             {exec.name}
@@ -105,6 +107,7 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
         {exec.skip_reason && <div className="callout muted">{exec.status === "superseded" ? exec.skip_reason : `skipped: ${exec.skip_reason}`}</div>}
         {err && <div className="callout error">{err}</div>}
         {exec.subrun && <SubRunBox sub={exec.subrun} />}
+        {exec.kind === "human_review" && exec.review && run.project_id && <ReviewBox project={run.project_id} reviewId={exec.review} exec={exec} canDecide={canControl} />}
 
         <KV
           rows={[

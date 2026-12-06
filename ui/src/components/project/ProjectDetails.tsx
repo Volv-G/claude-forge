@@ -14,6 +14,7 @@ import { RunsSection } from "./RunsSection";
 import { ProjectActions } from "./ProjectActions";
 import { PrimeEditMode } from "./PrimeEditMode";
 import { PrimeModel } from "./PrimeModel";
+import { ProjectReviewPolicy } from "./ProjectReviewPolicy";
 import { ModelsSection } from "./ModelsSection";
 import { ToolchainSection } from "./ToolchainSection";
 import { ImprovementsSection } from "./ImprovementsSection";
@@ -67,6 +68,8 @@ export function ProjectDetails({
             <span className="muted"> · </span>
             <PrimeEditMode p={p} busy={status.busy} canManage={canManage} onChanged={onChanged} />
           </span>
+          <span className="muted">human review</span>
+          <ProjectReviewPolicy p={p} canManage={canManage} onChanged={onChanged} />
           {(p.prime.fork_from || p.prime.resumed_from) && (
             <>
               <span className="muted">session</span>

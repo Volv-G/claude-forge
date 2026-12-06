@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Backlog, BacklogSettings, FailurePolicy } from "../../api/types";
 import { failurePolicyOf, parseLanes } from "../../util/backlogForm";
+import { policyOfSelect, policySelectValue } from "../../util/reviews";
 import { Modal } from "../ui/Modal";
 
 
@@ -21,6 +22,7 @@ export function BacklogSettingsModal({ backlog, onClose, onSave }: { backlog: Ba
   const [notify, setNotify] = useState<string>(s.notify);
   const [yieldTo, setYieldTo] = useState(s.yield_to_interactive);
   const [autoResolve, setAutoResolve] = useState(s.auto_resolve_conflicts ?? true);
+  const [humanReview, setHumanReview] = useState(policySelectValue(s.human_review));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const submit = async () => {
@@ -38,6 +40,7 @@ export function BacklogSettingsModal({ backlog, onClose, onSave }: { backlog: Ba
         notify: notify as BacklogSettings["notify"],
         yield_to_interactive: yieldTo,
         auto_resolve_conflicts: autoResolve,
+        human_review: policyOfSelect(humanReview),
       });
       onClose();
     } catch (e) {
@@ -88,6 +91,13 @@ export function BacklogSettingsModal({ backlog, onClose, onSave }: { backlog: Ba
           <input aria-label="Base branch" value={base} placeholder="the workspace branch" onChange={(e) => setBase(e.target.value)} />
         </div>
       </div>
+      <label className="small muted">Human review of the items' changes</label>
+      <select aria-label="Human review" value={humanReview} onChange={(e) => setHumanReview(e.target.value)}>
+        <option value="inherit">Inherit from the project</option>
+        <option value="always">Always ask</option>
+        <option value="until_waived">Ask until waived</option>
+        <option value="never">Never ask</option>
+      </select>
       <label className="small muted">Messages to Prime</label>
       <select aria-label="Notify" value={notify} onChange={(e) => setNotify(e.target.value)}>
         <option value="all">Everything (grouped)</option>

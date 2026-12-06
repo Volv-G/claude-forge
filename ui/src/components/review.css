@@ -1,0 +1,97 @@
+/* Human reviews: the run view's policy chip and the review of a human_review step (docs/design/human-review.md 9.4). */
+.review-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tag.tag-review {
+  border-color: var(--k-human);
+  color: var(--k-human);
+}
+.tag.tag-review-wait {
+  border-color: var(--c-paused);
+  color: var(--c-paused);
+  background: none;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+.tag.tag-review-wait:hover {
+  background: color-mix(in srgb, var(--c-paused) 12%, transparent);
+}
+
+.review-box {
+  border-left: 3px solid var(--k-human);
+  white-space: normal;
+}
+.review-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--k-human);
+}
+.review-head .strong {
+  color: var(--text);
+}
+.review-title {
+  margin: 6px 0 2px;
+}
+.review-summary {
+  margin: 4px 0 6px;
+}
+.pill.review-st-open { --st: var(--c-paused); }
+.pill.review-st-approved,
+.pill.review-st-approved_forward { --st: var(--c-succeeded); }
+.pill.review-st-changes_requested { --st: var(--c-running); }
+.pill.review-st-given_up,
+.pill.review-st-cancelled { --st: var(--c-cancelled); }
+
+.review-files,
+.review-comments {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.review-file {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+}
+.review-file .mono {
+  flex: 1;
+  min-width: 0;
+}
+.review-fst {
+  font-family: var(--mono, monospace);
+  font-weight: 700;
+  width: 1em;
+  text-align: center;
+}
+.review-fst.fst-A { color: var(--c-succeeded); }
+.review-fst.fst-D { color: var(--c-failed); }
+.review-fst.fst-M { color: var(--c-running); }
+.review-delta { white-space: nowrap; }
+.review-del { color: var(--c-failed); }
+.review-comment {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+.review-comment:last-child {
+  border-bottom: none;
+}
+.review-decide {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.review-decide textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

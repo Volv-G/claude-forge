@@ -5,6 +5,7 @@
 
 import type { ChatImage, CodeContext } from "./chat";
 import type { ModelSource } from "./workers";
+import type { ResolvedPolicy, ReviewPolicy, RunReviewInfo } from "./reviews";
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
@@ -59,6 +60,18 @@ export interface AgentImpl {
 /** `any` node config (graph model v2, docs/graph-model.md). */
 export interface AnyImpl {
   max_activations: number;
+  /** Inputs whose firings start a fresh budget (a human's feedback). */
+  exempt?: string[];
+  max_exempt?: number;
+}
+
+/** `human_review` node config (docs/design/human-review.md 4.1). */
+export interface HumanReviewImpl {
+  subject?: "change" | "document";
+  title?: string;
+  summary?: string;
+  document?: string;
+  content?: string;
 }
 
 /** An input binding: a wire string (`node.output.path`), a literal, or the long form. */
@@ -72,6 +85,7 @@ export interface ComponentBody {
   agent?: AgentImpl;
   if?: TaskImpl;
   any?: AnyImpl;
+  human_review?: HumanReviewImpl;
   nodes?: Record<string, NodeSpec>;
   /** Pipeline outputs: name -> wire (`node.output.path`). */
   output_values?: Record<string, JsonValue>;
@@ -88,6 +102,7 @@ export interface NodeSpec {
   agent?: AgentImpl;
   if?: TaskImpl;
   any?: AnyImpl;
+  human_review?: HumanReviewImpl;
   /** Input name -> wire (or literal). `enabled` is the special skip input. */
   inputs?: Record<string, InputWire>;
   arguments?: Record<string, InputWire>;
@@ -98,7 +113,7 @@ export interface NodeSpec {
   description?: string;
 }
 
-export type NodeKind = "task" | "agent" | "if" | "any" | "pipeline";
+export type NodeKind = "task" | "agent" | "if" | "any" | "pipeline" | "human_review";
 
 /** One input or output port of a node. */
 export interface GraphPort {
@@ -173,7 +188,7 @@ export type ExecStatus = "pending" | "running" | "succeeded" | "failed" | "skipp
 
 /** "graph" | "loop" | "iteration" | "legacy" only occur in runs recorded before graph model v2;
  *  the UI still renders them until the port-based UI lands. */
-export type ExecKind = "pipeline" | "task" | "agent" | "if" | "any" | "subpipeline" | "graph" | "loop" | "iteration" | "legacy";
+export type ExecKind = "pipeline" | "task" | "agent" | "if" | "any" | "human_review" | "subpipeline" | "graph" | "loop" | "iteration" | "legacy";
 
 export type TurnState = "done" | "waiting_for_run" | "waiting_for_human" | "blocked" | "unfinished" | "interrupted" | "running";
 
@@ -228,6 +243,8 @@ export interface SubRunInfo {
   active?: string[];
   /** An execution of the sub-run waits for a human. */
   awaiting_human?: boolean;
+  /** The sub-run only waits for a human (a review) and survives a restart. */
+  parked?: boolean;
   cost_usd: number;
   /** Sub-run ids of earlier attempts (retries), oldest first. */
   attempts?: string[];
@@ -282,6 +299,8 @@ export interface Execution {
   loop?: LoopInfo;
   /** Sub-pipeline executions: the sub-run of this activation. */
   subrun?: SubRunInfo;
+  /** `human_review` executions: the review it opened (`R3`). */
+  review?: string;
 }
 
 export interface Run {
@@ -308,7 +327,18 @@ export interface Run {
   executions: Record<string, Execution>;
   /** A sub-run: the run and sub-pipeline execution that started it. */
   parent?: RunParent;
+  /** The run family's stored human review policy (on a root run; null/absent: inherit).
+   *  `GET /api/runs/{id}` puts the computed policy under the same name: see `RunDetail`. */
+  review_policy?: ReviewPolicy | ResolvedPolicy | null;
+  /** The scheduler checkpoint while the run only waits for a human (a summary event sets `true`). */
+  parked?: JsonObject | boolean | null;
+  /** The backlog item the run works for. */
+  backlog_item?: string;
+  base_commit?: string;
 }
+
+/** `GET /api/runs/{id}`: the run plus what the server computes for it. */
+export type RunDetail = Omit<Run, "review_policy"> & RunReviewInfo & { children?: RunSummary[] };
 
 export type RunOrigin = "user" | "prime" | "trigger" | "event" | "backlog" | "subpipeline";
 
@@ -333,6 +363,8 @@ export interface RunSummary {
   active?: string[];
   /** A sub-run: the run and sub-pipeline execution that started it. */
   parent?: RunParent;
+  /** The run only waits for a human (a review) and survives a restart. */
+  parked?: boolean;
 }
 
 export type LogBody =
