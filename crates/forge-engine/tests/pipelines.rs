@@ -518,6 +518,8 @@ const DEV_NODES: [(&str, &str); 10] = [
         sleep 0.1
         if [ "$v" = pass ]; then echo true > "$FORGE_OUTPUT_APPROVED"; echo fine > "$FORGE_OUTPUT_COMMENTS"
         else echo false > "$FORGE_OUTPUT_APPROVED"; echo "fix review v$n" > "$FORGE_OUTPUT_COMMENTS"; fi
+        # Tell this round's build that the review is done (see `build`).
+        m="$FORGE_DATA_DIR/runs/$FORGE_RUN_ID/marks"; mkdir -p "$m"; touch "$m/review-$n"
     inputs: { summary: code.stdout, verdicts: pipeline.review_verdicts }
     outputs: [{ name: approved, type: boolean }, { name: comments, type: string }]
 "#,
@@ -545,6 +547,9 @@ const DEV_NODES: [(&str, &str); 10] = [
       env: { SUMMARY: "{{ inputs.summary }}", VERDICTS: "{{ inputs.verdicts }}" }
       script: |
         n=${SUMMARY#v}; IFS=, read -ra A <<< "$VERDICTS"; v=${A[$((n-1))]:-${A[${#A[@]}-1]}}
+        # The review of the same round finishes first, also on a loaded machine (the graph's
+        # outcome, which every declaration order must reproduce, depends on that order).
+        m="$FORGE_DATA_DIR/runs/$FORGE_RUN_ID/marks/review-$n"; for i in $(seq 1 600); do [ -f "$m" ] && break; sleep 0.1; done
         sleep 1.5
         if [ "$v" = pass ]; then echo true > "$FORGE_OUTPUT_PASSED"; echo built > "$FORGE_OUTPUT_REPORT"
         else echo false > "$FORGE_OUTPUT_PASSED"; echo "build error v$n" > "$FORGE_OUTPUT_REPORT"; fi
