@@ -1,0 +1,11 @@
+# Only dist/extension.js, media/, the README and the licenses go into the .vsix.
+src/**
+test/**
+dist-test/**
+node_modules/**
+dist/*.vsix
+dist/*.map
+*.vsix
+tsconfig.json
+esbuild.mjs
+.gitignore

@@ -1,0 +1,182 @@
+{
+  "name": "forge-vscode",
+  "displayName": "Claude Forge",
+  "description": "Ask your Claude Forge project's Prime about code, from the editor.",
+  "version": "0.1.0",
+  "publisher": "claude-forge",
+  "license": "MIT OR Apache-2.0",
+  "author": "Volv-G and the Claude Forge contributors",
+  "homepage": "https://github.com/Volv-G/claude-forge/tree/main/extensions/vscode",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Volv-G/claude-forge.git",
+    "directory": "extensions/vscode"
+  },
+  "private": true,
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "claude",
+    "forge",
+    "agents",
+    "code review"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "forge.askPrime",
+        "title": "Ask Prime about this",
+        "category": "Forge"
+      },
+      {
+        "command": "forge.askPrimeFile",
+        "title": "Ask Prime about this file",
+        "category": "Forge"
+      },
+      {
+        "command": "forge.signIn",
+        "title": "Sign in (API token)",
+        "category": "Forge"
+      },
+      {
+        "command": "forge.signOut",
+        "title": "Sign out",
+        "category": "Forge"
+      },
+      {
+        "command": "forge.selectProject",
+        "title": "Choose project/worktree for this folder",
+        "category": "Forge"
+      },
+      {
+        "command": "forge.openInForge",
+        "title": "Open in Forge",
+        "category": "Forge"
+      },
+      {
+        "command": "forge.showPanel",
+        "title": "Show the Prime panel",
+        "category": "Forge"
+      },
+      {
+        "command": "forge.showQuestion",
+        "title": "Show question in the Prime panel",
+        "category": "Forge"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "forge.showQuestion",
+          "when": "false"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "forge.askPrime",
+          "when": "resourceScheme != untitled",
+          "group": "forge@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "forge.askPrimeFile",
+          "when": "!explorerResourceIsFolder",
+          "group": "forge@1"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "forge.askPrimeFile",
+          "when": "resourceScheme != untitled",
+          "group": "forge@1"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "forge.askPrime",
+        "key": "ctrl+alt+q",
+        "mac": "cmd+alt+q",
+        "when": "editorTextFocus"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "forge",
+          "title": "Claude Forge",
+          "icon": "media/forge.svg"
+        }
+      ]
+    },
+    "views": {
+      "forge": [
+        {
+          "type": "webview",
+          "id": "forge.chat",
+          "name": "Prime"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Claude Forge",
+      "properties": {
+        "forge.url": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Base URL of your Forge, e.g. `http://127.0.0.1:<port>` or `https://forge.example.com/forge`. `Forge: Sign in` asks for it when it is empty."
+        },
+        "forge.auth": {
+          "type": "string",
+          "enum": [
+            "token",
+            "none"
+          ],
+          "enumDescriptions": [
+            "A personal API token (create it in Forge: user menu → API tokens). Stored in VS Code's secret storage, never in settings.",
+            "No credentials: a local Forge without users (authentication off)."
+          ],
+          "default": "token",
+          "description": "How the extension authenticates to Forge."
+        },
+        "forge.maxCodeBytes": {
+          "type": "number",
+          "default": 16384,
+          "minimum": 0,
+          "maximum": 61440,
+          "description": "At most this many bytes of selected code are sent with a question (the rest is marked truncated; Prime reads the file itself)."
+        },
+        "forge.codeLens": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show \"Forge: N question(s)\" above lines you asked Prime about."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "bundle": "node esbuild.mjs",
+    "test": "node esbuild.mjs --test",
+    "build": "npm run typecheck && node esbuild.mjs --production && vsce package --no-dependencies -o dist/forge-vscode.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}
