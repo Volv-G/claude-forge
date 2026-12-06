@@ -9,6 +9,7 @@ rather than repeated. File names are given instead of line numbers, which rot.
 ```
 forge-pipeline  <-  forge-engine  <-  forge-server  <-  forge-app  (the `forge` binary)
                                                           ui/      (separate; talks HTTP/SSE to forge-server)
+                                                          extensions/vscode/  (separate; HTTP/SSE with an API token)
 ```
 
 | crate | role | no dependency on |
@@ -18,6 +19,7 @@ forge-pipeline  <-  forge-engine  <-  forge-server  <-  forge-app  (the `forge` 
 | `forge-server` | HTTP API (axum) with SSE streams, auth, the MCP endpoints agents call back into, public page/webhook endpoints, self-deploy support. Thin: it validates, authorizes and calls into the engine. | the CLI |
 | `forge-app` | The `forge` CLI (clap): `serve`, `run`, `validate`, `user`, `deploy-stage`. Builds `EngineConfig` and `ServerOptions` from flags. `build.rs` embeds the git commit. | |
 | `ui/` | React + Vite single-page app (run observer built on React Flow, project chat, pages runtime). Built to `ui/dist`, which `forge serve` serves. Mock data in `ui/src/mock` for UI-only work. | |
+| `extensions/vscode/` | The VS Code extension (TypeScript, esbuild, packaged with vsce): asks Prime about code and shows the chat in a side panel. Pure modules (`api`, `sse`, `context`, `mapping`, `thread`, `refs`, `markdown`) with `node:test` tests; `extension.ts`, `panel.ts`, `git.ts`, `codelens.ts` talk to VS Code. See section 4, "A question from VS Code". | the crates (REST only) |
 
 Rule of thumb: policy about *who may do what* lives in `forge-server` (`auth.rs`
 and the handlers); everything about *what happens* lives in `forge-engine`, so the
@@ -250,15 +252,17 @@ See [docs/knowledge.md](docs/knowledge.md).
 * `lib.rs`: `serve`/`router` assemble the axum app: `/api/...` REST + SSE, the MCP
   routes, public routes, static UI. Middleware identifies the caller and enforces
   roles (`auth.rs`: users in `users.json`, PBKDF2, sessions in `sessions.json`,
-  `viewer < operator < admin`, CSRF header, login lockout, "came through a proxy"
-  detection).
+  personal API tokens in `api_tokens.json` (`TokenStore`, SHA-256 only, `Authorization:
+  Bearer forge_pat_...`, the user's current role), `viewer < operator < admin`, CSRF
+  header for cookie requests, login lockout, "came through a proxy" detection).
 * MCP (Streamable HTTP, JSON responses): `/mcp/{project}` for Prime (`mcp/`: `prime.rs`, `human.rs`, `rpc.rs`, `toolset.rs`, ...),
   `/mcp/overseer` (`overseer_api.rs`), `/mcp-human` for pipeline agents and
   workers (per-execution token). All **loopback only** and bearer-token
   protected; tools are scoped to the caller's project/execution. Tool
   implementations call straight into `Engine`/`ChatManager`.
 * Handlers by area: `*_api.rs` (`projects_api.rs`, `runs_api.rs`, `sessions_api.rs`, `users_api.rs`, `questions_api.rs`,
-  `overseer_api.rs`, `pages_api.rs`, `triggers_api.rs`, `knowledge_api.rs`); errors map through `error.rs`
+  `overseer_api.rs`, `pages_api.rs`, `triggers_api.rs`, `knowledge_api.rs`, `workspaces_api.rs` (folder -> project/worktree
+  for API clients, matching in `forge-engine` `worktrees/resolve.rs`)); errors map through `error.rs`
   (engine `ProjectError`/`PageError`/`ChatError` -> `ApiError`). API reference:
   [docs/projects-api.md](docs/projects-api.md).
 * `deploy.rs`: the server-side half of self-deploy (see §4).
@@ -288,6 +292,7 @@ Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
 <data-dir>/
   users.json                      users + PBKDF2 hashes (auth.rs)
   sessions.json                   login sessions
+  api_tokens.json                 personal API tokens (hashes only)
   runs/<run-id>/
     run.json                      latest snapshot of the Run (written atomically)
     logs/<exec>.jsonl             log entries per execution
@@ -342,6 +347,18 @@ sequenceDiagram
     R->>M: end_turn(status, summary)
     C->>C: turn.rs: accept, or re-prompt up to 2x, else `unfinished`
 ```
+
+### A question from VS Code
+
+The extension resolves its folder once (`GET /api/workspaces/resolve`: path, else git remote +
+branch -> project, worktree, root, subdir), then for a question builds a `CodeContext` (path
+relative to that root, line ranges, capped code, language, branch/commit/dirty, worktree id) and
+sends `POST /api/projects/{id}/chat {text, context}` with its bearer token. The server validates
+it, resolves the worktree (else the main workspace) and its HEAD into a `PlaceInfo`, and calls
+`ChatManager::send_user_with`: the `user_message` entry keeps the question and the context (the UI
+shows quote cards), Prime gets `[user] (from VS Code) about path:12-20 ...` with the code fenced.
+The response carries the entry's `seq`; the extension follows the same chat over
+`GET .../chat/events` and links each message to `#/projects/{id}?msg={seq}`.
 
 ### Starting a pipeline run
 

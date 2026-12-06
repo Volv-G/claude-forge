@@ -20,7 +20,7 @@ don't rename them, and never write "instance" in user- or agent-facing text.
 
 ## Crates (dependency direction: left is depended on by right)
 
-`forge-pipeline` <- `forge-engine` <- `forge-server` <- `forge-app`, plus `ui/`.
+`forge-pipeline` <- `forge-engine` <- `forge-server` <- `forge-app`, plus `ui/` and `extensions/vscode/`.
 
 - `crates/forge-pipeline`: the pipeline language (spec, graph, expressions, templates, validation, wire/view types). Pure: no I/O.
 - `crates/forge-engine`: runs, runtimes, worktrees, stores, questions, knowledge, triggers, overseer, Prime chat.
@@ -28,6 +28,10 @@ don't rename them, and never write "instance" in user- or agent-facing text.
 - `crates/forge-app`: the `forge` binary (`main.rs`): wiring, CLI, serving.
 - `ui/`: React + Vite front end (`ui/src`, tests in `ui/tests`): `api/types/` (by domain), `components/{ui,project,chat}/`, `util/`,
   `state/`, `pages/`.
+- `extensions/vscode/`: the VS Code extension (TypeScript, esbuild, vsce; tests in `test/`). Modules that need no VS Code
+  (`api`, `sse`, `context`, `mapping`, `thread`, `refs`, `markdown`) must not import `vscode`, so `node:test` can test them;
+  `extension.ts`, `panel.ts`, `git.ts`, `codelens.ts` and `media/panel.js` (the webview) are the VS Code layer. It talks to
+  Forge over REST/SSE only.
 
 Never make a lower crate depend on a higher one.
 
@@ -64,6 +68,8 @@ Never make a lower crate depend on a higher one.
 
 - Rust: `cargo test --workspace` (and `cargo build --workspace`).
 - UI, in `ui/`: `npm test` and `npm run build`.
+- VS Code extension, in `extensions/vscode/`: `npm test`, `npm run typecheck`, `npm run build` (produces
+  `dist/forge-vscode.vsix`).
 - Targeted runs while you work: `cargo test -p <crate> --test <file>` or `cargo test -p <crate> <name filter>`;
   `cargo check -p <crate>` for a fast compile check; `npm run typecheck` in `ui/`.
 - Docs-only changes need no build.

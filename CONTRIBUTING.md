@@ -30,7 +30,19 @@ cd ui
 npm ci
 npm test
 npm run build      # type-check + production build
+
+# VS Code extension
+cd ../extensions/vscode
+npm ci
+npm test           # unit tests of the modules that need no VS Code (node:test)
+npm run build      # type-check + esbuild bundle + vsce package -> dist/forge-vscode.vsix
 ```
+
+The extension's tests cover its pure modules (SSE parsing, building the question's
+context, folder mapping, the thread, code references, Markdown); the thin layer
+that talks to VS Code has no automated tests (they would download VS Code).
+Try it by hand: install the `.vsix` (Extensions → … → Install from VSIX…) and
+point it at a test Forge on its own port and data dir.
 
 `npm run dev` in `ui/` starts the Vite dev server (proxies `/api` to a running
 `forge serve`). See the [README](README.md) for running Forge itself; use your

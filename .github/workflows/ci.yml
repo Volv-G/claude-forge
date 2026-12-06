@@ -1,4 +1,4 @@
-# Continuous integration: Rust workspace and UI.
+# Continuous integration: Rust workspace, UI and the VS Code extension.
 #
 # Windows is the primary platform (README "Requirements"), so the full test suite
 # runs on windows-latest. The workspace has Unix branches for process handling and
@@ -84,3 +84,26 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+
+  vscode-extension:
+    name: VS Code extension
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extensions/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: extensions/vscode/package-lock.json
+      - run: npm ci
+      - run: npm test
+      # Type check, bundle and package: dist/forge-vscode.vsix.
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge-vscode-vsix
+          path: extensions/vscode/dist/forge-vscode.vsix
+          if-no-files-found: error
