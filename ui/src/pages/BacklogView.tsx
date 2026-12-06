@@ -14,6 +14,8 @@ import { useBacklog } from "../state/backlogState";
 import { useProjectName } from "../state/projectNames";
 import { useAction } from "../state/useAction";
 import { usePolling } from "../state/usePolling";
+import { useUsageHold } from "../state/usageHold";
+import { bannerFor } from "../util/usageHold";
 import {
   STATUS_LABEL,
   activeText,
@@ -65,6 +67,8 @@ export function BacklogView({ projectId, id }: { projectId: string; id: string }
   const [runs, setRuns] = useState<Record<string, RunSummary>>({});
   const [trees, setTrees] = useState<Record<string, WorktreeInfo>>({});
   const canWrite = can("operator");
+  // While a usage hold is in force no item starts (docs/design/usage-limits.md section 6.6).
+  const hold = bannerFor(useUsageHold(true).view);
   const items = useMemo(() => Object.values(backlog?.items ?? {}), [backlog]);
   const groups = useMemo(() => groupItems(items), [items]);
   const crumbs = projectCrumbs(projectId, project?.name, false, { label: "Backlogs", href: projectHref(projectId) });
@@ -168,6 +172,7 @@ export function BacklogView({ projectId, id }: { projectId: string; id: string }
       />
       <div className="page bl-page">
         {error && <div className="callout error small">{error}</div>}
+        {hold && (hold.kind === "limit" || hold.kind === "manual") && <div className="callout small">Waiting for the Claude usage limit: no items start until the hold ends. {hold.text}</div>}
         {backlog.warnings?.map((w) => (
           <div key={w} className="callout small">{w}</div>
         ))}
@@ -367,6 +372,11 @@ function ItemRow({
           <a className="btn small bl-openrun" href={runHref(run)} title={`Open the run of the latest attempt (${run.slice(0, 8)})`}>
             Open run
             {runSummary && <span className={`pill ${runTone(runSummary.status)}`}>{runStatusText(runSummary)}</span>}
+            {runSummary?.usage_held && (
+              <span className="tag tag-usage" title="The run waits for the Claude usage limit to reset">
+                usage limit
+              </span>
+            )}
           </a>
         )}
         {canWrite && (

@@ -13,6 +13,7 @@ import { useLogPins } from "../state/useLogPins";
 import { PinToggle } from "./PinToggle";
 import { runHref } from "../util/routes";
 import { subRunText } from "../util/subruns";
+import { usageWaitChip } from "../util/usageHold";
 import { ReviewBox } from "./Review";
 import { PersonGlyph } from "./ui/PersonGlyph";
 
@@ -78,6 +79,11 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
             {exec.name}
           </span>
           <StatusPill status={exec.status} waiting={exec.awaiting_human} />
+          {usageWaitChip(exec.usage_wait) && (
+            <span className="tag tag-usage" title="The node waits for the Claude usage limit to reset, then resumes its session">
+              {usageWaitChip(exec.usage_wait)}
+            </span>
+          )}
         </div>
         <div className="panel-actions">
           {pinning?.canPin && !exec.kind.startsWith("pipeline") && (

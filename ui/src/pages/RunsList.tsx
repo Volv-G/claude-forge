@@ -162,6 +162,11 @@ function RunRow({
             </a>
           )}
           {chip}
+          {r.usage_held && (
+            <span className="tag tag-usage" title="An agent node waits for the Claude usage limit to reset">
+              usage limit
+            </span>
+          )}
         </div>
         {depth === 0 && r.worktree && (
           <span className="tag tag-worktree" title={`Ran in worktree ${r.worktree}`}>

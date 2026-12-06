@@ -61,6 +61,7 @@ import type {
   ApiTokenInfo,
   CreatedApiToken,
   VscodeExtensionInfo,
+  HoldView,
   StartRunRequest,
   UserInfo,
   ValidateResponse,
@@ -167,6 +168,12 @@ export const api = {
     request<UserInfo>("PATCH", `api/users/${enc(username)}`, patch),
   deleteUser: (username: string) => request<{ ok: boolean }>("DELETE", `api/users/${enc(username)}`),
   health: () => request<Health>("GET", "api/health"),
+  /** The Forge-wide Claude usage hold. */
+  usageHold: () => request<HoldView>("GET", "api/usage-hold"),
+  /** "Resume now" (prime role): the hold lapses; the next agent session checks the limit. */
+  resumeUsage: () => request<HoldView>("POST", "api/usage-hold/resume", {}),
+  /** "Pause agents until" (prime role): a manual hold. */
+  pauseAgents: (until: string, note?: string) => request<HoldView>("PUT", "api/usage-hold", note ? { until, note } : { until }),
   pipelines: () => request<PipelineListItem[]>("GET", "api/pipelines"),
   pipeline: (name: string) => request<PipelineDetail>("GET", `api/pipelines/${enc(name)}`),
   validate: (yaml: string) => request<ValidateResponse>("POST", "api/validate", { yaml }),

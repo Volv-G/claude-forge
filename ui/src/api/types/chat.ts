@@ -49,6 +49,8 @@ export interface ChatStatus {
   context_tokens?: number;
   /** A /compact turn is running. */
   compacting?: boolean;
+  /** The turn is paused until the Claude usage limit resets. */
+  held_until?: string;
 }
 
 export interface ChatSnapshot {

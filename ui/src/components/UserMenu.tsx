@@ -5,6 +5,7 @@ import { navigate } from "../util/nav";
 import { Modal } from "./ui/Modal";
 import { ApiTokensDialog } from "./ApiTokensDialog";
 import { VscodeExtensionDialog } from "./VscodeExtensionDialog";
+import { PauseAgentsDialog } from "./PauseAgentsDialog";
 
 function ChangePassword({ onClose }: { onClose: () => void }) {
   const [current, setCurrent] = useState("");
@@ -64,12 +65,13 @@ function ChangePassword({ onClose }: { onClose: () => void }) {
 }
 
 /** Current user, role, and the account menu (password, API tokens, VS Code extension, users, sign out). */
-export function UserMenu({ extra }: { extra?: React.ReactNode }) {
-  const { me, logout, can } = useAuth();
+export function UserMenu({ extra, onUsageChanged }: { extra?: React.ReactNode; onUsageChanged?: () => void }) {
+  const { me, logout, can, canManagePrime } = useAuth();
   const [open, setOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
   const [tokensOpen, setTokensOpen] = useState(false);
   const [vscodeOpen, setVscodeOpen] = useState(false);
+  const [pauseOpen, setPauseOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -158,6 +160,18 @@ export function UserMenu({ extra }: { extra?: React.ReactNode }) {
           >
             VS Code extension
           </button>
+          {canManagePrime && (
+            <button
+              className="menu-item"
+              title="A Forge-wide pause: no new agent sessions until then (task nodes keep running)"
+              onClick={() => {
+                setOpen(false);
+                setPauseOpen(true);
+              }}
+            >
+              Pause agents until…
+            </button>
+          )}
           <button
             className="menu-item"
             onClick={() => {
@@ -170,6 +184,7 @@ export function UserMenu({ extra }: { extra?: React.ReactNode }) {
         </div>
       )}
       {pwOpen && <ChangePassword onClose={() => setPwOpen(false)} />}
+      {pauseOpen && <PauseAgentsDialog onClose={() => setPauseOpen(false)} onDone={() => onUsageChanged?.()} />}
       {tokensOpen && (
         <ApiTokensDialog
           onClose={() => setTokensOpen(false)}

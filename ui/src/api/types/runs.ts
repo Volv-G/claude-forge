@@ -6,6 +6,7 @@
 import type { ChatImage, CodeContext } from "./chat";
 import type { ModelSource } from "./workers";
 import type { ResolvedPolicy, ReviewPolicy, RunReviewInfo } from "./reviews";
+import type { UsageWait } from "./usage";
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
@@ -245,6 +246,8 @@ export interface SubRunInfo {
   awaiting_human?: boolean;
   /** The sub-run only waits for a human (a review) and survives a restart. */
   parked?: boolean;
+  /** The sub-run waits for the Claude usage limit. */
+  usage_held?: boolean;
   cost_usd: number;
   /** Sub-run ids of earlier attempts (retries), oldest first. */
   attempts?: string[];
@@ -301,6 +304,8 @@ export interface Execution {
   subrun?: SubRunInfo;
   /** `human_review` executions: the review it opened (`R3`). */
   review?: string;
+  /** Agent nodes: waiting for the Claude usage limit to reset. */
+  usage_wait?: UsageWait;
 }
 
 export interface Run {
@@ -365,6 +370,8 @@ export interface RunSummary {
   parent?: RunParent;
   /** The run only waits for a human (a review) and survives a restart. */
   parked?: boolean;
+  /** An agent node (or a sub-run) waits for a Claude usage hold in force. */
+  usage_held?: boolean;
 }
 
 export type LogBody =

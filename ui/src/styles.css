@@ -1568,3 +1568,25 @@ textarea {
 button.subrun-chip { cursor: pointer; margin-left: 6px; font: inherit; font-size: 11px; font-weight: 400; }
 button.subrun-chip.open { border-color: var(--accent); }
 .runs-table tr.subrun-row td { background: color-mix(in srgb, var(--bg-3) 50%, transparent); }
+
+/* The Forge-wide Claude usage hold (docs/design/usage-limits.md section 9). */
+.usage-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 14px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--c-paused) 22%, transparent);
+}
+.usage-banner.usage-probing,
+.usage-banner.usage-lapsed {
+  background: color-mix(in srgb, var(--c-paused) 10%, transparent);
+}
+.usage-banner-err {
+  color: var(--c-failed);
+}
+.tag-usage {
+  background: color-mix(in srgb, var(--c-paused) 30%, transparent);
+}

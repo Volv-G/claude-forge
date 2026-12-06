@@ -18,6 +18,8 @@ import { LibraryPage } from "./pages/LibraryPage";
 import { AgentView } from "./components/AgentView";
 import { ActivityIndicator } from "./components/ActivityIndicator";
 import { UserMenu } from "./components/UserMenu";
+import { UsageHoldBanner } from "./components/UsageHoldBanner";
+import { useUsageHold } from "./state/usageHold";
 import { AuthProvider, useAuth } from "./state/auth";
 import { navigate, useHashRoute } from "./util/nav";
 import { parseRoute } from "./util/routes";
@@ -126,6 +128,8 @@ function Shell() {
 
   useVisualViewportVar();
   const healthState = useHealth();
+  const signedIn = !!me && (!me.auth_enabled || me.authenticated);
+  const usage = useUsageHold(signedIn);
   return (
     <div className="app">
       <header className="topbar">
@@ -155,8 +159,9 @@ function Shell() {
         <div className="spacer" />
         {me && (!me.auth_enabled || me.authenticated) && <ActivityIndicator />}
         <HealthBadge state={healthState} />
-        <UserMenu extra={<HealthBadge state={healthState} />} />
+        <UserMenu extra={<HealthBadge state={healthState} />} onUsageChanged={usage.reload} />
       </header>
+      {signedIn && <UsageHoldBanner view={usage.view} reload={usage.reload} />}
       <main className="main">{page}</main>
     </div>
   );

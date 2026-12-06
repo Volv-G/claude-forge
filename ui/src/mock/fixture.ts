@@ -174,6 +174,7 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
     });
   if (p === "/api/users") return out([{ username: "mock", role: "admin", disabled: false, created_at: new Date().toISOString() }]);
   if (p === "/api/health") return out({ ok: true, version: "0.1.0-mock", commit: "mock123", claude_bin: "claude.exe" });
+  if (p === "/api/usage-hold") return out({ hold: null, probing: false, lapsed: false, waiting: { agent_nodes: 0, chats: 0 } });
   if (p === "/api/pipelines") return out(pipelines);
   if (p.startsWith("/api/pipelines/")) return out({ name: pipelines[0].name, file: pipelines[0].file, spec: {}, yaml: "name: implement-until-green\n", diagnostics: [] });
   if (p === "/api/validate") return out({ spec: { inputs: [{ name: "goal", type: "string" }] }, diagnostics: [] });

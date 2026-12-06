@@ -13,6 +13,7 @@ export * from "./questions";
 export * from "./reviews";
 export * from "./runs";
 export * from "./triggers";
+export * from "./usage";
 export * from "./workers";
 // Helpers that used to live here (now in util/).
 export { ROLE_RANK, hasRole } from "../../util/auth";

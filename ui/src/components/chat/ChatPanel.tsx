@@ -8,6 +8,7 @@ import { useAction } from "../../state/useAction";
 import { useAuth } from "../../state/auth";
 import { useOutsideClick } from "../../state/useOutsideClick";
 import { fmtCost } from "../../util/format";
+import { chatHeldText } from "../../util/usageHold";
 import { contextLabel } from "../../util/context";
 import { projectCost, projectCostTitle } from "../../util/projectCost";
 import { QuestionDialog } from "../QuestionDialog";
@@ -119,6 +120,11 @@ export function ChatPanel({ target, chat, switcher, focusMsg = null }: { target:
             {archived && <span className="tag">archived</span>}
             {!status?.busy && <TurnChip turn={status?.last_turn} projectId={isOverseer ? undefined : target.id} />}
             {target.paused && <span className="tag st-paused" title="Paused: no new Prime turns or runs; messages queue">paused</span>}
+            {chatHeldText(status?.held_until) && (
+              <span className="tag tag-usage" title="The turn waits for the Claude usage limit to reset; your messages are kept">
+                {chatHeldText(status?.held_until)}
+              </span>
+            )}
             <span className={`conn ${chat.connected ? "on" : "off"}`} title={chat.connected ? "Live" : "Disconnected — retrying"}>
               ●
             </span>
