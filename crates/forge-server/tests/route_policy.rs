@@ -161,6 +161,7 @@ const ROUTES: &[Row] = &[
     ("POST", "/projects/{id}/backlogs/{b}/reorder", [401, 403, 404, 404]),
     ("GET", "/projects/{id}/backlogs/{b}/events", [401, 404, 404, 404]),
     ("GET", "/projects/{id}/backlogs/{b}/log", [401, 404, 404, 404]),
+    ("GET", "/workspaces/resolve", [401, 200, 200, 200]),
 ];
 
 /// Status only: some routes answer with a never-ending SSE stream.
@@ -239,7 +240,7 @@ fn table_covers_every_api_route() {
             }
         }
     }
-    assert_eq!(paths.len(), 107, "number of /api routes changed: update route_policy.rs");
+    assert_eq!(paths.len(), 108, "number of /api routes changed: update route_policy.rs");
     for p in &paths {
         assert!(ROUTES.iter().any(|(_, rp, _)| rp == p), "route {p} has no row in ROUTES");
     }

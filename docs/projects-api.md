@@ -226,6 +226,17 @@ DELETE /api/projects/{id}/worktrees/{worker}/{name}[?force=true&delete_branch=fa
           abandon: deletes folder, branch (default) and the workers' sessions. 409 while runs are active, or
           for uncommitted changes / commits not in the base (the message says how many) without force.
 GET    /api/projects/{id}  also returns `worktrees: WorktreeInfo[]`.
+GET    /api/workspaces/resolve?path=<abs folder>&remote=<git url>&branch=<name>   (viewer)
+          -> { matches: [{ project, project_name, worktree: null | {id, branch, path},
+                           match: "path" | "repo_branch" | "repo", root, subdir }] }
+          Which project (and worktree) a client's folder belongs to (the VS Code extension). `path`:
+          workspaces and worktrees of non-archived projects that equal or contain it (`/` or `\`,
+          case-insensitive for Windows paths); the longest root wins, ties are all returned, `subdir`
+          is the folder below the root. Only when nothing matches by path, `remote` (https, ssh or
+          scp-like; compared as `host/org/repo`) against each workspace's `remote.origin.url`
+          (cached 60 s): roots with `branch` checked out are `repo_branch`, otherwise the project's
+          main workspace is `repo`. `root` is the absolute path on the Forge machine (`/`).
+          Matching: `crates/forge-engine/src/worktrees/resolve.rs`.
 PATCH  /api/projects/{id}  also accepts `worktree_env: {KEY: template}` (replaces the map; 400 for invalid
           names, FORGE_* names or templates that don't render). Project changes of kind `worktrees` are
           emitted on the chat stream when worktrees are added or removed.

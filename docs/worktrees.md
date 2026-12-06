@@ -87,7 +87,9 @@ removal) or removed/abandoned:
 `create_worktree(role, name, base?)`, `list_worktrees(role?)`,
 `merge_worktree(id, keep?)`, `remove_worktree(id, delete_branch?, force?)`
 (alias `abandon_worktree`), `reset_role(name, worktree?)`, `start_run(..., worktree)`.
-REST: see `docs/projects-api.md`.
+REST: see `docs/projects-api.md`. `GET /api/workspaces/resolve` maps a client's folder (path,
+or git remote + branch) to a project's workspace or worktree, for the VS Code extension
+(`worktrees/resolve.rs`).
 
 ## Merging and cleanup
 

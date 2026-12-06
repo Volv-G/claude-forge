@@ -13,6 +13,7 @@
 //! POST /api/runs/{id}/executions/cancel  {execution_id}         (operator)
 //! POST /api/runs/{id}/executions/message {execution_id, text}   (operator)
 //! GET/POST /api/users   PATCH/DELETE /api/users/{name}          (admin)
+//! GET  /api/workspaces/resolve?path=&remote=&branch=            (viewer; folder -> project/worktree)
 //! ```
 
 pub mod auth;
@@ -35,6 +36,7 @@ mod state;
 mod support;
 mod triggers_api;
 mod users_api;
+mod workspaces_api;
 
 pub(crate) use error::{err, ApiError, ApiResult};
 pub(crate) use state::AppState;
@@ -130,6 +132,7 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         .merge(backlog_api::routes())
         .merge(pins_api::routes())
         .merge(improvements_api::routes())
+        .merge(workspaces_api::routes())
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state.clone());
 

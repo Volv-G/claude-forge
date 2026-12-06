@@ -212,6 +212,7 @@ pub fn run_env(project: &Project, wt: &Worktree) -> std::result::Result<Vec<(Str
 
 mod housekeeping;
 mod manager;
+pub mod resolve;
 mod status_cache;
 
 pub use manager::WorktreeManager;
