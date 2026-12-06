@@ -142,7 +142,11 @@ project (plus one for the overseer, id `_overseer`) holds the transcript
 
 * A user message or Forge notification enters through `send_user` /
   `notify_prime` / `deliver`. `route` decides: **steer** (write it into the live
-  session) if a turn is running, else queue.
+  session) if a turn is running, else queue. `send_user_with` also takes a
+  `CodeContext` (`types/code_context.rs`: path, line ranges, selected code,
+  branch/commit, from the VS Code extension) and the place the server resolved
+  for it (workspace or worktree, its HEAD): the entry stores the question as typed
+  plus the context, Prime gets the text `CodeContext::render_for_agent` makes.
 * `turn_loop` drains the queue into a prompt and calls `run_turn` ->
   `run_attempt`: a `claude -p` invocation resuming Prime's session with Prime's
   MCP config (`mcp.json`, bearer token) and a fixed tool list. Transcript events are

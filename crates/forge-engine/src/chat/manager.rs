@@ -268,8 +268,20 @@ impl ChatManager {
 
     /// A user message for Prime: starts a turn, or steers the running one.
     pub fn send_user(self: &Arc<Self>, project: &str, text: &str, author: &str, images: Vec<ChatImage>) -> Result<Delivery> {
-        let text = text.trim();
-        anyhow::ensure!(!text.is_empty() || !images.is_empty(), "message is empty");
+        let msg = SendUser { text: text.to_string(), author: author.to_string(), images, ..Default::default() };
+        Ok(self.send_user_with(project, msg)?.delivery)
+    }
+
+    /// [`send_user`](Self::send_user) with a code context: the entry stores the question as
+    /// typed plus the context, Prime receives the text rendered from both
+    /// ([`CodeContext::render_for_agent`](crate::types::code_context::CodeContext::render_for_agent)).
+    pub fn send_user_with(self: &Arc<Self>, project: &str, msg: SendUser) -> Result<SentMessage> {
+        let SendUser { text, author, images, context, place } = msg;
+        let (text, author) = (text.trim(), author.as_str());
+        anyhow::ensure!(!text.is_empty() || !images.is_empty() || context.is_some(), "message is empty");
+        if let Some(c) = &context {
+            c.validate().map_err(anyhow::Error::msg)?;
+        }
         anyhow::ensure!(
             self.projects().get(project).is_none_or(|p| p.archived_at.is_none()),
             "the project is archived; restore it to chat with Prime"
@@ -279,20 +291,23 @@ impl ChatManager {
         let chat = self.chat(project)?;
         // Read the files before taking the lock: a busy turn may take the message.
         let loaded = self.load_images(&chat, images.clone());
-        let delivery = {
+        let rendered = context.as_ref().map(|c| c.render_for_agent(text, place.as_ref()));
+        let sent = {
             // Append under the state lock so the transcript order matches delivery.
             let mut st = chat.state.lock().unwrap();
-            let delivery = route(&mut st, Incoming::User { text, author, images: &images, loaded });
-            chat.append(LogBody::UserMessage {
+            let routed = rendered.as_deref().unwrap_or(text);
+            let delivery = route(&mut st, Incoming::User { text: routed, author, images: &images, loaded });
+            let entry = chat.append(LogBody::UserMessage {
                 text: text.to_string(),
                 author: Some(author.to_string()),
                 images,
+                context,
                 steer: delivery == Delivery::Steered,
             });
-            delivery
+            SentMessage { delivery, seq: entry.seq }
         };
         self.kick(&chat);
-        Ok(delivery)
+        Ok(sent)
     }
 
     /// Pause or resume a project: a paused one starts no Prime turns and no runs

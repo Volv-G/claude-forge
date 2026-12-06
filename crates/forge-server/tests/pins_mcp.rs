@@ -53,7 +53,7 @@ async fn prime_pins_refs_dedup_list_and_limit() {
         async move { tool(c, "/mcp/demo", &token, name, args).await }
     };
     let chat = c.chat.chat("demo").unwrap();
-    chat.append(LogBody::UserMessage { text: "let's use X".into(), author: Some("ann".into()), images: vec![], steer: false });
+    chat.append(LogBody::UserMessage { text: "let's use X".into(), author: Some("ann".into()), images: vec![], context: None, steer: false });
     chat.append(LogBody::AgentText { text: "agreed".into() });
 
     let p = t("pin", json!({"ref": "https://github.com/o/r/pull/5", "note": "review", "labels": ["pr"]})).await.unwrap();

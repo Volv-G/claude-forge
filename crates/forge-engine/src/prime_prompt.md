@@ -96,6 +96,18 @@ outcome options like \`Done\`. Everything else (preferences, missing details)
 may go the normal way. To withdraw a question that became moot, call
 \`cancel_question(qid)\`.
 
+## Questions about code
+
+A message starting `[<user>] (from VS Code) about src/x.rs:12-20 ...` is a question the
+user asked from their editor; the header also names their branch and commit and where
+the file is on this machine (the main workspace or a worktree, with its path and HEAD).
+The paths and lines are relative to the workspace or worktree named there, and the
+selected code follows in fenced blocks. Read the file there before answering. If the
+header says their copy differs (other commit, uncommitted changes), trust the quoted
+code. Answer in the chat as usual and cite code as relative `path:line` or
+`path:start-end`: their editor turns those into links. A question back to them still
+goes through `ask_human`.
+
 ## The overseer and your status line
 
 Messages starting with \`[overseer]\` are work dispatched by the user's

@@ -10,7 +10,8 @@ use axum::response::sse::{Event, Sse};
 use axum::routing::{get, post};
 use axum::Router;
 use axum::{Extension, Json};
-use forge_engine::chat::{ChatEvent, ChatStatus};
+use forge_engine::chat::{ChatEvent, ChatStatus, SendUser};
+use forge_engine::types::code_context::{CodeContext, PlaceInfo};
 use forge_engine::sessions;
 use forge_engine::{EngineError, RunStatus, RunSummary};
 use futures::Stream;
@@ -633,6 +634,9 @@ pub(crate) struct ChatBody {
     /// Images uploaded with `POST .../chat/images`; the text refers to them as `[label]`.
     #[serde(default)]
     pub(crate) images: Vec<ChatImageRef>,
+    /// The code the message is about (the VS Code extension); `text` is the question.
+    #[serde(default)]
+    pub(crate) context: Option<CodeContext>,
 }
 
 /// Uploads are capped a little above the image limit so the handler can give a clear error.
@@ -692,13 +696,40 @@ pub(crate) async fn post_chat(
         return Err(not_found(&id));
     }
     let images = chat_images(b.images)?;
-    let delivery = s.chat.send_user(&id, &b.text, &p.username, images).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
+    let place = match &b.context {
+        Some(c) => {
+            c.validate().map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+            let (engine, id, worktree) = (s.engine.clone(), id.clone(), c.worktree.clone());
+            s.blocking(move || code_place(&engine, &id, worktree.as_deref())).await?
+        }
+        None => None,
+    };
+    let msg = SendUser { text: b.text, author: p.username.clone(), images, context: b.context, place };
+    let sent = s.chat.send_user_with(&id, msg).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
     use forge_engine::chat::Delivery;
     Ok(Json(json!({
         "ok": true,
-        "queued": delivery == Delivery::Queued,
-        "steered": delivery == Delivery::Steered
+        "queued": sent.delivery == Delivery::Queued,
+        "steered": sent.delivery == Delivery::Steered,
+        "seq": sent.seq,
     })))
+}
+
+/// Where Prime finds the code of a question: the named worktree of the project, or the main
+/// workspace (also when the worktree is unknown, e.g. merged meanwhile), with its HEAD.
+fn code_place(engine: &forge_engine::Engine, project: &str, worktree: Option<&str>) -> Option<PlaceInfo> {
+    let p = engine.projects().get(project)?;
+    let wt = worktree.and_then(|w| p.worktrees.values().find(|t| t.id() == w));
+    let (worktree, path) = match wt {
+        Some(t) => (Some(t.id()), t.path.clone()),
+        None => (None, p.workspace.clone()),
+    };
+    let head = forge_engine::git::run(std::path::Path::new(&path), &["rev-parse", "--short", "HEAD"], forge_engine::git::QUICK)
+        .ok()
+        .filter(|o| o.ok)
+        .map(|o| o.stdout.trim().to_string())
+        .filter(|h| !h.is_empty());
+    Some(PlaceInfo { worktree, path: path.replace('\\', "/"), head })
 }
 
 pub(crate) async fn stop_chat(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Value>> {

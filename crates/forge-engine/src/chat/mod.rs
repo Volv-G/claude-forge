@@ -235,6 +235,26 @@ pub enum Delivery {
     Queued,
 }
 
+/// A user message for Prime with everything it can carry ([`ChatManager::send_user_with`]).
+#[derive(Debug, Clone, Default)]
+pub struct SendUser {
+    /// The message as typed (stored as it is; Prime gets it rendered with `context`).
+    pub text: String,
+    pub author: String,
+    pub images: Vec<ChatImage>,
+    /// The code the message is about.
+    pub context: Option<crate::types::code_context::CodeContext>,
+    /// Where Prime finds that code (resolved by the caller, which knows the worktrees).
+    pub place: Option<crate::types::code_context::PlaceInfo>,
+}
+
+/// What [`ChatManager::send_user_with`] did: the delivery and the transcript entry's `seq`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SentMessage {
+    pub delivery: Delivery,
+    pub seq: u64,
+}
+
 mod delivery;
 mod images;
 mod manager;

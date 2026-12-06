@@ -63,7 +63,10 @@ impl ChatManager {
                     .rev()
                     .filter_map(|e| match &e.body {
                         LogBody::AgentText { text } => Some(format!("[you] {}", truncate(text.trim(), 400))),
-                        LogBody::UserMessage { text, author, .. } => Some(format!("[{}] {}", author.as_deref().unwrap_or("user"), truncate(text.trim(), 400))),
+                        LogBody::UserMessage { text, author, context, .. } => {
+                            let about = context.as_ref().map(|c| format!("(about {}) ", c.refs().join(", "))).unwrap_or_default();
+                            Some(format!("[{}] {about}{}", author.as_deref().unwrap_or("user"), truncate(text.trim(), 400)))
+                        }
                         LogBody::ToolUse { name, .. } => Some(format!("[you called {name}]")),
                         LogBody::Notice { text, .. } => Some(format!("[forge] {}", truncate(text.trim(), 200))),
                         _ => None,

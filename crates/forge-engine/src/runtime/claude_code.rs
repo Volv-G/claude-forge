@@ -323,7 +323,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                     return Err(AgentError::Failed(format!("failed to send prompt: {e}")));
                 }
                 let _ = w.flush().await;
-                sink.log(LogBody::UserMessage { text: req.prompt.clone(), author: None, images: vec![], steer: false });
+                sink.log(LogBody::UserMessage { text: req.prompt.clone(), author: None, images: vec![], context: None, steer: false });
             }
 
             let mut reader = BufReader::new(stdout);
@@ -353,7 +353,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     let line = user_message_with_images(&msg.text, &msg.images) + "\n";
                                     if w.write_all(line.as_bytes()).await.is_ok() {
                                         let _ = w.flush().await;
-                                        sink.log(LogBody::UserMessage { text: msg.text, author: None, images: vec![], steer: true });
+                                        sink.log(LogBody::UserMessage { text: msg.text, author: None, images: vec![], context: None, steer: true });
                                     } else {
                                         sink.log(LogBody::System { text: "could not deliver message: session input is closed".into() });
                                     }
@@ -503,7 +503,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     for msg in late {
                                         let line = user_message_with_images(&msg.text, &msg.images) + "\n";
                                         if w.write_all(line.as_bytes()).await.is_ok() {
-                                            sink.log(LogBody::UserMessage { text: msg.text, author: None, images: vec![], steer: true });
+                                            sink.log(LogBody::UserMessage { text: msg.text, author: None, images: vec![], context: None, steer: true });
                                         } else {
                                             sink.log(LogBody::System { text: "could not deliver message: session input is closed".into() });
                                         }

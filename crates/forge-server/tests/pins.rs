@@ -43,7 +43,7 @@ async fn project_pins_crud_dedup_and_guards() {
 
     // A chat message via its deep link gets the author and excerpt.
     let chat = c.chat.chat(&id).unwrap();
-    let m = chat.append(LogBody::UserMessage { text: "decision: ship it".into(), author: Some("ann".into()), images: vec![], steer: false });
+    let m = chat.append(LogBody::UserMessage { text: "decision: ship it".into(), author: Some("ann".into()), images: vec![], context: None, steer: false });
     let r = call_as(op.clone(), "POST", base.clone(), Some(json!({"ref": format!("https://forge.example/#/projects/{id}?msg={}", m.seq), "labels": ["decision", "x"]}))).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     assert_eq!(r.body["title"], "ann: decision: ship it");

@@ -494,6 +494,10 @@ pub enum LogBody {
         /// Images pasted into a chat message; the text refers to them as `[label]`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<ChatImage>,
+        /// The code the message is about (a question from the VS Code extension); `text` is
+        /// the question as typed, Prime got it rendered with this context.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<crate::types::code_context::CodeContext>,
         /// Delivered into a turn that was already running (chat steer).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         steer: bool,

@@ -123,6 +123,25 @@ these changes/additions to the body union:
   (run finished, events, answers, deploy outcome...) take the same path: steered into the
   running turn (keeping their `[forge]` / `[event ...]` prefixes), queued for the next turn only
   if the turn is finishing, and queued again if the turn never answered them.
+  Also optional `context: CodeContext`: the code the message is about (a question from the
+  VS Code extension); `text` is then the question as typed, and Prime received it rendered
+  with the context: `[author] (from VS Code) about `path:12-20` (lang), branch `b` @ sha[,
+  uncommitted local changes]; in worktree `w` | the main workspace (<abs path>, HEAD sha)`,
+  the question, and one fenced block per range (see `types/code_context.rs`).
+
+  ```ts
+  interface CodeContext {
+    source: "vscode";
+    path: string;              // relative to the workspace/worktree root, `/` separators, no `.`/`..`
+    ranges?: CodeRange[];      // omitted/empty: the whole file; at most 20
+    language?: string;         // editor language id, [A-Za-z0-9_+.-]{1,64}
+    branch?: string; commit?: string;  // the user's checkout (<= 200 chars each)
+    dirty?: boolean;           // the file has uncommitted changes on the user's side
+    worktree?: string;         // the Forge worktree id the client resolved its folder to
+  }
+  interface CodeRange { start_line: number; end_line: number; code?: string; truncated?: boolean }
+  // 1-based inclusive lines; at most 64 KiB of `code` in total
+  ```
 * `{ kind: "notice", text, level: "info" | "success" | "warning" | "error", run_id?: string, steer?: boolean }`
   (`steer: true`: reports a Forge message delivered into Prime's running turn)
   — Forge progress lines: node/iteration finished, run finished, errors.
@@ -277,7 +296,12 @@ GET    /api/projects/{id}/chat/events        SSE:
                             (stored state changed: workers defined/changed/removed or busy flag flipped,
                              pipelines saved/deleted, settings/archive/Prime session; only emitted on real
                              changes, whoever made them: MCP tools, REST, or the engine. Re-fetch the project.)
-POST   /api/projects/{id}/chat {text, images?: [{label, file}]} -> { ok, queued, steered }   (prime_role)
+POST   /api/projects/{id}/chat {text, images?: [{label, file}], context?: CodeContext}
+          -> { ok, queued, steered, seq }   (prime_role)
+          `seq` is the new `user_message` entry's (deep link `#/projects/{id}?msg={seq}`).
+          `context` (see `user_message` above) is validated (400 when invalid; then `text` may be
+          empty); its `worktree` is looked up in the project, an unknown one (merged meanwhile)
+          falls back to the main workspace. Forge adds that place's path and HEAD for Prime.
           steered=true: Prime was busy and the message went into the running turn (prefixed
           `[author] (sent while you were working)`); queued=true: Prime was busy but the turn
           was finishing, so it waits for the next turn. Both false: a new turn started. A message

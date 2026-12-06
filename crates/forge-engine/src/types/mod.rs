@@ -3,6 +3,7 @@
 //! produce them. Each type is re-exported from the module it used to live in.
 
 pub mod cleanup;
+pub mod code_context;
 pub mod events;
 pub mod knowledge;
 pub mod models;

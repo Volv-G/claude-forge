@@ -252,7 +252,7 @@ fn set_running(e: &Env, id: &str, recovery: bool) {
 async fn restart_recovery_marks_interrupted_and_reprompts_once() {
     let e = env("recover");
     let chat = e.mgr.chat(&e.project).unwrap();
-    chat.append(LogBody::UserMessage { text: "deploy it".into(), author: Some("ann".into()), images: vec![], steer: false });
+    chat.append(LogBody::UserMessage { text: "deploy it".into(), author: Some("ann".into()), images: vec![], context: None, steer: false });
     chat.append(LogBody::AgentText { text: "Building first.".into() });
     set_running(&e, &e.project, false);
     e.fake.script(vec![end_turn_call(&e, &e.project, json!({"status": "done", "summary": "checked, finished"}))]);
@@ -510,4 +510,47 @@ async fn cancelled_worker_turn_is_interrupted_not_unfinished_and_raises_no_notic
     assert!(!notices.iter().any(|t| t.contains("end_turn")), "{notices:?}");
     let overseer: Vec<String> = e.mgr.entries(OVERSEER_ID).map(|x| x.1).unwrap_or_default().into_iter().map(|x| format!("{:?}", x.body)).collect();
     assert!(!overseer.iter().any(|t| t.contains("without end_turn")), "{overseer:?}");
+}
+
+#[tokio::test]
+async fn code_context_is_stored_on_the_entry_and_rendered_for_prime() {
+    use crate::chat::SendUser;
+    use crate::types::code_context::{CodeContext, CodeRange, CodeSource, PlaceInfo};
+    let e = env("codectx");
+    let context = CodeContext {
+        source: CodeSource::Vscode,
+        path: "src/retry.rs".into(),
+        ranges: vec![CodeRange { start_line: 12, end_line: 14, code: Some("retry();\nretry();\n".into()), truncated: false }],
+        language: Some("rust".into()),
+        branch: Some("main".into()),
+        commit: Some("1a2b3c4".into()),
+        dirty: false,
+        worktree: None,
+    };
+    let place = PlaceInfo { worktree: None, path: "C:/work/demo-app".into(), head: Some("1a2b3c4".into()) };
+    let msg = SendUser { text: "  Why twice?  ".into(), author: "ann".into(), context: Some(context.clone()), place: Some(place), ..Default::default() };
+    let sent = e.mgr.send_user_with(&e.project, msg).unwrap();
+    until("turn end", || finished(&e, &e.project)).await;
+    // The entry: the question as typed (trimmed), the context, and the seq returned.
+    let entries = e.mgr.entries(&e.project).unwrap().1;
+    let entry = entries.iter().find(|x| x.seq == sent.seq).expect("entry with the returned seq");
+    match &entry.body {
+        LogBody::UserMessage { text, context: Some(c), author, .. } => {
+            assert_eq!(text, "Why twice?");
+            assert_eq!(c, &context);
+            assert_eq!(author.as_deref(), Some("ann"));
+        }
+        other => panic!("not a user message with context: {other:?}"),
+    }
+    // Prime's prompt: the rendered header with the place, the question and the code.
+    let prompt = e.fake.prompts().join("\n");
+    assert!(prompt.contains("[ann] (from VS Code) about `src/retry.rs:12-14` (rust), branch `main` @ 1a2b3c4; in the main workspace (C:/work/demo-app, HEAD 1a2b3c4)"), "{prompt}");
+    assert!(prompt.contains("Why twice?\n`src/retry.rs:12-14`:\n```rust\nretry();\nretry();\n```"), "{prompt}");
+    // Invalid contexts are refused; a context alone (no question) is a message.
+    let mut bad = context.clone();
+    bad.path = "../secret".into();
+    let msg = SendUser { text: "q".into(), author: "ann".into(), context: Some(bad), ..Default::default() };
+    assert!(e.mgr.send_user_with(&e.project, msg).is_err());
+    let msg = SendUser { text: String::new(), author: "ann".into(), context: Some(context), ..Default::default() };
+    assert!(e.mgr.send_user_with(&e.project, msg).is_ok());
 }

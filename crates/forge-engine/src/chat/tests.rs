@@ -59,6 +59,8 @@ fn prompts_tell_prime_to_delegate_and_overseer_stays_consistent() {
     assert!(PRIME_PROMPT.contains("run_worker"));
     assert!(PRIME_PROMPT.contains("## Delegate, don't do"));
     assert!(PRIME_PROMPT.contains("keep your own context lean"));
+    // The header CodeContext::render_for_agent writes is the one the prompt explains.
+    assert!(PRIME_PROMPT.contains("## Questions about code") && PRIME_PROMPT.contains("(from VS Code) about"));
     // run_worker is also in the tools list
     let tools = PRIME_PROMPT.split("## Tools (Forge MCP)").nth(1).unwrap();
     assert!(tools.contains("`run_worker`"));
@@ -161,9 +163,9 @@ fn cancelled_turn_drops_steers() {
 
 #[test]
 fn steer_flag_serialization() {
-    let steered = serde_json::to_value(LogBody::UserMessage { text: "x".into(), author: None, images: vec![], steer: true }).unwrap();
+    let steered = serde_json::to_value(LogBody::UserMessage { text: "x".into(), author: None, images: vec![], context: None, steer: true }).unwrap();
     assert_eq!(steered["steer"], true);
-    let plain = serde_json::to_value(LogBody::UserMessage { text: "x".into(), author: None, images: vec![], steer: false }).unwrap();
+    let plain = serde_json::to_value(LogBody::UserMessage { text: "x".into(), author: None, images: vec![], context: None, steer: false }).unwrap();
     assert!(plain.get("steer").is_none());
     let old: LogBody = serde_json::from_value(json!({"kind": "user_message", "text": "x"})).unwrap();
     assert!(matches!(old, LogBody::UserMessage { steer: false, .. }));

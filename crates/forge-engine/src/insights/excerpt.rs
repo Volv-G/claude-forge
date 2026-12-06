@@ -146,7 +146,7 @@ mod tests {
         assert!(render(&entries, None, &redact).contains("#30 "));
         assert_eq!(render(&entries, Some(999), &redact), "");
         // images and other bodies are not rendered
-        let imgs = vec![e(1, LogBody::UserMessage { text: "see [image-1]".into(), author: None, images: vec![], steer: false })];
+        let imgs = vec![e(1, LogBody::UserMessage { text: "see [image-1]".into(), author: None, images: vec![], context: None, steer: false })];
         assert!(render(&imgs, None, &redact).contains("see [image-1]"));
     }
 }
