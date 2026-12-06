@@ -41,6 +41,18 @@ nodes:
     ("bad-msg", "name: bad-msg\ninputs:\n  - {name: msg, type: string, default: \"\"}\nnodes:\n  t:\n    task: {shell: bash, script: 'exit 3'}\n"),
     ("bad", "name: bad\nnodes:\n  t:\n    task: {shell: bash, script: 'exit 3'}\n"),
     ("exhausted", "name: exhausted\nnodes:\n  t:\n    task: {shell: bash, script: 'printf false > \"$FORGE_OUTPUT_DONE\"'}\n    outputs: [{name: done, type: boolean}]\noutput_values: {done: t.done}\n"),
+    ("reviewed", "name: reviewed
+inputs:
+  - {name: file, type: string, default: r.txt}
+nodes:
+  t:
+    task: {shell: bash, script: 'echo hi > \"{{ inputs.file }}\"; git add -A; git -c user.name=T -c user.email=t@e.com commit -qm \"add {{ inputs.file }}\"'}
+    inputs: {file: pipeline.file}
+  human:
+    human_review: {title: 'review {{ inputs.file }}'}
+    inputs: {file: pipeline.file, after: t.exit_code}
+output_values: {decision: human.decision}
+"),
 ];
 
 fn fixture(tag: &str) -> Fx {
@@ -619,6 +631,48 @@ async fn ask_waits_for_the_decision_and_dependents_wait_with_it() {
     // Only waiting items with a worktree can be merged or kept.
     conflict(d.mutate(Op::Merge("a".into()), None, "u"));
     conflict(d.mutate(Op::Keep("b".into()), None, "u"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_waiting_for_review_frees_its_slot_and_an_approval_merges_it() {
+    use crate::reviews::{Decision, ReviewStatus};
+    let fx = fixture_in("review", true);
+    let mut d = driver(&fx, "main", vec![wt_item("a", "reviewed", "a.txt", &[], MergePolicy::Ask), pipeline_item("b", "ok", &[])]);
+    d.b.settings.max_concurrency = 1;
+    d.b.settings.human_review = Some(crate::types::review::ReviewPolicy::UntilWaived);
+    d.settle();
+    assert_eq!((status(&d, "a"), status(&d, "b")), (ItemStatus::Running, ItemStatus::Queued));
+    let run_id = d.b.items["a"].last_attempt().and_then(|a| a.run_id.clone()).unwrap();
+    assert_eq!(fx.engine.get_run(&run_id).unwrap().backlog_item.as_deref(), Some("main/a"));
+    // The review opens (the backlog's policy) and the run parks.
+    let mut review = None;
+    for _ in 0..600 {
+        review = fx.engine.reviews().list("demo").into_iter().find(|r| r.status == ReviewStatus::Open && r.question.is_some());
+        if review.is_some() && fx.engine.get_run(&run_id).unwrap().parked.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let r = review.expect("a review");
+    assert_eq!(r.policy.source, crate::types::review::PolicySource::Backlog("main".into()));
+    assert_eq!((r.backlog_item.as_deref(), r.merges), (Some("main/a"), true));
+    let q = fx.engine.questions().get("demo", r.question.as_deref().unwrap()).unwrap();
+    assert_eq!(q.options, ["Approve (merges)", "Approve — no more reviews for backlog `main`", "Request changes"]);
+    // Waiting for the review: `a` keeps its checkout but frees the concurrency slot for `b`.
+    d.reconcile();
+    d.settle();
+    assert_eq!(d.b.items["a"].awaiting_review.as_deref(), Some(r.id.as_str()));
+    assert_eq!((status(&d, "a"), status(&d, "b")), (ItemStatus::Running, ItemStatus::Running));
+    // Approving going forward waives the backlog (through the hooks) and merges without asking.
+    let rev = fx.mgr.shared.store.load("demo", "main").unwrap().rev;
+    fx.engine.decide_review("demo", &r.id, Decision::ApproveForward, None, "alice", "web").unwrap();
+    let stored = fx.mgr.shared.store.load("demo", "main").unwrap();
+    assert_eq!((stored.settings.human_review, stored.rev > rev), (Some(crate::types::review::ReviewPolicy::Never), true));
+    d.b.settings.human_review = stored.settings.human_review;
+    drive(&fx, &mut d, |d| d.b.items["a"].status == ItemStatus::Succeeded && d.b.items["b"].status == ItemStatus::Succeeded).await;
+    assert_eq!(d.b.items["a"].question, None, "no merge question after an approved review");
+    assert!(fx.root.join("ws").join("a.txt").is_file(), "merged into main");
+    assert_eq!(d.b.items["a"].awaiting_review, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

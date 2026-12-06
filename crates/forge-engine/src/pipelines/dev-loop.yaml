@@ -11,6 +11,10 @@ description: >
   unset ones are auto-detected); the project's lint command runs after the
   build. An agent only picks the test command when neither gives one; with no
   build and no lint command the build step is skipped.
+  Then, if the human review policy asks for it (`human_review`, else the
+  backlog's or the project's; default never), a person reviews the change (in
+  VS Code or Forge): their requested changes loop back into the coder like the
+  other feedback, with a fresh agent budget.
 inputs:
   - { name: task, type: string, description: "What to build or fix" }
   - name: test_command
@@ -20,6 +24,10 @@ inputs:
   - name: build_command
     type: string
     description: "Optional shell command (bash) that compiles the project and exits 0 on success (e.g. `cargo build --workspace --tests`, `npm run build`); empty = the project's toolchain build command, else no separate build step"
+    default: ""
+  - name: human_review
+    type: string
+    description: "Human review of the change once it is approved and green: always | until_waived | never; empty = inherit (the backlog's, then the project's setting; default never)"
     default: ""
 nodes:
   commands:
@@ -85,12 +93,13 @@ nodes:
       given: given_cmd.command
       found: find_cmd.command
   work:
-    any: { max_activations: 8 }
+    any: { max_activations: 8, exempt: [human], max_exempt: 20 }
     inputs:
       start: pipeline.task
       review: needs_fix.comments
       build: build_red.report
       tests: tests_red.report
+      human: human.feedback
   code:
     agent:
       role: coder
@@ -99,8 +108,9 @@ nodes:
         Round {{ inputs.round }}. Input from `{{ inputs.source }}`:
         {{ inputs.feedback }}
         If the input is from `start`, it is the task itself: implement it. Otherwise it is
-        feedback from the reviewer (`review`), the build (`build`, the tail of its output) or the
-        test run (`tests`, the tail of its output): address it.
+        feedback from the reviewer (`review`), the build (`build`, the tail of its output), the
+        test run (`tests`, the tail of its output) or a person who reviewed the change (`human`):
+        address it (feedback from a person: address every point, and reply to each in your summary).
         Only write code. Do NOT run full builds or the test suite: the pipeline builds and runs the
         tests right after you finish and sends you any failure. At most run a fast check when you
         need one ({{ inputs.checks }}). {{ inputs.format }}
@@ -230,7 +240,7 @@ nodes:
     outputs:
       - { name: primary, type: boolean }
       - { name: report, type: string }
-  done:
+  checks_ok:
     display_name: "approved + green?"
     if:
       shell: bash
@@ -240,8 +250,33 @@ nodes:
       green: tests_red.negative
     outputs:
       - { name: primary, type: boolean }
+  human:
+    display_name: "human review"
+    human_review:
+      subject: change
+      title: "{{ inputs.task }}"
+      summary: |
+        Coder: {{ inputs.coder }}
+
+        Reviewer agent: {{ inputs.reviewer }}
+    inputs:
+      enabled: checks_ok.primary
+      policy: { from: pipeline.human_review, required: false, default: "" }
+      task: pipeline.task
+      coder: code.result
+      reviewer: review.comments
+  done:
+    display_name: "done?"
+    if:
+      shell: bash
+      script: echo true > "$FORGE_OUTPUT_PRIMARY"
+    inputs:
+      ok: human.approved
+    outputs:
+      - { name: primary, type: boolean }
 output_values:
   done: done.primary
+  human_review: human.decision
   rounds: work.count
   review: review.comments
   build: build.report

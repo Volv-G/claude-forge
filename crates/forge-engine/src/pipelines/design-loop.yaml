@@ -1,27 +1,38 @@
 name: design-loop
-description: Designer drafts a design, design reviewer reviews, loop until approved (optional graph-style design page only when make_page is true)
+description: >
+  Designer drafts a design, design reviewer reviews, loop until approved. Then, if
+  the human review policy asks for it (`human_review`, else the backlog's or the
+  project's; default never), a person reviews the design document (in VS Code or
+  Forge): their requested changes go back to the designer (and the design reviewer)
+  with a fresh agent budget. `approved` is always a boolean once the loop ends.
+  Optionally a graph-style design page, only when make_page is true.
 inputs:
   - { name: request, type: string }
   - { name: make_page, type: boolean, default: false }
   - { name: doc_path, type: string, default: "" }
+  - name: human_review
+    type: string
+    description: "Human review of the approved design: always | until_waived | never; empty = inherit (the backlog's, then the project's setting; default never)"
+    default: ""
 nodes:
   round:
-    any: { max_activations: 4 }
+    any: { max_activations: 6, exempt: [human], max_exempt: 20 }
     inputs:
       start: pipeline.request
       feedback: revise.result
+      human: human.feedback
   draft:
     agent:
       role: designer
       prompt: |
         Round {{ inputs.round }}.
-        {{ inputs.round == 1 && 'Design this request:' || 'Revise your design to address the design review below. Return the complete updated design.' }}
+        {{ inputs.source == 'start' && 'Design this request:' || '' }}{{ inputs.source == 'feedback' && 'Revise your design to address the design review below. Return the complete updated design.' || '' }}{{ inputs.source == 'human' && 'A person reviewed your design and asked for changes: revise the design to address every point below. Return the complete updated design.' || '' }}
 
-        {{ inputs.round == 1 && inputs.request || inputs.feedback }}
+        {{ inputs.source == 'start' && inputs.request || inputs.feedback }}
 
         {{ inputs.doc_path != '' && 'Write the design document to ' || '' }}{{ inputs.doc_path }}
         Do NOT create or update interactive pages in this step.
-    inputs: { round: round.count, request: pipeline.request, feedback: round.value, doc_path: pipeline.doc_path }
+    inputs: { round: round.count, source: round.source, request: pipeline.request, feedback: round.value, doc_path: pipeline.doc_path }
   review:
     agent:
       role: design-reviewer
@@ -46,11 +57,38 @@ nodes:
       role: designer
       prompt: "Design review (not approved):\n{{ inputs.comments }}\n\nAcknowledge each point briefly (accept or push back, with reasons); the next round will ask for the full revised design."
     inputs: { enabled: ok.negative, comments: review.comments }
+  human:
+    display_name: "human review"
+    human_review:
+      subject: document
+      document: "{{ inputs.doc_path }}"
+      content: "{{ inputs.design }}"
+      title: "Design: {{ inputs.request }}"
+      summary: "Design reviewer: {{ inputs.comments }}"
+    inputs:
+      enabled: ok.primary
+      policy: { from: pipeline.human_review, required: false, default: "" }
+      doc_path: pipeline.doc_path
+      design: draft.result
+      request: pipeline.request
+      comments: review.comments
+  verdict:                                   # how the loop ended, exactly once
+    display_name: "loop ended"
+    any: { max_activations: 1 }
+    inputs: { yes: human.approved, gave_up: human.given_up, exhausted: round.exhausted }
+  final:                                     # always a boolean
+    display_name: "design approved?"
+    task:
+      shell: bash
+      env: { SRC: "{{ inputs.source }}" }
+      script: 'if [ "$SRC" = "yes" ]; then echo true; else echo false; fi > "$FORGE_OUTPUT_APPROVED"'
+    inputs: { source: verdict.source }
+    outputs: [{ name: approved, type: boolean }]
   page_gate:
     if:
       shell: bash
       script: 'echo "{{ inputs.make }}" > "$FORGE_OUTPUT_PRIMARY"'
-    inputs: { make: pipeline.make_page, after: ok.primary }
+    inputs: { make: pipeline.make_page, after: human.approved }
     outputs: [{ name: primary, type: boolean }]
   page:
     agent:
@@ -60,7 +98,9 @@ nodes:
     inputs: { enabled: page_gate.primary }
 output_values:
   design: draft.result
-  approved: review.approved
+  approved: final.approved
+  human_review: human.decision
+  human_comments: human.comments
   review: review.comments
   rounds: round.count
   page: page.result

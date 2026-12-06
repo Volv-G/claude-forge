@@ -121,8 +121,12 @@ pub fn plan(b: &Backlog, env: &Env) -> Vec<Effect> {
     let mut running = 0u32;
     let mut lanes: BTreeMap<&str, u32> = BTreeMap::new();
     for i in b.items.values().filter(|i| i.status.occupies_checkout()) {
-        running += 1;
         occupied.insert(checkout_of(b, i), format!("#{} in backlog {}", i.id, b.id));
+        // Waiting for a human review: its checkout stays busy, its concurrency and lane slot are free.
+        if i.awaiting_review.is_some() && i.status == ItemStatus::Running {
+            continue;
+        }
+        running += 1;
         if let Some(l) = &i.lane {
             *lanes.entry(l).or_default() += 1;
         }

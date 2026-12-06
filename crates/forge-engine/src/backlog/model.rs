@@ -270,6 +270,10 @@ pub struct Item {
     /// attempt whose work was being merged. Their cost counts toward the budget.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resolutions: Vec<Attempt>,
+    /// The item's run is parked on a human review (its id, e.g. `R3`): the item keeps its
+    /// checkout but doesn't count toward `max_concurrency` or its lane (docs/design/human-review.md 8.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting_review: Option<String>,
     #[serde(default)]
     pub outputs: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]

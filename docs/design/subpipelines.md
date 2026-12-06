@@ -177,55 +177,45 @@ Embedded next to `dev-loop` and `design-loop` (`crates/forge-engine/src/pipeline
 ```yaml
 name: feature
 description: >
-  Design first, then build: design-loop (designer + design reviewer until approved),
-  optionally a human approval of the design, then dev-loop (coder, reviewer, build and
-  tests until done) with the approved design as the task.
+  Design first, then build: design-loop (designer + design reviewer until approved,
+  then a human review of the design when the policy asks for one), then dev-loop
+  (coder, reviewer, build and tests until done, then a human review of the change
+  when the policy asks for one) with the approved design as the task.
 inputs:
   - { name: request, type: string, description: "The feature to design and build" }
   - { name: doc_path, type: string, description: "Where the designer writes the design doc (in the run's workspace/worktree)" }
-  - { name: approve_design, type: boolean, default: false, description: "Ask a human to approve the design before building" }
+  - { name: human_review, type: string, default: "", description: "Human reviews of the design and of the change: always | until_waived | never; empty = inherit (the backlog's, then the project's setting; default never)" }
+  - { name: approve_design, type: boolean, default: false, description: "Kept for compatibility: true = until_waived for the design review when human_review is empty" }
   - { name: test_command, type: string, optional: true, description: "Overrides dev-loop's own test command; unset = dev-loop's default" }
 outputs:                                                  # typed, so backlog's success_when default (outputs.done) applies
   - { name: done, type: boolean }
   - { name: doc_path, type: string }
   - { name: design_approved, type: boolean }
-  - { name: human_approved, type: boolean, optional: true }
+  - { name: human_approved, type: string, optional: true, description: "The human decision on the design (approved, approved_forward, skipped, ...)" }
   - { name: design_rounds, type: integer }
   - { name: dev_rounds, type: integer, optional: true }
   - { name: review, type: string, optional: true }
 nodes:
+  design_policy:
+    display_name: "design review policy"
+    task:
+      shell: bash
+      env: { P: "{{ inputs.p }}", A: "{{ inputs.a }}" }
+      script: 'if [ -n "$P" ]; then printf %s "$P"; elif [ "$A" = "true" ]; then printf until_waived; fi > "$FORGE_OUTPUT_POLICY"'
+    inputs: { p: pipeline.human_review, a: pipeline.approve_design }
+    outputs: [{ name: policy, type: string, optional: true }]
   design:
     pipeline: design-loop
     display_name: design
-    inputs: { request: pipeline.request, doc_path: pipeline.doc_path }
-  design_ok:                               # stop here unless the design reviewer approved
+    inputs:
+      request: pipeline.request
+      doc_path: pipeline.doc_path
+      human_review: { from: design_policy.policy, required: false, default: "" }
+  design_ok:                               # stop here unless the design was approved
     display_name: "design approved?"
     if: { shell: bash, env: { A: "{{ inputs.approved }}" }, script: 'echo "$A" > "$FORGE_OUTPUT_PRIMARY"' }
     inputs: { approved: design.approved }
     outputs: [{ name: primary, type: boolean }]
-  need_human:                              # primary = approve_design (only after an approved design)
-    display_name: "human approval wanted?"
-    if: { shell: bash, env: { H: "{{ inputs.h }}" }, script: 'echo "$H" > "$FORGE_OUTPUT_PRIMARY"' }
-    inputs: { h: pipeline.approve_design, after: design_ok.primary }
-    outputs: [{ name: primary, type: boolean }]
-  approve:                                 # a small agent whose only job is a blocking ask_human
-    display_name: "human approval"
-    agent:
-      model: haiku
-      prompt: |
-        Ask the user with the ask_human tool (blocking, options: approve, reject) whether the design in
-        `{{ inputs.doc_path }}` may be implemented. Summary of the design review: {{ inputs.review }}
-        Return approved (true only for "approve") and the user's comments.
-    inputs: { doc_path: pipeline.doc_path, review: design.review, gate: need_human.primary }
-    outputs: [{ name: approved, type: boolean }, { name: comments, type: string }]
-  human_ok:
-    display_name: "approved by human?"
-    if: { shell: bash, env: { A: "{{ inputs.a }}" }, script: 'echo "$A" > "$FORGE_OUTPUT_PRIMARY"' }
-    inputs: { a: approve.approved }
-    outputs: [{ name: primary, type: boolean }]
-  go:                                      # either path starts the build, at most once
-    any: { max_activations: 1 }
-    inputs: { auto: need_human.negative, human: human_ok.primary }
   compose:                                 # the dev-loop task, built from the request and the design doc
     display_name: "task for dev-loop"
     task:
@@ -239,8 +229,8 @@ nodes:
     inputs:
       doc_path: pipeline.doc_path
       request: pipeline.request
-      comments: { from: approve.comments, required: false, default: "" }
-      start: go.value
+      comments: { from: design.human_comments, required: false, default: "" }
+      start: design_ok.primary
     outputs: [{ name: task, type: string }]
   dev:
     pipeline: dev-loop
@@ -248,11 +238,13 @@ nodes:
     inputs:
       task: compose.task
       test_command: { from: pipeline.test_command, required: false }   # unset -> left out -> dev-loop's own default
+      # human_review isn't wired (older project copies of dev-loop don't have it): a review step
+      # without its own policy inherits this run's `human_review` argument.
 output_values:
   done: dev.done
   doc_path: pipeline.doc_path
   design_approved: design.approved
-  human_approved: approve.approved
+  human_approved: design.human_review
   design_rounds: design.rounds
   dev_rounds: dev.rounds
   review: dev.review
@@ -262,11 +254,9 @@ output_values:
 
 - **The design travels as a file,** not as text in a wire. The designer writes `doc_path` in the run's workspace or worktree, and the dev-loop coder reads it. That avoids large prompt inputs (and Windows' 32 KB environment limit on env-passed text; `compose` uses `stdin`). `doc_path` is therefore a required input of `feature`.
 - **Paths:**
-  - **Design not approved** after the design loop's rounds: `design_ok` is negative, so everything downstream is skipped. `done` is `null` and `design_approved` is false; a backlog's `success_when` treats this as failure.
-    *As built (step 7):* the built-in design-loop doesn't return `approved: false` after its last round; its `round` guard fails the child run. The `design` node then fails, `design_ok` and everything after it are skipped, and the `feature` run fails with nothing built (`done` and `design_approved` unset). The outcome for a backlog is the same. Wiring `round.exhausted` in design-loop would give the path above; that is a change to design-loop, not to `feature`.
-  - **`approve_design: false`:** `need_human.negative` fires `go`.
-  - **`approve_design: true`:** `approve` asks; approve → `human_ok.primary` fires `go`; reject → skipped, so `done` is `null`, `human_approved` is false, and the comments are in `approve`'s outputs.
-- **The human approval** is an agent node because `ask_human` is an agent tool. It has no project role and uses `haiku`, so the cost is a few cents. Its question appears in the parent run's questions and in the project's question dialog like any run question. A dedicated `ask` node kind would avoid the agent but is out of scope (section 9).
+  - **Design not approved** after the design loop's rounds: design-loop ends with `approved: false` (its `round.exhausted` is wired into a `verdict` node), `design_ok` is negative, so everything downstream is skipped. The run succeeds with `done` `null` and `design_approved` false; a backlog's `success_when` treats this as failure.
+  - **The human review of the design** is design-loop's `human_review` step (see [human-review.md](human-review.md)), after the design reviewer approved. `design_policy` gives it the run's `human_review`, or `until_waived` when only `approve_design: true` is set (kept for compatibility); empty = the backlog's or the project's policy (default never: the step is skipped and `human_approved` is `skipped`). Approve → `design_ok` and the build, with the reviewer's message in `compose`; request changes → back to the designer (and the design reviewer), never a rejection; an unanswered review keeps waiting, also across restarts.
+- **The human review of the change** is dev-loop's own `human_review` step. `feature` doesn't wire its `human_review` input (older project copies of dev-loop don't have it): a review step without a policy of its own inherits the nearest ancestor run's `human_review` argument. Approving the design going forward under a run-level policy waives the whole run family, so the code review is skipped too.
 - **Inputs pass through to dev-loop's defaults:** `test_command` is optional with no default and wired with `required: false`. When the user doesn't give one, it is left out of the child's arguments (section 3.1), so **dev-loop's own default** applies. In a project with its own dev-loop copy, that is the copy's project-specific test command. An explicit value, even `""` (which makes dev-loop's agent pick a command), wins.
 - **The contract with dev-loop, and the dev-loop split:** `pipeline: dev-loop` resolves to the project's copy when there is one (section 3.2), so `feature` is validated against whatever dev-loop the project has. `feature` therefore wires only inputs **every dev-loop version has**: `task` and `test_command`. It reads only the outputs `done`, `rounds` and `review`.
   - It **doesn't wire `build_command`**, the input the in-flight split adds. Wiring it would make `feature` invalid ("unknown input") in every project whose dev-loop copy predates the split, this project included. dev-loop finds or defaults its build command itself.

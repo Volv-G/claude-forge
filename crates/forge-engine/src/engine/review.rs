@@ -128,14 +128,33 @@ impl ReviewHost {
         id
     }
 
+    /// The nearest ancestor run's `human_review` argument (a parent passes its policy on to its
+    /// children this way, also to project copies of a pipeline that don't wire it).
+    fn inherited_input(&self, run_id: &str) -> Option<ReviewPolicy> {
+        let mut id = self.registry.find(run_id).and_then(|h| h.state.lock().unwrap().parent.as_ref().map(|p| p.run_id.clone()));
+        for _ in 0..16 {
+            let h = self.registry.find(id.as_deref()?)?;
+            let st = h.state.lock().unwrap();
+            if let Some(Ok(Some(p))) = st.arguments.get("human_review").and_then(Value::as_str).map(ReviewPolicy::parse) {
+                return Some(p);
+            }
+            id = st.parent.as_ref().map(|p| p.run_id.clone());
+        }
+        None
+    }
+
     /// The policy a review step of `run_id` gets now, with `input` the step's `policy` input.
-    /// The most specific level that is set wins: run family, input, backlog, project, default.
+    /// The most specific level that is set wins: run family, input (the step's own, else an
+    /// ancestor run's `human_review` argument), backlog, project, default.
     pub(crate) fn resolve_policy(&self, run_id: &str, input: Option<&str>) -> ResolvedPolicy {
         let root = self.root_run(run_id);
         if let Some(p) = self.registry.find(&root).and_then(|h| h.state.lock().unwrap().review_policy) {
             return ResolvedPolicy { policy: p, source: PolicySource::Run };
         }
         if let Some(Ok(Some(p))) = input.map(ReviewPolicy::parse) {
+            return ResolvedPolicy { policy: p, source: PolicySource::Input };
+        }
+        if let Some(p) = self.inherited_input(run_id) {
             return ResolvedPolicy { policy: p, source: PolicySource::Input };
         }
         let (project, item) = self
@@ -679,14 +698,14 @@ pub(super) async fn run_human_review(ctx: &RunCtx, exec_id: &str, imp: &HumanRev
     let review = review.expect("a review exists by now");
     ctx.run.update_exec(exec_id, |e| e.review = Some(review.id.clone()));
 
-    // 5. Wait (asking the question if it is missing).
+    // 5. Wait (asking the question if it is missing). The flag is up before the question exists.
     let notify = Arc::new(Notify::new());
     host.waiters.lock().unwrap().insert(waiter_key(&rscope, &review.id), notify.clone());
+    set_waiting(&ctx.run, exec_id, true);
     if review.question.is_none() {
         let files = blocking(|| host.files_of(&review)).unwrap_or_default();
         host.ask_question(&review, &files, None);
     }
-    set_waiting(&ctx.run, exec_id, true);
     ctx.park_check.notify_one();
     let decided = loop {
         let wake = notify.notified();

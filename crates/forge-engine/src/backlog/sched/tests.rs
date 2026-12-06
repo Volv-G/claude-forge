@@ -18,6 +18,7 @@ fn item(id: &str) -> Item {
         blocked_by: None,
         attempts: vec![],
         resolutions: vec![],
+        awaiting_review: None,
         outputs: serde_json::Value::Null,
         summary: None,
         worktree: None,
@@ -129,6 +130,28 @@ fn max_concurrency_counts_running_items() {
     b.settings.max_concurrency = 2;
     assert_eq!(plan(&b, &Env::default()), vec![start("b")]);
     b.settings.max_concurrency = 1;
+    assert_eq!(plan(&b, &Env::default()), vec![]);
+}
+
+#[test]
+fn items_waiting_for_a_review_free_their_slot_but_keep_their_checkout() {
+    let mut b = backlog(&[("a", Running, &[]), ("b", Queued, &[]), ("c", Queued, &[])]);
+    b.settings.max_concurrency = 1;
+    b.items["a"].lane = Some("backend".into());
+    b.items["b"].lane = Some("backend".into());
+    assert_eq!(plan(&b, &Env::default()), vec![]);
+    // `a` waits for a review: neither max_concurrency nor its lane counts it.
+    b.items["a"].awaiting_review = Some("R3".into());
+    assert_eq!(plan(&b, &Env::default()), vec![start("b")]);
+    // Its checkout stays busy.
+    b.items["c"].place = Place::Worktree { id: "coder/a".into() };
+    b.items["b"].status = Running;
+    assert_eq!(plan(&b, &Env::default()), vec![block("c", "checkout busy (#a in backlog main)")]);
+    // Back from the review (changes requested): the backlog may be over its limit for a while,
+    // and nothing new starts until it is back under it.
+    b.items["a"].awaiting_review = None;
+    b.items["c"].place = Place::Worktree { id: "coder/c".into() };
+    b.items["c"].status = Queued;
     assert_eq!(plan(&b, &Env::default()), vec![]);
 }
 

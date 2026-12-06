@@ -200,9 +200,12 @@ their instructions on the workers' next turn, and their memory is kept.
   as the task (`coder` and `reviewer` workers, build and tests). Both sub-runs use
   the project's own copies of those pipelines when it has them, and the same place
   (workspace or worktree), so each worker keeps its memory across the feature.
-  `approve_design: true` asks the user to approve the design before building
-  (default `false`: the design reviewer is the gate). `test_command` is passed on
-  only when given. Its `done` output tells whether the feature was built.
+  Its `human_review` input (`always`, `until_waived`, `never`; empty inherits the
+  backlog's or the project's policy, default never) makes a person review the
+  design and then the change (see "Human reviews" below); `approve_design: true`
+  alone asks for the design review only. `test_command` is passed on only when
+  given. Its `done` output tells whether the feature was built; `human_approved`
+  is the human decision on the design.
 - Without a type, `role` is the role's whole standing instructions (custom role).
 
 ## Worktrees (parallel work)

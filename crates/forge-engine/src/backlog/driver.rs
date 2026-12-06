@@ -120,6 +120,14 @@ impl Driver {
                         self.on_run(&s.id);
                         self.settle();
                     }
+                    // A run of an item parked on (or left) a human review.
+                    Ok(GlobalEvent::Run(s)) => {
+                        if let Some(id) = self.item_of_run(&s.id) {
+                            if self.sync_review(&id, &s.id, s.parked) {
+                                self.settle();
+                            }
+                        }
+                    }
                     Ok(GlobalEvent::Execution { run_id, execution, .. }) => {
                         if let Some(cost) = execution.agent.as_ref().map(|a| a.cost_usd).filter(|c| *c > 0.0) {
                             if self.note_exec_cost(&run_id, &execution.id, cost) {
@@ -554,6 +562,13 @@ impl Driver {
 
     // -- run ends ---------------------------------------------------------------------------
 
+    /// The last human review of a change in the run family of `run_id` was approved.
+    fn change_review_approved(&self, run_id: &str) -> bool {
+        use crate::reviews::ReviewStatus::{Approved, ApprovedForward};
+        let reviews = self.engine().reviews().list(&self.b.project);
+        reviews.iter().filter(|r| r.root_run == run_id && r.subject.is_change()).max_by_key(|r| r.created_at).is_some_and(|r| matches!(r.status, Approved | ApprovedForward))
+    }
+
     /// The item whose current attempt runs `run_id`.
     fn item_of_run(&self, run_id: &str) -> Option<String> {
         self.b
@@ -582,11 +597,47 @@ impl Driver {
         }
     }
 
+    /// Follow whether an item's run is parked on a human review: `awaiting_review` is the open
+    /// review of its run family. Returns whether it changed.
+    pub(super) fn sync_review(&mut self, id: &str, run_id: &str, parked: bool) -> bool {
+        let review = parked.then(|| {
+            self.engine()
+                .reviews()
+                .list(&self.b.project)
+                .into_iter()
+                .filter(|r| r.root_run == run_id && r.status == crate::reviews::ReviewStatus::Open)
+                .map(|r| r.id)
+                .next_back()
+                .unwrap_or_else(|| "review".into())
+        });
+        let Some(i) = self.b.items.get_mut(id) else { return false };
+        if i.awaiting_review == review {
+            return false;
+        }
+        i.awaiting_review = review.clone();
+        match &review {
+            Some(r) => self.record("system", "item.awaiting_review", Some(id), &format!("waiting for review {r}")),
+            None => self.record("system", "item.review_done", Some(id), "the human review moved on"),
+        }
+        self.touch(id);
+        true
+    }
+
     /// Look at the run of every running item and apply the ends that were missed.
     pub(super) fn reconcile(&mut self) {
-        let runs: Vec<String> = self.b.items.values().filter(|i| i.status == ItemStatus::Running).filter_map(|i| i.last_attempt().and_then(|a| a.run_id.clone())).collect();
-        for r in runs {
+        let runs: Vec<(String, String)> = self
+            .b
+            .items
+            .values()
+            .filter(|i| i.status == ItemStatus::Running)
+            .filter_map(|i| i.last_attempt().and_then(|a| a.run_id.clone()).map(|r| (i.id.clone(), r)))
+            .collect();
+        for (id, r) in runs {
             self.on_run(&r);
+            if self.b.items.get(&id).is_some_and(|i| i.status == ItemStatus::Running) {
+                let parked = self.engine().get_run(&r).is_ok_and(|run| run.parked.is_some());
+                self.sync_review(&id, &r, parked);
+            }
         }
         self.reconcile_questions();
         // Automatic conflict resolutions whose run ended unseen; the ones still running keep their item.
@@ -635,7 +686,10 @@ impl Driver {
             self.live_cost.remove(&run);
         }
         let default_merge = self.b.settings.merge;
+        // The person approved this exact tree in a human review: `merge: ask` doesn't ask again.
+        let review_approved = self.b.items.get(id).and_then(|i| i.last_attempt()).and_then(|a| a.run_id.clone()).is_some_and(|run| self.change_review_approved(&run));
         let Some(i) = self.b.items.get_mut(id) else { return };
+        i.awaiting_review = None;
         let was_interrupted = i.attempts.len() >= 2 && i.attempts[i.attempts.len() - 2].status == AttemptStatus::Interrupted;
         // A second interruption in a row counts as a failure.
         let ended = Ended { status: if ended.status == AttemptStatus::Interrupted && was_interrupted { AttemptStatus::Failed } else { ended.status }, ..ended };
@@ -656,6 +710,10 @@ impl Driver {
                         ("item.succeeded", Some(ItemStatus::Succeeded))
                     }
                     (true, MergePolicy::OnSuccess) => {
+                        i.status = ItemStatus::Merging;
+                        ("item.merging", None)
+                    }
+                    (true, MergePolicy::Ask) if review_approved => {
                         i.status = ItemStatus::Merging;
                         ("item.merging", None)
                     }
@@ -1145,6 +1203,7 @@ impl Driver {
                 blocked_by: None,
                 attempts: Vec::new(),
                 resolutions: Vec::new(),
+                awaiting_review: None,
                 outputs: Value::Null,
                 summary: None,
                 worktree: None,
