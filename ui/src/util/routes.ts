@@ -68,8 +68,21 @@ export function knowledgeHref(projectId?: string | null, note?: string | null): 
   return note ? `${base}?note=${encodeURIComponent(note)}` : base;
 }
 
+/** A hash whose `?` (and the query's `=` / `&`) arrived percent-encoded, as some clients that open
+ *  links (editors) write fragments: `#/projects/x%3Fmsg%3D5` works like `#/projects/x?msg=5`. The
+ *  path keeps its own encoding (`%2F` in ids). */
+function unencodedHash(hash: string): string {
+  const at = hash.search(/%3F/i);
+  if (hash.includes("?") || at < 0) return hash;
+  try {
+    return `${hash.slice(0, at)}?${decodeURIComponent(hash.slice(at + 3))}`;
+  } catch {
+    return hash;
+  }
+}
+
 export function parseRoute(hash: string): ParsedRoute {
-  const [path, query = ""] = hash.replace(/^#/, "").split("?");
+  const [path, query = ""] = unencodedHash(hash).replace(/^#/, "").split("?");
   const params = new URLSearchParams(query);
   const dec = decodeURIComponent;
   const section: Section =

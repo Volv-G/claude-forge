@@ -66,6 +66,12 @@ test("href builders round-trip through parseRoute", () => {
   assert.deepEqual(route(knowledgeHref("a b")), { kind: "knowledge", projectId: "a b", note: null });
 });
 
+test("a deep link whose query arrived percent-encoded still works", () => {
+  assert.deepEqual(route("#/projects/demo%3Fmsg%3D42"), { kind: "projects", projectId: "demo", focusPages: false, focusPins: false, msg: 42 });
+  assert.deepEqual(route("#/runs/r%2F1%3Fexec%3Da%26msg%3D3"), { kind: "run", runId: "r/1", focus: null, exec: "a", msg: 3 });
+  assert.deepEqual(route("#/runs/r%2F1"), { kind: "run", runId: "r/1", focus: null, exec: null, msg: null });
+});
+
 test("the pins section", () => {
   assert.deepEqual(route("#/projects/p?section=pins"), { kind: "projects", projectId: "p", focusPages: false, focusPins: true, msg: null });
   assert.equal(pinsHref("my proj"), "#/projects/my%20proj?section=pins");
