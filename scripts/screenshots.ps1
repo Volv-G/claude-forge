@@ -377,15 +377,18 @@ function Invoke-Capture([string]$pid_) {
     # The project page: the open question first (then minimized, which the UI remembers), the
     # page itself, then the panel's sections from a tall viewport (the panel scrolls on its own).
     $proj = "#/projects/$pid_"
+    # Every capture is a fresh browser: the question dialog (minimized state lives in localStorage) is
+    # minimized again where it shows.
+    $min = @{ click = '.q-dialog button[title^="Minimize"]'; optional = $true }
     Save-Shot 'question' $proj @{ wait_for = '.q-dialog'; settle_ms = 2500; crop = '.q-dialog' }
-    Save-Shot 'overview' $proj @{ wait_for = '.q-dialog'; settle_ms = 2500; actions = @(@{ click = '.q-dialog button'; text = 'Minimize' }) }
-    $tall = @{ height = 3400; wait_for = '.pdetail-section'; settle_ms = 2500 }
+    Save-Shot 'overview' $proj @{ wait_for = '.q-dialog'; settle_ms = 2500; actions = @($min) }
+    $tall = @{ height = 3400; wait_for = '.q-dialog'; settle_ms = 2500; actions = @($min) }
     Save-Shot 'roles' $proj ($tall + @{ crop = @{ selector = '.pdetail-section'; text = 'Roles' } })
     Save-Shot 'pins' $proj ($tall + @{ crop = '.pins-section' })
     Save-Shot 'triggers' $proj ($tall + @{ crop = @{ selector = '.pdetail-section'; text = 'Triggers' } })
     Save-Shot 'models' $proj ($tall + @{ crop = @{ selector = '.pdetail-section'; text = 'Models' } })
     # Prime's chat with the screenshot entry the seeding wrote (README: screenshots and app previews).
-    Save-Shot 'screenshot-entry' $proj @{ height = 1100; wait_for = '.chat-shot'; settle_ms = 2500; actions = @(@{ scroll_into_view = '.chat-shot' })
+    Save-Shot 'screenshot-entry' $proj @{ height = 1100; wait_for = '.q-dialog'; settle_ms = 2500; actions = @($min, @{ scroll_into_view = '.chat-shot' })
         crop = @{ selector = '.chat-shot'; padding = 12 } }
 
     # Runs: graphs at 1:1, cropped to the nodes that tell the story (readable at README width), the
@@ -399,12 +402,12 @@ function Invoke-Capture([string]$pid_) {
     Save-GraphShot 'feature-run' "#/runs/$($feat.id)" @('design', 'design_ok', 'need_human', 'approve')
 
     $backlog = "#/projects/$pid_/backlogs/release-0-2"
-    Save-Shot 'backlog-list' $backlog @{ height = 860; wait_for = '.backlog-view, main'; settle_ms = 2000 }
-    Save-Shot 'backlog-graph' $backlog @{ height = 860; wait_for = '.backlog-view, main'; settle_ms = 2500; actions = @(@{ click = 'button'; text = 'Graph' }) }
+    Save-Shot 'backlog-list' $backlog @{ height = 860; wait_for = '.bl-tab'; settle_ms = 2000; actions = @($min) }
+    Save-Shot 'backlog-graph' $backlog @{ height = 860; wait_for = '.bl-tab'; settle_ms = 2500; actions = @($min, @{ click = 'button'; text = 'Graph' }) }
 
-    Save-Shot 'page' "#/projects/$pid_/pages/release-status" @{ height = 640; wait_for = 'iframe'; settle_ms = 4000 }
-    Save-Shot 'knowledge' "#/projects/$pid_/knowledge" @{ height = 480; wait_for = 'main'; settle_ms = 2500 }
-    Save-Shot 'improvements' "#/projects/$pid_/improvements?report=r-demo-1" @{ height = 900; wait_for = 'main'; settle_ms = 2500 }
+    Save-Shot 'page' "#/projects/$pid_/pages/release-status" @{ height = 640; wait_for = 'iframe'; settle_ms = 4000; actions = @($min) }
+    Save-Shot 'knowledge' "#/projects/$pid_/knowledge" @{ height = 480; wait_for = 'main'; settle_ms = 2500; actions = @($min) }
+    Save-Shot 'improvements' "#/projects/$pid_/improvements?report=r-demo-1" @{ height = 900; wait_for = 'main'; settle_ms = 2500; actions = @($min) }
     Save-Shot 'overseer' '#/overseer' @{ height = 640; wait_for = 'main'; settle_ms = 2500 }
 }
 # ---------------------------------------------------------------------------------------------
@@ -511,10 +514,12 @@ try {
     Invoke-Api POST "$P/triggers" @{ name = 'Look into failures'; source = @{ kind = 'event'; type = 'run.failed' }; target = @{ kind = 'prime'; message = 'Run {{ event.data.run_id }} failed: {{ event.data.error }}' } } | Out-Null
     Invoke-Api POST "$P/triggers" @{ name = 'Review pushed branches'; source = @{ kind = 'webhook' }; target = @{ kind = 'run'; pipeline = 'dev-loop'; worktree = 'coder/checkout'; arguments = @{ task = 'Review {{ body.ref }}' } } } | Out-Null
 
-    # A screenshot Prime "took": a REST capture of the Roles section, shown in its transcript below.
+    # A screenshot Prime "took": a REST capture of the Triggers section (the open question minimized),
+    # shown in its transcript below.
     $script:shotProject = $pid_
-    $shotResp = Invoke-Api POST "$P/screenshots" @{ route = "#/projects/$pid_"; height = 3400; wait_for = '.pdetail-section'; settle_ms = 2500
-        crop = @{ selector = '.pdetail-section'; text = 'Roles' }; title = 'The roles of demo-app' }
+    $shotResp = Invoke-Api POST "$P/screenshots" @{ route = "#/projects/$pid_"; height = 3400; wait_for = '.q-dialog'; settle_ms = 2500
+        actions = @(@{ click = '.q-dialog button[title^="Minimize"]'; optional = $true })
+        crop = @{ selector = '.pdetail-section'; text = 'Triggers' }; title = 'The triggers of demo-app' }
 
     # --- what has no REST route: transcripts, notes, a report (written while Forge is stopped) --
     # First let Prime and the overseer finish what the events above started (no turn is cut off).
@@ -538,7 +543,7 @@ try {
         (New-Entry (& $s $t2 -2) 'run_started' @{ run_id = $feat.id; pipeline = 'feature'; label = 'dark mode' }),
         (New-Entry (& $s $t3 -20) 'user_message' @{ text = 'Great. Plan release 0.2: sign-in, API client, settings page, a preview deploy, e2e tests and release notes.'; author = 'local' }),
         (New-Entry (& $s $t3 -8) 'agent_text' @{ text = "Dark mode is designed (approved in round 1) and built. I created the backlog **Release 0.2** with six items:`n`n1. Sign-in form, API client, then Settings page (each in its own worktree, merged on success)`n2. Preview deploy (after both), then End-to-end tests and Release notes`n`nAt most two run at a time. I'll report when it is done." }),
-        (New-Entry (& $s $t3 -7) 'agent_text' @{ text = 'These roles work on it (the coder has a worker per worktree):' }),
+        (New-Entry (& $s $t3 -7) 'agent_text' @{ text = 'These triggers run without you: nightly CI, failed runs come to me, pushed branches get a review:' }),
         (New-Entry (& $s $t3 -6) 'screenshot' @{ shot = $shotResp.shot; url = $shotResp.url }),
         (New-Entry (& $s $doneAt -5) 'notice' @{ text = 'backlog Release 0.2: End-to-end tests failed; waiting for your decision'; level = 'warning' })
     )

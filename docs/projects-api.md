@@ -603,6 +603,10 @@ with the phase, policy, wait_for), with the partial results. The shot is stored 
 overseer scope (Prime / overseer) and appears as a `screenshot` entry in the execution log or chat transcript:
 `LogBody {kind: "screenshot", shot: ShotMeta, url}`.
 
+Pins: `screenshot:<scope>/<uuid>` (scope `run:<id>`, a project id or `_overseer`; in a project also
+`screenshot:<uuid>`) pins a shot; the text block of a capture carries it as `pin_ref`. A project's pins may point at its
+own shots and its runs'; the pin's `href` is the image, `resolved` has `width`, `height`, `by`.
+
 Event: `screenshot.taken` `{shot, run_id?, by, url}` (source `system`, name `screenshot`).
 
 ### App instances
@@ -644,6 +648,7 @@ MCP (Prime and pipeline agents; every call returns within 90 s):
 | `app_list` | — | `{instances}` |
 | `app_logs` | `id`, `tail?` (1..500, 100) | `{id, lines}` |
 
+MCP (Prime): `update_project {app: {...}}` changes the setting (same rules as PATCH) and echoes `app`.
 Prime's instances run in the workspace and stop when its chat turn ends; an agent's stop when its turn ends (and when
 its run finishes). Events: `app.started`, `app.ready`, `app.stopped`, `app.failed` `{id, …}` (source `system`, name
 `app`). `forge serve --app-ports <lo>-<hi>` (`FORGE_APP_PORTS`, default `21000-21999`) sets the port range.

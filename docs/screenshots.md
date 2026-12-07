@@ -77,12 +77,12 @@ All optional except the target (`route`, or `instance` + `path`):
 
 | option | default | range |
 |---|---|---|
-| `width`, `height` | 1280, 800 | 320..2560, 200..4000 (viewport, CSS px) |
+| `width`, `height` | 1280, 800 | 320..4000, 200..4000 (viewport, CSS px; wide viewports let a whole graph fit at zoom 1) |
 | `scale` | 1 | 0.5..3 (device scale) |
 | `wait_for` | none | CSS selector to wait for |
 | `wait_timeout_ms` | 10000 | ..30000 |
 | `settle_ms` | 500 | ..5000 (after loading and actions) |
-| `actions` | none | up to 5: `{"click": sel, "text"?: prefix}` or `{"scroll_into_view": sel, "text"?: prefix}` |
+| `actions` | none | up to 5: `{"click": sel, "text"?: prefix}` or `{"scroll_into_view": sel, "text"?: prefix}`; `"optional": true` skips a step that matches nothing |
 | `hide` | none | up to 10 selectors set to `display: none` |
 | `crop` | none | `{"selector", "text"?, "padding"? (..200)}`: the box around the matching elements |
 | `full_page` | false | the whole document (up to `max_height`) |
@@ -117,7 +117,9 @@ are at most 500 characters.
 | the overseer | `<data>/overseer/shots/` | the overseer |
 
 Each holds `<uuid>.png` and `shots.jsonl`. A screenshot an agent takes also appears as a `screenshot` entry in its run
-log (agents) or chat transcript (Prime, the overseer), with a thumbnail in the UI. Browser profiles are fresh per capture
+log (agents) or chat transcript (Prime, the overseer), with a thumbnail in the UI. The run view's details pane lists the screenshots of
+the selected execution; a shot can be pinned (`screenshot:<scope>/<id>`, the result's `pin_ref`), and the pins list
+shows its thumbnail. Browser profiles are fresh per capture
 (`shots/tmp/shot-<uuid>/`), deleted afterwards; ones left by a crash are deleted at startup.
 
 The browser is started by Forge through its process helper (a job object on Windows, a process group on Unix) and
@@ -197,9 +199,10 @@ Google Chrome (Windows: under Program Files and `%LOCALAPPDATA%`; macOS: the app
 - **`blocked` lists URLs**: the page tried to load something from another origin (a CDN font, an analytics script).
   Shots still succeed; serve those assets from the app itself if they matter for the picture.
 - **An instance fails with "listens on all interfaces"**: bind the app to `{{ host }}` (127.0.0.1).
-- **What Claude Code does with large image results** of MCP tools was not measured for this change; the agent copy is
-  capped at 400 KB. If a client drops or truncates the image block, lower `AgentImageLimits.bytes` in
-  `crates/forge-engine/src/screenshot/mod.rs`.
+- **Open: what Claude Code does with large image results** of MCP tools (design step 5) is not measured yet: the
+  account that built this had no Claude Code CLI installed. The agent copy is capped at 400 KB; if a client drops or
+  truncates the image block, lower `AgentImageLimits.bytes` in `crates/forge-engine/src/screenshot/mod.rs` and note the
+  finding here.
 
 ## Tests
 

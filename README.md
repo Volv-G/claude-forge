@@ -465,6 +465,8 @@ Prime shows you the page it means.
   capture token is read-only and short-lived, and Forge refuses any request from the capture browser that doesn't carry
   it.
 
+![A screenshot in Prime's chat: a thumbnail of the Triggers section of the project, with its caption, size and who took it](docs/images/screenshot-entry.png)
+
 Details, limits and the security model: [docs/screenshots.md](docs/screenshots.md).
 
 ### Self-improvement reports and proposals
