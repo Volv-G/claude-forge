@@ -11,13 +11,13 @@ description: >
   unset ones are auto-detected); the project's lint command runs after the
   build. An agent only picks the test command when neither gives one; with no
   build and no lint command the build step is skipped.
-  Then, if the human review policy asks for it (`human_review`, else the
   Every round runs the (ideally changed-only) test command; once the reviewer
   approved and build and tests are green, a final `full_tests` step runs the
   complete suite once (input `full_test_command`, else FORGE_CMD_TEST_FULL, else
   the test command; skipped when it is the command the round already ran). Its
   failure loops back into the coder like a test failure, and the next rounds
   run the changed-only tests again until green, then the full suite again.
+  Then, if the human review policy asks for it (`human_review`, else the
   backlog's or the project's; default never), a person reviews the change (in
   VS Code or Forge): their requested changes loop back into the coder like the
   other feedback, with a fresh agent budget.
