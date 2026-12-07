@@ -271,7 +271,7 @@ Helper side (because a compromised Forge ignores the limits above and could spam
 - one dialog at a time; at most 6 dialogs per hour; more requests show only as a count in the tray ("4 more requests
   waiting") and are opened by the user from there;
 - the Approve buttons are disabled for 1.5 s after the dialog appears and after any change of focus, the default
-  button is **Deny-free "Later"** (Enter/Esc closes without deciding), so an unexpected dialog can't be approved by a
+  button is **"Later"** (Enter/Esc closes the dialog without deciding), so an unexpected dialog can't be approved by a
   keystroke meant for another window;
 - a "Pause requests" tray switch: while on, the helper reports every new request as denied ("requests paused by the
   user").
