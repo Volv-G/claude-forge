@@ -1,18 +1,21 @@
 # Access grants: temporary permission requests
 
-Status: **design, round 1. Not approved.** This is a security-critical feature: nothing here gets built until the user
-approves the design (section 13 lists the decisions the user has to make first).
+Status: **design, round 2. Not approved.** This is a security-critical feature: nothing here gets built until the user
+approves the design (section 13 lists the decisions the user has to make first). Section 18 maps every point of the
+round-1 review to the place where it is addressed.
 
 Scope:
 
-- a new pure crate `forge-grants` (request types, path policy, risk levels, TTL limits) shared by Forge and the helper;
+- a new pure crate `forge-grants` (request types, path policy, risk levels, limits, digest, channel MAC) shared by Forge
+  and the helper;
 - `forge-engine`: the grants store and lifecycle (requests, expiry, run-scoped revocation, restart reconcile, rate limits);
-- `forge-server`: MCP tools on the Prime, overseer and agent/worker surfaces, REST routes, the helper's endpoints;
-- a new binary `forge-grant-helper` (its own crate) that runs **as the interactive user**, shows the approval dialog
-  and applies/removes the ACL entries;
-- `ui/`: the request card, the Active grants list, the audit view, a header indicator;
-- `deploy/`: installing the helper, cleaning up the old permanent grants;
-- docs: this file, `SECURITY.md`, `README.md`, `docs/projects-api.md`, `docs/events.md`, `ARCHITECTURE.md`.
+- `forge-server`: MCP tools on the Prime, overseer and agent/worker surfaces (only once a helper is paired), REST
+  routes, the helper's endpoints;
+- a new binary `forge-grant-helper` (its own crate) that runs **as the interactive user**, shows the approval dialog,
+  applies/removes the ACL entries and cleans up what Forge created;
+- `ui/`: the request card, the Active grants list, the audit view, a header indicator, pairing;
+- `deploy/`: installing the helper from a clean clone, cleaning up the old permanent grants;
+- docs: this file, `SECURITY.md`, `README.md`, `docs/projects-api.md`, `docs/events.md`, `ARCHITECTURE.md`, `AGENTS.md`.
 
 ---
 
@@ -27,121 +30,137 @@ until someone remembers to remove them, they cover whole folders, nobody keeps a
 pasted from an agent's suggestion.
 
 We want agents to be able to **ask** for a specific, temporary permission, the human to **decide** with one click on
-a dialog that says exactly what will happen, Forge to **apply** it with the least privilege possible, and the
-permission to **disappear** by itself. File and folder access (read, write) come first; the request model must leave
-room for other kinds later (network host, executable, secret).
+a dialog that says exactly what will happen, the permission to be **applied** with the least privilege possible, and
+to **disappear** by itself, leaving nothing behind. File and folder access (read, write) come first; the request model
+must leave room for other kinds later (network host, executable, secret).
 
 ## 2. How it works today
 
 - **Account.** The service is installed by `deploy/install-service.ps1` under the local user `FORGE_SERVICE_ACCOUNT`
   (default `forge`), not an administrator. It has Modify on its data directory and on the workspaces it works in; the
   workspaces are often inside the user's own profile (a repo under `C:\Users\<user>\...`), so **the forge account can
-  create files, folders and junctions inside parts of the user's profile already**. That matters for path checks
-  (section 6.2).
+  create files, folders and junctions inside parts of the user's profile already**, and those are repositories the
+  user also opens in VS Code and builds (section 3, R0).
 - **Session folders.** `deploy/grant-sessions.ps1` (elevated) grants `forge` `(OI)(CI)RX` on one
   `<profile>\.claude\projects\<folder>` (or, with `-AllProjects`, the whole `projects` root), adds `--sessions-dir` to
   the service arguments through NSSM and **restarts the service**. `-Remove` reverses it. The grant has no expiry.
 - **Other folders.** Users run ad-hoc `icacls` loops for Documents/Downloads/OneDrive, and copy tools such as `yt-dlp`
   into a folder `forge` can read. None of this is recorded anywhere in Forge.
 - **Self-deploy** (`docs/self-deploy.md`, `deploy/install-self-deploy.ps1`) is the one existing privileged path: a
-  SYSTEM scheduled task that `forge` may *run* but not edit, whose script only copies hash-verified files and never
-  executes anything from the forge-writable staging folder. It is the model for "privileged part with a fixed, tiny
-  input".
+  SYSTEM scheduled task that `forge` may *run* but not edit, whose script (`deploy/self-deploy/apply-staged.ps1`) only
+  copies hash-verified `forge.exe` and `ui\` files and never executes anything from the forge-writable staging folder.
 - **Human questions** (`crates/forge-engine/src/questions.rs`, `run_questions.rs`, MCP `ask_human` in
   `crates/forge-server/src/mcp/questions.rs`): questions can be triaged by the overseer (`Triage::Overseer`,
-  `answer_question` in `crates/forge-server/src/overseer_api.rs`) unless `direct` is set. Answers go through
-  `POST /api/.../questions/{qid}/answer`. Blocking (`wait`) for pipeline agents, a `[human answer to Q<n>]` message for
-  Prime.
+  `answer_question` in `crates/forge-server/src/overseer_api.rs`) unless `direct` is set. With `wait` (default for
+  pipeline agents) the tool call blocks until the answer (`Pending::wait`); Prime gets a `[human answer to Q<n>]`
+  message instead. A waiting execution shows "waiting for you" (`awaiting_human`, `WaitKind::Human` in
+  `crates/forge-engine/src/model.rs`).
 - **Auth** (`crates/forge-server/src/auth.rs`, guard in `crates/forge-server/src/lib.rs`): browser sessions are
   HttpOnly, `SameSite=Strict` cookies stored hashed in `<data>/sessions.json`; state changes with a session cookie
   need the `X-Forge-Request` header (CSRF). Basic auth and personal API tokens also authenticate. **With no users
   configured, every local request is `admin`** (`AuthMethod::Open`).
 - **MCP surfaces**: Prime `POST /mcp/{project}` (project token), overseer `/mcp/overseer`, pipeline agent nodes and
-  worker turns `POST /mcp-human` (per-execution token, `crates/forge-server/src/mcp/human.rs`). Tokens are in files the
-  forge account can read (SECURITY.md, "MCP endpoints").
+  worker turns `POST /mcp-human` (per-execution token; the tool list is built per execution by `human_surface` in
+  `crates/forge-server/src/mcp/human.rs`). Tokens are in files the forge account can read.
+- **Execution logs**: every agent execution's log is a list of `LogEntry`s with `LogBody::ToolUse { name, input }` and
+  `LogBody::ToolResult` entries (`crates/forge-engine/src/model.rs`), read through `RunRegistry::read_log(run_id,
+  exec_id)` (`crates/forge-engine/src/run_registry.rs`). This is the source for the optional context flags (6.5).
 
-## 3. The central finding: where the trust has to live
+## 3. Where the trust has to live
 
-The brief asks that "a compromised agent or the whole compromised forge service account must not be able to …
-grant itself access, approve its own request, forge an approval, or extend a TTL". Two facts about today's Forge decide
-the architecture:
+Two facts about today's Forge decide the architecture:
 
 1. **A compromised agent is, in practice, a compromised forge account.** Editing agents run with
-   `bypassPermissions` and a shell (SECURITY.md, "Agents and tasks run as the service account"); task nodes run
-   arbitrary commands. Anything that can run a command as `forge` can read and write `<data>` (including
-   `sessions.json`, `users.json`, every store and every MCP token), can talk to Forge's loopback port, and, if Forge
-   runs without users, *is* the admin. A prompt injection that gets one shell command executed is enough.
-2. **Therefore nothing that Forge records or renders can be the proof of a human decision.** If the privileged part
-   applies whatever Forge's store says is "approved", the forge account can write "approved" into that store. If the
-   approval click happens in the Forge web UI, a compromised `forge.exe` serves the JavaScript of that UI: it can show
-   path X and submit path Y, or skip the click entirely. Cryptography in the browser does not help, because the
-   page that would sign is served by the attacker (and a WebAuthn authenticator does not display what it signs).
+   `bypassPermissions` and a shell; task nodes run arbitrary commands. Anything that runs a command as `forge` can read
+   and write `<data>` (`sessions.json`, `users.json`, every store and MCP token), can talk to Forge's loopback port,
+   and, if Forge runs without users, *is* the admin.
+2. **Therefore nothing that Forge records or renders can prove a human decision.** If the privileged part applies
+   whatever Forge's store says is "approved", the forge account writes "approved" into that store. If the click
+   happens in the Forge web UI, a compromised `forge.exe` serves that UI's JavaScript: it can show path X and submit
+   path Y, or skip the click. Cryptography in the browser does not help, because the attacker serves the page that
+   would sign (and a WebAuthn authenticator does not display what it signs).
 
-So the decisive approval must be **rendered and accepted by a process the forge account cannot control**, running as
-the human, on a surface the forge account cannot drive, and that process must re-derive what it is approving from the
-raw request instead of trusting Forge's description of it. Everything Forge does (MCP tool, store, web dialog, audit
-in `<data>`) is then convenience and visibility, not security.
+So the decisive approval is **rendered and accepted by a process the forge account cannot control**, running as the
+human, on a surface the forge account cannot drive, and that process re-derives what it approves from the raw request
+instead of trusting Forge's description. Everything Forge does (MCP tool, store, web dialog, audit in `<data>`) is
+convenience and visibility, not security.
 
-This is in tension with requirement (2) ("approval only by the human in the Forge UI with one click"). The design
-below satisfies the invariants with the decisive click on a **desktop dialog of the grant helper**; the Forge UI shows
-the same request, can deny and revoke, and points to the desktop dialog. Section 13, choice 1, offers the alternative
-(Forge UI decisive) and spells out exactly which invariants it gives up.
+**What this design achieves, and what it doesn't.** Through *this feature*, neither a compromised agent nor a
+compromised forge account can add access beyond what the user approved in the helper's dialog, extend a TTL, approve
+or forge an approval, or keep access after revocation (except the cases listed in 11 as residual risks). It does
+**not** make the forge account harmless to the user, because of a risk that exists before this feature:
+
+> **R0 (pre-existing).** `forge` can write the repositories it works in, and many of them live in the user's profile
+> and are also opened and built by the user (`.git/hooks`, `.vscode/tasks.json`, `build.rs`, npm scripts, PowerShell
+> scripts). A compromised forge account can therefore already get code run *as the user* the next time the user opens
+> or builds such a checkout, and that code can change any ACL the user can, without any grant. This design does not
+> make R0 worse (it adds no new way for `forge` to plant code the user runs: section 6.2 forbids write grants on the
+> places the user's programs execute from), but it cannot remove it.
+>
+> **Recommendation:** don't build, run or open with full trust (VS Code "Restricted Mode" is fine) any checkout the
+> forge account can write; keep Forge's workspaces outside your profile where possible; and never build the grant
+> helper from such a checkout (section 12).
+
+This is also why the design departs from requirement (2) ("approval in the Forge UI"): with the decisive click on a
+**desktop dialog of the grant helper**, the Forge UI shows the same request, can deny and revoke, and points to the
+desktop dialog. Section 13, choice 1, offers the alternative (Forge UI decisive) and names the invariants it gives up.
 
 ## 4. The privileged part: options
 
-All options need *some* code with rights the forge account lacks (WRITE_DAC on the user's folders). The user owns
-their profile folders, so changing their ACLs does **not** need administrator rights: the user's own account is
-enough. That observation is what makes option (e) small.
+All options need some code with rights the forge account lacks (WRITE_DAC on the user's folders). The user owns their
+profile folders, so changing their ACLs does **not** need administrator rights: the user's own account is enough.
+That makes option (e) small.
 
 | | (a) privileged broker service | (b) per-grant UAC action | (c) scheduled task applies pending grants | (d) user-level read/write proxy | **(e) user-session helper that applies ACLs (chosen)** |
 |---|---|---|---|---|---|
 | runs as | SYSTEM or an admin account, always on | admin, per grant | SYSTEM/admin (or the user with a stored password) | interactive user | interactive user, not elevated |
 | who proves the human decided | nobody, unless the broker gets its own UI; "re-reads the approved grant from a store forge can't write" only moves the question to *who writes that store* | the UAC consent on the secure desktop | nobody: the task reads what forge wrote | the proxy would need its own UI | its own native dialog in the user's desktop session |
-| forge's input | grant id over a named pipe | none directly (someone in the user session must launch it) | files in a folder forge writes | every file operation | pending requests it *pulls* over loopback HTTP; treated as untrusted text |
+| forge's input | grant id over a named pipe | none directly (someone in the user session must launch it) | files in a folder forge writes | every file operation | pending requests it *pulls* over loopback HTTP, MAC-checked, treated as untrusted text |
 | listening endpoint reachable by forge | yes (pipe, always on, as SYSTEM) | no | the task trigger | yes (proxy API) | **none**: the helper is a client only |
 | privilege of the code that parses paths | SYSTEM | admin | SYSTEM | the user, on every operation | the user, once per grant |
 | TOCTOU blast radius (junction swap during apply) | any file on the machine | any file on the machine | any file on the machine | any file of the user, per operation | files the user owns anyway, and only after the user clicked |
 | works with agents' normal tools (Read, Bash, rg, python, yt-dlp) | yes | yes | yes | **no**: tools use the filesystem, not a proxy | yes |
-| needs admin rights | install + always | every grant (user must be an admin) | install | no | no (optional boot task: section 7.4) |
-| remote browser (via the IIS proxy) can approve | if the broker trusts Forge (then forgeable) | no | if it trusts Forge (forgeable) | — | no (see choice 1) |
+| needs admin rights | install + always | every grant (user must be an admin) | install | no | no (optional admin step: 7.6) |
+| remote browser can approve | only if the broker trusts Forge (then forgeable) | no | only if it trusts Forge (forgeable) | — | no (see choice 1) |
 
 Why (e):
 
-- **Smallest privilege:** it never runs with more than the user's own rights, which is exactly the right needed
-  (WRITE_DAC on the user's folders). (a), (b) and (c) run as SYSTEM/admin, so a bug in path handling (junctions,
-  8.3 names, `\\?\` prefixes) turns into "change the ACL of any file on the machine": a classic local privilege
-  escalation target. In (e) the worst case of a path bug is a grant on another file the user owns, and only after the
-  user clicked Approve on a dialog that shows the resolved path.
-- **No inbound attack surface:** nothing listens. The helper polls Forge; Forge cannot call it. Compare (a): an
-  always-on SYSTEM pipe server fed by an attacker-controlled account.
-- **An unforgeable approval is built in:** the helper's dialog lives in the user's interactive session. Processes of
-  the forge account run in session 0 (service) and cannot send input to, read or close windows of another session.
-- **No proxy semantics to get right:** (d) would have to reimplement read/list/stat/write/rename/delete with per-call
-  path checks, and still not help a `cargo build` or `yt-dlp` that touches the folder directly.
-- (b) is the closest runner-up in "unforgeable approval", but UAC shows only the binary's name (not the path and
-  mode), needs an admin user, runs elevated for a job that needs no elevation, and trains the user to click Yes on UAC.
+- **Smallest privilege:** never more than the user's own rights, which is exactly the right needed. (a), (b) and (c) run
+  as SYSTEM/admin, so a path-handling bug (junctions, 8.3 names, `\\?\` prefixes) becomes "change the ACL of any file on
+  the machine", a classic local privilege escalation target. In (e) the worst case is a grant on another file the user
+  owns, and only after the user approved a dialog that shows the resolved path.
+- **No inbound attack surface:** nothing listens. The helper polls Forge; Forge cannot call it.
+- **An unforgeable approval is built in:** the dialog lives in the user's interactive session. Processes of the forge
+  account run in session 0 (service) and cannot send input to, read or close windows of another session.
+- **No proxy semantics:** (d) would reimplement read/list/stat/write/rename/delete with per-call checks, and still not
+  help a `cargo build` or `yt-dlp` that touches the folder directly.
+- (b) is the runner-up for "unforgeable approval", but UAC shows only the binary's name, needs an admin user, runs
+  elevated for a job that needs no elevation, and trains the user to click Yes on UAC.
 
-Costs of (e), stated plainly: the user must be logged on (console or RDP) to approve; grants can only be applied to
-objects the user may change the ACL of (normally everything in their profile and folders they created); and expiry
-depends on the helper running (section 7.4 covers crashes, logoff and power loss).
+Costs of (e): the user must be logged on (console or RDP) to approve; grants can only be applied where the user may
+change the ACL; expiry depends on the helper running (7.4 covers crashes, logoff, Forge outages and power loss); and
+objects Forge created that lock the user out can need an admin to clean (7.5).
 
-## 5. Overview of the chosen design
+## 5. Overview
 
 ```
 agent ──request_access──▶ forge.exe (as forge)                       forge-grant-helper.exe (as the user)
- (MCP; requester from        • validate (lexical), classify risk         • polls GET /api/grant-helper/pending
-  the token, never args)      • rate limits, dedupe, flood auto-deny      • re-validates and CANONICALISES the path
-                              • store + audit (<data>/grants/)           • shows its own dialog: path, mode,
-                              • UI card / Active grants / audit             duration, requester, reason, risk
-                              • waits / notifies the agent                • Approve (duration) / Approve once / Deny
-                              • tells the helper what must be revoked     • applies / removes the ACE (desired state)
-                                (run ended, restart, Revoke button)       • own authoritative audit + store (forge
-                              ◀── POST /api/grant-helper/report ──────       has no access), own expiry timers
+ (MCP; tool only exists      • validate (lexical), classify risk         • polls GET /api/grant-helper/pending
+  once a helper is paired;   • rate limits, dedupe, flood auto-deny        (both directions HMAC'd with the
+  requester from the token)  • store + audit (<data>/grants/)              pairing key, size-capped)
+                             • UI card / Active grants / audit           • re-validates and CANONICALISES the path
+                             • blocks / notifies the agent               • its own dialog: path, mode, duration,
+                             • says what must be revoked (run ended,       requester, reason, risk; re-auth for
+                               restart, Revoke button)                     Dangerous
+                                                                         • applies / removes ACEs (desired state),
+                             ◀── POST /api/grant-helper/report ──────      resets ownership of what forge created
+                                                                         • own audit, store, timers (forge has no
+                                                                           access to any of it)
 ```
 
-- The **grantee SID** (the forge account), the **blocked folders** (Forge data and app folders) and the **limits**
-  (max TTL) are fixed in the helper's own configuration, written at install by the user. Nothing Forge sends can change
-  who gets access or widen the policy.
+- The **grantee SID** (the forge account), the **blocked folders** (Forge data and app folders, the policy lists) and
+  the **limits** are fixed in the helper's own configuration, written by the user at install. Nothing Forge sends can
+  change who gets access or widen the policy.
 - Forge can make a request **appear**, and can ask the helper to **remove** access. It can never make access
   **appear**: only the helper's dialog does that.
 
@@ -149,144 +168,198 @@ agent ──request_access──▶ forge.exe (as forge)                       f
 
 ### 6.1 The request object
 
-`forge-grants` (new pure crate, `crates/forge-grants`, no I/O except the Windows path functions behind a trait so the
-engine and the helper share the same policy; depends on `serde`, `chrono` only):
+`forge-grants` (new pure crate `crates/forge-grants`; depends on `serde`, `chrono`, `sha2`, `hmac`, `subtle`, all
+already in the workspace; the Windows path resolution sits behind a trait so the policy is testable everywhere):
 
 ```rust
 pub struct GrantRequest {
-    pub id: String,                 // "G17", per Forge instance
+    pub id: String,                   // "G17", per Forge instance
     pub created_at: DateTime<Utc>,
-    pub requester: Requester,       // filled by the server from the caller's token, never from tool arguments
-    pub access: Access,             // what is asked for
-    pub reason: String,             // ≤ 200 chars, one line, sanitised (6.4)
-    pub ttl_s: u32,                 // requested duration, clamped to the policy maximum
-    pub scope: GrantScope,          // Timed | Run (ends with the run / chat turn)
-    pub risk: Risk,                 // computed by policy, never supplied
+    pub requester: Requester,         // filled by the server from the caller's token, never from tool arguments
+    pub access: Access,               // what is asked for (the requested path, as given)
+    pub reason: String,               // ≤ 200 chars, one line, sanitised (6.5)
+    pub ttl_s: u32,                   // requested duration, clamped to the policy maximum
+    pub scope: GrantScope,            // Timed | Run (Run only for RequesterKind::Exec, 6.3)
+    pub risk: Risk,                   // Forge's lexical estimate; the helper's classification is authoritative
     pub pending_until: DateTime<Utc>, // unanswered requests expire (default 30 min)
+    pub resolved_path: Option<String>,// canonical path as reported by the helper (display + audit only)
 }
 
 pub struct Requester {
-    pub kind: RequesterKind,        // Prime | Overseer | Exec (pipeline agent node / worker turn) | User (REST/UI)
+    pub kind: RequesterKind,          // Prime | Overseer | Exec (pipeline agent node / worker turn) | User (REST/UI)
     pub project: Option<String>,
     pub run_id: Option<String>,
     pub exec_id: Option<String>,
     pub node: Option<String>,
-    pub role: Option<String>,       // role name ("coder"), when known
-    pub worker: Option<String>,     // worker label, when known
-    pub user: Option<String>,       // RequesterKind::User: the authenticated username
+    pub role: Option<String>,
+    pub worker: Option<String>,
+    pub user: Option<String>,         // RequesterKind::User: the authenticated username
 }
 
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Access {
-    FsRead { path: String },        // RX on the target (folder: inherited to the subtree)
-    FsWrite { path: String },       // Modify on the target (choice 5); implies read
-    // later, each with its own enforcer: NetHost { host, port }, Exec { path, sha256 }, Secret { name }
+    FsRead { path: String },          // RX on the target (folder: inherited to the subtree)
+    FsWrite { path: String },         // Modify on the target (choice 5); implies read
+    // later, each with its own enforcer and design: NetHost { host, port }, Exec { path, sha256 }, Secret { name }
 }
 
 pub enum Risk { Normal, Elevated, Dangerous, Forbidden }
 pub enum GrantScope { Timed, Run }
 ```
 
-The digest that binds a decision to a request is `sha256(id ‖ access (kind, canonical path) ‖ ttl_s ‖ scope ‖
-requester)` over a canonical JSON encoding; the helper computes it from what it displayed and puts it into its report
-and its own audit record. Forge refuses a report whose digest does not match the stored request (this catches a
-helper/Forge mismatch; it is not a security boundary, the helper is).
+**Digest.** `digest = sha256(canonical JSON of {id, access (kind + requested path), ttl_s, scope, requester})`. Both
+sides can compute it from the stored request. The helper puts the digest of the request it displayed into its report,
+with the **canonical path as a separate field** (`resolved_path`) and the chosen duration; Forge refuses a report
+whose digest does not match the stored request and records `resolved_path` for display and audit. This catches a
+mismatch between helper and Forge; it is not a security boundary (the helper is).
 
-Extensibility: new kinds add an `Access` variant, a policy function and an enforcer. Kinds that are not filesystem ACLs
-(network, secrets) cannot be enforced by changing an ACL for the forge account; they will need their own enforcer and
-their own design. Unknown kinds are refused by both sides (`#[serde(other)]` is deliberately not used).
+Extensibility: new kinds add an `Access` variant, a policy function and an enforcer. Non-filesystem kinds (network,
+secrets) can't be enforced with an ACL for the forge account and need their own design. Unknown kinds are refused by
+both sides (`#[serde(other)]` is deliberately not used).
 
 ### 6.2 Path policy and canonicalisation
 
-Two stages, because the forge account **cannot open** the paths it asks for (that is the point of asking):
+Two stages, because the forge account **cannot open** the paths it asks for (that is the point of asking).
 
-**Stage 1 – lexical, on both sides** (`forge_grants::policy::lexical`), for early refusal and for the risk shown in the
-Forge UI. The input must be an absolute drive path (`X:\...`, `/` accepted and turned into `\`). Refused:
+**Stage 1 – lexical, on both sides** (`forge_grants::policy::lexical`), for early refusal and the risk estimate in the
+Forge UI. The input must be an absolute drive path (`X:\...`; `/` is turned into `\`). Refused:
 
 - UNC (`\\server\share`), device and verbatim paths (`\\.\`, `\\?\`, `\??\`), `GLOBALROOT`;
-- `.` or `..` components (refused, not resolved: a caller never needs them), empty components, trailing dots or
-  spaces in a component (Win32 strips them, so the shown and the real name would differ);
-- a `:` anywhere after the drive letter (alternate data streams), wildcards `* ? " < > |`, control characters, and
-  bidi/invisible format characters (U+200B–U+200F, U+202A–U+202E, U+2066–U+2069, U+FEFF);
+- `.` or `..` components (refused, not resolved), empty components, trailing dots or spaces in a component (Win32
+  strips them, so the shown and the real name would differ);
+- a `:` after the drive letter (alternate data streams), wildcards `* ? " < > |`, control characters, and bidi/invisible
+  format characters (U+200B–U+200F, U+202A–U+202E, U+2066–U+2069, U+FEFF);
 - longer than 1024 characters.
 
 **Stage 2 – canonical, in the helper only** (authoritative):
 
 1. Open the target with `CreateFileW(READ_CONTROL | WRITE_DAC, share all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS)`.
-   This follows junctions, symlinks, 8.3 names, `subst` drives and mount points. The target must exist (grants for
-   a folder that does not exist yet: the user creates it; open question 3).
+   This follows junctions, symlinks, 8.3 names, `subst` drives and mount points. The target must exist (open
+   question Q3).
 2. `GetFinalPathNameByHandleW(FILE_NAME_NORMALIZED | VOLUME_NAME_DOS)` on that handle gives the real long path. A
-   result on `\\?\UNC\` (mapped network drive) is refused. `GetVolumeInformationByHandleW`: the volume must be local,
-   fixed and support persistent ACLs (NTFS/ReFS); FAT/exFAT and network are refused.
-3. Run stage 1 again on the canonical path, then classify it (below). The dialog shows the **canonical** path; if it
-   differs from the requested one (case aside) the dialog says so in red ("the requested path leads somewhere else:
-   via a junction, link or short name").
-4. The ACL is applied **through the same handle** (`SetSecurityInfo`), so the object that was checked is the object
-   that changes, even if a parent component is swapped for a junction after the check (the forge account can create
-   junctions in its workspaces inside the profile, section 2).
-5. Propagation to the existing children (inheritable ACE on a folder) must **never cross a reparse point or mount
-   point**: a junction inside the granted folder that points to `.ssh` must not give access to `.ssh`. Whether
-   `TreeSetNamedSecurityInfoW` already guarantees that is spike S1; if not, the helper walks the tree itself, opening
-   each child relative to its parent with `FILE_FLAG_OPEN_REPARSE_POINT` and skipping reparse points. The acceptance
-   test is fixed either way (section 11).
+   result on `\\?\UNC\` (mapped network drive) is refused. `GetVolumeInformationByHandleW`: local, fixed, persistent ACLs
+   (NTFS/ReFS); FAT/exFAT and network are refused.
+3. Stage 1 again on the canonical path, then classification (below). The dialog shows the **canonical** path; if it
+   differs from the requested one (case aside), the dialog says so in red and the risk is at least Elevated.
+4. The ACL of the target is set **through the same handle** (`SetSecurityInfo`), so the object checked is the object
+   changed, even if a parent component is swapped for a junction after the check.
+5. Propagation to existing children **never crosses a reparse point or mount point** (spike S1 decides whether the
+   system propagation guarantees that; otherwise the helper walks the tree itself, opening each child relative to its
+   parent with `FILE_FLAG_OPEN_REPARSE_POINT` and skipping reparse points). The same walker is used for the cleanup of
+   7.5 and the scans of 6.4.
 
-**Classification** of the canonical path (case-insensitive, component-wise prefix match on canonical paths; the helper
-computes the reference folders at start with `SHGetKnownFolderPath`, which also handles folders redirected into
-OneDrive, plus the OneDrive roots from `HKCU\Software\Microsoft\OneDrive\Accounts\*\UserFolder`):
+**Classification.** On canonical paths, case-insensitive, component-wise. Reference folders are computed by the helper
+at start (and re-read hourly): known folders through `SHGetKnownFolderPath` (this follows Documents/Desktop/Pictures
+redirected into OneDrive), OneDrive roots from `HKCU\Software\Microsoft\OneDrive\Accounts\*\UserFolder`, the Forge
+data and app folders from the helper config. Two rules apply to every list entry: the entry itself and everything in
+it, and **every folder above it** (a target that contains a forbidden path is forbidden in the same way).
 
-| Risk | Paths |
-|---|---|
-| **Forbidden** (no dialog, auto-denied and audited) | any drive root; `C:\Users` and every profile root, including the user's own; any other user's profile and everything in it; the forge account's own profile (it already has access); `%WINDIR%`, `Program Files`, `Program Files (x86)`, `ProgramData` (this covers `ClaudeForge\app`, `staging`, `data` in the default layout); the Forge data and app folders wherever they are (from the helper config); `$Recycle.Bin`, `System Volume Information`; the user's `AppData` (browser profiles, cookies including Forge's own session cookie, credential stores, the helper's own store); `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.config\gh`, `.git-credentials`, `.claude\.credentials.json`; the Startup folder; the helper's install folder; a path *above* any of these (e.g. a folder that contains the Forge data dir) |
-| **Dangerous** (second confirmation, shorter max TTL) | a whole known folder: Documents, Desktop, Downloads, Pictures, Videos, Music, a OneDrive root; the `.claude` folder and `.claude\projects` root; any target with more than 50 000 entries (counted by the helper before applying, capped walk) |
-| **Elevated** | every `fs_write`; any target under a OneDrive root (cloud sync spreads writes); a single file with an executable or script extension when writing |
-| **Normal** | read access to one folder or file inside the user's folders that is none of the above |
+**Forbidden for read and write** (no dialog; auto-denied and audited):
 
-A request for `C:\Users\<user>\Documents\taxes\2025` is Normal; `C:\Users\<user>\Documents` is Dangerous;
-`C:\Users\<user>` is Forbidden; `C:\Users\<user>\GitHub\repo\link` where `link` is a junction to `C:\Windows` resolves
-to `C:\Windows` and is Forbidden.
+- any drive root; `C:\Users` and every profile root, including the user's own; any other user's profile;
+  the forge account's own profile (it has access already);
+- `%WINDIR%`, `Program Files`, `Program Files (x86)`, `ProgramData` (covers `ClaudeForge\app`, `staging`, `data` in the
+  default layout), the Forge data and app folders wherever they are, `$Recycle.Bin`, `System Volume Information`;
+- the user's `AppData` (browser profiles and cookies, including Forge's own session cookie; credential stores; the
+  Startup folder; the helper's store and install folder);
+- `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.config\gh`, `.git-credentials`;
+- **`.claude`**, except that `.claude\projects\<folder>\...` may be **read** (and `.claude\projects` itself, read,
+  is Dangerous). `.claude` holds `.credentials.json`, settings and hooks.
 
-### 6.3 Limits (defaults; choice 2)
+**Forbidden for write** (read may be allowed by the table below), because the user's own programs execute or load
+code from there:
 
-- Default duration 1 h; choices 15 min, 1 h, 4 h, 24 h; **hard maximum 24 h** (helper config, the user can lower it).
+- the PowerShell profile folders: `<Documents>\WindowsPowerShell`, `<Documents>\PowerShell` (known-folder resolved, so a
+  Documents folder in OneDrive is covered), which makes write on all of Documents and on a OneDrive root that contains
+  it Forbidden;
+- **every file directly in the profile root** (`.gitconfig`, `.bashrc`, `.bash_profile`, `.profile`, `.npmrc`,
+  `.wslconfig`, …);
+- `.cargo` (config and `bin`), `.rustup`, `.config\git`, `.vscode` and `.vscode-*` folders in the profile (extensions,
+  settings), `.local\bin`;
+- the whole **Desktop** (shortcuts and scripts there are one double-click from running); sub-folders of the Desktop
+  are allowed but Elevated with the script warning;
+- the helper's own source/build folders (they are under `AppData` already, see 12).
+
+**Risk levels** for everything that is not forbidden:
+
+| Risk | Read | Write |
+|---|---|---|
+| **Dangerous** (re-authentication, max 1 h) | a whole known folder (Documents, Desktop, Downloads, Pictures, Videos, Music) or a OneDrive root; `.claude\projects`; any target with more than 50 000 entries | a whole Downloads, Pictures, Videos or Music folder; any target with more than 50 000 entries |
+| **Elevated** | a path that resolved elsewhere; anything under a OneDrive root; a `.claude\projects\<folder>` (transcripts) | every other write |
+| **Normal** | one folder or file inside the user's folders that is none of the above | — (write is never Normal) |
+
+**Write warnings.** For write targets the helper's count walk also looks for code the user may run later and adds a
+warning line to the dialog: "contains a git repository" (`.git` anywhere in the target: hooks, build scripts), "contains
+scripts or programs" (`*.ps1 *.psm1 *.bat *.cmd *.vbs *.js *.exe *.dll *.lnk *.msi`, `package.json`, `build.rs`,
+`Makefile`, `*.csproj`, `.vscode\tasks.json`). The warnings raise the risk to at least Elevated; they do not refuse.
+
+Examples: read `C:\Users\<user>\Documents\taxes\2025` → Normal; write there → Elevated; read
+`C:\Users\<user>\Documents` → Dangerous; write `C:\Users\<user>\Documents` → Forbidden (contains the PowerShell
+profile folder); `C:\Users\<user>` → Forbidden; `C:\Users\<user>\.claude\projects\C--work-demo` read → Elevated, write →
+Forbidden; `C:\Users\<user>\GitHub\repo\link` where `link` is a junction to `C:\Windows` resolves to `C:\Windows` →
+Forbidden.
+
+### 6.3 Limits and scopes (defaults; choice 2)
+
+- Default duration 1 h; choices 15 min, 1 h, 4 h, 24 h; **hard maximum 24 h** (helper config; the user can lower it).
   Dangerous: maximum 1 h. A TTL can never be extended: a longer need is a new request and a new click.
-- "Approve once" = scope Run: until the requesting run ends (pipeline agent node, worker turn) or the Prime/overseer
-  turn ends, **and** at most 2 h. An ACL cannot count uses, so "once" is enforced as "this run only" and the hard cap
-  is what holds if Forge never reports the end (section 9).
+- **Scope Run ("this run only")** exists only for `RequesterKind::Exec` (a pipeline agent node or a worker turn, which is
+  a one-node run, `worker_runs.rs`). It means **until the requesting execution ends** (the `exec_id` that asked
+  finishes, fails or is cancelled), and at most 2 h. An ACL cannot count uses, so "once" is enforced as "this
+  execution only", and the 2 h cap holds if Forge never reports the end.
+- **Prime and the overseer** only get Timed grants: their tool has no `scope` parameter, and the helper's dialog does
+  not offer "this run only" for them (the result arrives in a later turn, so "this turn" would have ended already).
 - At most 20 active grants at a time (helper config).
 
-### 6.4 Rate limits, floods and recognisability
+### 6.4 While a write grant is active
 
-Forge side (before anything reaches the user):
+- The helper adds an inheritable **`OWNER RIGHTS` (S-1-3-4)** ACE with Modify and **without** `WRITE_DAC` /
+  `WRITE_OWNER` to the target. Objects that inherit it no longer give their owner the implicit `READ_CONTROL |
+  WRITE_DAC`, so the files `forge` creates the normal way can't have their DACL changed by `forge`. This is a
+  backstop only: a creator can give an object its own protected DACL at creation time (no `WRITE_DAC` needed), which
+  never inherits the `OWNER RIGHTS` ACE. The real fix is the cleanup in 7.5.
+- **Lockout watch.** Every 60 s (for targets up to 50 000 entries; larger ones only at revoke) the helper scans the
+  target for objects owned by the forge SID whose DACL is protected or does not grant the user access. If it finds
+  one, it shows a notification ("Forge created a folder you can't open: …") with **Revoke now** and records it in the
+  audit, so a lockout is noticed while the grant is still running, not after.
+
+### 6.5 Rate limits, floods and recognisability
+
+Forge side:
 
 - the same requester asking for the same access while a request is pending gets the pending id back (dedupe);
-- per execution / Prime / overseer: at most 3 pending requests; per project: 10 requests per hour; Forge-wide: 20
-  pending. Above that: auto-denied with reason "rate limit", audited, one notice in the project chat;
+- per execution / Prime / overseer: at most 3 pending; per project: 10 requests per hour; Forge-wide: 20 pending.
+  Above that: auto-denied with reason "rate limit", audited, one notice in the project chat;
 - after the user denies the same path for the same project twice in 24 h, further requests for it are auto-denied for
-  24 h (the user can clear that in the Active grants page);
-- Forbidden paths are auto-denied immediately (the agent gets the reason, so a well-meaning agent can ask for a
-  narrower folder).
+  24 h (the user can clear that on the Active grants page);
+- lexically Forbidden paths are auto-denied immediately with the reason, so a well-meaning agent can ask for a
+  narrower folder.
 
-Helper side (because a compromised Forge ignores the limits above and could spam the desktop to habituate the user):
+Helper side (a compromised Forge ignores the limits above and could spam the desktop to habituate the user):
 
-- one dialog at a time; at most 6 dialogs per hour; more requests show only as a count in the tray ("4 more requests
+- one dialog at a time; at most 6 dialogs per hour; more requests only show as a count in the tray ("4 more requests
   waiting") and are opened by the user from there;
-- the Approve buttons are disabled for 1.5 s after the dialog appears and after any change of focus, the default
-  button is **"Later"** (Enter/Esc closes the dialog without deciding), so an unexpected dialog can't be approved by a
-  keystroke meant for another window;
-- a "Pause requests" tray switch: while on, the helper reports every new request as denied ("requests paused by the
-  user").
+- the Approve buttons are disabled for 1.5 s after the dialog appears and after any focus change; the default button
+  is **"Later"** (Enter/Esc closes the dialog without deciding), so a keystroke meant for another window decides
+  nothing;
+- a "Pause requests" tray switch: while on, every new request is reported as denied ("requests paused by the user");
+- all text from Forge is plain text: the TaskDialog is created **without `TDF_ENABLE_HYPERLINKS`**, strings are
+  length-capped (path 1024, reason 200, labels 100 characters) and stripped of control and bidi characters.
 
 The dialog makes suspicious requests recognisable:
 
 - **requester** in words: "Prime of project *demo-app*", "role *coder* (worker *coder-2*) in run 20261207-1015-ab12,
-  node *implement*", "the overseer", "user *alice* (from the Forge UI)" — labelled "as reported by Forge";
-- **reason** in a quoted box labelled "the agent's own words — not checked", plain text only;
-- **risk badge** (Normal / Elevated / Dangerous) with the rule that triggered it ("whole Documents folder", "write
-  access", "path resolves elsewhere");
-- **context flags** Forge adds and the helper shows as unverified hints: first request of this project for this path;
-  the requesting execution used WebFetch/WebSearch or read files outside its workspace in this turn (from the run's
-  tool log); requests of this project in the last hour;
-- the path with its last component emphasised, non-ASCII characters highlighted.
+  node *implement*", "the overseer", "user *alice* (from the Forge UI)", labelled "as reported by Forge";
+- **reason** in a quoted box labelled "the agent's own words, not checked";
+- **risk badge** with the rule that triggered it ("whole Documents folder", "write access", "path resolves elsewhere",
+  "contains a git repository");
+- the path with its last component emphasised and non-ASCII characters highlighted.
+
+**Context flags (optional, later step 7).** Forge can add unverified hints from the requesting execution's log
+(`RunRegistry::read_log`, `LogBody::ToolUse` entries of the current turn): "used WebFetch/WebSearch this turn", "read
+files outside its workspace this turn"; plus "first request of this project for this path" and "requests of this
+project in the last hour" from the grants store. They are shown labelled as hints and never change the risk. Not
+part of the first version.
 
 ## 7. Approval, application, revocation
 
@@ -294,21 +367,22 @@ The dialog makes suspicious requests recognisable:
 
 ```
             ┌──▶ auto_denied (forbidden / rate limit / paused)
-requested ──┼──▶ withdrawn (agent release_access, run ended while pending)
+requested ──┼──▶ withdrawn (agent release_access; requesting execution ended while pending)
             ├──▶ unanswered (pending_until passed)
             ├──▶ denied (helper dialog, or Deny in the Forge UI)
-            └──▶ approved ──▶ applied ──▶ revoked {expired | run_ended | forge_restart | user | released |
-                     │                             helper_exit | logoff | reconcile}
+            └──▶ approved ──▶ applied ──▶ revoked {expired | run_ended | forge_restart | forge_unreachable | user |
+                     │                             released | helper_exit | logoff | reconcile | lockout}
                      └──▶ failed (could not apply: access denied, protected DACL, path vanished…)
+            revoked ──▶ cleaned | cleanup_incomplete (write grants, 7.5)
 ```
 
 Forge's store keeps the state Forge knows; the helper's store keeps what was actually applied. When they disagree the
-helper wins for "is there an ACE" and Forge only displays.
+helper wins for "is there an ACE", and Forge only displays.
 
 ### 7.2 The helper dialog (the decisive click)
 
-A Win32 TaskDialog (`TaskDialogIndirect`, comctl32 v6, `windows-sys` `Win32_UI_Controls`), topmost, in the user's
-session:
+A Win32 TaskDialog (`TaskDialogIndirect`, comctl32 v6, `windows-sys` `Win32_UI_Controls`, no hyperlinks), topmost, in
+the user's session:
 
 ```
  Claude Forge wants READ access                                              [Normal]
@@ -324,100 +398,153 @@ session:
      [ Approve for 1 hour ]   [ Approve for this run only ]   [ Deny ]   [ Later ]
 ```
 
-- Write requests say "Read, create, change and delete files" and are marked Elevated.
-- **Dangerous** requests add a second step: the dialog states what is in scope ("your whole Documents folder,
-  12 431 files") and requires typing the folder's name before the Approve button enables (choice 4 offers a Windows
-  credential prompt instead).
-- If the canonical path differs from the requested path, the dialog shows both and the risk is at least Elevated.
-- The approval is bound to the user's interactive Windows session (the only place the dialog exists) and to the exact
-  request through the digest in 6.1; the helper writes the decision into its own audit before applying.
+- Write requests say "Read, create, change and delete files. Files Forge creates will be handed over to you when the
+  access ends." and show the write warnings.
+- "Approve for this run only" appears only for execution requesters (6.3).
+- **Dangerous** requests state what is in scope ("your whole Downloads folder, 12 431 files") and require
+  **re-authentication** before Approve takes effect: Windows Hello or the user's Windows password (spike S5 picks the
+  API; choice 4). This is what stops someone else at an unlocked desktop. "Type the folder name" remains only as a
+  fallback if neither works, and is marked as a departure from the brief.
+- The approval is bound to the user's interactive Windows session (the only place the dialog exists), to the exact
+  request through the digest (6.1), and for Dangerous to a fresh re-authentication; the helper writes the decision
+  into its own audit before applying.
 
-### 7.3 Applying: desired state, not commands
+### 7.3 Applying: desired state
 
 The helper keeps the set of active grants in its own store (`%LOCALAPPDATA%\ClaudeForge\GrantHelper\grants.json`,
-user-only ACL; the helper refuses to start if the forge SID has any access to that folder or to its own binary). For
-each target path, the **desired** explicit ACE for the forge SID is the union of the modes of the active grants on
-exactly that path, or nothing. `reconcile()` makes the explicit forge ACE on each path equal to the desired one and
-re-propagates; it is idempotent and runs after every decision, every revocation, every expiry tick and at start. Two
-grants on the same path (read for 4 h, write for 1 h) therefore end correctly: after an hour the ACE drops back to
-read.
+protected by the self-check in 7.6). For each target path, the **desired** explicit ACEs for the forge SID are the union
+of the modes of the active grants on exactly that path (plus the `OWNER RIGHTS` ACE while a write grant is among them),
+or nothing. `reconcile()` makes the explicit ACEs on each path equal the desired ones and re-propagates; it is
+idempotent and runs after every decision, revocation, expiry tick and at start. Two grants on one path (read 4 h,
+write 1 h) end correctly: after an hour the ACE drops back to read and the cleanup of 7.5 runs for the write part.
 
-Before a path is first granted, the helper records whether the forge SID already had an explicit ACE there (e.g. from
-the old `icacls` scripts). It refuses to manage such a path ("Forge already has permanent access here: remove that
-first, see section 10") instead of guessing what to restore.
+Before a path is first granted, the helper records whether the forge SID already had an explicit ACE there (from the old
+scripts). It refuses to manage such a path ("Forge already has permanent access here: remove that first, see 12")
+instead of guessing what to restore.
 
-ACE details: `fs_read` = `FILE_GENERIC_READ | FILE_GENERIC_EXECUTE` (`RX`), `fs_write` = Modify (`M`); for a folder
-with `OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE`; no other ACE is touched; inheritance flags of the object and owner
-are unchanged. Children with protected DACLs (inheritance disabled) keep their ACL; the helper counts them and reports
-"3 sub-folders don't inherit permissions and stay closed". Reaching a nested folder needs traverse rights on its
-parents, which Windows grants to everyone through "Bypass traverse checking" (as `grant-sessions.ps1` already relies
-on), so no ACL above the target changes.
+ACE details: `fs_read` = `FILE_GENERIC_READ | FILE_GENERIC_EXECUTE` (`RX`); `fs_write` = Modify (`M`, no `WRITE_DAC`, no
+`WRITE_OWNER`); on a folder with `OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE`. No other ACE is touched; the owner and
+inheritance flags of the target are unchanged. Children with protected DACLs keep their ACL; the helper counts them
+("3 sub-folders don't inherit permissions and stay closed"). Reaching a nested folder needs traverse rights on its
+parents, which "Bypass traverse checking" gives everyone (as `grant-sessions.ps1` already relies on), so nothing above
+the target changes.
+
+The "already accessible" probe: before creating a request, Forge tries to open the path as the forge account in the
+requested mode; if that works (e.g. `Authenticated Users` has Modify on a non-system drive), `request_access` answers
+"already accessible" and creates nothing.
 
 ### 7.4 Revocation
 
 | Trigger | Who notices | What happens |
 |---|---|---|
-| TTL expiry | helper timer (wall clock, checked every 30 s and on resume from sleep) | ACE removed; reported `expired`. Independent of Forge. |
-| run / turn ended (scope Run) | Forge (run registry, chat turn end) | Forge marks it `revoke_requested`; the helper's next poll (≤ 5 s) removes it. Hard cap 2 h regardless. |
-| project paused/archived/removed | Forge | every grant of the project: `revoke_requested`. |
-| Revoke button (Forge UI) | Forge | `revoke_requested`. Revoke from Forge is always safe to honour: removing access cannot escalate. |
-| Revoke in the helper tray | helper | removed immediately; reported. |
-| agent `release_access` | Forge | as Revoke. |
-| Forge restart | Forge at startup marks every applied grant `revoke_requested` (`forge_restart`); the helper also sees the Forge **boot id** change in the pending response | removed (choice 3: or keep Timed grants). |
-| helper exits (Quit, logoff `WM_ENDSESSION`, shutdown) | helper | removes every ACE it manages before exiting; grants never outlive the user's desktop session. |
-| helper start | helper | `reconcile()` from its own store: anything expired or orphaned is removed. |
-| helper crashed / power loss | — | ACEs stay until the helper starts at the next logon. The Forge service starts at boot, before the logon. Optional fix: an at-startup SYSTEM task (installed by the admin, triggered only by boot, not runnable by forge) that removes every ACE listed in the helper's store; its only input is the user-only store file (choice 8). |
+| TTL expiry | helper timer (wall clock, every 30 s and on resume from sleep) | ACE removed; reported `expired`. Independent of Forge. |
+| requesting execution ended (scope Run) | Forge (run registry) | `revoke_requested`; removed at the helper's next poll (≤ 5 s). Hard cap 2 h regardless. |
+| project paused, archived or removed | Forge | all its grants `revoke_requested`. |
+| Revoke button (Forge UI), agent `release_access` | Forge | `revoke_requested`. Always safe to honour: removing access cannot escalate. |
+| Revoke in the helper tray, lockout notification | helper | removed immediately; reported. |
+| Forge restart | Forge at startup marks every applied grant `revoke_requested` (`forge_restart`); the helper also sees the **boot id** change in the pending response | removed (choice 3: or keep Timed grants). |
+| **Forge unreachable** (no MAC-verified poll for 5 min) | helper | **run-scoped** grants removed (`forge_unreachable`); Timed grants keep only their TTL. |
+| helper exits (Quit, logoff `WM_ENDSESSION`, shutdown) | helper | removes every ACE it manages before exiting (S4 checks the logoff time budget); grants never outlive the user's desktop session. |
+| helper start | helper | `reconcile()` from its own store: expired or orphaned ACEs removed, unfinished cleanups resumed. |
+| helper crashed / power loss | — | ACEs stay until the helper starts at the next logon; the Forge service starts at boot, before the logon. Optional admin step (7.6): an at-startup SYSTEM task that removes every ACE listed in the helper's store. |
+
+Every revocation of a write grant is followed by the cleanup of 7.5.
 
 Forge **verifies** a revocation from its side: after a `revoked` report it tries to open the path as the forge account;
-if it still can (e.g. through `Users` or `Authenticated Users` ACEs on that folder) the audit records "still accessible
-through other permissions" and the UI shows it. The same probe runs **before** a request: if the forge account can
-already access the path in the requested mode, `request_access` returns "already accessible" and no request is made.
+if it still can (through other ACEs such as `Users` or `Authenticated Users`), the audit records "still accessible
+through other permissions" and the UI shows it.
 
-### 7.5 Deny and the Forge UI
+### 7.5 Cleanup after a write grant: what Forge created
 
-The Forge UI never approves (with choice 1 = A). It shows the request card with the same fields, a **Deny** button and
-the line "Approve on the desktop of <host> (Forge grant helper)". Deny from the Forge UI is safe to accept from any
-authenticated admin: a forged deny is a denial of service, not an escalation. If the helper is not connected (no poll
-for 30 s), the card says so and the request can only be denied or left to expire.
+An owner always keeps `READ_CONTROL | WRITE_DAC` (unless an `OWNER RIGHTS` ACE applies), and `CREATOR OWNER` ACEs,
+common on non-system drives, give the creator Full Control. Without cleanup, everything `forge` created during a write
+grant would stay a foothold it can reopen after revocation. So after removing the ACE, the helper walks the target
+(never crossing reparse points, 6.2 step 5) and for each object **owned by the forge SID**:
 
-Requests are **not questions**: they live in their own store, never go through `QuestionStore`, have no MCP tool that
-decides them, and therefore can never reach the overseer's triage (`answer_question`) or any agent.
+1. **Reparse points** (junctions, symlinks) `forge` created: opened with `FILE_FLAG_OPEN_REPARSE_POINT | DELETE` and
+   deleted. That removes the link, not its target.
+2. **Ordinary objects the user can take over** (the normal case: they inherited the user's Full Control, which includes
+   `WRITE_OWNER`): owner set to the user, explicit ACEs removed, DACL set back to inherited only
+   (`SetSecurityInfo` with `UNPROTECTED_DACL_SECURITY_INFORMATION` and an empty explicit list). Files with more than one
+   hard link are reported and not changed (the object is shared with another name).
+3. **Objects that lock the user out** (created with their own protected DACL): files are deleted through the parent's
+   `FILE_DELETE_CHILD` right after the user confirms in a cleanup dialog ("Forge created 2 files you can't open:
+   delete them?"); empty folders likewise. **Non-empty folders the user can't open** can't be enumerated or deleted
+   without admin rights: the helper lists them with the elevated commands to run
+   (`takeown /f "<path>" /r /d y` then `icacls "<path>" /reset /t /c`), keeps them in its store as
+   `cleanup_incomplete`, shows them in the tray until they are gone, and re-checks at every start.
+
+The grant ends as `cleaned` or `cleanup_incomplete` (both reported to Forge and audited). The lockout watch (6.4) makes
+case 3 visible while the grant is running.
+
+### 7.6 Helper integrity and the optional admin step
+
+**Self-check** at start and hourly; the helper refuses to run (and says why) unless, for its binary, its config, its
+store, its audit file and **every parent folder up to the profile root**:
+
+- the owner is the user, SYSTEM or Administrators;
+- no SID other than the user, SYSTEM and Administrators has any of: write data / append, `DELETE`, `FILE_DELETE_CHILD`,
+  `WRITE_DAC`, `WRITE_OWNER`, write attributes/EA. That includes the forge SID, `Everyone`, `Users`, `Authenticated
+  Users` (write or delete on a parent would let `forge` rename the folder and put its own in place);
+- the forge SID has no read access to the config, store or audit (they hold the pairing key and the grant list);
+- the `HKCU\…\Run` entry points at its own binary path.
+
+The pairing key in the config is additionally encrypted with DPAPI (user scope, `CryptProtectData`).
+
+**Optional admin step** (`forge-grant-helper admin-setup`, elevated, choice 8): registers the at-startup SYSTEM cleanup
+task (trigger: boot only; action: remove every ACE listed in the helper's store; forge cannot run or edit it; its only
+input is the user-only store) and registers the event-log source "ClaudeForge Grant Helper" so the audit can be
+mirrored to the Application log. Without this step there is no boot cleanup and no event-log mirror.
+
+### 7.7 Deny and the Forge UI
+
+With choice 1 = A, the Forge UI never approves. It shows the request card with the same fields, a **Deny** button and
+"Approve on the desktop of <host> (Forge grant helper)". A forged deny is a denial of service, not an escalation, so
+Deny is accepted from any authenticated admin. If the helper has not polled for 30 s, the card says so and the request
+can only be denied or left to expire.
+
+Requests are **not questions**: they live in their own store, never go through `QuestionStore`, and have no MCP tool
+that decides them, so they can never reach the overseer's triage (`answer_question`) or any agent.
 
 ## 8. Audit
 
-Two append-only logs, by design:
+- **Authoritative**: `%LOCALAPPDATA%\ClaudeForge\GrantHelper\audit.jsonl` (append-only; the forge account can neither
+  read nor write it). One record per request seen, decision (digest, resolved path, chosen duration, re-authentication
+  done), application (ACEs, children updated/skipped), cleanup (objects taken over, deleted, left for admin),
+  revocation (trigger), reconcile action, policy refusal, self-check failure, helper start/stop. Opened from the tray.
+  Mirrored to the Application event log only when the optional admin step registered the source (7.6).
+- **Forge's**: `<data>/grants/grants.jsonl`, event-sourced (one line per state change; current state = fold of the log,
+  so the store is the audit). It feeds the UI and the events `grant.requested`, `grant.decided`, `grant.applied`,
+  `grant.revoked`, `grant.cleaned`, `grant.failed` (`docs/events.md`). It is writable by the forge account, so it is a
+  convenience view.
 
-- **Authoritative**: `%LOCALAPPDATA%\ClaudeForge\GrantHelper\audit.jsonl` (user-only ACL; the forge account can neither
-  read nor write it). One record per request seen, decision (with digest, chosen duration, dangerous confirmation),
-  application (ACE, number of children updated/skipped), revocation (trigger), reconcile action, policy refusal and
-  helper start/stop. Opened from the tray menu; also optionally mirrored to the Windows Application event log
-  (source "ClaudeForge Grant Helper") so it survives deletion of the file by the user's own processes.
-- **Forge's**: `<data>/grants/grants.jsonl`, event-sourced (one line per state change; the current state is the fold
-  of the log, so the store *is* the audit). It feeds the UI and events `grant.requested`, `grant.decided`,
-  `grant.applied`, `grant.revoked`, `grant.failed` on the project's event stream (`docs/events.md`). It is writable by
-  the forge account, so it is a convenience view: a compromised Forge can rewrite it; it cannot rewrite the helper's.
+## 9. Agent, REST and helper API
 
-## 9. Agent and REST API
-
-### 9.1 MCP tools (Prime, overseer, `/mcp-human` for pipeline agents and worker turns)
+### 9.1 MCP tools
 
 ```
-request_access(path, mode = "read" | "write", reason, minutes?, scope = "timed" | "run", wait?)
+request_access(path, mode = "read" | "write", reason, minutes?, scope = "timed" | "run", wait?)   // agents, workers
+request_access(path, mode = "read" | "write", reason, minutes?, wait?)                           // Prime, overseer
 access_status(grant_id)
 release_access(grant_id)
 ```
 
+- **Only listed once a helper is paired** (a pairing key exists): `human_surface` and the Prime/overseer tool sets get a
+  `grants` flag. If a helper is paired but has not completed a verified poll in the last 30 s, `request_access` returns
+  at once: "No grant helper is connected; access requests can't be approved right now." Nothing is stored and no
+  backlog builds up.
 - The requester comes from the endpoint's token (`resolve_exec_token` → run/exec/node/worker/role/project; project
   token → Prime; overseer token → overseer). Arguments cannot name a requester.
-- `wait` defaults like `ask_human`: `true` for pipeline agents and workers (the call blocks up to 10 minutes; the
-  execution shows "waiting for you" through the existing `awaiting_human` flag and `WaitKind::Human`), `false` for
-  Prime and the overseer (the result arrives later as a `[forge] access G17 …` message through the same delivery as
-  non-blocking question answers in `run_questions.rs`).
-- Results in plain words, e.g.
-  `Access granted: read on C:\Users\<user>\Documents\taxes\2025 until 16:40 (G17). It ends with this run.` /
-  `Denied by the user (G17).` / `Refused: C:\Users\<user> is a profile root; ask for one folder inside it.` /
-  `Still waiting for the user (G17); call access_status("G17") later or end your turn with waiting_for_human and
-  grant_id "G17".` (`end_turn` gets an optional `grant_id` next to `question_id`).
+- **Waiting, like `ask_human`:** `wait` defaults to `true` for agents and workers and `false` for Prime and the
+  overseer. With `wait=true` the call blocks until the request is decided or expires (`pending_until`, 30 min by
+  default), exactly like `ask_human`'s `Pending::wait`; the execution shows "waiting for you" through `awaiting_human`
+  and `WaitKind::Human`. The node keeps its `exec_id`, so a scope-Run grant belongs to that execution. With
+  `wait=false` the result arrives as a `[forge] access G17 …` message through the same delivery as non-blocking question
+  answers (`run_questions.rs`). There is no resume path and **no change to `end_turn` or `turn.rs`**.
+- Cancelling or ending the requesting execution withdraws its pending requests.
+- Results in plain words, e.g. `Access granted: read on C:\Users\<user>\Documents\taxes\2025 until 16:40 (G17). It ends
+  with this run.` / `Denied by the user (G17).` / `Not answered in time (G17).` / `Refused: C:\Users\<user> is a profile
+  root; ask for one folder inside it.` / `Already accessible: no request needed.`
 - Tool descriptions tell the agent: ask for the narrowest folder, read unless it must write, give a reason the user can
   check, never ask the user to run commands to change permissions.
 
@@ -427,205 +554,283 @@ release_access(grant_id)
 |---|---|---|
 | `GET /api/grants?status=&project=` | admin | pending, active and recent grants |
 | `GET /api/grants/audit?project=&since=` | admin | Forge's audit records |
-| `POST /api/projects/{id}/grants` | admin | a user-originated request (requester = the user; e.g. the session-import button, section 10). Still decided on the desktop. |
-| `POST /api/grants/{id}/deny` | admin (session + CSRF header, Basic, token) | deny a pending request |
+| `POST /api/projects/{id}/grants` | admin | a user-originated request (requester = the user; e.g. the session-import button). Still decided on the desktop. |
+| `POST /api/grants/{id}/deny` | admin | deny a pending request |
 | `POST /api/grants/{id}/revoke` | operator | ask for removal |
-| `POST /api/grants/denylist/clear` | admin | clear auto-deny entries (6.4) |
-| `GET /api/grant-helper/pending` | helper token | pending requests, `revoke_requested` ids, Forge boot id, server time |
-| `POST /api/grant-helper/report` | helper token | `{id, digest, outcome: approved\|denied\|applied\|failed\|revoked, detail}` |
+| `POST /api/grants/denylist/clear` | admin | clear auto-deny entries |
+| `POST /api/grant-helper/pairing` | admin, browser session + CSRF only | create (or replace) the pairing key; shown once |
+| `DELETE /api/grant-helper/pairing` | admin | unpair (tools disappear; active grants are reported to the helper as `revoke_requested` first) |
+| `GET /api/grant-helper/pending` | helper (MAC) | pending requests, `revoke_requested` ids, boot id, server time |
+| `POST /api/grant-helper/report` | helper (MAC) | `{id, digest, resolved_path, outcome, duration_s, detail}` |
 
-There is deliberately **no approve route**. The helper token is a separate credential kind (prefix `forge_ghp_`,
-stored hashed like API tokens, accepted only on `/api/grant-helper/*`), created in the UI ("Connect the grant
-helper", admin, shown once) and pasted into the helper's setup. It keeps other local accounts from posting fake reports
-to Forge; it gives the helper nothing it can be tricked with.
+There is deliberately **no approve route**.
+
+### 9.3 The helper↔Forge channel
+
+Goal: other local users must not be able to impersonate Forge to the helper (fake requests as social engineering) or
+the helper to Forge (fake reports). A compromised forge account is *not* in scope here: it holds the key anyway, and
+the helper never trusts Forge for adding access.
+
+- **Pairing key** `K`: 32 random bytes, created by `POST /api/grant-helper/pairing` and shown once in the UI, pasted
+  into the helper's setup. Forge keeps it in `<data>/grants/helper.key` (Forge warns at start if any SID other than the
+  forge account, SYSTEM and Administrators can read it); the helper keeps it DPAPI-encrypted in its config.
+- **Every request** from the helper carries `X-Grant-Nonce` (16 random bytes), `X-Grant-Time` and
+  `X-Grant-Mac = HMAC-SHA256(K, "helper" ‖ method ‖ path ‖ nonce ‖ time ‖ sha256(body))`. Forge accepts ±60 s and
+  remembers nonces for 2 min (no replay).
+- **Every response** carries `X-Grant-Mac = HMAC-SHA256(K, "forge" ‖ request nonce ‖ status ‖ sha256(body))`. The helper
+  discards any response without a valid MAC, so a process that binds the port while Forge is down can't serve requests,
+  and since `K` never crosses the connection, it learns nothing it can reuse.
+- **Limits** on the helper side: response ≤ 256 KiB, ≤ 50 pending items, JSON nesting ≤ 8, string caps as in 6.5,
+  connect/read timeouts 5 s; anything out of bounds counts as "no response".
+- Extra check (spike S6): whether a non-admin helper can confirm that the port's owning process (`GetExtendedTcpTable` →
+  PID → process token) runs as the forge SID. Added if it works; not relied on.
 
 ## 10. UI
 
 - **Request card.** Pending requests appear in the existing "waiting for you" area as their own card type (shield icon,
-  orange border for Elevated, red for Dangerous), with the fields of 7.2, the risk reason, the context flags, the
-  helper's connection state, **Deny**, and "Approve on the desktop of <host>". Never inside the overseer's view.
-- **Active grants** page (Settings → Access grants; also a section on each project's page): path, mode, risk, scope,
-  requester, approved at, expires in (live countdown), **Revoke**; a "Revoke all" button; pending requests; the
-  auto-deny list with Clear.
+  orange border for Elevated, red for Dangerous), with the fields of 7.2, the risk reason and warnings, the helper's
+  connection state, **Deny**, and "Approve on the desktop of <host>". Never inside the overseer's view.
+- **Active grants** page (Settings → Access grants; also a section on each project's page): path (requested and
+  resolved), mode, risk, scope, requester, approved at, expires in (live countdown), cleanup state, **Revoke**; "Revoke
+  all"; pending requests; the auto-deny list with Clear; pairing ("Connect the grant helper", "Unpair").
 - **Audit** tab: Forge's records, filterable by project, path and outcome, with a note that the authoritative log is on
   the desktop helper.
-- **Header indicator**: "🛡 2 grants active" whenever any grant is active, linking to the page, so access is never
-  invisible.
-- **Agent side**: the run view shows a waiting node as "waiting for access approval (G17)"; Prime's chat shows the
-  `[forge] access …` message.
+- **Header indicator**: "🛡 2 grants active" (or "1 cleanup incomplete") whenever applicable, linking to the page.
+- **Agent side**: a waiting node shows "waiting for access approval (G17)"; Prime's chat shows the `[forge] access …`
+  message.
+- **Helper tray**: active grants with countdown and Revoke, pending count, Pause requests, incomplete cleanups with
+  their admin commands, open audit, Quit (revokes everything).
 
 ## 11. Threat model
 
-**Assets**: the user's files (confidentiality and integrity), the user's account (a write grant to a folder of scripts
-the user runs is a path to the user's own rights), Forge's own data, the integrity of the approval decision, the audit
-trail.
+**Assets**: the user's files (confidentiality, integrity), the user's account (code the user runs), Forge's data, the
+integrity of the approval decision, the audit trail.
 
-**Actors**:
+**Actors**: (1) malicious content (web page, repository file, issue, tool output) read by an agent; (2) a compromised
+agent (= a compromised forge account in practice, section 3); (3) the compromised forge account / `forge.exe`;
+(4) other local non-admin users (reach loopback ports, can't read the user's or forge's private files); (5) a share-link
+viewer of an interactive page; (6) a remote operator/viewer of the Forge UI; (7) someone at the user's unlocked desktop.
 
-1. **Malicious content** (web page, repository file, issue, email, tool output) read by an agent: can steer the agent
-   (prompt injection).
-2. **A compromised agent**: runs commands as `forge` (with today's `bypassPermissions` and shell, equal to 3).
-3. **The compromised forge account / forge.exe**: full control over Forge's data, UI, MCP, REST and its own processes.
-4. **Other local users** (non-admin): can reach loopback ports, cannot read the user's or forge's profiles.
-5. **A share-link viewer**: sees an interactive page (`/p/<project>/<page>/<secret>`), sandboxed, opaque origin.
-6. **A remote user of the Forge UI** (through the reverse proxy) with an operator/viewer role.
-
-Out of scope: malware already running as the user or as an administrator (it can change the ACLs itself), physical
-access, a malicious Windows.
+Out of scope: malware already running as the user or as an administrator, physical access to a logged-off machine, a
+malicious Windows.
 
 | # | Attack | Mitigation | Residual |
 |---|---|---|---|
-| T1 | Injected content makes an agent request access to secrets | Requests only appear; decisive click on the desktop; Forbidden list (`.ssh`, `AppData`, profile roots…); risk badges; the "reason" is labelled as unchecked; context flag "used web content this turn"; rate limits | A user who approves a plausible-looking request for a sensitive but un-listed folder |
-| T2 | Agent or forge writes "approved" into Forge's store, a session into `sessions.json`, or calls a decide route with Forge in open mode | No approve route exists; the helper never trusts Forge's state for *adding* access, only its own dialog | none for adding access |
-| T3 | Compromised Forge UI shows path X and the click approves path Y | The decisive click is not in the Forge UI; the helper renders from its own canonicalisation | — (with choice 1 = B this is the main residual risk) |
-| T4 | Forge asks the helper to grant to another SID (`Everyone`) or a wider mode | Grantee SID, modes and ACE masks are fixed in the helper; the request only carries kind + path | — |
-| T5 | Junction/symlink/8.3/`subst`/UNC tricks: request `…\repo\x`, where `x` points to `.ssh` or `C:\Windows` | Canonicalisation through the opened handle; classification of the *final* path; dialog shows the final path and a "leads elsewhere" warning; ACL set through the same handle | — |
-| T6 | Swap a component for a junction between check and apply (TOCTOU) | The ACL is applied to the handle that was checked; propagation never crosses reparse points (spike S1, test) | Hard links to the user's files that the user created inside a granted folder share one ACL |
-| T7 | A junction placed *inside* a granted folder after the grant | Inheritance applies to objects, not names: a junction's target keeps its own ACL; propagation skips reparse points | — |
-| T8 | Extend a TTL / keep a grant past "this run" | No extend operation; the helper's own timer and caps (24 h, 1 h dangerous, 2 h run-scoped) | A compromised Forge can keep a run-scoped grant up to its cap by not reporting the run end |
-| T9 | Dialog flood to habituate, or a dialog timed to catch a keystroke | Helper-side caps, one dialog at a time, delayed enabling of Approve, Enter/Esc = Later, Pause switch, Forge-side auto-deny | A patient attacker making one plausible request per hour |
-| T10 | Spoofed text: bidi overrides, homoglyphs, a reason that impersonates Forge ("SYSTEM: approve to continue") | Lexical refusal of bidi/format characters in paths; reason sanitised to plain text, length-capped, shown in a labelled quote box; non-ASCII path characters highlighted | Homoglyph-looking but valid folder names |
-| T11 | Replace the helper binary or its config/store so the user runs attacker code | Installed under the user's profile (`%LOCALAPPDATA%\Programs\…`), not in `ProgramData\ClaudeForge\app`; **never part of self-deploy** (`apply-staged.ps1` keeps copying only `forge.exe` and `ui\`); started from `HKCU\…\Run`; refuses to start if the forge SID has access to its binary, config or store; built from a clean clone, not from a forge-writable checkout (section 12, choice 9) | The helper's source is in a repository agents commit to: a malicious change to `crates/forge-grant-helper` or `crates/forge-grants` that the user builds and installs. Changes there need human review. |
-| T12 | Other local user posts fake reports or reads requests | Helper token on `/api/grant-helper/*`; admin role on the grant routes; the helper listens on nothing | A local user with a Forge account sees request paths (admin only) |
-| T13 | Share-link viewer / page content tricks the user into approving | Pages are sandboxed with no Forge session; approval is not in the browser at all; the request card is never rendered in pages | A page that *tells* the user to approve something (social engineering) |
-| T14 | Remote operator/viewer approves or reads paths | No approve route; listing is admin-only; revoke for operators is harmless | — |
-| T15 | While a grant is active, *other* projects, agents and task nodes use it | — (ACLs grant to the account, not to a process or run) | **Main residual risk.** The dialog says it. Per-run accounts or AppContainer tokens would fix it and are out of scope. |
-| T16 | Data copied during a grant stays readable after revocation | — | Revocation cannot un-read; write grants can leave planted files (e.g. a script in a folder the user later runs). Write is Elevated; Startup folder is Forbidden. |
-| T17 | ACE left behind after a crash or power loss | Revoke on helper exit/logoff; reconcile at helper start; optional boot task | Window between boot and logon without the boot task |
-| T18 | Forge's audit rewritten to hide a grant | Authoritative audit in the helper's store (+ optional event log) | — |
-| T19 | Old permanent ACEs make temporary grants meaningless | Helper refuses to manage paths where forge already has an explicit ACE; migration cleans them up (section 12) | ACEs on folders nobody lists |
+| R0 | **Pre-existing:** forge plants code in checkouts the user opens/builds and so runs code as the user, who can change ACLs | Not introduced by this design; recommendation in section 3; the helper is never built from such a checkout (12) | Remains as long as the user builds Forge-writable checkouts |
+| T1 | Injected content makes an agent request access to secrets | Requests only appear; decisive click on the desktop; Forbidden lists; risk badges; reason labelled unchecked; rate limits | A user approving a plausible request for a sensitive but un-listed folder |
+| T2 | Forge writes "approved" into its store, a session into `sessions.json`, or calls a decide route in open mode | No approve route; the helper never trusts Forge's state for adding access | — |
+| T3 | Compromised Forge UI shows path X while the click approves Y | The decisive click is not in the Forge UI; the helper renders from its own canonicalisation | — (main residual with choice 1 = B) |
+| T4 | Forge asks for a grant to another SID (`Everyone`) or a wider mode | Grantee SID, modes and ACE masks fixed in the helper; a request carries only kind + path | — |
+| T5 | Junction/symlink/8.3/`subst`/UNC tricks | Canonicalisation through the opened handle; classification of the final path; "resolves elsewhere" warning; ACL set via that handle | — |
+| T6 | Component swapped for a junction between check and apply | ACL applied to the checked handle; propagation never crosses reparse points (S1, test) | Hard links the user created inside a granted folder share one ACL |
+| T7 | Junction placed inside a granted folder | Inheritance applies to objects, not names; propagation skips reparse points; junctions forge created are deleted at cleanup | — |
+| T8 | Extend a TTL / keep a run grant | No extend; the helper's own timers and caps (24 h, 1 h Dangerous, 2 h Run); run grants dropped after 5 min without Forge | A compromised Forge keeps a Run grant up to its 2 h cap by not reporting the end |
+| T9 | Dialog flood or a dialog timed to catch a keystroke | Helper caps, one dialog at a time, delayed Approve, Enter/Esc = Later, Pause, Forge auto-deny | A patient attacker making one plausible request per hour |
+| T10 | Spoofed text (bidi overrides, homoglyphs, a reason that impersonates Forge, hyperlinks) | Bidi/format characters refused in paths and stripped from text; plain-text dialog without hyperlinks; labelled reason; caps; non-ASCII highlighted | Homoglyph-looking but valid folder names |
+| T11 | Replace the helper binary/config/store, or a parent folder, so the user runs attacker code | Installed under the user's `AppData` (Forbidden for grants), never part of self-deploy (`apply-staged.ps1` keeps copying only `forge.exe` and `ui\`), started from `HKCU\…\Run`, self-check of owner and ACLs up to the profile root (7.6) | — |
+| T12 | **Supply chain of the helper build**: forge edits the checkout or the install script, poisons the shared sccache/target folder, plants `.cargo\config` in a parent, or puts a fake `cargo`/`git` on `PATH` | Clean clone of a reviewed commit in a user-only folder, script run from that clone, build environment scrubbed, fresh user-only target, toolchain location checked, diff since last install shown (12) | Commits on the remote that agents influenced: the shown diff must be reviewed |
+| T13 | Write grant used to plant code the user runs (PowerShell profiles, `.claude` hooks, dotfiles, `.cargo\bin`, `.vscode`, Desktop shortcuts) | Write-Forbidden list (6.2) including "every folder above"; git/script warnings; write is never Normal | Code in a non-listed folder the user later runs (e.g. a script folder); warned when detected |
+| T14 | **Ownership foothold**: objects forge created during a write grant (owner keeps `WRITE_DAC`; `CREATOR OWNER` gives Full Control) | `OWNER RIGHTS` ACE while active; cleanup takes ownership, resets DACLs, deletes forge's reparse points (7.5); lockout watch (6.4) | **Non-empty folders created with a DACL that locks the user out** stay until an admin runs the listed commands; the helper shows them until then |
+| T15 | Other local user binds the port while Forge is down and serves fake requests / harvests the helper's credential | Responses MAC'd with the pairing key; key never sent; size caps (9.3) | — |
+| T16 | Other local user posts fake reports to Forge | Requests MAC'd, nonce + time against replay | — |
+| T17 | Share-link viewer / page content tricks the user | Pages sandboxed with no Forge session; approval not in the browser; the request card never rendered in pages | A page that *tells* the user to approve something |
+| T18 | Remote operator/viewer approves or reads paths | No approve route; listing admin-only; revoke for operators is harmless | — |
+| T19 | Someone at the user's unlocked desktop approves a Dangerous request | Re-authentication for Dangerous (7.2) | Normal/Elevated requests approved by whoever sits at an unlocked desktop |
+| T20 | While a grant is active, *other* projects, agents and task nodes use it | — (ACLs grant to the account, not to a process or run) | **Main residual.** The dialog says it. Per-run accounts or AppContainer tokens would fix it and are out of scope. |
+| T21 | Data copied during a grant stays readable after revocation; files changed stay changed | — | Revocation can't un-read or undo edits |
+| T22 | ACE left behind after a crash or power loss | Revoke on helper exit/logoff; reconcile at start; optional boot task | Window between boot and logon without the boot task |
+| T23 | Forge's audit rewritten to hide a grant | Authoritative audit in the helper's store (+ event log with the admin step) | — |
+| T24 | Old permanent ACEs make temporary grants meaningless | Helper refuses to manage such paths; migration cleans them up (12) | ACEs on folders nobody scans |
 
-## 12. Migration
+## 12. Migration and installation
 
-- **`deploy/grant-sessions.ps1`** stays for a *permanent* read-only session folder (an admin decision, as today) but
-  the README recommends the temporary path: the session import in the UI, when the folder is not readable, offers
-  "Request read access for 1 hour" (`POST /api/projects/{id}/grants`, requester = the user, decided on the desktop).
-  `sessions.rs` then treats an active fs_read grant under a `.claude\projects` folder as an extra session directory,
-  so no `--sessions-dir` change and **no service restart** are needed. The script's header points to this design.
-- **The `icacls` loops for Documents/Downloads/OneDrive** are replaced by requests. A new user-level command
-  `forge-grant-helper legacy-scan [paths…]` (default: the known folders, the OneDrive roots, `.claude`) lists explicit
-  ACEs of the forge SID with their paths and removes them after confirmation. This step is required before the helper
-  manages those folders (T19). Removal of the user's *own* folders' ACEs needs no admin; others are listed with the
-  `icacls /remove:g` line for an elevated shell.
-- **Copying tools such as `yt-dlp`** into a shared folder: either the forge account installs the tool into its own
-  profile (it needs no grant for that), or an fs_read grant (RX) on the tool's folder lets agents run it in place.
-  A dedicated `exec` kind (run one executable by hash) is a later extension.
-- **`deploy/install-grant-helper.ps1`** (new, runs as the user, **not** elevated): clones the given commit of the
-  repository into a fresh user-only folder, builds `forge-grant-helper` there, installs it to
-  `%LOCALAPPDATA%\Programs\ClaudeForgeGrantHelper\`, writes the config (service account SID resolved from
-  `FORGE_SERVICE_ACCOUNT`, Forge URL, Forge data and app folders, limits), asks for the helper token, registers the
-  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` entry and starts it. `deploy/uninstall.ps1` gains the reverse.
-- **SECURITY.md** gets an "Access grants" bullet (what a grant exposes, T15/T16) and the session-import bullet points to
-  it.
+- **Installing the helper** (no admin rights):
+  1. The user clones the repository themselves, at a commit they choose, into a folder only they can access and whose
+     parents hold no `.cargo` config writable by others: `git clone --no-checkout <remote>
+     %LOCALAPPDATA%\ClaudeForgeGrantHelper\src\<commit>`, then `git checkout <commit>`. Never the normal checkout
+     (the forge account can write it, R0) and never a script from it.
+  2. From **that clone**, the user runs `deploy\install-grant-helper.ps1`. It first shows
+     `git diff <last-installed>..<commit> -- crates/forge-grants crates/forge-grant-helper deploy/install-grant-helper.ps1 Cargo.lock`
+     (the last installed commit is in the helper config; on the first install it shows the full files) and asks to
+     continue.
+  3. It builds with a scrubbed environment: `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `RUSTC`, `RUSTFLAGS`,
+     `RUSTDOCFLAGS`, every `CARGO_*` (including `CARGO_TARGET_DIR`, `CARGO_HOME`, `CARGO_BUILD_*`) and every `SCCACHE_*`
+     cleared; `CARGO_HOME` set to the user's own `%USERPROFILE%\.cargo`; `CARGO_TARGET_DIR` set to a fresh
+     `%LOCALAPPDATA%\ClaudeForgeGrantHelper\build\<commit>`; `cargo build --release --locked -p forge-grant-helper`.
+     Before building it checks that `git`, `cargo` and `rustc` (`rustup which rustc`) resolve to folders no SID other
+     than the user, SYSTEM and Administrators can write, and that no folder above the clone contains `.cargo\config*`.
+  4. It installs the binary to `%LOCALAPPDATA%\Programs\ClaudeForgeGrantHelper\`, writes the config (the service
+     account's SID resolved from `FORGE_SERVICE_ACCOUNT`, the Forge URL, the Forge data and app folders, limits, the
+     installed commit), asks for the pairing key, registers the `HKCU\…\Run` entry, runs the self-check and starts the
+     helper. `deploy/uninstall.ps1` and `forge-grant-helper uninstall` reverse it (revoking everything first).
+  The helper crate depends only on `forge-grants`, `windows-sys`, `ureq`, `serde`, `serde_json`, `chrono`, `sha2`,
+  `hmac`, `rand`; `cargo build -p forge-grant-helper` does not build or run anything from `forge-engine`, `forge-server`
+  or `forge-app` (no other `build.rs`).
+- **`deploy/grant-sessions.ps1`** stays for a *permanent* read-only session folder (an admin decision) but the README
+  recommends the temporary path: the session import in the UI, when the folder is not readable, offers "Request read
+  access for 1 hour" (`POST /api/projects/{id}/grants`, requester = the user, decided on the desktop). `sessions.rs`
+  then treats an active fs_read grant on a `.claude\projects\<folder>` as an extra session directory, so no
+  `--sessions-dir` change and **no service restart**. The script's header points to this design.
+- **The `icacls` loops for Documents/Downloads/OneDrive** are replaced by requests. `forge-grant-helper legacy-scan
+  [paths…]` (default: the known folders, the OneDrive roots, `.claude`) lists explicit ACEs of the forge SID and removes
+  them after confirmation where the user may; others are listed with the `icacls /remove:g` line for an elevated
+  shell. Required before the helper manages those folders (T24).
+- **Copying tools such as `yt-dlp`**: the forge account can install the tool into its own profile (no grant needed), or
+  an fs_read grant (RX) on the tool's folder lets agents run it in place. An `exec` kind is a later extension.
+- **SECURITY.md** gets an "Access grants" bullet (what a grant exposes: T20, T21, T14) and the R0 recommendation; the
+  session-import bullet points to it.
 
 ## 13. Open choices for the user
 
 1. **Where the decisive approval happens.**
-   - **A. Desktop dialog of the helper (recommended).** Meets every invariant of the brief, including a fully
-     compromised forge account. Costs: you must be at the host's desktop (console or RDP) to approve; the Forge UI can
-     only deny, revoke and show.
-   - B. Forge UI click is decisive (the helper applies what Forge says is approved, after its own path policy and
-     limits). One click in the browser, works remotely. Gives up: a compromised agent with a shell can approve its own
-     requests for any non-Forbidden path for up to the maximum TTL (T2, T3). Would add an approve route requiring a
-     browser session (not Basic/token/open mode), the CSRF header, the request digest in the body, and a password
-     re-entry within 5 minutes for Dangerous.
-   - C. A plus **standing rules** set in the helper (user-only config): e.g. "read-only, ≤ 1 h, under
-     `D:\Shared\forge-in\**`" are applied without a dialog and only notified. A compromised forge then gets only what
-     you pre-approved. Useful later for remote work.
-2. **Durations.** Default 1 h; choices 15 min / 1 h / 4 h / 24 h; max 24 h, Dangerous max 1 h, "this run only" max
-   2 h. *Recommended as stated*; alternative: max 8 h.
-3. **Forge restart.** Revoke every grant (*recommended*, as in the brief; a self-deploy also drops grants) or keep
-   Timed grants and revoke only run-scoped ones.
-4. **Second confirmation for Dangerous.** *Type the folder name* (recommended: no extra dependency, forces reading the
-   path) / Windows credential prompt (`CredUIPromptForWindowsCredentialsW`, verifies the password) / Windows Hello via
-   `UserConsentVerifier` (nicest, needs the `windows` crate for WinRT).
+   - **A. Desktop dialog of the helper (recommended).** Meets the invariants of section 3 against a fully compromised
+     forge account (with R0 as a pre-existing residual). You must be at the host's desktop (console or RDP) to approve;
+     the Forge UI can only deny, revoke and show.
+   - B. Forge UI click is decisive (the helper applies what Forge says is approved, after its own policy and limits).
+     Works remotely. Gives up T2/T3: a compromised agent with a shell approves its own requests for any non-Forbidden
+     path up to the maximum TTL. Would add an approve route requiring a browser session (not Basic/token/open mode), the
+     CSRF header, the digest in the body, and a password re-entry within 5 minutes for Dangerous.
+   - C. A plus **standing rules** in the helper's user-only config (e.g. "read-only, ≤ 1 h, under
+     `D:\Shared\forge-in\**`"), applied without a dialog and only notified. A compromised forge then gets only what you
+     pre-approved.
+2. **Durations.** Default 1 h; 15 min / 1 h / 4 h / 24 h; max 24 h, Dangerous max 1 h, Run max 2 h. *Recommended as
+   stated*; alternative: max 8 h.
+3. **Forge restart.** Revoke every grant (*recommended*, as in the brief; a self-deploy also drops grants) or keep Timed
+   grants and revoke only run-scoped ones.
+4. **Re-authentication for Dangerous.** *Windows Hello / Windows password* (recommended; meets the brief's "re-auth";
+   spike S5 decides between `UserConsentVerifier` (needs the `windows` crate in the helper only) and
+   `CredUIPromptForWindowsCredentialsW` with a verification that also works for PIN users). Fallback "type the folder
+   name" is a departure from the brief and only used if S5 finds neither workable.
 5. **Rights of `fs_write`.** *Modify, including delete* (recommended: editors write a temp file and rename) / write and
    create without delete (safer against wiping, breaks many tools).
 6. **Who sees requests and grants in the Forge UI.** *Admin only* (recommended: paths can be sensitive) / operators too.
 7. **Targets outside the profile** (e.g. `D:\Media`). *Allowed when the user can change their ACL* (recommended; the
-   dialog says when the user lacks the right) / profile only.
-8. **Boot-time cleanup task** (SYSTEM, at startup only, input = the helper's store). *Offer it as an optional admin
-   step* (recommended) / skip it and accept T17.
-9. **How the helper is built.** *From a clean clone of a commit you name, in a folder the forge account can't write*
-   (recommended) / from your normal checkout (simpler, but the forge account can modify that checkout, T11).
-10. **Kinds in the first version.** *fs_read and fs_write only* (recommended), the request model extensible; network,
-    executable and secret kinds as later designs.
+   dialog says when the user lacks the right). Note for such drives: `Authenticated Users` often already has Modify
+   there (the "already accessible" probe then answers without a request, and you may want to tighten that drive's ACL),
+   and `CREATOR OWNER` ACEs give `forge` Full Control over what it creates, which the cleanup of 7.5 hands back to you.
+   Alternative: profile only.
+8. **Optional admin step** (boot cleanup task + event-log source). *Offer it* (recommended) / skip it and accept T22
+   and no event-log mirror.
+9. **Kinds in the first version.** *fs_read and fs_write only* (recommended); network, executable and secret kinds as
+   later designs.
+10. **Write grants at all in the first version.** *Yes, with 6.2–7.5* (recommended: they replace real manual work) /
+    read-only first, write in a second release after the cleanup has been tried on real folders.
 
 ## 14. Open questions and spikes
 
 - **S1** Does `TreeSetNamedSecurityInfoW`/`SetNamedSecurityInfoW` propagation follow junctions, symlinks or mount points
-  inside the tree? Decides between the system propagation and our own handle-relative walk. Acceptance test in 15.
-- **S2** OneDrive Files On-Demand: can the forge account hydrate a placeholder the user's sync client owns, or does
-  reading a cloud-only file fail? If it fails, the dialog warns "N files are online-only" and the agent gets that hint.
-- **S3** Propagation time on large trees (50 000+ entries) and its effect on OneDrive (does an ACL change trigger
-  re-upload of metadata?).
-- **S4** Can a non-elevated process reliably remove its ACEs during `WM_ENDSESSION` before logoff completes (time
-  limit), or must logoff cleanup move to the next logon / the boot task?
-- **Q3** Grants for a folder that does not exist yet (write output to a new folder): require the user to create it
-  (current design) or let the helper create it after approval?
-- **Q4** Is a single helper per machine enough (one interactive user), or must several users each run one with their
-  own grants? The design assumes one user; a second user's profile is Forbidden for the first's helper.
+  inside the tree? Decides between system propagation and our own walker.
+- **S2** OneDrive Files On-Demand: can the forge account hydrate a placeholder the user's sync client owns? If not, the
+  dialog warns "N files are online-only".
+- **S3** Propagation time on large trees and its effect on OneDrive (does an ACL change trigger re-sync?).
+- **S4** Can a non-elevated process reliably remove its ACEs (and run cleanup) during `WM_ENDSESSION` before logoff
+  completes, or must logoff cleanup move to the next logon / the boot task?
+- **S5** Re-authentication: `UserConsentVerifier` (Windows Hello, WinRT, `windows` crate) vs
+  `CredUIPromptForWindowsCredentialsW` plus verification (`LogonUserW` works for passwords; PIN and Hello users need
+  another path).
+- **S6** Can a non-admin process read the owner of a service process found through `GetExtendedTcpTable`?
+- **S7** Behaviour of `OWNER RIGHTS` with OneDrive and with tools that copy ACLs (robocopy `/COPYALL`, git): does it
+  survive, and does it disturb the user's own access?
+- **Q3** Grants for a folder that does not exist yet: require the user to create it (current design) or let the helper
+  create it after approval?
+- **Q4** One helper per machine (one interactive user) is assumed; other users' profiles are Forbidden.
 
 ## 15. Testing
 
-- **`forge-grants` unit tests** (table-driven, platform-independent with a fake path resolver): drive roots, every
-  profile root, `C:\Users\<other>\x`, `..`, `.`, trailing dot/space, ADS (`a.txt:secret`), `\\?\C:\x`, `\\.\C:`,
-  UNC, `GLOBALROOT`, bidi and zero-width characters, wildcards, case variants, forward slashes, very long paths, each
-  known folder (Dangerous), a folder inside it (Normal), write (Elevated), paths *above* the Forge data dir
-  (Forbidden), TTL clamping, digest stability.
-- **Engine** (`crates/forge-engine/tests/grants.rs`): event-sourced store folds back to the same state after reopen;
-  lifecycle transitions and invalid ones refused; dedupe; per-execution/project/global limits; auto-deny after two
-  denials; pending expiry; run end → `revoke_requested`; project archive; startup reconcile marks every applied grant;
-  requester taken from the execution, not arguments. Layering: `grants` is a store (imports only `types`, `util`) and
-  gets a row in `tests/layering.rs`.
-- **Server**: `route_policy.rs` rows for every new route (admin/operator/viewer/anonymous, helper token accepted only on
-  `/api/grant-helper/*` and refused elsewhere, PATs and Basic refused on helper routes); `mcp_surfaces.rs` rows for
-  `request_access`, `access_status`, `release_access` on the three surfaces and **no** decide tool anywhere (also not on
-  the overseer); blocking wait returns on report; non-blocking Prime gets the `[forge] access` message; a report with
-  a wrong digest is refused; open mode (no users) still offers no way to approve.
-- **Helper** (Windows-only integration tests in `crates/forge-grant-helper/tests/`, each in its own temp folder,
-  grantee = a well-known SID such as `S-1-5-20` so no account is created and no access needs to work, ACEs checked
-  with `GetSecurityInfo`): apply/revoke read and write; union of two grants on one path and correct downgrade;
-  reconcile is idempotent and repairs a missing or extra ACE; **a junction inside the granted folder pointing to a
-  sentinel folder outside leaves the sentinel's ACL byte-for-byte unchanged**; a requested path through a junction is
-  classified by its target; refusal when the forge SID already has an explicit ACE; protected children counted, not
-  changed; expiry with an injected clock; crash between "decided" and "applied" recovered at start; config/store
-  permission self-check. The dialog itself is behind a trait; tests drive decisions through a fake.
-- **UI** (`ui/tests/`): request card per risk level, helper-disconnected state, Deny, Active grants countdown and
-  Revoke, header indicator.
-- No test needs Claude Code, a login, the network, administrator rights or a second Windows account.
+- **`forge-grants` unit tests** (table-driven, platform-independent, fake resolver): drive roots; every profile root;
+  `C:\Users\<other>\x`; `..`, `.`, trailing dot/space; ADS; `\\?\C:\x`, `\\.\C:`, UNC, `GLOBALROOT`; bidi and zero-width
+  characters; wildcards; case variants; forward slashes; long paths; each known folder (read: Dangerous); a folder inside
+  one (Normal); write (never Normal); paths above the Forge data dir (Forbidden). **One row each for the write rules:**
+  `<Documents>\WindowsPowerShell` and `<Documents>\PowerShell` (also with Documents redirected into OneDrive), write on
+  Documents and on the OneDrive root (Forbidden), each file directly in the profile root (`.gitconfig`, `.bashrc`,
+  `.bash_profile`, `.profile`, `.npmrc`), `.cargo`, `.cargo\config.toml`, `.cargo\bin`, `.rustup`, `.config\git`,
+  `.vscode`, `.local\bin`, Desktop (write Forbidden, read Dangerous), a Desktop sub-folder (write Elevated); **`.claude`**:
+  read and write Forbidden, `.claude\.credentials.json` Forbidden, `.claude\projects` read Dangerous / write Forbidden,
+  `.claude\projects\x` read Elevated / write Forbidden; git/script warning detection on a fake tree; TTL clamping; Run
+  scope refused for Prime/overseer; digest stability; channel MAC (good, wrong key, replayed nonce, stale time, tampered
+  body/status).
+- **Engine** (`crates/forge-engine/tests/grants.rs`): store folds back to the same state after reopen; lifecycle
+  transitions and invalid ones; dedupe; limits; auto-deny after two denials; pending expiry; execution end → withdraw
+  pending / `revoke_requested` for Run grants; project archive; startup reconcile; requester taken from the execution.
+  Layering: `grants` is a store (imports only `types`, `util`) with a row in `tests/layering.rs`.
+- **Server**: `route_policy.rs` rows for every new route (roles, anonymous; helper MAC accepted only on
+  `/api/grant-helper/pending|report`; PATs and Basic refused there; pairing only with a browser session);
+  `mcp_surfaces.rs` rows: the three tools absent without pairing and present with it on all three surfaces, `scope`
+  absent for Prime/overseer, **no** decide tool anywhere; "no grant helper connected" when paired but stale; blocking
+  wait returns on report and on expiry; non-blocking Prime gets the `[forge] access` message; report with a wrong
+  digest refused; `resolved_path` recorded; open mode (no users) still offers no way to approve.
+- **Helper, default suite** (no admin, each test in its own temp folder; grantee = a well-known SID such as `S-1-5-20`,
+  so no account is created; ACEs checked with `GetSecurityInfo`): apply/revoke read and write; `OWNER RIGHTS` ACE present
+  only while a write grant is; union of two grants and downgrade; reconcile idempotent and repairs missing/extra ACEs;
+  **a junction inside the granted folder pointing to a sentinel folder leaves the sentinel's ACL byte-for-byte
+  unchanged**; a requested path through a junction is classified by its target; refusal when the grantee already has an
+  explicit ACE; protected children counted; expiry with an injected clock; crash between "decided" and "applied"
+  recovered at start; run grants dropped after 5 min without a verified poll (injected clock, fake server); self-check
+  failures (a parent folder with `Users: Modify`, a config readable by the grantee, a wrong Run entry); responses
+  without a valid MAC or over the size caps ignored; dialog text contains no hyperlink markup. The dialog and
+  re-authentication are behind a trait; tests drive decisions through a fake.
+- **Helper, ownership suite** (`#[ignore]`, run elevated with `FORGE_GRANT_ADMIN_TESTS=1`, because only an elevated
+  process can create objects owned by another SID (`SeRestorePrivilege`) without a second account): (a) a file and a
+  sub-folder owned by the grantee are created in the granted folder, the grant is revoked, and afterwards the owner is
+  the user and neither the owner nor the DACL gives the grantee anything; (b) a grantee-owned file and an empty folder
+  with a protected DACL that excludes the user are deleted after the (fake) confirmation; (c) a non-empty grantee-owned
+  folder that excludes the user is reported as `cleanup_incomplete` with the admin commands, and nothing else changes;
+  (d) a grantee-owned junction inside the folder is deleted and its target is untouched. The cleanup logic itself
+  runs in the default suite against a fake security backend that simulates owners and DACLs, so every branch is
+  covered without elevation; the elevated suite proves the Win32 calls. This is the one exception to "no test needs
+  administrator rights", and it is opt-in.
+- **UI** (`ui/tests/`): request card per risk level, helper-disconnected state, Deny, Active grants countdown and Revoke,
+  cleanup-incomplete indicator, pairing dialog.
+- No test needs Claude Code, a login, the network or a second Windows account.
 
 ## 16. What this deliberately does not do
 
-- No approval by the overseer, Prime or any agent, no approve MCP tool, no approve REST route (with choice 1 = A).
-- No per-agent or per-run enforcement: a grant is for the forge account as a whole (T15).
+- No approval by the overseer, Prime or any agent; no approve MCP tool; no approve REST route (with choice 1 = A).
+- No per-agent or per-run enforcement: a grant is for the forge account as a whole (T20).
+- No fix for R0 (forge-writable checkouts the user builds); only a recommendation.
 - No administrator component in the base design; no change to the self-deploy task or its script.
-- No proxying of file operations, no copying of files on the agent's behalf.
-- No network, executable or secret kinds yet; no standing rules unless choice 1 = C.
-- No automatic approval of anything, ever, in the base design.
+- No proxying of file operations; no copying of files on the agent's behalf.
+- No network, executable or secret kinds yet; no standing rules unless choice 1 = C; no context flags in the first
+  version.
+- No automatic approval of anything in the base design.
 - No change to the permanent `--sessions-dir` mechanism beyond reading active grants as extra session folders.
 
 ## 17. Implementation plan (after approval)
 
-Each step is one commit with its tests and docs; steps 1-3 change nothing a user can see.
+Each step is one commit with its tests and docs. Until step 5 is done no agent sees the tools (they appear only once a
+helper is paired, and pairing needs the UI of step 5).
 
-0. **Spikes S1-S4** in a scratch branch (not merged), written up in this document's "As built" notes.
-1. **`crates/forge-grants`**: types, lexical policy, classification against injected reference folders, limits,
-   digest; unit tests.
-2. **Engine store and lifecycle**: `crates/forge-engine/src/grants/` (store, limits, expiry tick, run/turn-end and
+0. **Spikes S1–S7** on a scratch branch (not merged), written up here as "As built" notes; choices 4 and 7 are confirmed
+   with their results.
+1. **`crates/forge-grants`**: types, lexical policy, classification (read/write lists, "above" rule), limits, digest,
+   channel MAC; unit tests.
+2. **Engine store and lifecycle**: `crates/forge-engine/src/grants/` (store, limits, expiry tick, execution-end and
    project hooks, startup reconcile, events); integration tests; layering row.
-3. **Server**: MCP tools on the three surfaces (`request_access`, `access_status`, `release_access`, `end_turn`
-   `grant_id`), REST routes, helper token kind and helper endpoints, waiting and delivery; `route_policy.rs` and
-   `mcp_surfaces.rs` rows; `docs/projects-api.md`, `docs/events.md`.
-4. **`crates/forge-grant-helper`**: config and self-checks, poll loop, canonicalisation, reconcile/apply/revoke,
-   authoritative audit, TaskDialog, tray (`Shell_NotifyIconW`), exit/logoff cleanup, `legacy-scan`; Windows
-   integration tests. Dependencies: `windows-sys` (already used by `forge-engine`, more features), `ureq` (already
-   used), `serde`, `serde_json`, `chrono`, `forge-grants`; nothing from `forge-engine` or `forge-server`, so the code
-   that holds the user's rights stays small and reviewable.
-5. **UI**: request card, Active grants page and project section, audit tab, header indicator, "Connect the grant
-   helper"; UI tests.
-6. **Migration and docs**: `deploy/install-grant-helper.ps1`, uninstall, session-import button + `sessions.rs` reading
-   active grants, `grant-sessions.ps1` header, README (feature, Concepts, screenshots of the card and the Active grants
-   page), SECURITY.md, ARCHITECTURE.md, AGENTS.md (new crates, layering).
-7. **Optional, per the user's choices**: boot-time cleanup task (choice 8), standing rules (choice 1 = C), credential
-   prompt or Windows Hello (choice 4).
+3. **Server**: pairing key and the MAC'd helper endpoints, REST routes, the three MCP tools behind the `grants` flag
+   with blocking/non-blocking delivery and "no grant helper connected"; `route_policy.rs` and `mcp_surfaces.rs` rows;
+   `docs/projects-api.md`, `docs/events.md`.
+4. **`crates/forge-grant-helper`**: config and self-check, DPAPI, MAC'd poll loop with caps, canonicalisation and
+   walker, reconcile/apply/revoke, `OWNER RIGHTS` and lockout watch, cleanup (7.5), authoritative audit, TaskDialog and
+   re-authentication (per S5), tray, exit/logoff handling, `legacy-scan`, `uninstall`; default and elevated test suites.
+5. **UI**: request card, Active grants page and project section, audit tab, header indicator, pairing; UI tests.
+6. **Install, migration and docs**: `deploy/install-grant-helper.ps1` (12), uninstall, session-import button +
+   `sessions.rs` reading active grants, `grant-sessions.ps1` header, README (feature, Concepts, screenshots of the card
+   and the Active grants page), SECURITY.md (R0, T14, T20, T21), ARCHITECTURE.md, AGENTS.md (new crates, layering, the
+   opt-in elevated suite).
+7. **Optional, per the user's choices**: admin step (boot cleanup task, event-log source; choice 8), standing rules
+   (choice 1 = C), context flags (6.5), the port-owner check (S6).
+
+## 18. Round-1 review: where each point is addressed
+
+| Point | Resolution | Sections |
+|---|---|---|
+| 1 ownership after write grants | `OWNER RIGHTS` ACE as a backstop; revoke-time cleanup takes ownership, resets DACLs, deletes forge's reparse points; lockout watch; admin commands for folders that lock the user out (residual T14); default + elevated tests | 6.4, 7.5, 11 T14, 15 |
+| 2 write grants running code as the user | `.claude` Forbidden for read and write (only `.claude\projects\…` readable); write-Forbidden list incl. PowerShell profile folders, profile-root files, `.cargo`, `.config\git`, `.vscode`, Desktop, and every folder above them; git/script warnings; test rows | 6.2, 11 T13, 15 |
+| 3 overstated invariant, install supply chain | R0 stated as pre-existing with a recommendation; §3 claim narrowed; install from a user-made clean clone, script run from it, scrubbed build env, fresh target, toolchain check, diff before build | 3, 11 R0/T12, 12 |
+| 4 "this run only" | Run = until the requesting execution ends, executions only; Prime/overseer Timed only; blocking like `ask_human` until decision or expiry; no `end_turn`/`turn.rs` change | 6.3, 9.1 |
+| 5 digest | Digest over the requested path; `resolved_path` reported separately | 6.1 |
+| 6 self-check | Binary, config, store, audit and every parent up to the profile root; broad groups; owner check; Run entry check; DPAPI for the key | 7.6 |
+| 7 channel | HMAC on requests and responses with the pairing key (never sent), nonce/time, size and string caps, no hyperlinks; port-owner check as spike S6 | 9.3, 6.5, 14 |
+| 8 re-auth | Re-authentication recommended for Dangerous (S5 picks the API); typing the name only as a marked fallback | 7.2, 13 choice 4, 14 S5 |
+| 9 rollout, context flags | Tools listed only after pairing; "no grant helper connected" when stale; context flags moved to step 7, source named (`RunRegistry::read_log`, `LogBody::ToolUse`) | 9.1, 6.5, 17 |
+| 10 small gaps | Run grants revoked after 5 min without Forge; event-log source only with the admin step; choice 7 notes on `Authenticated Users` and `CREATOR OWNER` | 7.4, 7.6, 8, 13 choice 7 |
