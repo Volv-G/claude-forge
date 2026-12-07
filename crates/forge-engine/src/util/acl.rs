@@ -10,6 +10,13 @@ pub fn restrict_to_owner(path: &Path) -> io::Result<()> {
     imp::restrict_to_owner(path)
 }
 
+/// Create a new file (it must not exist) that is restricted from the start: the protected DACL of
+/// [`restrict_to_owner`] is part of the create call, so there is no moment in which the file has the inherited DACL of
+/// its folder. Elsewhere: created with mode 0600.
+pub fn create_private(path: &Path) -> io::Result<std::fs::File> {
+    imp::create_private(path)
+}
+
 /// Who besides the current account, SYSTEM and Administrators can read `path`: SIDs or SDDL aliases (`WD` =
 /// Everyone, `BU` = Users, …); empty when nobody else can. Elsewhere: `group`/`other` from the mode bits.
 pub fn other_readers(path: &Path) -> io::Result<Vec<String>> {
@@ -188,9 +195,58 @@ mod imp {
         }
     }
 
+    fn owner_only_sddl() -> io::Result<String> {
+        Ok(format!(
+            "D:P(A;;FA;;;{})(A;;FA;;;SY)(A;;FA;;;BA)",
+            current_sid()?
+        ))
+    }
+
     pub(super) fn restrict_to_owner(path: &Path) -> io::Result<()> {
-        let me = current_sid()?;
-        set_dacl_sddl(path, &format!("D:P(A;;FA;;;{me})(A;;FA;;;SY)(A;;FA;;;BA)"))
+        set_dacl_sddl(path, &owner_only_sddl()?)
+    }
+
+    pub(super) fn create_private(path: &Path) -> io::Result<std::fs::File> {
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+        };
+        unsafe {
+            let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide(owner_only_sddl()?.as_ref()).as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                null_mut(),
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let sa = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: sd,
+                bInheritHandle: 0,
+            };
+            // CreateFileW(CREATE_NEW) with this security descriptor: the file never exists with another DACL.
+            let name = wide(path.as_os_str());
+            let h = CreateFileW(
+                name.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                &sa,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                null_mut(),
+            );
+            let err = io::Error::last_os_error();
+            LocalFree(sd as _);
+            if h == INVALID_HANDLE_VALUE {
+                return Err(err);
+            }
+            Ok(std::fs::File::from_raw_handle(h as _))
+        }
     }
 
     pub(super) fn other_readers(path: &Path) -> io::Result<Vec<String>> {
@@ -206,6 +262,15 @@ mod imp {
 
     pub(super) fn restrict_to_owner(path: &Path) -> io::Result<()> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+    }
+
+    pub(super) fn create_private(path: &Path) -> io::Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
     }
 
     pub(super) fn other_readers(path: &Path) -> io::Result<Vec<String>> {
@@ -274,6 +339,20 @@ mod tests {
             std::fs::read_to_string(&f).unwrap(),
             "x",
             "the owner can still read it"
+        );
+        // Created restricted: no other readers from the first moment, writable by the owner, never over an
+        // existing file.
+        let p = dir.join("private.key");
+        {
+            use std::io::Write as _;
+            let mut file = create_private(&p).unwrap();
+            assert!(other_readers(&p).unwrap().is_empty());
+            file.write_all(b"secret").unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "secret");
+        assert!(
+            create_private(&p).is_err(),
+            "an existing file is not reused"
         );
         let _ = std::fs::remove_dir_all(&dir); // our own unique folder
     }

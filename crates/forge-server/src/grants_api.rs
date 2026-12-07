@@ -112,11 +112,17 @@ impl GrantHelper {
         let key: [u8; KEY_LEN] = std::array::from_fn(|_| rand::random::<u8>());
         std::fs::create_dir_all(&self.dir)?;
         let _ = std::fs::remove_file(self.dir.join("helper.key.retiring"));
-        // Written to a temporary name, restricted to this account (plus SYSTEM and Administrators), then renamed: the
-        // key is never readable by anyone else, not even briefly.
+        // A new temporary file is created with the restricted DACL (this account, SYSTEM, Administrators) as part of
+        // the create call, the key is written into it, then it is renamed (the DACL moves with it). The file never
+        // has the folder's inherited DACL, so nobody else can open it, not even before the key is in it.
         let (tmp, path) = (self.dir.join("helper.key.tmp"), self.dir.join("helper.key"));
-        std::fs::write(&tmp, channel::key_hex(&key).as_bytes())?;
-        if let Err(e) = forge_engine::util::acl::restrict_to_owner(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        let written = forge_engine::util::acl::create_private(&tmp).and_then(|mut f| {
+            use std::io::Write as _;
+            f.write_all(channel::key_hex(&key).as_bytes())?;
+            f.sync_all()
+        });
+        if let Err(e) = written {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
