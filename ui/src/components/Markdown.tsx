@@ -1,8 +1,9 @@
 import { memo, useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { inAppPageRoute } from "../util/pageLinks";
 import { isAllowedImageSrc } from "../util/images";
+import { isEditorLink } from "../util/editorLinks";
 import { blockSource, copyToClipboard, isMultiLine, lineCopyText, nodeText, splitLines } from "../util/codeCopy";
 
 type CopyState = "idle" | "done" | "error";
@@ -71,8 +72,13 @@ function CodeBlock({ children }: { children?: React.ReactNode }) {
   );
 }
 
+/** react-markdown drops unknown URL schemes; also keep editor deep links. */
+function chatUrlTransform(url: string): string {
+  return isEditorLink(url) ? url : defaultUrlTransform(url);
+}
+
 /**
- * GitHub-flavoured Markdown for chat text. Links open in a new tab; images
+ * GitHub-flavoured Markdown for chat text. Links open in a new tab (editor links open the editor); images
  * link to the full size; raw HTML is not rendered (no rehype-raw).
  */
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
@@ -80,8 +86,11 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
     <div className={className ? `md ${className}` : "md"}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={chatUrlTransform}
         components={{
           a: ({ node: _node, ...props }) => {
+            // An editor deep link is handed to the OS (no new tab).
+            if (isEditorLink(props.href)) return <a {...props} />;
             // A page's share link opens inside Forge (same tab, with the top bar).
             const route = inAppPageRoute(props.href, window.location.origin, window.location.href.split("#")[0]);
             return route ? <a {...props} href={route} /> : <a {...props} target="_blank" rel="noreferrer noopener" />;
