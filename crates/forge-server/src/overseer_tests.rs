@@ -205,10 +205,19 @@ async fn activity_endpoint_is_authenticated_and_lists_nothing_when_idle() {
     assert_eq!(e.http("GET", "/api/activity", None, &[], None).await.0, StatusCode::UNAUTHORIZED);
     let (st, a) = e.http("GET", "/api/activity", op, &[], None).await;
     assert_eq!(st, StatusCode::OK, "{a}");
-    for k in ["runs", "workers", "primes"] {
+    for k in ["runs", "workers", "primes", "paused_projects", "archived_projects"] {
         assert_eq!(a[k].as_array().map(|v| v.len()), Some(0), "{k}");
     }
     assert_eq!(a["overseer"], false);
+    // paused, then archived projects are listed by id (the UI's active-projects badge skips them)
+    let admin = Some(("admin", "pw-admin-123"));
+    assert_eq!(e.http("POST", "/api/projects/demo/pause", admin, &[], None).await.0, StatusCode::OK);
+    let (_, a) = e.http("GET", "/api/activity", op, &[], None).await;
+    assert_eq!((a["paused_projects"].clone(), a["archived_projects"].clone()), (json!(["demo"]), json!([])));
+    let (st, r) = e.http("PATCH", "/api/projects/demo", admin, &[], Some(json!({"archived": true}))).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let (_, a) = e.http("GET", "/api/activity", op, &[], None).await;
+    assert_eq!((a["paused_projects"].clone(), a["archived_projects"].clone()), (json!([]), json!(["demo"])));
     e.finish();
 }
 

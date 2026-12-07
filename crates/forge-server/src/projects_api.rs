@@ -24,7 +24,8 @@ fn project_runs(s: &AppState, id: &str) -> Vec<RunSummary> {
 }
 
 /// `GET /api/activity`: everything working right now (cheap, in-memory): running runs,
-/// busy worker instances and Primes mid-turn (plus the overseer for those who may use it).
+/// busy worker instances and Primes mid-turn (plus the overseer for those who may use it),
+/// and the ids of paused and archived projects (the UI's active-projects badge skips them).
 pub(crate) async fn activity(State(s): State<AppState>, Extension(p): Extension<Principal>) -> Json<Value> {
     let projects = s.engine.projects().list();
     let name_of = |id: &str| projects.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_else(|| id.to_string());
@@ -48,7 +49,9 @@ pub(crate) async fn activity(State(s): State<AppState>, Extension(p): Extension<
         }
     }
     let overseer = p.role >= s.opts.prime_role && s.chat.status(forge_engine::chat::OVERSEER_ID).busy;
-    Json(json!({"runs": runs, "workers": workers, "primes": primes, "overseer": overseer}))
+    let paused: Vec<&str> = projects.iter().filter(|pr| pr.archived_at.is_none() && pr.paused_at.is_some()).map(|pr| pr.id.as_str()).collect();
+    let archived: Vec<&str> = projects.iter().filter(|pr| pr.archived_at.is_some()).map(|pr| pr.id.as_str()).collect();
+    Json(json!({"runs": runs, "workers": workers, "primes": primes, "overseer": overseer, "paused_projects": paused, "archived_projects": archived}))
 }
 
 pub(crate) async fn list_projects(State(s): State<AppState>) -> Json<Value> {
