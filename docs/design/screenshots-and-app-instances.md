@@ -300,7 +300,7 @@ pub struct CaptureRequest {
 
 #[derive(Deserialize)]
 pub struct CaptureOptions {
-    pub width: u32,                   // 1280; 320..=2560
+    pub width: u32,                   // 1280; 320..=4000 (wide enough for a graph at zoom 1)
     pub height: u32,                  // 800; 200..=4000 (viewport)
     pub scale: f64,                   // 1.0; 0.5..=3
     pub wait_for: Option<String>,     // CSS selector; default: none (load event + settle)

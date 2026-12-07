@@ -125,10 +125,14 @@ async fn limits_owners_lifetime_and_seed() {
 
     // A failing seed stops the instance.
     let mut seeded = forge_app("");
-    seeded.seed = Some("echo seeding {{ url }}; exit 4".into());
+    // The seed gets the same environment as start (the setting's env, TMPDIR).
+    seeded.seed = Some("echo seeding {{ url }} env=[$FORGE_KNOWLEDGE_MODEL_DIR] tmp=[$TMPDIR]; exit 4".into());
     let info = e.apps.start("p", &seeded, rest(), &e.dir.join("ws"), true).unwrap();
     match e.apps.wait(&info.id, Duration::from_secs(90)).await.unwrap().status {
-        InstanceStatus::Failed { error } => assert!(error.contains("seed failed") && error.contains("seeding http://127.0.0.1:"), "{error}"),
+        InstanceStatus::Failed { error } => assert!(
+            error.contains("seed failed") && error.contains("seeding http://127.0.0.1:") && error.contains("/no-model/none]") && !error.contains("tmp=[]"),
+            "{error}"
+        ),
         other => panic!("{other:?}"),
     }
 

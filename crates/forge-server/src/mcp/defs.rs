@@ -104,7 +104,7 @@ impl ToolSet for ProjectTools {
             ),
             tool(
                 "update_project",
-                "Change this project's settings: Prime's model, the env vars for runs in worktrees, the description, the toolchain commands, the shared library pins. Only the given fields change.",
+                "Change this project's settings: Prime's model, the env vars for runs in worktrees, the description, the toolchain commands, the app setting (throwaway app instances), the shared library pins. Only the given fields change.",
                 json!({
                     "prime_model": s("model for Prime (opus, sonnet, haiku or a full id like claude-opus-4-5; `auto` is not allowed for Prime); empty string = default; applies from its next session"),
                     "prime_effort": s("effort for Prime (low, medium, high, xhigh, max); empty string = default. Refused when the model doesn't support it (haiku supports none)"),
@@ -125,6 +125,21 @@ impl ToolSet for ProjectTools {
                             "test_wrapper": s("wraps the build and test commands, e.g. `bash scripts/slot.sh {{ command }}` ({{ command }} becomes the single-quoted command); \"\" clears it"),
                         },
                         "description": "how this project builds and tests: the built-in pipelines (dev-loop, feature) use these commands when their inputs are empty (runs get them as FORGE_CMD_BUILD/TEST/LINT/FORMAT/TYPECHECK). Unset commands are auto-detected from the repository (cargo, npm/pnpm/yarn, python, go, dotnet, gradle/maven, make). Prefer this over copying a built-in pipeline to change its commands. No secrets: readable by every user and in run logs. The reply includes the effective commands",
+                    },
+                    "app": {
+                        "type": "object",
+                        "properties": {
+                            "start": s("bash command that starts the app; must contain {{ port }} (and should bind {{ host }}, 127.0.0.1); builds nothing; \"\" clears it"),
+                            "ready_path": s("path that answers 2xx/3xx once the app is ready (default /)"),
+                            "ready_timeout_secs": {"type": "integer", "description": "5..300, default 60"},
+                            "env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "extra env (templates: {{ port }}, {{ url }}, {{ instance.dir }}, {{ worktree.path }}); REPLACES the map; FORGE_* run variables and names with TOKEN or MCP are refused"},
+                            "seed": s("bash command run once after ready (may use {{ url }}); \"\" clears it"),
+                            "seed_timeout_secs": {"type": "integer", "description": "5..600, default 120"},
+                            "cwd": {"type": "string", "enum": ["worktree", "workspace"], "description": "where it runs (default worktree: the caller's checkout)"},
+                            "max_lifetime_mins": {"type": "integer", "description": "1..480, default 30"},
+                            "max_instances": {"type": "integer", "description": "per project, 1..10, default 2"},
+                        },
+                        "description": "how agents start a throwaway instance of this project's app (app_start) for previews and screenshots; only the given fields change, null resets one. No secrets: readable by every user",
                     },
                     "human_review": s("the project's human review policy: always | until_waived | never; \"\" or inherit clears it (default never)"),
                 }),

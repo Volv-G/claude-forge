@@ -101,8 +101,17 @@ pub struct Crop {
 /// A declarative step after `wait_for`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    Click { selector: String, text: Option<String> },
-    ScrollIntoView { selector: String, text: Option<String> },
+    /// `optional`: no match is fine (e.g. a dialog that may or may not be open).
+    Click {
+        selector: String,
+        text: Option<String>,
+        optional: bool,
+    },
+    ScrollIntoView {
+        selector: String,
+        text: Option<String>,
+        optional: bool,
+    },
 }
 
 /// The caller's options (all optional; validated with ranges).
@@ -177,9 +186,14 @@ impl CaptureOptions {
             for (i, item) in list.iter().enumerate() {
                 let what = format!("actions[{i}]");
                 let text = opt_text(item, "text", &what)?;
+                let optional = match item.get("optional") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err(format!("{what}.optional must be true or false")),
+                };
                 let action = match (item.get("click"), item.get("scroll_into_view")) {
-                    (Some(s), None) => Action::Click { selector: selector(s, &format!("{what}.click"))?, text },
-                    (None, Some(s)) => Action::ScrollIntoView { selector: selector(s, &format!("{what}.scroll_into_view"))?, text },
+                    (Some(s), None) => Action::Click { selector: selector(s, &format!("{what}.click"))?, text, optional },
+                    (None, Some(s)) => Action::ScrollIntoView { selector: selector(s, &format!("{what}.scroll_into_view"))?, text, optional },
                     _ => return Err(format!("{what} must have exactly one of click or scroll_into_view")),
                 };
                 actions.push(action);
@@ -211,7 +225,7 @@ impl CaptureOptions {
             Some(_) => return Err("full_page must be true or false".into()),
         };
         Ok(CaptureOptions {
-            width: int(v, "width", 1280, 320, 2560)? as u32,
+            width: int(v, "width", 1280, 320, 4000)? as u32,
             height: int(v, "height", 800, 200, 4000)? as u32,
             scale,
             wait_for,
@@ -531,14 +545,17 @@ async fn run_flow(
         }
     }
     for (i, a) in o.actions.iter().enumerate() {
-        let (action, sel, text) = match a {
-            Action::Click { selector, text } => ("click", selector, text),
-            Action::ScrollIntoView { selector, text } => ("scroll", selector, text),
+        let (action, sel, text, optional) = match a {
+            Action::Click { selector, text, optional } => ("click", selector, text, *optional),
+            Action::ScrollIntoView { selector, text, optional } => ("scroll", selector, text, *optional),
         };
         let done = page::call(cdp, &session, &page::act_fn(), json!({"action": action, "selector": sel, "text": text}))
             .await
             .map_err(|e| CaptureError::Invalid(format!("actions[{i}] {sel:?}: {e}")))?;
         if done.as_bool() != Some(true) {
+            if optional {
+                continue;
+            }
             let with = text.as_deref().map(|t| format!(" with text {t:?}")).unwrap_or_default();
             return Err(CaptureError::Invalid(format!("actions[{i}]: no element matches {sel:?}{with}")));
         }

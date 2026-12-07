@@ -330,13 +330,17 @@ impl Ctx {
             Some(v) => Some(v.clone()),
         };
         let toolchain_changed = toolchain.is_some();
+        let app = match a.get("app") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.clone()),
+        };
         let human_review = match a.get("human_review") {
             None | Some(Value::Null) => None,
             Some(Value::String(c)) => Some(c.clone()),
             Some(_) => return Err("`human_review` must be a string (always, until_waived, never; \"\" clears it)".into()),
         };
-        if model.is_none() && effort.is_none() && models.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() && worker_context.is_none() && library.is_none() && toolchain.is_none() && human_review.is_none() {
-            return Err("give at least one of prime_model, prime_effort, models, worktree_env, worktree_cleanup, worktrees_dir, description, git_identity, knowledge, worker_context, library, toolchain, human_review".into());
+        if model.is_none() && effort.is_none() && models.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() && worker_context.is_none() && library.is_none() && toolchain.is_none() && app.is_none() && human_review.is_none() {
+            return Err("give at least one of prime_model, prime_effort, models, worktree_env, worktree_cleanup, worktrees_dir, description, git_identity, knowledge, worker_context, library, toolchain, app, human_review".into());
         }
         let patch = forge_engine::projects::ProjectPatch {
             description,
@@ -351,12 +355,13 @@ impl Ctx {
             worker_context,
             library,
             toolchain,
+            app,
             human_review,
             ..Default::default()
         };
         let project = self.s.engine.patch_project(&self.project, patch, false).map_err(|e| e.message().to_string())?;
         self.s.chat.notice(&self.project, "Prime updated the project settings", "info", None);
-        let mut out = json!({"prime_model": project.prime.model, "prime_effort": project.prime.effort, "models": project.models, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity, "worker_context": project.worker_context, "human_review": project.human_review, "library": project.library, "toolchain": project.toolchain});
+        let mut out = json!({"prime_model": project.prime.model, "prime_effort": project.prime.effort, "models": project.models, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity, "worker_context": project.worker_context, "human_review": project.human_review, "library": project.library, "toolchain": project.toolchain, "app": project.app});
         if toolchain_changed {
             // The commands runs in the main workspace now get.
             if let Ok(info) = self.s.engine.toolchain_info(&self.project) {

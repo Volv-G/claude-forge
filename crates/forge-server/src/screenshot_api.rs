@@ -270,6 +270,7 @@ pub(crate) async fn take(s: &AppState, who: Who<'_>, args: &Value) -> Result<Tak
 fn summary(t: &Taken) -> Value {
     let mut v = json!({
         "shot": t.shot.id,
+        "pin_ref": format!("screenshot:{}/{}", t.shot.scope, t.shot.id),
         "url": t.url,
         "width": t.shot.width,
         "height": t.shot.height,
@@ -302,13 +303,13 @@ pub(crate) fn screenshot_def(overseer: bool) -> Value {
     let int = |d: &str| json!({"type": "integer", "description": d});
     let mut props = json!({
         "route": st("a page of this Forge: \"#/…\" (e.g. \"#/runs/<run id>\") or \"/…\""),
-        "width": int("viewport width in CSS px (320..2560, default 1280)"),
+        "width": int("viewport width in CSS px (320..4000, default 1280)"),
         "height": int("viewport height (200..4000, default 800)"),
         "scale": {"type": "number", "description": "device scale (0.5..3, default 1)"},
         "wait_for": st("CSS selector to wait for before capturing"),
         "wait_timeout_ms": int("how long to wait for wait_for (..30000, default 10000)"),
         "settle_ms": int("extra wait after loading and actions (..5000, default 500)"),
-        "actions": {"type": "array", "description": "up to 5 steps after wait_for: {\"click\": selector, \"text\"?: prefix} or {\"scroll_into_view\": selector, \"text\"?: prefix}", "items": {"type": "object"}},
+        "actions": {"type": "array", "description": "up to 5 steps after wait_for: {\"click\": selector, \"text\"?: prefix} or {\"scroll_into_view\": selector, \"text\"?: prefix}; \"optional\": true skips a step that matches nothing", "items": {"type": "object"}},
         "hide": {"type": "array", "items": {"type": "string"}, "description": "up to 10 CSS selectors to hide"},
         "crop": {"type": "object", "description": "capture only the box around the elements matching `selector` (those whose text starts with `text`), plus `padding` px", "properties": {"selector": {"type": "string"}, "text": {"type": "string"}, "padding": {"type": "integer"}}},
         "full_page": {"type": "boolean", "description": "the whole page instead of the viewport (up to max_height)"},
@@ -439,6 +440,7 @@ async fn image_project(State(s): State<AppState>, Path((id, shot)): Path<(String
 }
 
 async fn image_run(State(s): State<AppState>, Path((id, shot)): Path<(String, String)>) -> ApiResult<Response> {
+    s.engine.get_run(&id)?;
     image(&s, ShotScope::Run(id), &shot).await
 }
 

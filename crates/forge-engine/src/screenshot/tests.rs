@@ -191,13 +191,13 @@ fn options_defaults_and_ranges() {
     assert_eq!((o.wait_timeout_ms, o.settle_ms), (10_000, 500));
     assert_eq!(CaptureOptions::parse(&json!({}), 4000).unwrap().max_height, 4000);
     let o = CaptureOptions::parse(
-        &json!({"width": 800, "scale": 2, "wait_for": ".x", "actions": [{"click": "button", "text": "Graph"}, {"scroll_into_view": ".t"}],
+        &json!({"width": 800, "scale": 2, "wait_for": ".x", "actions": [{"click": "button", "text": "Graph"}, {"scroll_into_view": ".t", "optional": true}],
                 "hide": [".side-pane"], "crop": {"selector": ".a", "text": "Roles", "padding": 8}, "full_page": true, "max_height": 2000}),
         1600,
     )
     .unwrap();
-    assert_eq!(o.actions[0], Action::Click { selector: "button".into(), text: Some("Graph".into()) });
-    assert_eq!(o.actions[1], Action::ScrollIntoView { selector: ".t".into(), text: None });
+    assert_eq!(o.actions[0], Action::Click { selector: "button".into(), text: Some("Graph".into()), optional: false });
+    assert_eq!(o.actions[1], Action::ScrollIntoView { selector: ".t".into(), text: None, optional: true });
     assert_eq!(o.crop.as_ref().unwrap().padding, 8);
     assert_eq!(CaptureOptions::parse(&json!({"crop": ".b"}), 1600).unwrap().crop.unwrap().selector, ".b");
     for (bad, field) in [
@@ -805,4 +805,18 @@ fn store_cleanup_removes_only_profile_dirs() {
     assert!(tmp.join("keep-me").exists() && tmp.join("shot-file").exists());
     assert!(dir.join("runs").join("r1").join("shot-x").exists());
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn an_optional_action_without_a_match_is_skipped() {
+    let script: fake::Script = Box::new(|cmd, out: &mut Out| {
+        if fake::function_name(cmd) == "forgeAct" {
+            out.reply(cmd, json!({"result": {"value": false}}));
+            return true;
+        }
+        false
+    });
+    let (_f, r) = run(script, request(json!({"actions": [{"click": ".q-dialog button", "optional": true}]})), config()).await;
+    assert!(r.is_ok(), "{r:?}");
+    assert!(CaptureOptions::parse(&json!({"actions": [{"click": "a", "optional": "yes"}]}), 1600).unwrap_err().contains("optional"));
 }

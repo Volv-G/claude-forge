@@ -270,13 +270,21 @@ impl AppInstances {
                 cmd.env_remove(&k);
             }
         }
-        cmd.env("TEMP", &tmp).env("TMP", &tmp).env("TMPDIR", &tmp).env("PORT", port.to_string()).env("APP_URL", &url);
+        // The same environment for `start` and `seed`: temp dirs, port, URL, then the setting's env.
+        let tmp_s = tmp.to_string_lossy().into_owned();
+        let mut child_env: Vec<(String, String)> = vec![
+            ("TEMP".into(), tmp_s.clone()),
+            ("TMP".into(), tmp_s.clone()),
+            ("TMPDIR".into(), tmp_s),
+            ("PORT".into(), port.to_string()),
+            ("APP_URL".into(), url.clone()),
+        ];
         for (k, v) in &app.env {
-            if env_denied(k) {
-                continue;
+            if !env_denied(k) {
+                child_env.push((k.clone(), render(v)?));
             }
-            cmd.env(k, render(v)?);
         }
+        cmd.envs(child_env.iter().map(|(k, v)| (k, v)));
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         let (mut child, group) = process::spawn(&mut cmd).map_err(|e| format!("can't start the app: {e}"))?;
         let pid = child.id();
@@ -322,11 +330,21 @@ impl AppInstances {
                 this.end(&id, InstanceStatus::Failed { error: format!("the app exited ({code})\n{tail}") }).await;
             });
         }
-        // Readiness, loopback check, seed, lifetime.
+        // The lifetime counts from the start, so the instance ends at the `expires_at` it reports.
+        {
+            let this = self.clone();
+            let id = id.clone();
+            let lifetime = Duration::from_secs(app.max_lifetime_mins * 60);
+            tokio::spawn(async move {
+                tokio::time::sleep(lifetime).await;
+                this.end(&id, InstanceStatus::Stopped { reason: "max lifetime reached".into() }).await;
+            });
+        }
+        // Readiness, loopback check, seed.
         {
             let this = self.clone();
             let (id, app, seed_cmd) = (id.clone(), app.clone(), if seed { app.seed.as_deref().map(render).transpose()? } else { None });
-            let (cwd, prefix, tmp, log) = (cwd.to_path_buf(), prefix.clone(), tmp.clone(), log.clone());
+            let (cwd, prefix, log, child_env) = (cwd.to_path_buf(), prefix.clone(), log.clone(), child_env.clone());
             tokio::spawn(async move {
                 let ready = wait_ready(&url, &app.ready_path, Duration::from_secs(app.ready_timeout_secs), exit_rx.clone()).await;
                 if let Err(e) = ready {
@@ -340,7 +358,7 @@ impl AppInstances {
                 }
                 if let Some(seed) = seed_cmd {
                     this.set_status(&id, InstanceStatus::Seeding);
-                    if let Err(e) = run_seed(&prefix, &seed, &cwd, &tmp, &url, port, log.clone(), Duration::from_secs(app.seed_timeout_secs)).await {
+                    if let Err(e) = run_seed(&prefix, &seed, &cwd, &child_env, log.clone(), Duration::from_secs(app.seed_timeout_secs)).await {
                         let tail = this.log_tail(&id, 40).unwrap_or_default().join("\n");
                         this.end(&id, InstanceStatus::Failed { error: format!("the seed failed: {e}\n{tail}") }).await;
                         return;
@@ -349,8 +367,6 @@ impl AppInstances {
                 if let Some((project, _)) = this.set_status(&id, InstanceStatus::Ready) {
                     this.emit(&project, "app.ready", json!({"id": id, "url": url}));
                 }
-                tokio::time::sleep(Duration::from_secs(app.max_lifetime_mins * 60)).await;
-                this.end(&id, InstanceStatus::Stopped { reason: "max lifetime reached".into() }).await;
             });
         }
         Ok(info)
@@ -499,16 +515,7 @@ async fn listens_beyond_loopback(port: u16) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_seed(
-    prefix: &[String],
-    seed: &str,
-    cwd: &Path,
-    tmp: &Path,
-    url: &str,
-    port: u16,
-    log: Arc<Mutex<LogFile>>,
-    timeout: Duration,
-) -> Result<(), String> {
+async fn run_seed(prefix: &[String], seed: &str, cwd: &Path, env: &[(String, String)], log: Arc<Mutex<LogFile>>, timeout: Duration) -> Result<(), String> {
     log.lock().unwrap().line(&format!(
         "$ (seed) {seed}
 "
@@ -520,7 +527,7 @@ async fn run_seed(
             cmd.env_remove(&k);
         }
     }
-    cmd.env("TEMP", tmp).env("TMP", tmp).env("PORT", port.to_string()).env("APP_URL", url);
+    cmd.envs(env.iter().map(|(k, v)| (k, v)));
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let (mut child, group) = process::spawn(&mut cmd).map_err(|e| format!("can't start the seed: {e}"))?;
     let mut pumps = Vec::new();
