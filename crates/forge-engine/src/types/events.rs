@@ -18,6 +18,8 @@ pub enum EventSourceKind {
     Improvement,
     /// A human review (docs/design/human-review.md).
     Review,
+    /// An access grant (docs/design/access-grants.md).
+    Grant,
     Manual,
     System,
 }
@@ -34,6 +36,7 @@ impl EventSourceKind {
             Self::Backlog => "backlog",
             Self::Improvement => "improvement",
             Self::Review => "review",
+            Self::Grant => "grant",
             Self::Manual => "manual",
             Self::System => "system",
         }

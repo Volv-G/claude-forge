@@ -32,6 +32,7 @@ fn only_allowed() -> Vec<(&'static str, &'static [&'static str])> {
         ("advisor", &["types", "util", "runtime", "projects", "model", "usage_hold"]),
         // The usage hold sits beside the stores (docs/design/usage-limits.md section 5.4).
         ("usage_hold", &["types", "util", "runtime"]),
+        ("grants", &["types", "util"]),
         ("text", &[]),
         // Toolchain settings and detection (docs/design/pipeline-library.md section 3).
         ("toolchain", &[]),

@@ -58,6 +58,8 @@ mod shared;
 mod toolchain;
 mod screenshots;
 mod apps;
+mod grants;
+pub use grants::{delivers as grant_delivers, grant_message, GrantAsker};
 pub use toolchain::ToolchainInfo;
 pub use shared::SharedDeleted;
 mod review;
@@ -205,6 +207,8 @@ struct Inner {
     shots: crate::screenshot::store::ShotStore,
     /// Throwaway app instances of projects.
     apps: Arc<crate::app_instances::AppInstances>,
+    /// Access grants (docs/design/access-grants.md).
+    grants: Arc<crate::grants::GrantStore>,
 }
 
 /// Pipelines shipped inside the binary, `(name, yaml)`: the knowledge pipelines and the
@@ -264,6 +268,7 @@ impl Engine {
         advisor.seed(&projects.list().into_iter().map(|p| p.id).collect::<Vec<_>>());
         let shared = Arc::new(crate::shared_library::SharedLibrary::new(&config.data_dir));
         let usage_hold = crate::usage_hold::UsageHold::open(&config.data_dir, crate::usage_hold::DEFAULT_BACKOFF);
+        let grants = crate::grants::GrantStore::open(&config.data_dir, crate::grants::GrantsConfig::new(crate::grants::reference_from_env(&config.data_dir)));
         // One attachment store for chats and answers: the question store's.
         let attachments = questions.attachments().clone();
         attachments.sweep_all_unsent();
@@ -287,6 +292,7 @@ impl Engine {
         let inner = Arc::new(Inner {
             attachments,
             apps,
+            grants,
             reviews,
             usage_hold,
             capturer: RwLock::new(Arc::new(crate::screenshot::BrowserCapturer::new(crate::screenshot::CaptureConfig::default()))),
@@ -317,6 +323,7 @@ impl Engine {
         engine.load_existing_runs();
         engine.cancel_orphan_reviews();
         engine.watch_usage_hold();
+        engine.install_grants();
         Ok(engine)
     }
 

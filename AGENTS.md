@@ -47,7 +47,7 @@ Never make a lower crate depend on a higher one.
   `error.rs`: the error types. `knowledge/`: the knowledge base (store, files, search, recall, write, approval, consolidation).
 - Layering (guarded by `crates/forge-engine/tests/it/layering.rs`): `types`/`error`/`util`/`git`/`process`/`toolchain` are leaves; the stores
   (`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`, `usage_hold`) don't import `engine`, `chat`, `overseer` or `triggers`;
-  `knowledge` and `reviews` import only `types`, `util`, `git`, `projects`, `questions`; `usage_hold` only `types`, `util`, `runtime`; `attachments` (a store) only `types` and `util`;
+  `knowledge` and `reviews` import only `types`, `util`, `git`, `projects`, `questions`; `usage_hold` only `types`, `util`, `runtime`; `attachments` (a store) only `types` and `util`; `grants` (a store) only `types` and `util`;
   `advisor` only `types`, `util`, `runtime`, `projects`, `model`, `usage_hold` (it reads the hold, never waits); `screenshot` only `types`, `util`,
   `process`; `app_setting` nothing; `app_instances` only `types`, `util`, `process`, `app_setting`, `projects`; `engine` doesn't import `chat`, `overseer` or `triggers`.
 - `library.rs`: pipeline and component lookup by scope (`FileLibrary`: project > shared > library > built-in, refs like
@@ -71,6 +71,8 @@ Never make a lower crate depend on a higher one.
   origin policy, the fixed in-page functions, the shot store); `app_setting.rs` (a leaf) and `app_instances.rs`: the
   project setting `app` and throwaway app instances (docs/screenshots.md).
 - `runtime/`: agent runtimes (e.g. `claude_code.rs`); `runtime/usage_limit.rs` recognises Claude usage-limit messages and their reset times.
+- `grants/`: access grants, Forge's side (docs/design/access-grants.md): the event-sourced store (`<data>/grants/grants.jsonl`),
+  limits, deny list, helper reports, expiry; `engine/grants.rs` wires it to runs, projects, events and delivery.
 - `usage_hold.rs`: the Forge-wide usage hold (waits, the probe, persistence in `usage-hold.json`); agent nodes wait in
   `engine/agent.rs`, chats in `chat/manager.rs` `run_attempt` (docs/design/usage-limits.md).
 - `crates/forge-server/src`: `*_api.rs` handlers by area, `mcp/` (Prime, overseer-adjacent and human endpoints), `error.rs`

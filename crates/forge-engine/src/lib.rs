@@ -14,6 +14,7 @@ pub mod error;
 pub mod events;
 pub mod exec_sessions;
 pub mod git;
+pub mod grants;
 pub mod insights;
 pub mod knowledge;
 pub mod library;
@@ -48,6 +49,6 @@ pub mod worktree_cleanup;
 pub mod worktree_seed;
 pub mod worktrees;
 
-pub use engine::{Engine, EngineConfig, EngineError, ExecIdentity, ExecSink, GlobalEvent, RunPlan, StartRunRequest, ValidationResult};
+pub use engine::{Engine, EngineConfig, EngineError, ExecIdentity, ExecSink, GlobalEvent, GrantAsker, RunPlan, StartRunRequest, ValidationResult};
 pub use error::{ChatError, LibraryError, PageError, ProjectError};
 pub use model::*;

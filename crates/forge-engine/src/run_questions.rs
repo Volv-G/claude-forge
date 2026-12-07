@@ -58,7 +58,7 @@ pub struct QuestionView {
 }
 
 /// Set an execution's "waiting for you" flag (and emit its snapshot) if it differs.
-fn set_awaiting(h: &RunHandle, exec_id: &str, waiting: bool) {
+pub(crate) fn set_awaiting(h: &RunHandle, exec_id: &str, waiting: bool) {
     let current = h.state.lock().unwrap().executions.get(exec_id).map(|e| e.awaiting_human);
     if current.is_some_and(|c| c != waiting) {
         h.update_exec(exec_id, |e| {

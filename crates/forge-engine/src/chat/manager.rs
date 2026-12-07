@@ -93,6 +93,22 @@ impl ChatManager {
                 m.on_question(q);
             }
         }));
+        // The result of a non-blocking access request reaches Prime or the overseer as a `[forge] access …` message.
+        let grant_weak = weak.clone();
+        mgr.engine.grants().add_observer(Arc::new(move |g, r| {
+            let (Some(m), Some(g)) = (grant_weak.upgrade(), g) else { return };
+            if !crate::engine::grant_delivers(g, r) {
+                return;
+            }
+            let id = match g.request.requester.kind {
+                forge_grants::RequesterKind::Prime => g.project().map(String::from),
+                forge_grants::RequesterKind::Overseer => Some(super::OVERSEER_ID.to_string()),
+                _ => None,
+            };
+            if let Some(chat) = id.and_then(|id| m.chat(&id).ok()) {
+                m.deliver_to_prime(&chat, crate::engine::grant_message(g));
+            }
+        }));
         // Every change of a review reaches the project's chat stream (the VS Code extension and the UI).
         let review_weak = weak.clone();
         mgr.engine.reviews().add_observer(Arc::new(move |r| {

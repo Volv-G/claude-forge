@@ -260,6 +260,19 @@ network address, runs the seed and stops it by its `KillGroup`. The engine stops
 `AgentSession` drops and a run's in `finish_run`; the chat manager after each turn; `forge serve` on Ctrl-C.
 `app_api.rs` has the REST routes and the `app_*` tools. See [docs/screenshots.md](docs/screenshots.md).
 
+### Access grants
+
+Agents can ask for temporary access to a folder or file the forge account can't reach (docs/design/access-grants.md).
+The pure crate `forge-grants` holds the request type, its digest, the path policy and risk levels, the limits and the
+helper channel MAC. `grants/` (`GrantStore`, a store) keeps `<data>/grants/grants.jsonl`, one record per change, and
+folds it into the current state: requests, dedupe, rate limits, the deny list, auto-denial of forbidden paths, the
+helper's reports (digest-checked, transitions validated), expiry and revocation requests. `engine/grants.rs` takes the
+requester from the caller's identity, blocks a waiting agent node with "waiting for you", withdraws pending requests
+and revokes run-scoped grants when their execution ends, ends the grants of paused, archived or removed projects,
+revokes run-scoped grants at startup (timed grants keep their TTL), emits the `grant.*` events and delivers results to
+non-blocking agents; the chat manager delivers them to Prime and the overseer. Forge never adds access itself: the
+desktop grant helper (a later step) decides and applies.
+
 ### Projects, roles, workers and worktrees
 
 Terminology: a **type** is a built-in template (`worker_types.rs`); a **role** is a
@@ -412,6 +425,7 @@ Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
   deploy/                         self-deploy checkout, last.json, deploy.log (Windows)
   instance_id                     this Forge's id (written into a checkout under review as .git/forge-instance)
   usage-hold.json                 the Forge-wide Claude usage hold, while there is one (usage_hold.rs)
+  grants/grants.jsonl             access grant requests and their lifecycle, one record per change (grants/)
 ```
 
 Deleted projects are renamed `projects/.deleted-<id>-<time>`, not removed. The
