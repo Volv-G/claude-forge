@@ -3,7 +3,7 @@
 
 use crate::auth::Principal;
 use crate::error::not_found;
-use crate::support::{require, Need};
+use crate::support::{chat_images, require, ChatImageRef, Need};
 use crate::{err, ApiError, ApiResult, AppState};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -51,6 +51,9 @@ pub(crate) struct AnswerBody {
     pub choices: Vec<String>,
     #[serde(default)]
     pub text: Option<String>,
+    /// Images uploaded to the chat of the question's project (or the overseer's), referred to as `[image-1]`, ....
+    #[serde(default)]
+    pub images: Vec<ChatImageRef>,
 }
 
 #[derive(Deserialize)]
@@ -60,7 +63,7 @@ pub(crate) struct DismissBody {
 }
 
 pub(crate) fn answer_in(s: &AppState, scope: &str, qid: &str, b: AnswerBody, by: &str) -> ApiResult<Json<Value>> {
-    let q = s.engine.questions().resolve(scope, qid, Reply::Answer(Answer { choices: b.choices, text: b.text }), by).map_err(question_error)?;
+    let q = s.engine.questions().resolve(scope, qid, Reply::Answer(Answer { choices: b.choices, text: b.text, images: chat_images(b.images)? }), by).map_err(question_error)?;
     Ok(Json(json!({"ok": true, "question": q})))
 }
 

@@ -166,6 +166,50 @@ async fn exec_endpoint_exposes_only_ask_human_and_page_tools_and_rejects_other_t
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn blocking_ask_gets_the_images_of_the_answer_as_image_blocks() {
+    use base64::Engine as _;
+    let e = env().await;
+    let png = b"\x89PNG\r\n\x1a\nanswer-image".to_vec();
+    let (file, media) = e.s.chat.save_image("demo", &png).unwrap();
+    assert_eq!(media, "image/png");
+    let call = e.ask(json!({"question": "What does it look like?"}));
+    e.wait_open(1).await;
+    let url = "/api/projects/demo/questions/Q1/answer";
+    // bad refs: a file that was never uploaded, a bad label, a bad file name
+    let missing = "123e4567-e89b-42d3-a456-426614174000.png";
+    assert_eq!(e.post(url, None, None, json!({"text": "x", "images": [{"label": "image-1", "file": missing}]})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(e.post(url, None, None, json!({"text": "x", "images": [{"label": "pic", "file": file}]})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(e.post(url, None, None, json!({"text": "x", "images": [{"label": "image-1", "file": "../x.png"}]})).await.0, StatusCode::BAD_REQUEST);
+    assert!(!call.is_finished());
+
+    let (st, body) = e.post(url, None, None, json!({"text": "like this", "images": [{"label": "image-1", "file": file}]})).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let v = call.await.unwrap();
+    assert_eq!(v["result"]["isError"], false);
+    let content = v["result"]["content"].as_array().unwrap();
+    assert_eq!(content[0]["text"], "The user answered Q1: like this [image-1]");
+    assert_eq!(content[1], json!({"type": "text", "text": "[image-1]"}));
+    assert_eq!(content[2]["type"], "image");
+    assert_eq!(content[2]["mimeType"], "image/png");
+    assert_eq!(content[2]["data"], base64::engine::general_purpose::STANDARD.encode(&png));
+    // stored with the question record (and in the chat's record of it)
+    let q = e.qs()[0].question.clone();
+    let images = &q.answer.as_ref().unwrap().images;
+    assert_eq!((images.len(), images[0].label.as_str(), images[0].file.as_str(), images[0].media_type.as_str()), (1, "image-1", file.as_str(), "image/png"));
+    let (_, entries) = e.s.chat.entries("demo").unwrap();
+    assert!(entries.iter().any(|en| matches!(&en.body, LogBody::Question { id, images, .. } if id == "Q1" && images.len() == 1)));
+
+    // an answer without images is still plain text
+    let call = e.ask(json!({"question": "And now?"}));
+    e.wait_open(1).await;
+    assert_eq!(e.post("/api/projects/demo/questions/Q2/answer", None, None, json!({"text": "fine"})).await.0, StatusCode::OK);
+    let v = call.await.unwrap();
+    assert_eq!(v["result"]["content"].as_array().unwrap().len(), 1);
+    assert_eq!(text(&v), "The user answered Q2: fine");
+    e.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn blocking_ask_returns_the_rest_answer_and_dismiss_works() {
     let e = env().await;
 

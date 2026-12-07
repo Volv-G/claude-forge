@@ -3,6 +3,7 @@
 
 pub mod fsx;
 pub mod ids;
+pub mod images;
 pub mod paths;
 pub mod rate;
 pub mod secrets;

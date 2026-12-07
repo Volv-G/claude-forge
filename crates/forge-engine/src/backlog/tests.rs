@@ -756,7 +756,7 @@ async fn a_merging_item_is_rechecked_after_a_restart() {
 // -- step 5: failure policies and questions -------------------------------------------------
 
 fn answer(fx: &Fx, qid: &str, choice: &str) {
-    let a = crate::questions::Answer { choices: vec![choice.into()], text: None };
+    let a = crate::questions::Answer { choices: vec![choice.into()], text: None, images: vec![] };
     fx.engine.questions().resolve("demo", qid, crate::questions::Reply::Answer(a), "user").unwrap();
 }
 

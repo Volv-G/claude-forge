@@ -20,7 +20,9 @@
 //! held while taking the write lock, and `pre_hooks`/`observers`/`triage_gate` are only held to
 //! copy what they hold.
 
+use crate::model::ChatImage;
 use crate::projects::ProjectStore;
+use crate::runtime::PromptImage;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -32,6 +34,8 @@ use tokio::sync::oneshot;
 pub const MAX_QUESTION_CHARS: usize = 20_000;
 pub const MAX_OPTIONS: usize = 30;
 pub const MAX_OPTION_CHARS: usize = 500;
+/// At most this many images per answer (as per chat message).
+pub const MAX_ANSWER_IMAGES: usize = 20;
 
 /// Scope of the overseer's own questions (<data>/overseer/questions.jsonl).
 pub const OVERSEER_SCOPE: &str = "_overseer";
@@ -129,18 +133,35 @@ pub struct Answer {
     pub choices: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Images the user pasted or dropped into the answer, stored like chat images (in the
+    /// question's project or the overseer folder, `images/<file>`); the text refers to them
+    /// as `[image-1]`, .... Older answers have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ChatImage>,
 }
 
 impl Answer {
-    /// One line for the asking agent / the transcript.
+    /// One line for the asking agent / the transcript. Images the text doesn't mention
+    /// are named at the end (`[image-1]`), so the agent can match the attached images.
     pub fn display(&self) -> String {
         let choices = self.choices.join("; ");
-        match (choices.is_empty(), self.text.as_deref().filter(|t| !t.trim().is_empty())) {
+        let text = self.text.as_deref().filter(|t| !t.trim().is_empty());
+        let mut out = match (choices.is_empty(), text) {
             (false, Some(t)) => format!("{choices}; other: {t}"),
             (false, None) => choices,
             (true, Some(t)) => t.to_string(),
             (true, None) => String::new(),
+        };
+        for img in &self.images {
+            let marker = format!("[{}]", img.label);
+            if !text.is_some_and(|t| t.contains(&marker)) {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(&marker);
+            }
         }
+        out
     }
 }
 
@@ -310,10 +331,35 @@ pub fn validate_answer(q: &Question, a: &Answer) -> Result<Answer, QuestionError
     if text.is_some() && !q.allow_free_text {
         return Err(invalid("this question does not take a free-text answer"));
     }
-    if choices.is_empty() && text.is_none() {
+    let images = validate_images(&a.images)?;
+    if !images.is_empty() && !q.allow_free_text {
+        return Err(invalid("this question does not take images (it takes no free-text answer)"));
+    }
+    if choices.is_empty() && text.is_none() && images.is_empty() {
         return Err(invalid(if q.options.is_empty() { "an answer is required" } else { "choose an option (or write an answer)" }));
     }
-    Ok(Answer { choices, text })
+    Ok(Answer { choices, text, images })
+}
+
+/// Labels `image-<n>` (unique) and uploaded file names `<uuid>.<ext>`; the media type comes
+/// from the file name, not from the client.
+fn validate_images(images: &[ChatImage]) -> Result<Vec<ChatImage>, QuestionError> {
+    use crate::util::images::{valid_image_file, valid_image_label};
+    if images.len() > MAX_ANSWER_IMAGES {
+        return Err(invalid(format!("at most {MAX_ANSWER_IMAGES} images per answer")));
+    }
+    let mut out: Vec<ChatImage> = Vec::new();
+    for img in images {
+        if !valid_image_label(&img.label) {
+            return Err(invalid(format!("invalid image label `{}`", img.label)));
+        }
+        if out.iter().any(|o| o.label == img.label) {
+            return Err(invalid(format!("image label `{}` is used twice", img.label)));
+        }
+        let media = valid_image_file(&img.file).ok_or_else(|| invalid(format!("invalid image file `{}`", img.file)))?;
+        out.push(ChatImage { label: img.label.clone(), file: img.file.clone(), media_type: media.to_string() });
+    }
+    Ok(out)
 }
 
 pub type Observer = Arc<dyn Fn(&Question) + Send + Sync>;
@@ -455,6 +501,39 @@ impl QuestionStore {
         for o in obs {
             o(q);
         }
+    }
+
+    /// Where the images of a scope's answers are stored: the chat images of the project
+    /// (`<project>/images`) or of the overseer (`<data>/overseer/images`). Runs without a
+    /// project have no image folder, so their answers take no images.
+    pub fn images_dir(&self, scope: &str) -> Option<PathBuf> {
+        if scope == OVERSEER_SCOPE {
+            return Some(self.overseer_dir.join("images"));
+        }
+        (!scope.starts_with("run:")).then(|| self.projects.dir(scope).join("images"))
+    }
+
+    /// The images of an answered question, read for the asking agent (base64), and the
+    /// labels of those that could not be read (left out rather than failing the delivery).
+    pub fn answer_images(&self, q: &Question) -> (Vec<PromptImage>, Vec<String>) {
+        use base64::Engine as _;
+        let (mut loaded, mut missing) = (Vec::new(), Vec::new());
+        let Some(answer) = q.answer.as_ref().filter(|a| q.status == QuestionStatus::Answered && !a.images.is_empty()) else { return (loaded, missing) };
+        let dir = self.images_dir(&q.scope());
+        for img in &answer.images {
+            match dir.as_ref().map(|d| std::fs::read(d.join(&img.file))) {
+                Some(Ok(bytes)) => loaded.push(PromptImage { label: img.label.clone(), media_type: img.media_type.clone(), data: base64::engine::general_purpose::STANDARD.encode(bytes) }),
+                _ => missing.push(img.label.clone()),
+            }
+        }
+        (loaded, missing)
+    }
+
+    /// The image files of an answered question (label, absolute path), for an asker that
+    /// only takes text (a worker's queued message): it opens the files itself.
+    pub fn answer_image_paths(&self, q: &Question) -> Vec<(String, PathBuf)> {
+        let (Some(answer), Some(dir)) = (q.answer.as_ref(), self.images_dir(&q.scope())) else { return vec![] };
+        answer.images.iter().map(|i| (i.label.clone(), dir.join(&i.file))).collect()
     }
 
     fn path(&self, scope: &str) -> PathBuf {
@@ -616,10 +695,18 @@ impl QuestionStore {
 
     /// The user answers or dismisses an open question.
     pub fn resolve(&self, scope: &str, id: &str, reply: Reply, by: &str) -> Result<Question, QuestionError> {
+        let images_dir = self.images_dir(scope);
         self.close(scope, id, |q| {
             match reply {
                 Reply::Answer(a) => {
-                    q.answer = Some(validate_answer(q, &a)?);
+                    let a = validate_answer(q, &a)?;
+                    if !a.images.is_empty() {
+                        let dir = images_dir.as_ref().ok_or_else(|| invalid("answers to questions of runs without a project take no images"))?;
+                        if let Some(img) = a.images.iter().find(|i| !dir.join(&i.file).is_file()) {
+                            return Err(invalid(format!("image `{}` was not uploaded", img.file)));
+                        }
+                    }
+                    q.answer = Some(a);
                     q.status = QuestionStatus::Answered;
                 }
                 Reply::Dismiss(why) => {
@@ -745,7 +832,7 @@ mod tests {
     fn answers_are_validated() {
         let (s, _, dir) = store();
         let (single, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b"], false, false, false)).unwrap();
-        let ans = |choices: &[&str], text: Option<&str>| Reply::Answer(Answer { choices: choices.iter().map(|c| c.to_string()).collect(), text: text.map(String::from) });
+        let ans = |choices: &[&str], text: Option<&str>| Reply::Answer(Answer { choices: choices.iter().map(|c| c.to_string()).collect(), text: text.map(String::from), images: vec![] });
         for bad in [ans(&[], None), ans(&["zzz"], None), ans(&["a", "b"], None), ans(&[], Some("free")), ans(&["a"], Some("free"))] {
             assert!(matches!(s.resolve("demo", &single.id, bad, "ann"), Err(QuestionError::Invalid(_))));
         }
@@ -761,6 +848,61 @@ mod tests {
         assert_eq!(s.resolve("demo", &free.id, ans(&[], Some("  typed ")), "ann").unwrap().answer.unwrap().display(), "typed");
         assert!(matches!(s.resolve("demo", "Q99", ans(&["a"], None), "ann"), Err(QuestionError::NotFound(_))));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn answers_take_uploaded_images() {
+        let (s, projects, dir) = store();
+        let img_dir = s.images_dir("demo").unwrap();
+        assert_eq!(img_dir, projects.dir("demo").join("images"));
+        std::fs::create_dir_all(&img_dir).unwrap();
+        let file = format!("{}.png", uuid::Uuid::new_v4());
+        std::fs::write(img_dir.join(&file), b"\x89PNG\r\n\x1a\nx").unwrap();
+        let img = |label: &str, file: &str| ChatImage { label: label.into(), file: file.into(), media_type: "text/html".into() };
+        let ans = |text: Option<&str>, images: Vec<ChatImage>| Reply::Answer(Answer { choices: vec![], text: text.map(String::from), images });
+
+        let (q, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&[], false, true, false)).unwrap();
+        let never_uploaded = format!("{}.png", uuid::Uuid::new_v4());
+        for bad in [
+            ans(None, vec![img("pic", &file)]),
+            ans(None, vec![img("image-1", "../x.png")]),
+            ans(None, vec![img("image-1", &never_uploaded)]),
+            ans(None, vec![img("image-1", &file), img("image-1", &file)]),
+            ans(None, (1..=21).map(|n| img(&format!("image-{n}"), &file)).collect()),
+        ] {
+            assert!(matches!(s.resolve("demo", &q.id, bad, "ann"), Err(QuestionError::Invalid(_))));
+        }
+        // images alone answer a free-text question; the media type comes from the file name
+        let done = s.resolve("demo", &q.id, ans(None, vec![img("image-1", &file)]), "ann").unwrap();
+        let a = done.answer.clone().unwrap();
+        assert_eq!(a.images[0].media_type, "image/png");
+        assert_eq!(done.message(), "[human answer to Q1] [image-1]");
+        let (loaded, missing) = s.answer_images(&done);
+        assert_eq!((loaded.len(), loaded[0].label.as_str(), missing.len()), (1, "image-1", 0));
+        assert_eq!(s.answer_image_paths(&done), vec![("image-1".to_string(), img_dir.join(&file))]);
+        // persisted with the question
+        s.forget("demo");
+        assert_eq!(s.get("demo", "Q1").unwrap().answer.unwrap().images, a.images);
+
+        // a question without free text takes no images
+        let (opts, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a"], false, false, false)).unwrap();
+        let with_choice = Reply::Answer(Answer { choices: vec!["a".into()], text: None, images: vec![img("image-1", &file)] });
+        assert!(matches!(s.resolve("demo", &opts.id, with_choice, "ann"), Err(QuestionError::Invalid(_))));
+        // runs without a project have no image folder
+        assert!(s.images_dir("run:r1").is_none());
+        assert!(s.images_dir(OVERSEER_SCOPE).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn answer_display_names_the_images_the_text_does_not_mention() {
+        let img = |label: &str| ChatImage { label: label.into(), file: "f.png".into(), media_type: "image/png".into() };
+        let a = Answer { choices: vec!["a".into()], text: Some("see [image-2]".into()), images: vec![img("image-1"), img("image-2")] };
+        assert_eq!(a.display(), "a; other: see [image-2] [image-1]");
+        // An answer stored before answers had images still loads.
+        let old: Answer = serde_json::from_str(r#"{"choices":["a"],"text":"t"}"#).unwrap();
+        assert!(old.images.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("images"));
     }
 
     #[test]
@@ -780,7 +922,7 @@ mod tests {
         let (s, _, dir) = store();
         let (q, p) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b"], false, true, true)).unwrap();
         let waiter = tokio::spawn(p.unwrap().wait());
-        s.resolve("demo", &q.id, Reply::Answer(Answer { choices: vec!["a".into()], text: None }), "ann").unwrap();
+        s.resolve("demo", &q.id, Reply::Answer(Answer { choices: vec!["a".into()], text: None, images: vec![] }), "ann").unwrap();
         let done = waiter.await.unwrap();
         assert_eq!(tool_result(&done).unwrap(), "The user answered Q1: a");
 
@@ -809,7 +951,7 @@ mod tests {
         let (a, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["x", "y"], false, true, false)).unwrap();
         let _keep = s.ask(Some("demo".into()), Some("r1".into()), agent("r1", "n#1"), &nq(&[], false, true, true)).unwrap();
         s.ask(None, Some("r2".into()), agent("r2", "n#1"), &nq(&[], false, true, false)).unwrap();
-        s.resolve("demo", &a.id, Reply::Answer(Answer { choices: vec!["y".into()], text: None }), "ann").unwrap();
+        s.resolve("demo", &a.id, Reply::Answer(Answer { choices: vec!["y".into()], text: None, images: vec![] }), "ann").unwrap();
         assert_eq!(*seen.lock().unwrap(), [("Q1".to_string(), QuestionStatus::Open), ("Q2".into(), QuestionStatus::Open), ("Q1".into(), QuestionStatus::Open), ("Q1".into(), QuestionStatus::Answered)]);
 
         let again = QuestionStore::new(projects, &dir);

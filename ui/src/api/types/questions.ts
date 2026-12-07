@@ -1,3 +1,5 @@
+import type { ChatImage } from "./chat";
+
 export type QuestionStatus = "open" | "answered" | "dismissed" | "cancelled";
 
 /** A question an agent (Prime or a pipeline agent / worker) asked the user. */
@@ -17,7 +19,8 @@ export interface Question {
   created_at: string;
   resolved_at?: string;
   resolved_by?: string;
-  answer?: { choices: string[]; text?: string };
+  /** `images`: pasted/dropped into the answer, served as chat images of the project (or the overseer). */
+  answer?: { choices: string[]; text?: string; images?: ChatImage[] };
   explanation?: string;
   /** Open question whose asking node is gone (e.g. after a restart). */
   asker_gone?: boolean;
@@ -32,4 +35,6 @@ export interface Question {
 export interface QuestionAnswer {
   choices?: string[];
   text?: string;
+  /** Uploaded with `api.uploadChatImage` to the chat of the question's project (or the overseer); the text refers to them as `[image-1]`, .... */
+  images?: { label: string; file: string }[];
 }

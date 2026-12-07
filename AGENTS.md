@@ -52,7 +52,7 @@ Never make a lower crate depend on a higher one.
   `engine/shared.rs` adds what needs the engine (shadowing, neutral-view validation, pins, events). `toolchain.rs`
   (a leaf): the project toolchain setting and the deterministic detector; `engine/toolchain.rs` computes it per run.
 - `chat/`: Prime and overseer chats: `manager.rs` (`ChatManager`), `delivery.rs` (`route`, event/worker delivery), `steer.rs`,
-  `recovery.rs` (`end_turn`, interrupted turns), `watchers.rs`, `sink.rs`, `images.rs`, `prime_store.rs`, `progress.rs`; `ChatKind` in `mod.rs`.
+  `recovery.rs` (`end_turn`, interrupted turns), `watchers.rs`, `sink.rs`, `prime_store.rs`, `progress.rs`; `ChatKind` in `mod.rs`. Image limits, sniffing and file names (chat and answer images) are in `util/images.rs`.
 - `worker_runs.rs`: worker turns outside a pipeline (a run of a one-node pipeline); engine side, used by triggers, event
   delivery and Prime's `run_worker`. `text.rs`: small text helpers. `turn.rs` + `turn/driver.rs`: turn status and the attempt
   loop shared by chats and workers.

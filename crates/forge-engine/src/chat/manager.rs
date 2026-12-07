@@ -360,7 +360,7 @@ impl ChatManager {
     /// (steered into a running turn, else queued, else it starts a turn).
     pub fn notify_overseer(self: &Arc<Self>, text: String) {
         let Ok(chat) = self.chat(OVERSEER_ID) else { return };
-        self.deliver_to_prime(&chat, text);
+        self.deliver_to_prime(&chat, text, vec![]);
     }
 
     /// Tests: mark a chat busy without a live session, so messages queue and no turn starts.
@@ -379,7 +379,7 @@ impl ChatManager {
     /// A message from Forge to Prime (not shown as a user message).
     pub fn notify_prime(self: &Arc<Self>, project: &str, text: String) {
         let Ok(chat) = self.chat(project) else { return };
-        self.deliver_to_prime(&chat, text);
+        self.deliver_to_prime(&chat, text, vec![]);
     }
 
     pub fn notice(&self, project: &str, text: impl Into<String>, level: impl Into<NoticeLevel>, run_id: Option<String>) {
@@ -1068,13 +1068,22 @@ impl ChatManager {
                     QuestionStatus::Dismissed => q.explanation.clone(),
                     _ => None,
                 },
+                images: match q.status {
+                    QuestionStatus::Answered => q.answer.as_ref().map(|a| a.images.clone()).unwrap_or_default(),
+                    _ => vec![],
+                },
                 by: q.resolved_by.clone(),
                 run_id: q.run_id.clone(),
             });
         }
         let _ = chat.events.send(ChatEvent::Question { question: q.clone() });
         if q.asker.is_prime() && !q.wait && matches!(q.status, QuestionStatus::Answered | QuestionStatus::Dismissed) {
-            self.deliver_to_prime(&chat, q.message());
+            // The answer's images go along as image blocks, like a chat message's.
+            let (images, missing) = self.engine.questions().answer_images(q);
+            for label in missing {
+                chat.notice(format!("Couldn't attach [{label}] of the answer to {}: the file is missing", q.id), "warning", None);
+            }
+            self.deliver_to_prime(&chat, q.message(), images);
         }
     }
 }

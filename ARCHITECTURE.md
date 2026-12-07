@@ -172,7 +172,7 @@ ends at a Claude usage limit returns `AgentError::UsageLimit` (see "The usage ho
 
 ### ChatManager, Prime and the overseer
 
-`chat/` (`ChatManager` in `manager.rs`) runs the **project chats**. Its files: `delivery.rs` (`route`, event and worker delivery), `steer.rs`, `recovery.rs` (`end_turn`, interrupted turns), `watchers.rs`, `sink.rs`, `images.rs`, `prime_store.rs`, `progress.rs`; `ChatKind` (Prime or overseer) in `mod.rs`. Worker runs outside a pipeline are started by `worker_runs.rs` (engine side); `text.rs` holds the small text helpers. One `ProjectChat` per
+`chat/` (`ChatManager` in `manager.rs`) runs the **project chats**. Its files: `delivery.rs` (`route`, event and worker delivery), `steer.rs`, `recovery.rs` (`end_turn`, interrupted turns), `watchers.rs`, `sink.rs`, `prime_store.rs`, `progress.rs`; `ChatKind` (Prime or overseer) in `mod.rs`; the image helpers it shares with answers to questions are in `util/images.rs`. Worker runs outside a pipeline are started by `worker_runs.rs` (engine side); `text.rs` holds the small text helpers. One `ProjectChat` per
 project (plus one for the overseer, id `_overseer`) holds the transcript
 (`<project>/chat.jsonl`), a pending-message queue and turn state.
 

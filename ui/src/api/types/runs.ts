@@ -395,6 +395,8 @@ export type LogBody =
       options?: string[];
       status: "answered" | "dismissed" | "cancelled";
       answer?: string;
+      /** The answer's images (chat images of the transcript's chat). */
+      images?: ChatImage[];
       by?: string;
       run_id?: string;
     }

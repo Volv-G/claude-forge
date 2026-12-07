@@ -1,3 +1,5 @@
+//! Chat and answer images: limits, type sniffing and the strict file and label names.
+
 /// Largest image accepted for a chat message (Claude's own limit is ~5 MB).
 pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 

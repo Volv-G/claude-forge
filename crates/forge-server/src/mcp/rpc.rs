@@ -14,6 +14,16 @@ pub(crate) type ToolOut = Result<Value, String>;
 
 pub(crate) const PROTOCOL_FALLBACK: &str = "2025-06-18";
 
+/// A successful result made of MCP content blocks (text and images) rather than one text:
+/// `{CONTENT_KEY: [blocks]}`, built by [`content_result`]. `tools/call` returns the blocks as they are.
+const CONTENT_KEY: &str = "__mcp_content";
+
+/// A tool result with content blocks besides text, e.g. the images of a human answer
+/// (`{"type": "image", "data": <base64>, "mimeType": ...}`).
+pub(crate) fn content_result(blocks: Vec<Value>) -> Value {
+    json!({ CONTENT_KEY: blocks })
+}
+
 /// How a batch (JSON array) is answered. The endpoints differ today and keep doing so.
 #[derive(Clone, Copy)]
 pub(crate) enum BatchMode {
@@ -111,6 +121,10 @@ async fn handle<H: ToolHost>(host: &H, msg: Value) -> Option<Value> {
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             let (name, args) = super::aliases::canonical(name, &args);
             let (text, is_error) = match host.call(&name, &args).await {
+                Ok(Value::Object(mut m)) if m.get(CONTENT_KEY).is_some_and(Value::is_array) => {
+                    let blocks = m.remove(CONTENT_KEY).unwrap_or_default();
+                    return Some(json!({"jsonrpc": "2.0", "id": id, "result": {"content": blocks, "isError": false}}));
+                }
                 Ok(Value::String(s)) => (s, false),
                 Ok(v) => (host.render(&v), false),
                 Err(e) => (e, true),

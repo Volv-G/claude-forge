@@ -366,17 +366,22 @@ GET    /api/overseer, POST /api/overseer/chat ... the overseer chat and project 
 See [ask-human.md](ask-human.md). `Question` = `{ id: "Q<n>", project?, run_id?, asker: { kind: "prime" | "agent",
 run_id?, exec_id?, worker?, instance? }, question (markdown), options: string[], multiple, allow_free_text,
 context?, wait, status: "open" | "answered" | "dismissed" | "cancelled", created_at, resolved_at?,
-resolved_by?, answer?: { choices: string[], text? }, explanation?, asker_gone? }`. `asker_gone` (in
+resolved_by?, answer?: { choices: string[], text?, images?: ChatImage[] }, explanation?, asker_gone? }`. `asker_gone` (in
 responses): the asking node no longer exists (e.g. after a restart).
 
 GET    /api/projects/{id}/questions          -> { questions: Question[] }   (prime_role)  all open + the 50 latest resolved, oldest first
-POST   /api/projects/{id}/questions/{qid}/answer  {choices?: string[], text?: string} -> { ok, question }   (prime_role)
+POST   /api/projects/{id}/questions/{qid}/answer  {choices?: string[], text?: string, images?: [{label, file}]} -> { ok, question }   (prime_role)
 POST   /api/projects/{id}/questions/{qid}/dismiss {explanation: string}               -> { ok, question }   (prime_role)
 GET    /api/runs/{id}/questions              -> { questions: Question[] }   questions of the agents of this run (any run)
 POST   /api/runs/{id}/questions/{qid}/answer | /dismiss    same bodies (operator)
 
 Validation (400): every choice must be one of `options`; a single-choice question takes at most one;
-`text` only if `allow_free_text`; an answer needs a choice or text; `explanation` is required to dismiss.
+`text` only if `allow_free_text`; an answer needs a choice, text or an image; `explanation` is required to dismiss.
+`images` (only with `allow_free_text`; at most 20): files uploaded with `POST /api/projects/{id}/chat/images`
+(`/api/overseer/chat/images` for the overseer's questions) under labels `image-<n>` that the text refers to
+as `[image-1]`; a bad label or file name, or a file that was never uploaded, is 400, and questions of runs
+without a project take none. The asker gets them as image blocks (blocking `ask_human`: MCP image content
+in the tool result; see [ask-human.md](ask-human.md#images-in-answers)).
 404 unknown question, 409 already answered/dismissed/cancelled. Answering a question whose asker is a
 blocked tool call returns the answer to it; for a non-blocking one it is delivered as a message
 `[human answer to Q<n>] …` / `[human dismissed Q<n>] …`. Nodes waiting on a question have

@@ -8,6 +8,7 @@ use crate::model::LogBody;
 use crate::projects::ProjectStore;
 use crate::questions::{self, Asker, AskerKind, NewQuestion, Pending, Question, QuestionError, QuestionStatus, QuestionStore};
 use crate::run_registry::{RunHandle, RunRegistry};
+use crate::runtime::AgentMessage;
 use serde::Serialize;
 use serde_json::json;
 use std::sync::{Arc, Weak};
@@ -30,6 +31,20 @@ fn emit_question(events: &Events, q: &crate::questions::Question) {
     });
     let actor = q.resolved_by.as_deref().map(|n| Actor::new(ActorKind::User, n)).unwrap_or_else(Actor::system);
     events.emit(ForgeEvent::new(project, EventSource::new(EventSourceKind::Question, Some(q.id.clone())), ty, data).with_actor(actor));
+}
+
+/// A reply as text for an asker that takes no image blocks: the image files are listed
+/// (`[image-1]: <path>`) so the agent can open them with its file tools.
+pub fn with_image_paths(text: String, paths: &[(String, std::path::PathBuf)]) -> String {
+    if paths.is_empty() {
+        return text;
+    }
+    let mut out = text;
+    out.push_str("\nImages of this reply (open them to see them):");
+    for (label, path) in paths {
+        out.push_str(&format!("\n[{label}]: {}", path.display()));
+    }
+    out
 }
 
 /// A question plus whether the node that asked it still exists.
@@ -121,15 +136,21 @@ impl RunQuestions {
         if let Some(h) = &handle {
             let tx = h.controls.lock().unwrap().get(exec_id).and_then(|c| c.input.clone());
             if let Some(tx) = tx {
-                if tx.send(text.clone().into()).is_ok() {
+                // The answer's images go along as image blocks, like a chat message's.
+                let (images, missing) = self.store.answer_images(q);
+                if tx.send(AgentMessage { text: text.clone(), images }).is_ok() {
                     h.log(exec_id, LogBody::System { text: format!("delivered the human's reply to {}", q.id) });
+                    if !missing.is_empty() {
+                        h.log(exec_id, LogBody::System { text: format!("couldn't attach {} of the reply to {}: the files are missing", missing.join(", "), q.id) });
+                    }
                     return;
                 }
             }
         }
-        // Not running any more: a worker keeps it in its memory for its next use.
+        // Not running any more: a worker keeps it in its memory for its next use. A queued
+        // message is text only, so it names the image files for the worker to open.
         if let (Some(project), Some(worker)) = (&q.project, &q.asker.worker) {
-            self.projects.queue_worker_message(project, worker, q.asker.instance.as_deref().unwrap_or_default(), text);
+            self.projects.queue_worker_message(project, worker, q.asker.instance.as_deref().unwrap_or_default(), with_image_paths(text, &self.store.answer_image_paths(q)));
         }
     }
 

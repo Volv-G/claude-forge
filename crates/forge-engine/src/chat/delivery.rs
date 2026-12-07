@@ -4,7 +4,8 @@ use crate::deliveries::DeliveryHow;
 pub(super) enum Pending {
     User { text: String, author: String, images: Vec<ChatImage> },
     Forge { text: String },
-    /// A [`ForgeEvent`] delivered to Prime (text already carries the event header).
+    /// A [`ForgeEvent`] delivered to Prime (text already carries the event header), or another
+    /// Forge message with images (a human answer with images).
     Event { text: String, images: Vec<PromptImage> },
 }
 
@@ -12,8 +13,8 @@ pub(super) enum Pending {
 pub(super) enum Incoming<'a> {
     /// Typed by a user (or the overseer); `loaded` are its images, read for the prompt.
     User { text: &'a str, author: &'a str, images: &'a [ChatImage], loaded: Vec<PromptImage> },
-    /// Written by Forge (a human answer, a notice); `event` marks a [`ForgeEvent`] message,
-    /// which can carry images.
+    /// Written by Forge (a human answer, a notice); `event` marks a [`ForgeEvent`] message.
+    /// Events and human answers can carry images.
     Forge { text: String, images: Vec<PromptImage>, event: Option<String> },
 }
 
@@ -47,7 +48,8 @@ pub(super) fn route(st: &mut ChatState, msg: Incoming) -> Delivery {
     st.queue.push_back(match msg {
         Incoming::User { text, author, images, .. } => Pending::User { text: text.to_string(), author: author.to_string(), images: images.to_vec() },
         Incoming::Forge { text, images, event } => {
-            if event.is_some() {
+            // An event, or a message with images (a human answer with images): kept with its images.
+            if event.is_some() || !images.is_empty() {
                 Pending::Event { text, images }
             } else {
                 Pending::Forge { text }
@@ -58,11 +60,11 @@ pub(super) fn route(st: &mut ChatState, msg: Incoming) -> Delivery {
 }
 
 impl ChatManager {
-    /// A message from the human's reply to Prime: starts a turn when Prime is idle;
-    /// steered into the running turn when possible, else queued for the next turn.
-    pub(super) fn deliver_to_prime(self: &Arc<Self>, chat: &Arc<ProjectChat>, text: String) {
+    /// A message from the human's reply to Prime (with the images of an answer): starts a turn
+    /// when Prime is idle; steered into the running turn when possible, else queued for the next turn.
+    pub(super) fn deliver_to_prime(self: &Arc<Self>, chat: &Arc<ProjectChat>, text: String, images: Vec<PromptImage>) {
         let first = text.lines().next().unwrap_or("").chars().take(120).collect::<String>();
-        if self.deliver_prime(chat, text, vec![], None) == DeliveryOutcome::Steered {
+        if self.deliver_prime(chat, text, images, None) == DeliveryOutcome::Steered {
             chat.steered_notice(format!("Delivered to {} mid-turn: {first}", ChatKind::of(&chat.project_id).who_inline()));
         }
     }

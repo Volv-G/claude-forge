@@ -255,7 +255,7 @@ fn nq(wait: bool) -> crate::questions::NewQuestion {
 }
 
 fn pick(a: &str) -> crate::questions::Reply {
-    crate::questions::Reply::Answer(crate::questions::Answer { choices: vec![a.into()], text: None })
+    crate::questions::Reply::Answer(crate::questions::Answer { choices: vec![a.into()], text: None, images: vec![] })
 }
 
 #[tokio::test]
@@ -445,6 +445,63 @@ async fn blocking_prime_question_is_not_also_delivered_as_a_message() {
     engine.questions().resolve(&id, &q.id, pick("a"), "ann").unwrap();
     assert_eq!(pending.unwrap().wait().await.answer.unwrap().display(), "a");
     assert!(chat.state.lock().unwrap().queue.is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// An answer with an uploaded image, as the question dialog sends it.
+fn answer_with_image(mgr: &ChatManager, id: &str) -> (crate::questions::Reply, Vec<u8>) {
+    let png = b"\x89PNG\r\n\x1a\nthe-screenshot".to_vec();
+    let (file, media_type) = mgr.save_image(id, &png).unwrap();
+    let a = crate::questions::Answer { choices: vec![], text: Some("like [image-1]".into()), images: vec![ChatImage { label: "image-1".into(), file, media_type }] };
+    (crate::questions::Reply::Answer(a), png)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answer_with_an_image_reaches_prime_as_an_image_block() {
+    use base64::Engine as _;
+    let (mgr, engine, id, root, fake) = limit_env("answer-image");
+    fake.limited.store(false, Ordering::SeqCst);
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+
+    // Idle Prime: the answer starts a turn whose prompt carries the image.
+    let (q, _) = engine.ask_human_prime(&id, &nq(false)).unwrap();
+    let (reply, png) = answer_with_image(&mgr, &id);
+    let stored = engine.questions().resolve(&id, &q.id, reply, "ann").unwrap();
+    assert_eq!(stored.answer.as_ref().unwrap().images.len(), 1, "stored with the question");
+    wait_for("Prime's turn", || !fake.calls.lock().unwrap().is_empty()).await;
+    let req = fake.calls.lock().unwrap()[0].clone();
+    assert!(req.prompt.contains("[human answer to Q1] like [image-1]"), "{}", req.prompt);
+    assert_eq!(req.images.len(), 1);
+    assert_eq!((req.images[0].label.as_str(), req.images[0].media_type.as_str()), ("image-1", "image/png"));
+    assert_eq!(req.images[0].data, b64(&png));
+    // The chat's record of the question keeps the image.
+    let (_, entries) = mgr.entries(&id).unwrap();
+    assert!(entries.iter().any(|e| matches!(&e.body, LogBody::Question { id: qid, images, .. } if qid == &q.id && images.len() == 1)));
+    wait_for("the turn to end", || !mgr.status(&id).busy).await;
+
+    // Busy Prime with a live session: steered in with the image.
+    let chat = mgr.chat(&id).unwrap();
+    let (tx, mut srx) = mpsc::unbounded_channel();
+    {
+        let mut st = chat.state.lock().unwrap();
+        st.busy = true;
+        st.steer = Some(tx);
+    }
+    let (q, _) = engine.ask_human_prime(&id, &nq(false)).unwrap();
+    let (reply, png) = answer_with_image(&mgr, &id);
+    engine.questions().resolve(&id, &q.id, reply, "ann").unwrap();
+    let m = srx.try_recv().unwrap();
+    assert!(m.text.starts_with("[human answer to Q2] like [image-1]"), "{}", m.text);
+    assert_eq!(m.images.len(), 1);
+    assert_eq!(m.images[0].data, b64(&png));
+
+    // Busy without a steerable session: queued with the image for the next turn.
+    chat.state.lock().unwrap().steer = None;
+    let (q, _) = engine.ask_human_prime(&id, &nq(false)).unwrap();
+    let (reply, _) = answer_with_image(&mgr, &id);
+    engine.questions().resolve(&id, &q.id, reply, "ann").unwrap();
+    assert!(matches!(chat.state.lock().unwrap().queue.back(), Some(Pending::Event { text, images }) if text.starts_with("[human answer to Q3]") && images.len() == 1));
+    chat.state.lock().unwrap().busy = false;
     let _ = std::fs::remove_dir_all(&root);
 }
 fn page_event(project: &str) -> ForgeEvent {

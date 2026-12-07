@@ -261,7 +261,6 @@ pub struct SentMessage {
 }
 
 mod delivery;
-mod images;
 mod manager;
 mod prime_store;
 mod progress;
@@ -273,7 +272,7 @@ mod steer;
 mod tests;
 mod watchers;
 
-pub use images::{sniff_image, valid_image_file, valid_image_label, MAX_IMAGE_BYTES};
+pub use crate::util::images::{sniff_image, valid_image_file, valid_image_label, MAX_IMAGE_BYTES};
 pub use manager::ChatManager;
 pub use prime_store::PrimeStore;
 pub use project_chat::ProjectChat;

@@ -53,6 +53,31 @@ everything while the overseer is unavailable. See docs/overseer.md.
 
 The answer text is the chosen options joined by `; `, then `other: <text>` for free text.
 
+### Images in answers
+
+The free-text answer takes images like the chat composer: paste one (Ctrl+V of a screenshot), drop
+image files on the answer box or pick them with the paperclip. They show as thumbnails with a
+remove button, and the text gets a `[image-1]` marker where each was inserted. The limits are the
+chat's: PNG, JPEG, GIF or WebP, scaled down in the browser to fit 5 MB, HEIC converted to JPEG when
+the browser can read it. Each image is uploaded at once to the chat images of the question's project
+(`POST /api/projects/{id}/chat/images`, or `/api/overseer/chat/images` for the overseer's own
+questions) and the answer refers to it as `{label, file}`. Questions of runs without a project, and
+questions without free text, take no images.
+
+The images are stored with the question (`answer.images`) and shown in the chat's record of it. The
+answer text names every image (`[image-1]`; markers the text doesn't contain are added at the end),
+and the asker gets the images themselves:
+
+* blocking `ask_human`: the tool result has the answer text, then for each image a `[image-1]` text
+  block followed by an MCP image content block;
+* Prime and the overseer (non-blocking): image blocks of the message that starts, steers or is
+  queued for their turn, as with images in a chat message;
+* an agent node still running: image blocks of the message sent into its live session;
+* a worker whose node is gone: its queued message is text only, so it lists the image files
+  (`[image-1]: <path>`) for the worker to open.
+
+An image file that has gone missing is left out with a note; it never fails the delivery.
+
 ### Review questions
 
 A `human_review` pipeline step (see [design/human-review.md](design/human-review.md)) asks its

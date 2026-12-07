@@ -1,3 +1,4 @@
+import { chatImagePath } from "../api/client";
 import type { LogEntry } from "../api/types";
 import { fmtTime } from "../util/format";
 import { Markdown } from "./Markdown";
@@ -5,9 +6,10 @@ import "./question.css";
 
 type QuestionLog = Extract<LogEntry, { kind: "question" }>;
 
-/** Transcript record of a question and how it ended (answered, dismissed, cancelled). */
-export function QuestionEntry({ entry }: { entry: QuestionLog }) {
+/** Transcript record of a question and how it ended (answered, dismissed, cancelled), with the answer's images (`chatId`: whose chat images they are). */
+export function QuestionEntry({ entry, chatId }: { entry: QuestionLog; chatId: string }) {
   const label = entry.status === "answered" ? "answered" : entry.status === "dismissed" ? "dismissed" : "cancelled";
+  const images = entry.images ?? [];
   return (
     <div className={`q-entry st-${entry.status}`}>
       <div className="q-entry-head muted tiny">
@@ -22,6 +24,15 @@ export function QuestionEntry({ entry }: { entry: QuestionLog }) {
         <div className="q-entry-a">
           <span className="muted small">{entry.status === "dismissed" ? "Dismissed: " : "Answer: "}</span>
           {entry.answer}
+        </div>
+      )}
+      {images.length > 0 && (
+        <div className="q-entry-images">
+          {images.map((i) => (
+            <a key={i.label} href={chatImagePath(chatId, i.file)} target="_blank" rel="noreferrer" title={i.label}>
+              <img src={chatImagePath(chatId, i.file)} alt={i.label} loading="lazy" />
+            </a>
+          ))}
         </div>
       )}
       {entry.status === "cancelled" && <div className="muted small">The asker gave up before an answer.</div>}

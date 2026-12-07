@@ -63,7 +63,7 @@ pub(crate) fn end_turn_prime(s: &AppState, project: &str, a: &Value) -> ToolOut 
 pub(crate) fn ask_human_def() -> Value {
     tool(
         "ask_human",
-        "Ask the human user a question and get their answer. Use it only when the decision is genuinely theirs (a preference, an approval, missing information only they have); don't ask what you can decide or find out yourself. Prefer `options` over open questions. The user sees a dialog and answers with a choice, several choices, free text, or dismisses the question with an explanation (you then get the explanation).",
+        "Ask the human user a question and get their answer. Use it only when the decision is genuinely theirs (a preference, an approval, missing information only they have); don't ask what you can decide or find out yourself. Prefer `options` over open questions. The user sees a dialog and answers with a choice, several choices, free text (which can include images, attached to the answer as [image-1], …), or dismisses the question with an explanation (you then get the explanation).",
         json!({
             "question": {"type": "string", "description": "the question (markdown)"},
             "options": {"type": "array", "items": {"type": "string"}, "description": "choices to offer"},
@@ -115,12 +115,31 @@ pub(crate) async fn ask_human(s: &AppState, who: Asking<'_>, a: &Value) -> ToolO
     let (q, pending) = asked.map_err(|e| e.to_string())?;
     match pending {
         // Dropping this future (the call was abandoned) cancels the question.
-        Some(p) => forge_engine::questions::tool_result(&p.wait().await).map(Value::String),
+        Some(p) => answer_result(s, &p.wait().await),
         None => Ok(Value::String(format!(
             "Question {id} posted to the user. The answer will arrive as a message `[human answer to {id}] …` (or `[human dismissed {id}] …`); carry on meanwhile.",
             id = q.id
         ))),
     }
+}
+
+/// The result of a blocking `ask_human`: the answer as text, plus its images as image content
+/// blocks (each introduced by its label, `[image-1]`), like the images of a chat message.
+pub(crate) fn answer_result(s: &AppState, q: &forge_engine::questions::Question) -> ToolOut {
+    let mut text = forge_engine::questions::tool_result(q)?;
+    let (images, missing) = s.engine.questions().answer_images(q);
+    if !missing.is_empty() {
+        text.push_str(&format!("\n({} could not be attached: the files are missing)", missing.iter().map(|l| format!("[{l}]")).collect::<Vec<_>>().join(", ")));
+    }
+    if images.is_empty() {
+        return Ok(Value::String(text));
+    }
+    let mut blocks = vec![json!({"type": "text", "text": text})];
+    for img in images {
+        blocks.push(json!({"type": "text", "text": format!("[{}]", img.label)}));
+        blocks.push(json!({"type": "image", "data": img.data, "mimeType": img.media_type}));
+    }
+    Ok(super::rpc::content_result(blocks))
 }
 
 /// `ask_human`, `cancel_question` and `end_turn`: on every surface.

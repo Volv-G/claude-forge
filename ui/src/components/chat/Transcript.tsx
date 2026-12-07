@@ -278,7 +278,7 @@ function Entry({
     case "notice":
       return <Notice entry={entry} />;
     case "question":
-      return <QuestionEntry entry={entry} />;
+      return <QuestionEntry entry={entry} chatId={target.id} />;
     case "run_started":
       return <RunCard runId={entry.run_id} pipeline={entry.pipeline} label={entry.label} run={runs[entry.run_id]} />;
     case "agent_result":

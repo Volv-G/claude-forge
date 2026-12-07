@@ -455,7 +455,8 @@ Any agent (Prime, a pipeline agent, a worker, a backlog) can ask you a question
 with choices or free text, blocking until you answer or carrying on meanwhile.
 Open questions pop up in the UI (minimize them to a pill), the answer goes back
 to the asker, and questions of workers whose run already ended reach them in
-their next turn.
+their next turn. Like a chat message, a free-text answer can carry images
+(paste, drop or attach them); the asker sees them as images.
 
 ```json
 { "tool": "ask_human", "arguments": { "question": "Ship release 0.2 today?", "options": ["yes", "wait for the e2e fix"], "allow_free_text": true } }
