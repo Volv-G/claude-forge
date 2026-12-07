@@ -1462,5 +1462,8 @@ async fn a_hold_that_lapses_with_nobody_waiting_wakes_the_backlog() {
     if chrono::Utc::now() < until {
         assert!(queued, "nothing starts during the hold");
     }
-    assert!(all_succeed(&fx, "main", Duration::from_secs(15)).await, "the driver woke at `until`");
+    assert!(all_succeed(&fx, "main", Duration::from_secs(20)).await, "the driver woke at `until`");
+    // And whatever the load: the item's first attempt started only once the hold had lapsed.
+    let item = fx.mgr.get("demo", "main").unwrap().items["a"].clone();
+    assert!(item.attempts[0].started_at >= until, "started at {} during the hold (until {until})", item.attempts[0].started_at);
 }
