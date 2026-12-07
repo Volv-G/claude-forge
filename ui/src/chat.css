@@ -179,8 +179,7 @@
   padding: 6px;
   gap: 4px;
   border-bottom: 1px solid var(--border);
-  max-height: 34%;
-  overflow: auto;
+  /* Never capped: a capped list hid the newest projects below its fold. The whole panel scrolls instead. */
   flex: none;
 }
 .pp-item {
@@ -221,8 +220,7 @@
   text-align: right;
 }
 .pp-detail {
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 auto;
 }
 .pdetail-section {
   padding: 10px 12px;

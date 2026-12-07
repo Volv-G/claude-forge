@@ -2,9 +2,13 @@ import { SurfaceHeader } from "../ui/SurfaceHeader";
 import { Icon } from "../Icon";
 import { useState } from "react";
 import { fmtRelative } from "../../util/format";
+import { projectListSections } from "../../util/projectList";
 import type { ProjectSummary } from "../../api/types";
 
-/** The header and the list of projects (active, then the collapsible archived ones). */
+/**
+ * The header and the list of projects (active, then the collapsible archived ones). The list itself is never clipped:
+ * it shows every project and the whole panel scrolls, the selected project's details below the list.
+ */
 export function ProjectList({
   projects,
   selectedId,
@@ -21,8 +25,7 @@ export function ProjectList({
   onNew: (() => void) | null;
   loadError: string | null;
 }) {
-  const active = projects?.filter((p) => !p.archived_at) ?? null;
-  const archived = projects?.filter((p) => p.archived_at) ?? [];
+  const { active, archived } = projectListSections(projects);
   const [showArchived, setShowArchived] = useState(false);
   const selectedArchived = archived.some((p) => p.id === selectedId);
   const item = (p: ProjectSummary) => (
