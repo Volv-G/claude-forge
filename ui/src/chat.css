@@ -1643,3 +1643,25 @@ a.file-chip-name,
   flex-direction: column;
   gap: 2px;
 }
+
+/* A screenshot an agent took (docs/screenshots.md): chat transcripts and execution logs. */
+.chat-shot {
+  position: relative;
+  margin: 6px 0;
+  max-width: 360px;
+}
+.chat-shot img {
+  display: block;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.chat-shot figcaption {
+  margin-top: 4px;
+}
+.chat-shot-title {
+  color: var(--text);
+}
+.chat-shot-blocked {
+  color: var(--c-failed);
+}

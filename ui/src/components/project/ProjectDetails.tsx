@@ -17,6 +17,7 @@ import { PrimeModel } from "./PrimeModel";
 import { ProjectReviewPolicy } from "./ProjectReviewPolicy";
 import { ModelsSection } from "./ModelsSection";
 import { ToolchainSection } from "./ToolchainSection";
+import { AppSection } from "./AppSection";
 import { ImprovementsSection } from "./ImprovementsSection";
 import { AttachmentsSection } from "./AttachmentsSection";
 import type { ChatStatus, ProjectDetail } from "../../api/types";
@@ -101,6 +102,8 @@ export function ProjectDetails({
       <ModelsSection p={p} canManage={canManage} onChanged={onChanged} />
 
       <ToolchainSection projectId={p.id} refreshKey={JSON.stringify(p.toolchain ?? null)} />
+
+      <AppSection projectId={p.id} app={p.app} canManage={canManage} />
 
       <ImprovementsSection projectId={p.id} />
 

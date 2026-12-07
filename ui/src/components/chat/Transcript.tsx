@@ -17,6 +17,7 @@ import { QuestionEntry } from "../QuestionEntry";
 import { SentFileChips } from "../AttachmentChips";
 import { ChatPinsContext, PinMark } from "./ChatPins";
 import { CodeQuote } from "./CodeQuote";
+import { ScreenshotEntry } from "../ScreenshotEntry";
 
 type ToolUse = Extract<LogEntry, { kind: "tool_use" }>;
 type ToolResult = Extract<LogEntry, { kind: "tool_result" }>;
@@ -281,6 +282,8 @@ function Entry({
       return <Notice entry={entry} />;
     case "question":
       return <QuestionEntry entry={entry} chatId={target.id} />;
+    case "screenshot":
+      return <ScreenshotEntry seq={entry.seq} ts={entry.ts} shot={entry.shot} url={entry.url} />;
     case "run_started":
       return <RunCard runId={entry.run_id} pipeline={entry.pipeline} label={entry.label} run={runs[entry.run_id]} />;
     case "agent_result":

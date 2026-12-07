@@ -3,6 +3,7 @@ import type { Execution, LogEntry } from "../api/types";
 import { JsonView } from "./common";
 import { Stamp, ToolTime } from "./Stamp";
 import { fmtCost } from "../util/format";
+import { ScreenshotEntry } from "./ScreenshotEntry";
 import { ChatPinsContext, MessageActions, PinMark, focusMessage } from "./chat/ChatPins";
 import type { ChatPins } from "./chat/ChatPins";
 import { useContext } from "react";
@@ -174,6 +175,8 @@ function AgentTranscript({ entries }: { entries: LogEntry[] }) {
                 ) : null}
               </div>
             );
+          case "screenshot":
+            return <ScreenshotEntry key={e.seq} seq={e.seq} ts={e.ts} shot={e.shot} url={e.url} />;
           case "stderr":
           case "stdout":
           case "system":
@@ -193,7 +196,9 @@ function PlainLog({ entries }: { entries: LogEntry[] }) {
     <div className="plain-log">
       {entries.map((e) => (
         <Fragment key={e.seq}>
-          {"text" in e ? (
+          {e.kind === "screenshot" ? (
+            <ScreenshotEntry seq={e.seq} ts={e.ts} shot={e.shot} url={e.url} />
+          ) : "text" in e ? (
             <div className={`log-line ${e.kind}`} data-msg={e.seq}>
               <Stamp ts={e.ts} /> {e.text}
             </div>

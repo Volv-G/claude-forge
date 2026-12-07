@@ -39,6 +39,8 @@ export interface Project {
   models?: ProjectModels;
   /** Build/test/lint/format/typecheck commands, env and wrapper (docs/design/pipeline-library.md). */
   toolchain?: import("./library").ToolchainSettings;
+  /** How to start a throwaway instance of the project's app (docs/screenshots.md). */
+  app?: import("./screenshots").AppSetting;
   /** Shared library settings: pinned shared versions. */
   library?: { pins?: Record<string, number> };
   /** The project's human review policy (unset: never). */

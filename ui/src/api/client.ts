@@ -1,5 +1,6 @@
 import type { Activity } from "../util/activity";
 import type {
+  AppInstance,
   ImprovementReport,
   ProposalAction,
   Proposal,
@@ -298,6 +299,11 @@ export const api = {
   },
   /** The project's toolchain: settings, detection and the effective commands (main workspace). */
   toolchain: (project: string) => request<ToolchainInfo>("GET", `api/projects/${enc(project)}/toolchain`),
+  /** Throwaway app instances of a project (docs/screenshots.md). */
+  appInstances: (project: string) => request<{ instances: AppInstance[]; ports: string }>("GET", `api/projects/${enc(project)}/app/instances`),
+  appInstanceLog: (project: string, id: string, tail = 200) =>
+    request<{ id: string; lines: string[] }>("GET", `api/projects/${enc(project)}/app/instances/${enc(id)}/log?tail=${tail}`),
+  stopAppInstance: (project: string, id: string) => request<AppInstance>("POST", `api/projects/${enc(project)}/app/instances/${enc(id)}/stop`),
   /** Pin a shared name to a version (`null`: follow latest). */
   pinShared: (project: string, name: string, version: number | null) =>
     request<unknown>("PATCH", `api/projects/${enc(project)}`, { library: { pins: { [name]: version } } }),

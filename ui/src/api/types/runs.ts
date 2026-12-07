@@ -386,6 +386,8 @@ export type LogBody =
   | { kind: "user_message"; text: string; author?: string; images?: ChatImage[]; files?: ChatFile[]; context?: CodeContext; steer?: boolean }
   | { kind: "notice"; text: string; level: NoticeLevel; run_id?: string; steer?: boolean }
   | { kind: "run_started"; run_id: string; pipeline: string; label?: string }
+  /** A screenshot an agent took (docs/screenshots.md); `url` is the image below the API base. */
+  | { kind: "screenshot"; shot: import("./screenshots").ShotMeta; url: string }
   | {
       kind: "question";
       id: string;

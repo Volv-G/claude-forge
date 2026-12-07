@@ -12,6 +12,7 @@ export * from "./projects";
 export * from "./questions";
 export * from "./reviews";
 export * from "./runs";
+export * from "./screenshots";
 export * from "./triggers";
 export * from "./usage";
 export * from "./workers";
