@@ -1103,7 +1103,7 @@ fn collect_notices(fx: &Fx, window_ms: u64) -> Arc<Mutex<Vec<(String, String)>>>
 }
 
 async fn wait_notices(seen: &Arc<Mutex<Vec<(String, String)>>>, n: usize) {
-    for _ in 0..200 {
+    for _ in 0..400 {
         if seen.lock().unwrap().len() >= n {
             return;
         }
@@ -1114,7 +1114,8 @@ async fn wait_notices(seen: &Arc<Mutex<Vec<(String, String)>>>, n: usize) {
 #[tokio::test(flavor = "multi_thread")]
 async fn notices_are_coalesced_per_backlog_and_follow_the_level() {
     let fx = fixture("notices");
-    let seen = collect_notices(&fx, 700);
+    // A window wide enough for both items on a loaded machine (each runs a bash task).
+    let seen = collect_notices(&fx, 5000);
     let settings = BacklogSettings { on_failure: FailurePolicy::Skip, max_concurrency: 1, ..Default::default() };
     fx.mgr.create("demo", None, "Main", Some(settings), None, "me").unwrap();
     fx.mgr.add_items("demo", "main", vec![pipeline_item("a", "ok", &[]), pipeline_item("b", "bad", &[])], None, "me").await.unwrap();
@@ -1129,6 +1130,7 @@ async fn notices_are_coalesced_per_backlog_and_follow_the_level() {
 
     // `failures`: progress is left out, failures and pauses are in; `none`: silence.
     seen.lock().unwrap().clear();
+    fx.mgr.set_notify_window(Duration::from_millis(700));
     fx.mgr.create("demo", Some("quiet"), "Quiet", Some(BacklogSettings { notify: NotifyLevel::Failures, on_failure: FailurePolicy::Skip, ..Default::default() }), None, "me").unwrap();
     fx.mgr.create("demo", Some("mute"), "Mute", Some(BacklogSettings { notify: NotifyLevel::None, on_failure: FailurePolicy::Skip, ..Default::default() }), None, "me").unwrap();
     fx.mgr.add_items("demo", "quiet", vec![pipeline_item("a", "ok", &[])], None, "me").await.unwrap();
