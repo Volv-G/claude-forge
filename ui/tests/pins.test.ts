@@ -118,3 +118,14 @@ test("the other kinds: detection, chips and text", () => {
   // A file pin is not a link: its href is not a route or an http(s) URL.
   assert.equal(safeHref("file:src/a.rs"), null);
 });
+
+test("screenshot pins link their image and describe their size", () => {
+  const href = "api/runs/r-1/screenshots/123e4567-e89b-12d3-a456-426614174000.png";
+  assert.equal(safeHref(href), href);
+  assert.equal(safeHref("api/overseer/screenshots/123e4567-e89b-12d3-a456-426614174000.png"), "api/overseer/screenshots/123e4567-e89b-12d3-a456-426614174000.png");
+  assert.equal(safeHref("api/runs/r-1/screenshots/../../secret.png"), null);
+  assert.equal(safeHref("api/users"), null);
+  const shot = pin({ target: { kind: "screenshot", scope: "run:r-1", shot_id: "123e4567-e89b-12d3-a456-426614174000" }, resolved: { width: 1280, height: 800, by: "agent:coder" } });
+  assert.equal(pinKindText(shot), "screenshot · 1280×800 · agent:coder");
+  assert.equal(pinGlyph("screenshot"), "📷");
+});

@@ -1,6 +1,7 @@
 import type { Activity } from "../util/activity";
 import type {
   AppInstance,
+  ShotMeta,
   ImprovementReport,
   ProposalAction,
   Proposal,
@@ -304,6 +305,8 @@ export const api = {
   appInstanceLog: (project: string, id: string, tail = 200) =>
     request<{ id: string; lines: string[] }>("GET", `api/projects/${enc(project)}/app/instances/${enc(id)}/log?tail=${tail}`),
   stopAppInstance: (project: string, id: string) => request<AppInstance>("POST", `api/projects/${enc(project)}/app/instances/${enc(id)}/stop`),
+  /** The screenshots agents of a run took, newest first. */
+  runScreenshots: (runId: string) => request<{ screenshots: { shot: ShotMeta; url: string }[] }>("GET", `api/runs/${enc(runId)}/screenshots`),
   /** Pin a shared name to a version (`null`: follow latest). */
   pinShared: (project: string, name: string, version: number | null) =>
     request<unknown>("PATCH", `api/projects/${enc(project)}`, { library: { pins: { [name]: version } } }),

@@ -65,3 +65,8 @@ export function linkInstanceUrl(pageHost: string): boolean {
   const h = pageHost.replace(/:\d+$/, "").toLowerCase();
   return h === "127.0.0.1" || h === "localhost" || h === "[::1]";
 }
+
+/** The screenshots of one execution (from a run's list), oldest first like its log. */
+export function shotsOfExec<T extends { shot: Pick<ShotMeta, "exec_id" | "created_at"> }>(items: T[], execId: string): T[] {
+  return items.filter((i) => i.shot.exec_id === execId).sort((a, b) => a.shot.created_at.localeCompare(b.shot.created_at));
+}

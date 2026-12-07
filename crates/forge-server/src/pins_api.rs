@@ -242,7 +242,7 @@ impl crate::mcp::ToolSet for PinTools {
     fn defs(&self) -> Vec<Value> {
         let st = |d: &str| json!({"type": "string", "description": d});
         let mut pin_props = json!({
-            "ref": st("what to pin: a URL (GitHub PRs/issues/commits/files are recognised), `run:<id>`, `exec:<run>/<exec>`, `log:<run>/<exec>#<seq>`, a Forge link, or a chat message (`chat:<n>`, `chat:last`, `chat:last-user` for Prime; `overseer-chat:<n>` for the overseer; workers use `log:<seq>` / `exec:` for their own transcript)"),
+            "ref": st("what to pin: a URL (GitHub PRs/issues/commits/files are recognised), `run:<id>`, `exec:<run>/<exec>`, `log:<run>/<exec>#<seq>`, `screenshot:<scope>/<id>` (the `pin_ref` of a screenshot result), a Forge link, or a chat message (`chat:<n>`, `chat:last`, `chat:last-user` for Prime; `overseer-chat:<n>` for the overseer; workers use `log:<seq>` / `exec:` for their own transcript)"),
             "title": st("optional; default made from the target"),
             "note": st("optional: why it is pinned"),
             "labels": {"type": "array", "items": {"type": "string"}},

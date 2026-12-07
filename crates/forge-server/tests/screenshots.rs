@@ -190,6 +190,29 @@ async fn rest_captures_use_the_callers_own_identity_and_are_stored() {
     let list = call(&c.app, "GET", &format!("/api/projects/{p}/screenshots"), &[("authorization", &viewer)], None).await;
     assert_eq!(list.body["screenshots"][0]["shot"]["id"], json!(id));
     assert_eq!(list.body["screenshots"][0]["url"], json!(format!("api/projects/{p}/screenshots/{id}.png")));
+    // Pinnable: `screenshot:<scope>/<id>` (and the short form in a project); the href is the image.
+    let r = call(&c.app, "POST", &format!("/api/projects/{p}/pins"), &[("authorization", &op)], Some(json!({"ref": format!("screenshot:{p}/{id}")}))).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["target"]["kind"], "screenshot");
+    assert_eq!(r.body["title"], "Runs");
+    assert_eq!(r.body["href"], json!(format!("api/projects/{p}/screenshots/{id}.png")));
+    assert_eq!(r.body["missing"], false);
+    let r = call(&c.app, "POST", &format!("/api/projects/{p}/pins"), &[("authorization", &op)], Some(json!({"ref": format!("screenshot:{id}")}))).await;
+    assert_eq!(r.status, StatusCode::OK, "the same target: {:?}", r.body);
+    let r = call(
+        &c.app,
+        "POST",
+        &format!("/api/projects/{p}/pins"),
+        &[("authorization", &op)],
+        Some(json!({"ref": "screenshot:123e4567-e89b-12d3-a456-426614174000"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{:?}", r.body);
+    let r =
+        call(&c.app, "POST", &format!("/api/projects/{p}/pins"), &[("authorization", &op)], Some(json!({"ref": format!("screenshot:_overseer/{id}")}))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    // The run routes check the run.
+    assert_eq!(call(&c.app, "GET", &format!("/api/runs/%2E%2E/screenshots/{id}.png"), &[("authorization", &viewer)], None).await.status, StatusCode::NOT_FOUND);
     let img = call(&c.app, "GET", &format!("/api/projects/{p}/screenshots/{id}.png"), &[("authorization", &viewer)], None).await;
     assert_eq!(img.status, StatusCode::OK);
     assert_eq!(

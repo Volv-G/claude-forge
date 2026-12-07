@@ -11,6 +11,7 @@ import {
   detectPinRef,
   filterByLabel,
   isExternal,
+  isShotHref,
   labelCounts,
   movedPosition,
   parseLabels,
@@ -118,7 +119,7 @@ function AddPin({ onAdd, onClose }: { onAdd: (v: { ref: string; title?: string; 
 function PinRow({ pin, canManage, menu }: { pin: PinView; canManage: boolean; menu: React.ReactNode }) {
   const href = safeHref(pin.href);
   const chip = pinChip(pin);
-  const external = href ? isExternal(href) : false;
+  const external = href ? isExternal(href) || isShotHref(href) : false;
   const tip = `pinned by ${pin.pinned_by.name}, ${fmtRelative(pin.pinned_at)}`;
   return (
     <div className={`pin-row${pin.missing ? " pin-missing" : ""}`} title={tip}>
@@ -136,6 +137,11 @@ function PinRow({ pin, canManage, menu }: { pin: PinView; canManage: boolean; me
         {chip && <span className={`tag st-${chip.tone}`}>{chip.text}</span>}
         {canManage && menu}
       </div>
+      {pin.target.kind === "screenshot" && href && !pin.missing && (
+        <a className="pin-shot" href={href} target="_blank" rel="noreferrer" title="Open the full screenshot">
+          <img src={href} alt={`Screenshot: ${pin.title}`} loading="lazy" />
+        </a>
+      )}
       <div className="pin-sub muted tiny">
         {pinKindText(pin)}
         {pin.meta?.title && pin.meta.title !== pin.title && <> · {pin.meta.title}</>}

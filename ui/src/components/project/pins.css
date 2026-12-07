@@ -61,3 +61,13 @@ a.pin-title:hover {
   gap: 6px;
   margin: 6px 0;
 }
+
+/* A pinned screenshot: a small thumbnail under the title. */
+.pin-shot img {
+  display: block;
+  max-width: 240px;
+  max-height: 160px;
+  margin: 4px 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}

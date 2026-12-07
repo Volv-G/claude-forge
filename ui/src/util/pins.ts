@@ -74,8 +74,13 @@ export function parseLabels(text: string): string[] {
 }
 
 /** Only hash routes and http(s) URLs become links (a pin never renders `javascript:`). */
+/** A screenshot pin's href: its image below the API (docs/screenshots.md). */
+export function isShotHref(href: string): boolean {
+  return /^api\/((runs|projects)\/[^/?#]+|overseer)\/screenshots\/[0-9a-f-]{36}\.png$/.test(href);
+}
+
 export function safeHref(href: string): string | null {
-  return href.startsWith("#/") || /^https?:\/\//i.test(href) ? href : null;
+  return href.startsWith("#/") || /^https?:\/\//i.test(href) || isShotHref(href) ? href : null;
 }
 
 export const isExternal = (href: string) => /^https?:\/\//i.test(href);
@@ -131,6 +136,8 @@ export function pinKindText(p: PinView): string {
       return "file · copy its path";
     case "question":
       return "question";
+    case "screenshot":
+      return r.width && r.height ? `screenshot · ${r.width}×${r.height}${r.by ? ` · ${r.by}` : ""}` : "screenshot";
     case "log_entry":
       return r.node ? `log entry · ${r.node}${r.worker ? ` · ${r.worker}` : ""}` : "log entry";
   }
@@ -138,7 +145,7 @@ export function pinKindText(p: PinView): string {
 
 /** A glyph for the kind. */
 export function pinGlyph(kind: PinKind): string {
-  return { chat_message: "💬", github: "⎇", url: "🔗", run: "▶", execution: "▣", log_entry: "≡", page: "▤", note: "✎", file: "🗎", question: "?" }[kind];
+  return { chat_message: "💬", github: "⎇", url: "🔗", run: "▶", execution: "▣", log_entry: "≡", page: "▤", note: "✎", file: "🗎", question: "?", screenshot: "📷" }[kind];
 }
 
 /** Move `id` one place up (-1) or down (+1) in display order: its new position, or null at the end. */

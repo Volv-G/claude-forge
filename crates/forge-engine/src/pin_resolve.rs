@@ -205,6 +205,22 @@ impl PinResolver {
                 let q = self.engine.questions().get(&qscope, &question_id).ok_or_else(|| PinError::NotFound(format!("question `{question_id}` not found")))?;
                 Ok(Prepared { target: PinTarget::Question { scope: qscope, question_id: question_id.clone() }, title: Some(format!("{question_id}: {}", excerpt(&q.question, TITLE_EXCERPT_CHARS))) })
             }
+            PinTarget::Screenshot { scope: sscope, shot_id } => {
+                use crate::screenshot::store::ShotScope;
+                let shot_scope = ShotScope::parse(&sscope);
+                // A project's pins point at its own shots and at those of its runs.
+                match (&shot_scope, scope) {
+                    (ShotScope::Run(run), _) => {
+                        self.run_in_scope(scope, run)?;
+                    }
+                    (ShotScope::Project(p), _) => self.in_scope(scope, p)?,
+                    (ShotScope::Overseer, Scope::Overseer) => {}
+                    (ShotScope::Overseer, Scope::Project(p)) => return Err(PinError::Invalid(format!("pins of project `{p}` can't point at the overseer's screenshots"))),
+                }
+                let shot = self.engine.shots().get(&shot_scope, &shot_id).ok_or_else(|| PinError::NotFound(format!("screenshot `{shot_id}` not found")))?;
+                let title = shot.title.clone().unwrap_or_else(|| format!("screenshot of {}", shot.target.label()));
+                Ok(Prepared { target: PinTarget::Screenshot { scope: sscope, shot_id }, title: Some(clip_chars(&title, TITLE_EXCERPT_CHARS)) })
+            }
         }
     }
 
@@ -308,6 +324,15 @@ impl PinResolver {
                 }
             }
             PinTarget::File { project, path, .. } => self.file_exists(project, path),
+            PinTarget::Screenshot { scope, shot_id } => match self.engine.shots().get(&crate::screenshot::store::ShotScope::parse(scope), shot_id) {
+                Some(shot) => {
+                    out.insert("width".into(), json!(shot.width));
+                    out.insert("height".into(), json!(shot.height));
+                    out.insert("by".into(), json!(shot.by));
+                    true
+                }
+                None => false,
+            },
             PinTarget::Question { scope, question_id } => match self.engine.questions().get(scope, question_id) {
                 Some(q) => {
                     out.insert("status".into(), json!(crate::questions::status_word(q.status)));

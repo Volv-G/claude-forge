@@ -10,6 +10,7 @@ import {
   shotLink,
   shotSize,
   shotTargetLabel,
+  shotsOfExec,
 } from "../src/util/screenshots.ts";
 import type { ShotMeta } from "../src/api/types/screenshots.ts";
 
@@ -50,4 +51,11 @@ test("instance labels", () => {
   assert.ok(linkInstanceUrl("127.0.0.1:7300"));
   assert.ok(linkInstanceUrl("localhost"));
   assert.ok(!linkInstanceUrl("forge.example.com"));
+});
+
+test("an execution's screenshots, oldest first", () => {
+  const item = (id: string, exec: string, at: string) => ({ url: `u/${id}`, shot: { ...shot, id, exec_id: exec, created_at: at } });
+  const list = [item("c", "code#2", "2026-12-07T10:02:00Z"), item("b", "review#1", "2026-12-07T10:01:00Z"), item("a", "code#2", "2026-12-07T10:00:00Z")];
+  assert.deepEqual(shotsOfExec(list, "code#2").map((i) => i.shot.id), ["a", "c"]);
+  assert.deepEqual(shotsOfExec(list, "nope"), []);
 });

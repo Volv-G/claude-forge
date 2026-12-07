@@ -369,6 +369,19 @@ pub fn parse_ref(text: &str, scope: &Scope, caller: &Caller) -> Result<Parsed, P
             }
             Ok(Parsed::Target(PinTarget::Question { scope: project, question_id }))
         }
+        "screenshot" => {
+            // `screenshot:<scope>/<uuid>` (scope: `run:<id>`, a project id or `_overseer`); in a project also
+            // `screenshot:<uuid>` for a shot of the project's own chat.
+            let (shot_scope, id) = match (arg.rsplit_once('/'), scope) {
+                (Some((s, id)), _) if !s.is_empty() => (s.to_string(), id),
+                (None, Scope::Project(p)) => (p.clone(), arg),
+                _ => return bad("`screenshot:` needs `<scope>/<id>` (scope: run:<id>, a project id or _overseer)"),
+            };
+            if crate::screenshot::store::valid_shot_file(&format!("{id}.png")).is_none() {
+                return bad(format!("invalid screenshot id `{id}`"));
+            }
+            Ok(Parsed::Target(PinTarget::Screenshot { scope: shot_scope, shot_id: id.to_string() }))
+        }
         "file" => {
             let Scope::Project(project) = scope else { return bad("file pins belong to a project's workspace: pin them in a project") };
             let (path_part, lines) = match arg.split_once('#') {

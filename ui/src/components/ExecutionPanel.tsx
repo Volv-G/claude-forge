@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import type { Execution, LogEntry, Run, SubRunInfo } from "../api/types";
 import { Copyable, JsonView, KV, Section, StatusPill } from "./common";
 import { LogView } from "./LogView";
+import { ExecScreenshots } from "./ExecScreenshots";
 import { agentHref, placeLabel, workerLabel } from "../util/agents";
 import { inputRows, nodeCost } from "../util/runNode";
 import { KIND_ICON, KIND_LABEL, elapsed, fmtCost, fmtTime } from "../util/format";
@@ -175,6 +176,8 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
             <JsonView value={outputs} />
           </Section>
         )}
+
+        <ExecScreenshots runId={run.id} execId={exec.id} refreshKey={entries.filter((e) => e.kind === "screenshot").length} />
 
         <LogView exec={exec} entries={entries} loaded={loaded} pins={pinning ? logPinsCtx : undefined} focusSeq={pinning?.focusSeq ?? null} />
       </div>

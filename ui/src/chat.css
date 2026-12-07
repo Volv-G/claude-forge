@@ -1665,3 +1665,24 @@ a.file-chip-name,
 .chat-shot-blocked {
   color: var(--c-failed);
 }
+
+/* The screenshots of an execution in the run view's details pane. */
+.exec-shots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.exec-shot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 160px;
+}
+.exec-shot img {
+  max-width: 160px;
+  max-height: 120px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  object-fit: cover;
+  object-position: top;
+}

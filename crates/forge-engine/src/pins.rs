@@ -152,6 +152,12 @@ pub enum PinTarget {
         scope: String,
         question_id: String,
     },
+    /// A stored screenshot (docs/screenshots.md): `scope` is its shot scope (`run:<id>`, a project id or
+    /// `_overseer`), `shot_id` its uuid.
+    Screenshot {
+        scope: String,
+        shot_id: String,
+    },
 }
 
 impl PinTarget {
@@ -167,6 +173,7 @@ impl PinTarget {
             PinTarget::Note { .. } => "note",
             PinTarget::File { .. } => "file",
             PinTarget::Question { .. } => "question",
+            PinTarget::Screenshot { .. } => "screenshot",
         }
     }
 
@@ -198,6 +205,8 @@ impl PinTarget {
                 Some(run) => format!("#/runs/{run}"),
                 None => format!("#/projects/{scope}"),
             },
+            // The image itself (served below the API, so a plain link opens it).
+            PinTarget::Screenshot { scope, shot_id } => crate::screenshot::store::ShotScope::parse(scope).image_url(shot_id),
         }
     }
 
@@ -248,6 +257,7 @@ impl PinTarget {
                 }
             }
             PinTarget::Question { question_id, .. } => format!("question {question_id}"),
+            PinTarget::Screenshot { shot_id, .. } => format!("screenshot {}", &shot_id[..shot_id.len().min(8)]),
         };
         clip_chars(&t, MAX_TITLE_CHARS)
     }
