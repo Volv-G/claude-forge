@@ -37,6 +37,8 @@ fn only_allowed() -> Vec<(&'static str, &'static [&'static str])> {
         ("toolchain", &[]),
         // File attachments: a leaf store (docs/design/file-attachments.md).
         ("attachments", &["types", "util"]),
+        // Headless-browser captures know nothing of auth, projects or runs (docs/screenshots.md).
+        ("screenshot", &["types", "util", "process"]),
     ]
 }
 

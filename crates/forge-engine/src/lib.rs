@@ -28,6 +28,7 @@ pub mod sessions;
 pub mod run_questions;
 pub mod run_registry;
 pub mod runtime;
+pub mod screenshot;
 pub mod shared_library;
 pub mod store;
 pub mod text;
