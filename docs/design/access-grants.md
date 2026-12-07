@@ -1,8 +1,8 @@
 # Access grants: temporary permission requests
 
-Status: **design, round 2. Not approved.** This is a security-critical feature: nothing here gets built until the user
+Status: **design, round 3. Not approved.** This is a security-critical feature: nothing here gets built until the user
 approves the design (section 13 lists the decisions the user has to make first). Section 18 maps every point of the
-round-1 review to the place where it is addressed.
+round-1 and round-2 reviews to the place where it is addressed.
 
 Scope:
 
@@ -473,6 +473,16 @@ grant would stay a foothold it can reopen after revocation. So after removing th
    without admin rights: the helper lists them with the elevated commands to run
    (`takeown /f "<path>" /r /d y` then `icacls "<path>" /reset /t /c`), keeps them in its store as
    `cleanup_incomplete`, shows them in the tray until they are gone, and re-checks at every start.
+   **Quarantine without admin:** the helper offers to rename such a folder to
+   `<name>.forge-quarantine-<grant id>` in the same parent (renaming needs `DELETE` on the folder, which the parent's
+   `FILE_DELETE_CHILD` grants the user, and add-subdirectory on the parent, which the user has). This **contains** the
+   folder but does **not** cut off Forge's access: the folder's own DACL still admits `forge`, so it can reach the folder
+   again if it kept a handle open during the grant or recorded the folder's file ID (`OpenFileById` checks only the
+   object's own ACL). Once the grant is revoked it can't list the parent, so it can't find the new name by searching
+   (unless other permissions let it list the parent; the "already accessible" probe of 7.3 shows that case). What the
+   rename does achieve: the folder's contents are no longer mistaken for, or picked up as, the user's normal files (a
+   script or build that takes whatever is in that folder), and the folder is easy to recognise for the admin cleanup.
+   Removal still needs the admin commands.
 
 The grant ends as `cleaned` or `cleanup_incomplete` (both reported to Forge and audited). The lockout watch (6.4) makes
 case 3 visible while the grant is running.
@@ -558,7 +568,7 @@ release_access(grant_id)
 | `POST /api/grants/{id}/deny` | admin | deny a pending request |
 | `POST /api/grants/{id}/revoke` | operator | ask for removal |
 | `POST /api/grants/denylist/clear` | admin | clear auto-deny entries |
-| `POST /api/grant-helper/pairing` | admin, browser session + CSRF only | create (or replace) the pairing key; shown once |
+| `POST /api/grant-helper/pairing` | with users: admin with a browser session + `X-Forge-Request`; without users (`AuthMethod::Open`): the open-mode admin + `X-Forge-Request` (the route requires the header in open mode too, unlike the general guard); Basic and API tokens refused | create (or replace) the pairing key; shown once |
 | `DELETE /api/grant-helper/pairing` | admin | unpair (tools disappear; active grants are reported to the helper as `revoke_requested` first) |
 | `GET /api/grant-helper/pending` | helper (MAC) | pending requests, `revoke_requested` ids, boot id, server time |
 | `POST /api/grant-helper/report` | helper (MAC) | `{id, digest, resolved_path, outcome, duration_s, detail}` |
@@ -574,6 +584,11 @@ the helper never trusts Forge for adding access.
 - **Pairing key** `K`: 32 random bytes, created by `POST /api/grant-helper/pairing` and shown once in the UI, pasted
   into the helper's setup. Forge keeps it in `<data>/grants/helper.key` (Forge warns at start if any SID other than the
   forge account, SYSTEM and Administrators can read it); the helper keeps it DPAPI-encrypted in its config.
+- **Replacing the key is only a denial of service.** In open mode any local process (including `forge`) can call the
+  pairing route; with users, a compromised `forge` can overwrite `helper.key` directly. The helper keeps its old key,
+  so Forge's responses stop passing its MAC check: the helper shows "can't verify Forge (pairing changed?)", treats
+  Forge as unreachable (7.4) and no requests reach the user until the user pairs again from the helper's tray. It never
+  results in a grant.
 - **Every request** from the helper carries `X-Grant-Nonce` (16 random bytes), `X-Grant-Time` and
   `X-Grant-Mac = HMAC-SHA256(K, "helper" ‖ method ‖ path ‖ nonce ‖ time ‖ sha256(body))`. Forge accepts ±60 s and
   remembers nonces for 2 min (no replay).
@@ -628,11 +643,11 @@ malicious Windows.
 | T9 | Dialog flood or a dialog timed to catch a keystroke | Helper caps, one dialog at a time, delayed Approve, Enter/Esc = Later, Pause, Forge auto-deny | A patient attacker making one plausible request per hour |
 | T10 | Spoofed text (bidi overrides, homoglyphs, a reason that impersonates Forge, hyperlinks) | Bidi/format characters refused in paths and stripped from text; plain-text dialog without hyperlinks; labelled reason; caps; non-ASCII highlighted | Homoglyph-looking but valid folder names |
 | T11 | Replace the helper binary/config/store, or a parent folder, so the user runs attacker code | Installed under the user's `AppData` (Forbidden for grants), never part of self-deploy (`apply-staged.ps1` keeps copying only `forge.exe` and `ui\`), started from `HKCU\…\Run`, self-check of owner and ACLs up to the profile root (7.6) | — |
-| T12 | **Supply chain of the helper build**: forge edits the checkout or the install script, poisons the shared sccache/target folder, plants `.cargo\config` in a parent, or puts a fake `cargo`/`git` on `PATH` | Clean clone of a reviewed commit in a user-only folder, script run from that clone, build environment scrubbed, fresh user-only target, toolchain location checked, diff since last install shown (12) | Commits on the remote that agents influenced: the shown diff must be reviewed |
+| T12 | **Supply chain of the helper build**: forge edits the checkout or the install script, poisons the shared sccache/target folder, plants `.cargo\config` in a parent or in the clone, adds a `rust-toolchain*` file, redirects a dependency with `[patch]`/`[replace]` or a path/git dependency, changes workspace dependencies, features or profiles in the root `Cargo.toml`, or puts a fake `cargo`/`git` on `PATH` | Clean clone of a chosen commit in a user-only folder, script run from that clone; diff since the last install over the root `Cargo.toml`, `Cargo.lock`, `.cargo/`, `rust-toolchain*`, both crates and the script; **refusal** if the clone contains any `.cargo/config*` or `rust-toolchain*`; explicit `+stable` toolchain from the user's rustup; **`cargo metadata --locked` check**: every package in the helper's dependency graph is one of the two crates or comes from crates.io, and the root `Cargo.toml` has no `[patch` or `[replace` section; build environment scrubbed; fresh user-only target; toolchain location checked (12) | Commits on the remote that agents influenced: the shown diff must be reviewed; malicious code published on crates.io in a locked dependency (the normal Rust supply-chain risk) |
 | T13 | Write grant used to plant code the user runs (PowerShell profiles, `.claude` hooks, dotfiles, `.cargo\bin`, `.vscode`, Desktop shortcuts) | Write-Forbidden list (6.2) including "every folder above"; git/script warnings; write is never Normal | Code in a non-listed folder the user later runs (e.g. a script folder); warned when detected |
-| T14 | **Ownership foothold**: objects forge created during a write grant (owner keeps `WRITE_DAC`; `CREATOR OWNER` gives Full Control) | `OWNER RIGHTS` ACE while active; cleanup takes ownership, resets DACLs, deletes forge's reparse points (7.5); lockout watch (6.4) | **Non-empty folders created with a DACL that locks the user out** stay until an admin runs the listed commands; the helper shows them until then |
+| T14 | **Ownership foothold**: objects forge created during a write grant (owner keeps `WRITE_DAC`; `CREATOR OWNER` gives Full Control) | `OWNER RIGHTS` ACE while active; cleanup takes ownership, resets DACLs, deletes forge's reparse points (7.5); lockout watch (6.4); **quarantine rename without admin** for folders that lock the user out | **Non-empty folders created with a DACL that locks the user out**: the rename contains them (not found by searching, not mistaken for the user's files) but `forge` keeps access through a kept handle or the file ID; removal needs an admin to run the listed commands; the helper shows them until then |
 | T15 | Other local user binds the port while Forge is down and serves fake requests / harvests the helper's credential | Responses MAC'd with the pairing key; key never sent; size caps (9.3) | — |
-| T16 | Other local user posts fake reports to Forge | Requests MAC'd, nonce + time against replay | — |
+| T16 | Other local user posts fake reports to Forge, or replaces the pairing key (open mode: any local process can call the pairing route; with users: a compromised `forge` can overwrite `helper.key`) | Requests MAC'd, nonce + time against replay; the helper keeps its old key, so a replaced key only makes Forge unverifiable (9.3) | Denial of service: no requests reach the user until re-pairing; never a grant |
 | T17 | Share-link viewer / page content tricks the user | Pages sandboxed with no Forge session; approval not in the browser; the request card never rendered in pages | A page that *tells* the user to approve something |
 | T18 | Remote operator/viewer approves or reads paths | No approve route; listing admin-only; revoke for operators is harmless | — |
 | T19 | Someone at the user's unlocked desktop approves a Dangerous request | Re-authentication for Dangerous (7.2) | Normal/Elevated requests approved by whoever sits at an unlocked desktop |
@@ -649,17 +664,35 @@ malicious Windows.
      parents hold no `.cargo` config writable by others: `git clone --no-checkout <remote>
      %LOCALAPPDATA%\ClaudeForgeGrantHelper\src\<commit>`, then `git checkout <commit>`. Never the normal checkout
      (the forge account can write it, R0) and never a script from it.
-  2. From **that clone**, the user runs `deploy\install-grant-helper.ps1`. It first shows
-     `git diff <last-installed>..<commit> -- crates/forge-grants crates/forge-grant-helper deploy/install-grant-helper.ps1 Cargo.lock`
+  2. From **that clone**, the user runs `deploy\install-grant-helper.ps1`. It first shows the diff of **every build
+     input** since the last install:
+     `git diff <last-installed>..<commit> -- Cargo.toml Cargo.lock .cargo rust-toolchain rust-toolchain.toml crates/forge-grants crates/forge-grant-helper deploy/install-grant-helper.ps1`
      (the last installed commit is in the helper config; on the first install it shows the full files) and asks to
      continue.
-  3. It builds with a scrubbed environment: `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `RUSTC`, `RUSTFLAGS`,
-     `RUSTDOCFLAGS`, every `CARGO_*` (including `CARGO_TARGET_DIR`, `CARGO_HOME`, `CARGO_BUILD_*`) and every `SCCACHE_*`
-     cleared; `CARGO_HOME` set to the user's own `%USERPROFILE%\.cargo`; `CARGO_TARGET_DIR` set to a fresh
-     `%LOCALAPPDATA%\ClaudeForgeGrantHelper\build\<commit>`; `cargo build --release --locked -p forge-grant-helper`.
-     Before building it checks that `git`, `cargo` and `rustc` (`rustup which rustc`) resolve to folders no SID other
-     than the user, SYSTEM and Administrators can write, and that no folder above the clone contains `.cargo\config*`.
-  4. It installs the binary to `%LOCALAPPDATA%\Programs\ClaudeForgeGrantHelper\`, writes the config (the service
+  3. **Build-input checks**, before anything from the clone is compiled or run; any failure stops the install with the
+     reason:
+     - the clone contains no `.cargo/config` or `.cargo/config.toml` **anywhere** (not only at the root), and no
+       `rust-toolchain` or `rust-toolchain.toml`. A refusal, not a `--config` override: an override only replaces the keys
+       it names, while other keys of a repo config (`[source]` replacement, a `[target.*]` linker, `rustc-wrapper`) would
+       still apply;
+     - no folder above the clone contains `.cargo\config*`;
+     - the root `Cargo.toml` contains no `[patch` or `[replace` section;
+     - `cargo +stable metadata --locked --format-version 1` (run with the scrubbed environment below; it resolves but
+       compiles nothing): walking the resolve graph from `forge-grant-helper`, every package is either one of the two
+       workspace crates `crates/forge-grants` and `crates/forge-grant-helper` (path packages, `source: null`, manifest
+       path inside those folders) or has the source `registry+https://github.com/rust-lang/crates.io-index`. Any other
+       path package, a git source or another registry is refused. This catches what `[patch]`/`[replace]` would do even
+       if written in a way the text check misses;
+     - `git`, `cargo`, `rustup` and `rustc` (`rustup +stable which rustc`) resolve to folders no SID other than the user,
+       SYSTEM and Administrators can write.
+  4. It builds with a scrubbed environment: `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `RUSTC`, `RUSTFLAGS`,
+     `RUSTDOCFLAGS`, `RUSTUP_TOOLCHAIN`, every `CARGO_*` (including `CARGO_TARGET_DIR`, `CARGO_HOME`, `CARGO_BUILD_*`) and
+     every `SCCACHE_*` cleared; `CARGO_HOME` set to the user's own `%USERPROFILE%\.cargo`; `CARGO_TARGET_DIR` set to a fresh
+     `%LOCALAPPDATA%\ClaudeForgeGrantHelper\build\<commit>`; an explicit toolchain from the user's own rustup, which takes
+     precedence over any toolchain file: `cargo +stable build --release --locked -p forge-grant-helper`.
+  The script has a `-CheckOnly -Clone <folder> -MetadataFile <file>` mode that runs only the checks of step 3 against a
+  folder and a saved `cargo metadata` output (no git, no network, no build), used by the tests (15).
+  5. It installs the binary to `%LOCALAPPDATA%\Programs\ClaudeForgeGrantHelper\`, writes the config (the service
      account's SID resolved from `FORGE_SERVICE_ACCOUNT`, the Forge URL, the Forge data and app folders, limits, the
      installed commit), asks for the pairing key, registers the `HKCU\…\Run` entry, runs the self-check and starts the
      helper. `deploy/uninstall.ps1` and `forge-grant-helper uninstall` reverse it (revoking everything first).
@@ -754,7 +787,9 @@ malicious Windows.
   pending / `revoke_requested` for Run grants; project archive; startup reconcile; requester taken from the execution.
   Layering: `grants` is a store (imports only `types`, `util`) with a row in `tests/layering.rs`.
 - **Server**: `route_policy.rs` rows for every new route (roles, anonymous; helper MAC accepted only on
-  `/api/grant-helper/pending|report`; PATs and Basic refused there; pairing only with a browser session);
+  `/api/grant-helper/pending|report`; PATs and Basic refused there); pairing in **both modes**: with users only an admin
+  browser session with `X-Forge-Request` (Basic, PAT, missing header refused), without users the open-mode admin with
+  `X-Forge-Request` (missing header refused);
   `mcp_surfaces.rs` rows: the three tools absent without pairing and present with it on all three surfaces, `scope`
   absent for Prime/overseer, **no** decide tool anywhere; "no grant helper connected" when paired but stale; blocking
   wait returns on report and on expiry; non-blocking Prime gets the `[forge] access` message; report with a wrong
@@ -775,10 +810,20 @@ malicious Windows.
   the user and neither the owner nor the DACL gives the grantee anything; (b) a grantee-owned file and an empty folder
   with a protected DACL that excludes the user are deleted after the (fake) confirmation; (c) a non-empty grantee-owned
   folder that excludes the user is reported as `cleanup_incomplete` with the admin commands, and nothing else changes;
-  (d) a grantee-owned junction inside the folder is deleted and its target is untouched. The cleanup logic itself
+  (d) a grantee-owned junction inside the folder is deleted and its target is untouched; (e) the folder of (c) is
+  renamed into quarantine through the parent's `FILE_DELETE_CHILD` right, and nothing inside it changes. The cleanup logic itself
   runs in the default suite against a fake security backend that simulates owners and DACLs, so every branch is
   covered without elevation; the elevated suite proves the Win32 calls. This is the one exception to "no test needs
   administrator rights", and it is opt-in.
+- **Install checks** (`crates/forge-grant-helper/tests/install_checks.rs`, Windows): runs
+  `deploy/install-grant-helper.ps1 -CheckOnly` against fixture folders created in the test's own temp folder, each with a
+  saved `cargo metadata` file; one clean case that passes, and one rejection each for: a `.cargo/config.toml` at the root,
+  a `.cargo/config` in a sub-folder, a `rust-toolchain.toml`, a `[patch.crates-io]` section in `Cargo.toml`, a
+  `[replace]` section, a path dependency outside the two crates in the metadata, and a git source in the metadata. No
+  network, no build.
+- **Helper, quarantine** (default suite against the fake security backend, and case (e) of the elevated suite): a
+  locked-out non-empty folder is offered for quarantine, renamed to `<name>.forge-quarantine-<grant id>` in the same
+  parent after confirmation, and stays `cleanup_incomplete` with the admin commands.
 - **UI** (`ui/tests/`): request card per risk level, helper-disconnected state, Deny, Active grants countdown and Revoke,
   cleanup-incomplete indicator, pairing dialog.
 - No test needs Claude Code, a login, the network or a second Windows account.
@@ -813,14 +858,25 @@ helper is paired, and pairing needs the UI of step 5).
    walker, reconcile/apply/revoke, `OWNER RIGHTS` and lockout watch, cleanup (7.5), authoritative audit, TaskDialog and
    re-authentication (per S5), tray, exit/logoff handling, `legacy-scan`, `uninstall`; default and elevated test suites.
 5. **UI**: request card, Active grants page and project section, audit tab, header indicator, pairing; UI tests.
-6. **Install, migration and docs**: `deploy/install-grant-helper.ps1` (12), uninstall, session-import button +
+6. **Install, migration and docs**: `deploy/install-grant-helper.ps1` (12) with its `-CheckOnly` mode and
+   `tests/install_checks.rs`, uninstall, session-import button +
    `sessions.rs` reading active grants, `grant-sessions.ps1` header, README (feature, Concepts, screenshots of the card
    and the Active grants page), SECURITY.md (R0, T14, T20, T21), ARCHITECTURE.md, AGENTS.md (new crates, layering, the
    opt-in elevated suite).
 7. **Optional, per the user's choices**: admin step (boot cleanup task, event-log source; choice 8), standing rules
    (choice 1 = C), context flags (6.5), the port-owner check (S6).
 
-## 18. Round-1 review: where each point is addressed
+## 18. Reviews: where each point is addressed
+
+### Round 2
+
+| Point | Resolution | Sections |
+|---|---|---|
+| 1 install review misses build inputs (blocker) | Diff over root `Cargo.toml`, `Cargo.lock`, `.cargo/`, `rust-toolchain*`, both crates and the script; refusal of any `.cargo/config*` in the clone or `rust-toolchain*`; explicit `+stable`; `cargo metadata --locked` dependency-source check plus a `[patch`/`[replace` text check; `-CheckOnly` mode and `install_checks.rs` with one fixture per rejection | 12, 11 T12, 15, 17 |
+| 2 pairing in open mode | Allowed for the open-mode admin with `X-Forge-Request`; Basic/PAT refused; `route_policy.rs` rows for both modes; replacing the key is a denial of service only | 9.2, 9.3, 11 T16, 15 |
+| 3 locked-out non-empty folders | Quarantine rename without admin, with the caveat that it contains but doesn't cut off access (kept handle, file ID); T14 worded accordingly; test cases | 7.5, 11 T14, 15 |
+
+### Round 1
 
 | Point | Resolution | Sections |
 |---|---|---|
