@@ -278,6 +278,9 @@ pub struct Project {
     /// File attachment limits and type lists (docs/design/file-attachments.md).
     #[serde(default, skip_serializing_if = "crate::types::attachments::AttachmentSettings::is_default")]
     pub attachments: crate::types::attachments::AttachmentSettings,
+    /// How to start a throwaway instance of the project's app (docs/screenshots.md, part B).
+    #[serde(default, skip_serializing_if = "crate::app_setting::AppSetting::is_default")]
+    pub app: crate::app_setting::AppSetting,
 }
 
 /// A project's view of the shared pipeline scope.
@@ -399,6 +402,8 @@ pub struct ProjectPatch {
     pub toolchain: Option<serde_json::Value>,
     /// File attachment limits and type lists: only the given fields change (docs/design/file-attachments.md).
     pub attachments: Option<crate::types::attachments::AttachmentSettingsPatch>,
+    /// `{start?, ready_path?, env?, seed?, cwd?, …}`: see [`crate::app_setting::apply_patch`].
+    pub app: Option<serde_json::Value>,
 }
 
 /// Apply a `models` patch (see [ProjectPatch::models]) to `cur`, validating everything.
@@ -738,6 +743,7 @@ impl ProjectStore {
             library: Default::default(),
             toolchain: Default::default(),
             attachments: Default::default(),
+            app: Default::default(),
         };
         self.save(&p)?;
         projects.insert(id, p.clone());
@@ -783,6 +789,10 @@ impl ProjectStore {
         };
         let attachments = match &patch.attachments {
             Some(a) => Some(current.attachments.patched(a).map_err(invalid)?),
+            None => None,
+        };
+        let app = match &patch.app {
+            Some(v) => Some(crate::app_setting::apply_patch(&current.app, v).map_err(invalid)?),
             None => None,
         };
         let prime_model = match &patch.prime_model {
@@ -831,6 +841,9 @@ impl ProjectStore {
             }
             if let Some(a) = attachments {
                 proj.attachments = a;
+            }
+            if let Some(a) = app {
+                proj.app = a;
             }
             if let Some(e) = edit_change {
                 proj.prime.can_edit = e;

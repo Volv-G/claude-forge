@@ -665,6 +665,9 @@ pub enum LogBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_id: Option<String>,
     },
+    /// A screenshot an agent took (run logs and chat transcripts, docs/screenshots.md); `url` is
+    /// the image below the API (`api/runs/<id>/screenshots/<shot>.png`, …).
+    Screenshot { shot: crate::screenshot::store::ShotMeta, url: String },
     AgentResult {
         subtype: String,
         is_error: bool,

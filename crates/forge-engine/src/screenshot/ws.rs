@@ -127,10 +127,7 @@ pub async fn server_handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S)
     let head = read_head(stream).await?;
     let path = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/").to_string();
     let key = header(&head, "Sec-WebSocket-Key").ok_or_else(|| bad("no Sec-WebSocket-Key"))?;
-    let resp = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
-        accept_key(key)
-    );
+    let resp = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", accept_key(key));
     stream.write_all(resp.as_bytes()).await?;
     stream.flush().await?;
     Ok(path)

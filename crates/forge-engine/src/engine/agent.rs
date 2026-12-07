@@ -206,12 +206,13 @@ pub(super) struct AgentSession {
     project_id: Option<String>,
     lease: Option<WorkerLease>,
     mcp_config: Option<PathBuf>,
+    apps: Arc<crate::app_instances::AppInstances>,
 }
 
 impl AgentSession {
     fn begin(ctx: &RunCtx, exec_id: &str, lease: Option<WorkerLease>) -> AgentSession {
         ctx.sessions.begin(&ctx.run.id, exec_id);
-        AgentSession { sessions: ctx.sessions.clone(), questions: ctx.questions.clone(), run_id: ctx.run.id.clone(), exec_id: exec_id.to_string(), project_id: ctx.run.project_id.clone(), lease, mcp_config: None }
+        AgentSession { sessions: ctx.sessions.clone(), questions: ctx.questions.clone(), run_id: ctx.run.id.clone(), exec_id: exec_id.to_string(), project_id: ctx.run.project_id.clone(), lease, mcp_config: None, apps: ctx.apps.clone() }
     }
 
     /// The session and cost to store on the worker when the session ends.
@@ -233,6 +234,14 @@ impl Drop for AgentSession {
         // A blocked ask_human can't outlive the session that asked it.
         let scope = questions::scope_key(self.project_id.as_deref(), Some(&self.run_id));
         self.questions.cancel_exec(&scope, &self.exec_id);
+        // App instances the agent started end with its turn.
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let (apps, run, exec) = (self.apps.clone(), self.run_id.clone(), self.exec_id.clone());
+            rt.spawn(async move {
+                let mine = |o: &crate::app_instances::Owner| matches!(o, crate::app_instances::Owner::Exec { run_id, exec_id } if *run_id == run && *exec_id == exec);
+                apps.stop_owned(mine, "the agent's turn ended").await;
+            });
+        }
     }
 }
 

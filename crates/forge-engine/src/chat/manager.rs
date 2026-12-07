@@ -396,6 +396,18 @@ impl ChatManager {
         }
     }
 
+    /// Show a screenshot Prime or the overseer took in its transcript (docs/screenshots.md).
+    pub fn log_screenshot(&self, chat_id: &str, shot: &crate::screenshot::store::ShotMeta, url: String) {
+        if let Ok(chat) = self.chat(chat_id) {
+            chat.append(LogBody::Screenshot { shot: shot.clone(), url });
+        }
+    }
+
+    /// The identity of the chat's running (or last) turn, for per-turn limits: its start time in ms.
+    pub fn turn_key(&self, chat_id: &str) -> Option<u64> {
+        self.chat(chat_id).ok()?.turn_started_at().map(|t| t.timestamp_millis().max(0) as u64)
+    }
+
     pub fn log_run_started(&self, project: &str, run_id: &str, pipeline: &str, label: Option<String>) {
         if let Ok(chat) = self.chat(project) {
             chat.append(LogBody::RunStarted { run_id: run_id.into(), pipeline: pipeline.into(), label });
@@ -633,6 +645,8 @@ impl ChatManager {
             images.extend(event_images);
             let recovery = std::mem::take(&mut chat.state.lock().unwrap().recovery_next);
             let ok = self.run_turn(&chat, prompt, images, recovery).await;
+            // App instances a turn started end with it (docs/screenshots.md).
+            self.engine.stop_chat_apps(&chat.project_id);
             let steered = {
                 let mut st = chat.state.lock().unwrap();
                 std::mem::take(&mut st.overseer_steered)

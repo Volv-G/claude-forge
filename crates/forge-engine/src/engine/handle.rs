@@ -47,6 +47,8 @@ pub(super) struct RunCtx {
     pub(super) park_check: Arc<tokio::sync::Notify>,
     /// The Forge-wide usage hold (docs/design/usage-limits.md).
     pub(super) usage_hold: Arc<crate::usage_hold::UsageHold>,
+    /// App instances: an agent's are stopped when its session ends (docs/screenshots.md).
+    pub(super) apps: Arc<crate::app_instances::AppInstances>,
     /// Bumped when an execution of the run starts or stops waiting for the usage hold (node
     /// timeouts leave that time out).
     pub(super) usage_changed: tokio::sync::watch::Sender<u64>,

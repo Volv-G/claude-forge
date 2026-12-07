@@ -56,6 +56,8 @@ mod agent_mcp;
 mod subpipeline;
 mod shared;
 mod toolchain;
+mod screenshots;
+mod apps;
 pub use toolchain::ToolchainInfo;
 pub use shared::SharedDeleted;
 mod review;
@@ -197,6 +199,12 @@ struct Inner {
     reviews: Arc<ReviewHost>,
     /// The Forge-wide usage hold (docs/design/usage-limits.md).
     usage_hold: Arc<crate::usage_hold::UsageHold>,
+    /// Takes screenshots (docs/screenshots.md); replaceable (tests, `--browser`).
+    capturer: RwLock<Arc<dyn crate::screenshot::Capturer>>,
+    /// Stored screenshots of runs, project chats and the overseer.
+    shots: crate::screenshot::store::ShotStore,
+    /// Throwaway app instances of projects.
+    apps: Arc<crate::app_instances::AppInstances>,
 }
 
 /// Pipelines shipped inside the binary, `(name, yaml)`: the knowledge pipelines and the
@@ -259,10 +267,30 @@ impl Engine {
         // One attachment store for chats and answers: the question store's.
         let attachments = questions.attachments().clone();
         attachments.sweep_all_unsent();
+        let shots = crate::screenshot::store::ShotStore::new(&config.data_dir);
+        let leftovers = shots.cleanup();
+        if leftovers > 0 {
+            tracing::info!("removed {leftovers} screenshot browser profile(s) left by a crash");
+        }
+        let apps = crate::app_instances::AppInstances::new(&config.data_dir);
+        let stale = apps.cleanup();
+        if stale > 0 {
+            tracing::info!("removed {stale} app instance folder(s) of an earlier run");
+        }
+        {
+            let ev = events.clone();
+            apps.set_event_hook(Arc::new(move |project, ty, data| {
+                let source = crate::events::EventSource::new(crate::events::EventSourceKind::System, Some("app".into()));
+                ev.emit(crate::events::ForgeEvent::new(project, source, ty, data));
+            }));
+        }
         let inner = Arc::new(Inner {
             attachments,
+            apps,
             reviews,
             usage_hold,
+            capturer: RwLock::new(Arc::new(crate::screenshot::BrowserCapturer::new(crate::screenshot::CaptureConfig::default()))),
+            shots,
             advisor: RwLock::new(advisor),
             improvements,
             excerpts: Mutex::new(HashMap::new()),
@@ -1099,6 +1127,7 @@ impl Engine {
             reviews: self.inner.reviews.clone(),
             park_check: Arc::new(tokio::sync::Notify::new()),
             usage_hold: self.inner.usage_hold.clone(),
+            apps: self.inner.apps.clone(),
             usage_changed: tokio::sync::watch::channel(0).0,
         })
     }

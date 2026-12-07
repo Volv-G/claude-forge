@@ -292,6 +292,13 @@ async fn drive(ctx: Arc<RunCtx>, mut sched: Sched, resume: Vec<(String, String)>
 }
 
 pub(super) fn finish_run(ctx: &RunCtx, status: ExecStatus, outputs: Value, out_err: Option<String>) {
+    // The safety net behind the per-session hook: no app instance outlives its run.
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        let (apps, run) = (ctx.apps.clone(), ctx.run.id.clone());
+        rt.spawn(async move {
+            apps.stop_owned(|o| matches!(o, crate::app_instances::Owner::Exec { run_id, .. } if *run_id == run), "the run finished").await;
+        });
+    }
     let now = Utc::now();
     ctx.run.update_exec(ROOT_EXECUTION_ID, |e| {
         e.status = status;

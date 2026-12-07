@@ -75,6 +75,12 @@ enum Command {
         /// Minutes agent sessions wait after a Claude usage limit whose reset time can't be read.
         #[arg(long, env = "FORGE_USAGE_LIMIT_BACKOFF", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=1440))]
         usage_limit_backoff: u64,
+        /// Browser for screenshots (Edge or Chrome); default: found on the machine.
+        #[arg(long, env = "FORGE_BROWSER")]
+        browser: Option<PathBuf>,
+        /// Loopback ports for throwaway app instances, `<lo>-<hi>` (at most 1000 ports, from 1024).
+        #[arg(long, env = "FORGE_APP_PORTS", default_value = "21000-21999")]
+        app_ports: String,
     },
     /// Used by the deploy pipeline: copy a build into the staging folder and write its manifest.
     DeployStage {
@@ -318,7 +324,7 @@ async fn main() -> Result<()> {
             }
         }
         Command::User { action, data_dir } => user_command(action, data_dir.unwrap_or_else(|| home().join(".claude-forge"))),
-        Command::Serve { engine, host, port, ui_dir, require_auth, secure_cookies, workspace_roots, inline_role, prime_role, session_dirs, dev_cors, self_deploy, deploy_target_dir, model_advisor, model_advisor_timeout, model_advisor_allow_remote, usage_limit_backoff } => {
+        Command::Serve { engine, host, port, ui_dir, require_auth, secure_cookies, workspace_roots, inline_role, prime_role, session_dirs, dev_cors, self_deploy, deploy_target_dir, model_advisor, model_advisor_timeout, model_advisor_allow_remote, usage_limit_backoff, browser, app_ports } => {
             let config = engine.config(None)?;
             for d in &config.pipeline_dirs {
                 tracing::info!("pipelines: {}", d.display());
@@ -326,6 +332,8 @@ async fn main() -> Result<()> {
             tracing::info!("data dir: {}", config.data_dir.display());
             let engine = Engine::new(config)?;
             engine.usage_hold().set_backoff(std::time::Duration::from_secs(usage_limit_backoff * 60));
+            engine.set_capture_config(forge_engine::screenshot::CaptureConfig { browser: browser.filter(|p| !p.as_os_str().is_empty()), ..Default::default() });
+            engine.apps().set_ports(forge_engine::app_instances::PortRange::parse(&app_ports).map_err(anyhow::Error::msg)?);
             let addr: SocketAddr = format!("{host}:{port}").parse().context("invalid host/port")?;
             let ui = ui_dir.or_else(default_ui_dir);
             if ui.is_none() {
