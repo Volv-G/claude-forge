@@ -237,6 +237,27 @@ their run (it survives restarts) and don't count against their timeout; backlogs
 `blocks_new_work`. The server adds `/api/usage-hold`, the `get_usage_hold` MCP tool and the overseer's notices. See
 [docs/design/usage-limits.md](docs/design/usage-limits.md).
 
+### Screenshots and app instances
+
+`screenshot/` (imports only `types`, `util`, `process`) drives a headless Edge or Chrome: `browser.rs` finds and
+launches it through `process::spawn` with a fresh profile and the flags that keep it off the network, `ws.rs` is a
+minimal WebSocket codec (no dependency), `cdp.rs` the DevTools connection with flattened sessions, `targets.rs` the
+event side (Fetch interception decided by `policy.rs` on every target, auto-attached iframes and workers set up before
+they run, service workers and popups closed, foreign WebSockets fail the capture), `page.rs` the fixed in-page
+functions (wait, box, hide, click, scroll) called with JSON arguments, `mod.rs` the flow, the size limits and the
+`Capturer` trait, `store.rs` the shots (`<scope>/shots/<uuid>.png` + `shots.jsonl`, quotas). The engine holds the
+capturer (replaceable in tests) and the store and writes `LogBody::Screenshot` into execution logs; the chat manager
+into transcripts. In the server, `screenshot_api.rs` has the one `take` function behind the REST routes and the
+`screenshot` MCP tool (image content blocks via `rpc::with_image`); capture tokens (`auth::CaptureTokens`,
+`AuthMethod::Capture`, read-only in `guard` before its early return) and the outermost `capture_marker` middleware,
+which refuses any request from a capture browser (`ForgeCapture/<nonce>` in the UA) without its token.
+
+`app_setting.rs` (a leaf) is the project setting `app`; `app_instances.rs` (`AppInstances`, store-like) starts an
+instance on a free loopback port of `--app-ports`, pumps its log, waits for readiness, checks it isn't reachable on the
+network address, runs the seed and stops it by its `KillGroup`. The engine stops an agent's instances when its
+`AgentSession` drops and a run's in `finish_run`; the chat manager after each turn; `forge serve` on Ctrl-C.
+`app_api.rs` has the REST routes and the `app_*` tools. See [docs/screenshots.md](docs/screenshots.md).
+
 ### Projects, roles, workers and worktrees
 
 Terminology: a **type** is a built-in template (`worker_types.rs`); a **role** is a
@@ -331,7 +352,8 @@ See [docs/knowledge.md](docs/knowledge.md).
 
 ### The module layering inside `forge-engine`
 
-Leaves: `types/`, `error.rs`, `util/`, `text.rs`, `toolchain.rs`, `git.rs`, `process.rs`. Then the stores
+Leaves: `types/`, `error.rs`, `util/`, `text.rs`, `toolchain.rs`, `app_setting.rs`, `git.rs`, `process.rs`; `screenshot/` imports
+only types, util and process, `app_instances` only those, `app_setting` and `projects`. Then the stores
 (`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`, `usage_hold`), `knowledge/` and `reviews/` (import only types,
 util, git, projects, questions), the `engine/`, and on top `chat/`, `overseer`, `triggers/`, `worker_runs` and `backlog/`, which may import the engine
 and not the other way round. `crates/forge-engine/tests/it/layering.rs` guards this.
@@ -360,6 +382,7 @@ Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
     logs/<exec>.jsonl             log entries per execution
     raw/<exec>.jsonl              raw agent runtime output
     work/<exec>/                  task working/output files
+    shots/                        screenshots agents of the run took (<uuid>.png, shots.jsonl, tmp/ profiles)
     questions.jsonl               questions asked in this run
     reviews.jsonl, reviews/       human reviews of a run without a project (+ document snapshots)
   projects/<project-id>/
@@ -375,9 +398,12 @@ Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
     backlogs/<id>.json, <id>.log.jsonl   backlogs: the snapshot (items, ledger, rev) and the audit log
     images/                       uploaded chat images
     attachments/                  files attached to messages and answers: <uuid>/<safe name> (read-only) + index.json; removed with the project
+    shots/                        screenshots of Prime and REST callers (<uuid>.png, shots.jsonl, tmp/ profiles)
     knowledge/                    project notes (notes/<id>.md) + search index
     worktrees/<role>/<name>/    git worktrees (or under the project's worktrees_dir)
   overseer/                       overseer chat, state.json, questions.jsonl, images/, attachments/
+  overseer/shots/                 the overseer's screenshots
+  instances/ai-<id>/              throwaway app instances (app.log, tmp/; deleted 10 min after they stop)
   shared/pipelines/<name>/        the shared scope: meta.json (kind, owner, versions) + v<N>.yaml (never changed)
   knowledge/                      global notes + index
   models/                         local embedding model (FORGE_KNOWLEDGE_MODEL_DIR)

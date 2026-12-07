@@ -46,7 +46,8 @@ Never make a lower crate depend on a higher one.
 - Layering (guarded by `crates/forge-engine/tests/it/layering.rs`): `types`/`error`/`util`/`git`/`process`/`toolchain` are leaves; the stores
   (`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`, `usage_hold`) don't import `engine`, `chat`, `overseer` or `triggers`;
   `knowledge` and `reviews` import only `types`, `util`, `git`, `projects`, `questions`; `usage_hold` only `types`, `util`, `runtime`; `attachments` (a store) only `types` and `util`;
-  `advisor` only `types`, `util`, `runtime`, `projects`, `model`, `usage_hold` (it reads the hold, never waits); `engine` doesn't import `chat`, `overseer` or `triggers`.
+  `advisor` only `types`, `util`, `runtime`, `projects`, `model`, `usage_hold` (it reads the hold, never waits); `screenshot` only `types`, `util`,
+  `process`; `app_setting` nothing; `app_instances` only `types`, `util`, `process`, `app_setting`, `projects`; `engine` doesn't import `chat`, `overseer` or `triggers`.
 - `library.rs`: pipeline and component lookup by scope (`FileLibrary`: project > shared > library > built-in, refs like
   `shared/x@2`, canonical ids). `shared_library.rs`: the Forge-wide shared scope store (versions, owners, publish/delete);
   `engine/shared.rs` adds what needs the engine (shadowing, neutral-view validation, pins, events). `toolchain.rs`
@@ -64,6 +65,9 @@ Never make a lower crate depend on a higher one.
 - `worker_types.rs` + `worker_types/*.md`: built-in types and their role texts (coder, reviewer, ...).
 - `prime_prompt.md`, `overseer_prompt.md`: system prompts for Prime and the overseer.
 - `process.rs`: spawning and killing child processes.
+- `screenshot/`: headless-browser captures (browser discovery and launch, a minimal WebSocket and DevTools client, the
+  origin policy, the fixed in-page functions, the shot store); `app_setting.rs` (a leaf) and `app_instances.rs`: the
+  project setting `app` and throwaway app instances (docs/screenshots.md).
 - `runtime/`: agent runtimes (e.g. `claude_code.rs`); `runtime/usage_limit.rs` recognises Claude usage-limit messages and their reset times.
 - `usage_hold.rs`: the Forge-wide usage hold (waits, the probe, persistence in `usage-hold.json`); agent nodes wait in
   `engine/agent.rs`, chats in `chat/manager.rs` `run_attempt` (docs/design/usage-limits.md).
@@ -146,6 +150,17 @@ A change is done when all of this is true, in the same change (commit or pull re
 6. **No changelog notes.** There is no CHANGELOG; don't add release notes or "what changed" sections to docs. Docs describe
    the current state; history lives in git.
 
+## Looking at UI changes (agents)
+
+Forge's agents have a `screenshot` tool and app instances (`app_start`, …; docs/screenshots.md). Use them:
+
+- **Coders**, after a visible UI change: build first (`cargo build -p forge-app`, `npm run build` in `ui/`;
+  `app_start` builds nothing and starts what is there), then `app_start`, capture the changed screen (crop to it),
+  look at it, and mention the shot in the `end_turn` summary.
+- **Reviewers** of UI diffs: take a screenshot of the changed screen instead of guessing from the CSS.
+- Forge's own pages are captured as your own role (workers see what a viewer sees); nothing else than this Forge and
+  app instances it started can be captured.
+
 ## Screenshots
 
 README screenshots live in `docs/images/` and come from a **throwaway demo instance**, never from a Forge with real data.
@@ -154,12 +169,13 @@ Regenerate them with `scripts/screenshots.ps1` (how it works and its options: `C
 - Build first (`cargo build -p forge-app`, `npm run build` in `ui/`), then run
   `powershell -ExecutionPolicy Bypass -File scripts\screenshots.ps1` (`-Only <names>` for some images, `-Keep` and
   `-CaptureOnly` while adjusting crops).
-- It starts its own Forge from your build on a free port (`-Port`, default 7391, plus the next one for Edge's DevTools; never
+- It starts its own Forge from your build on a free port (`-Port`, default 7391; never
   the port of a Forge you rely on) with a new data dir under your home directory and a demo workspace at `C:\work\demo-app`
   (`-WorkRoot`). Agents are played by `scripts/screenshots/fake-claude.ps1`: no Claude Code login, no API calls, no tokens.
 - It seeds the project `demo-app` through the REST API (plus a few files that have no route: Prime's transcript, knowledge
-  notes, an improvement report, the overseer chat), captures element crops with headless Edge over the DevTools protocol,
-  stops exactly the PIDs it started and deletes only the folders it created.
+  notes, an improvement report, the overseer chat), captures element crops through the demo Forge's
+  `POST /api/projects/{id}/screenshots` route (headless Edge or Chrome, found on the machine or `-Browser`), stops exactly
+  the PIDs it started and deletes only the folders it created.
 - A new featured screen: seed what it needs and add a `Save-Shot` to `Invoke-Capture` in the script; reference the image in
   `README.md` with alt text.
 - Check every image for private project names, absolute paths of your machine, hostnames, user or account names and

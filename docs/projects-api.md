@@ -570,6 +570,84 @@ versions?}`; `publish_pipeline {name?, yaml?, from_project?, kind?, notes?}` -> 
 MCP (overseer): `list_pipelines {scope?, kind?, project?}`, `get_pipeline {name, project?}`,
 `publish_pipeline {name?, yaml, kind?, notes?, shadow?, owner?}`, `delete_shared_pipeline {name, version?}`.
 
+### Screenshots
+
+See [screenshots.md](screenshots.md) (security model, limits, troubleshooting). A capture renders a route of this Forge
+as the caller's own identity and role, or a path of a ready app instance of the project; nothing else.
+
+```
+ShotMeta = { id, created_at, by, scope: "run:<id>" | <project> | "_overseer", exec_id?, turn?, rest?,
+             target: {route} | {instance, path}, width, height, bytes, title?, blocked? }
+POST /api/projects/{id}/screenshots   (operator)  body: the screenshot tool's arguments (below)
+     -> 201 {shot: ShotMeta, url, blocked, console_errors, closed_targets}
+        with Accept: image/png the PNG itself, the metadata in the X-Forge-Shot header
+        422 invalid arguments, policy failures (unsupported target, foreign WebSocket, origin left), wait_for or
+        navigation errors, too large; 429 quota; 503 no browser / capacity busy; 504 timeout (the phase);
+        failures carry {error, blocked?, console_errors?, closed_targets?}
+GET  /api/projects/{id}/screenshots?limit=   -> {screenshots: [{shot, url}]} newest first   (viewer)
+GET  /api/projects/{id}/screenshots/{uuid}.png                                                (viewer)
+GET  /api/runs/{id}/screenshots?limit=        -> {screenshots: [{shot, url}]}                 (viewer)
+GET  /api/runs/{id}/screenshots/{uuid}.png                                                    (viewer)
+GET  /api/overseer/screenshots/{uuid}.png                                                     (prime role)
+```
+
+Image responses are `image/png`, `cache-control: private, max-age=31536000, immutable`. REST captures default to
+`max_height` 4000 and count against 200 per project and UTC day.
+
+MCP (Prime, the overseer, pipeline agents): `screenshot {route? | instance? + path?, width?, height?, scale?,
+wait_for?, wait_timeout_ms?, settle_ms?, actions?, hide?, crop?, full_page?, max_height?, title?}` (the overseer has no
+`instance`). Success is two content blocks: `{"type": "image", "mimeType": "image/png", "data": …}` (the agent's copy,
+≤ 1568 px long side, ≤ 1.15 MP, ≤ 400 KB) and a text with `{shot, url, width, height, bytes, final_url, blocked,
+console_errors, agent_size?, agent_scale?, closed_targets?}`. Failures are a text with `isError: true` (busy, timeout
+with the phase, policy, wait_for), with the partial results. The shot is stored in the run (agents) or the project /
+overseer scope (Prime / overseer) and appears as a `screenshot` entry in the execution log or chat transcript:
+`LogBody {kind: "screenshot", shot: ShotMeta, url}`.
+
+Event: `screenshot.taken` `{shot, run_id?, by, url}` (source `system`, name `screenshot`).
+
+### App instances
+
+```
+Project.app = {
+  start?: string;              // bash; must contain {{ port }}; absent = no app; builds nothing
+  ready_path?: string;         // "/" ; GET must answer 2xx/3xx
+  ready_timeout_secs?: number; // 60; 5..300
+  env?: { NAME: template };    // FORGE_* allowed except Forge's run variables; no *TOKEN*, *MCP*
+  seed?: string;               // bash, once after ready ({{ url }})
+  seed_timeout_secs?: number;  // 120; 5..600
+  cwd?: "worktree" | "workspace";   // default worktree (the caller's checkout)
+  max_lifetime_mins?: number;  // 30; 1..480
+  max_instances?: number;      // 2; 1..10 per project
+}
+templates: {{ port }}, {{ host }} (127.0.0.1), {{ url }}, {{ instance.id }}, {{ instance.dir }}, {{ worktree.path }}
+PATCH /api/projects/{id} also takes app: {...}   every field optional; start/seed "" clears; env replaces; null resets
+      a field; 400 for a start without {{ port }}, unknown fields, ranges, denied env names
+
+Instance = { id: "ai-<8 hex>", project, owner: {kind: "exec", run_id, exec_id} | {kind: "chat", chat_id, turn} |
+             {kind: "rest", username}, port, url, cwd, status: "starting" | "seeding" | "ready" | "stopped" | "failed",
+             reason? (stopped), error? (failed, with the log tail), started_at, expires_at, pid?, log_url }
+GET  /api/projects/{id}/app/instances            -> {instances: Instance[], ports: "<lo>-<hi>"}   (viewer)
+POST /api/projects/{id}/app/instances            {cwd?, seed?} -> 202 Instance (status starting; owner = the user)
+                                                 409 no app defined / at most N instances / no free port   (operator)
+GET  /api/projects/{id}/app/instances/{iid}      -> Instance                                     (viewer)
+GET  /api/projects/{id}/app/instances/{iid}/log?tail=  -> {id, lines}                            (viewer)
+POST /api/projects/{id}/app/instances/{iid}/stop -> Instance                                     (operator)
+```
+
+MCP (Prime and pipeline agents; every call returns within 90 s):
+
+| tool | args | result |
+|---|---|---|
+| `app_start` | `cwd?`, `seed?` (true), `wait_secs?` (0..90, 90) | Instance; `starting`/`seeding` when the wait ran out |
+| `app_wait` | `id`, `timeout_secs?` (1..90, 60) | Instance |
+| `app_stop` | `id` | `{id, status}` (agents: only their own; Prime: any of the project) |
+| `app_list` | — | `{instances}` |
+| `app_logs` | `id`, `tail?` (1..500, 100) | `{id, lines}` |
+
+Prime's instances run in the workspace and stop when its chat turn ends; an agent's stop when its turn ends (and when
+its run finishes). Events: `app.started`, `app.ready`, `app.stopped`, `app.failed` `{id, …}` (source `system`, name
+`app`). `forge serve --app-ports <lo>-<hi>` (`FORGE_APP_PORTS`, default `21000-21999`) sets the port range.
+
 ### Usage hold (Claude usage limits)
 
 See [design/usage-limits.md](design/usage-limits.md). One Forge-wide hold: while it is in force no agent session of

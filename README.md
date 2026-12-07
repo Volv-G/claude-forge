@@ -79,6 +79,7 @@ type coder  ->  role coder (project "shop", extra: "Your area: ui/")
 * [The overseer](#the-overseer)
 * [Models, effort and the advisor](#models-effort-and-the-advisor)
 * [Claude usage limits](#claude-usage-limits)
+* [Screenshots and app previews](#screenshots-and-app-previews)
 * [Self-improvement reports and proposals](#self-improvement-reports-and-proposals)
 * [Questions to the human](#questions-to-the-human)
 * [Human reviews](#human-reviews)
@@ -444,6 +445,28 @@ limit belongs to the one Claude account every session runs under:
 
 Details: [docs/design/usage-limits.md](docs/design/usage-limits.md).
 
+### Screenshots and app previews
+
+Agents can look at what they build. A coder that changed a screen starts a throwaway instance of the project's app,
+takes a screenshot of the changed page and sees it; a reviewer looks at the UI of a diff instead of guessing from CSS;
+Prime shows you the page it means.
+
+* **`screenshot`** (Prime, the overseer, pipeline agents; `POST /api/projects/{id}/screenshots` for people) renders a
+  page of this Forge, as the caller's own identity and role, or a path of a running app instance, in headless
+  Microsoft Edge or Google Chrome. Options: viewport size and scale, wait for a selector, click or scroll first, hide
+  elements, crop to the elements matching a selector, full page. The agent gets the image; the full-resolution PNG
+  (≤ 400 KB) is stored with the run or chat and shows up as a thumbnail in the run log or transcript.
+* **App instances** (`app_start`, `app_wait`, `app_stop`, `app_list`, `app_logs`): the project setting `app` says how
+  to start the project's app (a command with `{{ port }}`, a readiness path, env, an optional seed). Forge starts it on
+  a free loopback port, waits until it answers, checks it isn't reachable from the network, and stops it when the
+  agent's turn ends, on request, after its lifetime or when Forge stops. For Forge itself the setting starts this
+  checkout's `forge serve` with a fresh data dir.
+* **Only these two targets.** No API takes a URL: every request to another origin is blocked inside the browser, the
+  capture token is read-only and short-lived, and Forge refuses any request from the capture browser that doesn't carry
+  it.
+
+Details, limits and the security model: [docs/screenshots.md](docs/screenshots.md).
+
 ### Self-improvement reports and proposals
 
 The built-in `self-improve` pipeline (schedule it weekly with a trigger)
@@ -554,6 +577,7 @@ Setup and security model: [docs/self-deploy.md](docs/self-deploy.md).
 * **Claude Code CLI**, installed and **logged in** as the account that runs Forge. Forge finds it on `PATH`, in `~/.local/bin`, or in a VS Code / Cursor / Windsurf extension; override with `--claude-bin` or `FORGE_CLAUDE_BIN`.
 * **git** (needed for worktrees, the build commit and knowledge-note freshness).
 * **A bash** for the example pipelines and tests (Git Bash on Windows).
+* Optional: **Microsoft Edge or Google Chrome** for screenshots (found on the machine, or `--browser`).
 
 Platform support, honestly: Forge is **developed and run in production on Windows**
 (Windows 11 / Server). The Rust code has Unix branches for process handling
@@ -631,6 +655,8 @@ Key options (`forge serve --help` lists all):
 | `--sessions-dir DIR` | none | extra folder searched for Claude Code sessions a project's Prime can resume (repeatable) |
 | `--model-advisor` (`FORGE_MODEL_ADVISOR`), `--model-advisor-timeout` | `rules` | who picks the model of `auto` turns: `rules`, `claude` or `http:<url>` (a local OpenAI-compatible endpoint) |
 | `--usage-limit-backoff MIN` (`FORGE_USAGE_LIMIT_BACKOFF`) | `30` | how long agent work waits after a Claude usage limit whose reset time can't be read ([usage limits](#claude-usage-limits)) |
+| `--browser PATH` (`FORGE_BROWSER`) | found | Edge or Chrome for screenshots ([screenshots](#screenshots-and-app-previews)) |
+| `--app-ports LO-HI` (`FORGE_APP_PORTS`) | `21000-21999` | loopback ports of throwaway app instances |
 | `--self-deploy` | off | let Prime redeploy Forge ([docs/self-deploy.md](docs/self-deploy.md), Windows) |
 | `--dev-cors` | off | permissive CORS for the UI dev server |
 

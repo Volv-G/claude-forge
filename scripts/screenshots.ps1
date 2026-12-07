@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   1. Creates a new folder under $HOME (forge-screenshots-<time>) for the data dir, temp files and
-     the browser profile, and maps it to a free drive letter with `subst` so the paths shown in
+     the browser profiles, and maps it to a free drive letter with `subst` so the paths shown in
      agent logs are neutral (`W:\data`, `W:\tmp`). The demo git workspace goes to
      <WorkRoot>\demo-app (default C:\work\demo-app, its worktrees next to it), because Forge shows
      the workspace with its real path; both must not exist yet.
@@ -15,7 +15,8 @@
      `ci`, `dev-loop` and `feature`, a backlog, a page, triggers, model settings), stops the
      instance, writes what has no REST route as files (Prime's chat transcript, knowledge notes, an
      improvement report, the overseer chat), starts it again and adds the pins.
-  4. Captures the screens with headless Microsoft Edge over the DevTools protocol (element crops).
+  4. Captures the screens through the demo Forge's screenshot route (POST /api/projects/{id}/screenshots,
+     docs/screenshots.md): headless Microsoft Edge or Chrome, element crops by CSS selector.
   5. Stops exactly the processes it started (by PID), removes the drive mapping and deletes the
      folders it created (unless -Keep).
 
@@ -27,13 +28,13 @@
   powershell -ExecutionPolicy Bypass -File scripts\screenshots.ps1
 #>
 param(
-    # Port of the throwaway instance; the DevTools port of Edge is Port+1. Both must be free.
+    # Port of the throwaway instance; must be free.
     [int]$Port = 7391,
     # The forge binary (default: target\debug or target\release under CARGO_TARGET_DIR or .\target).
     [string]$Forge,
     # Where the PNGs go.
     [string]$OutDir,
-    # Microsoft Edge (or Chrome).
+    # Microsoft Edge or Chrome for the demo Forge's screenshots (forge serve --browser); default: found on the machine.
     [string]$Browser,
     # Where the demo workspace (demo-app) and its worktrees go; shown in the UI, so keep it neutral.
     [string]$WorkRoot = 'C:\work',
@@ -70,14 +71,6 @@ function Find-Forge {
         }
     }
     throw 'forge.exe not found: build it (cargo build -p forge-app) or pass -Forge'
-}
-function Find-Browser {
-    if ($Browser) { return $Browser }
-    foreach ($p in "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
-        "$env:ProgramFiles\Google\Chrome\Application\chrome.exe") {
-        if ($p -and (Test-Path $p)) { return $p }
-    }
-    throw 'Microsoft Edge not found: pass -Browser'
 }
 function Test-PortFree([int]$p) {
     $l = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $p)
@@ -143,6 +136,7 @@ function Start-Forge {
     try {
         $argList = @('serve', '--port', "$Port", '--data-dir', "$drive\data", '-w', $ws, '--claude-bin', "$drive\bin\claude.cmd",
             '--ui-dir', (Join-Path $repo 'ui\dist'), '--pipelines', "$drive\library", '--components', "$drive\library", '--max-agents', '4')
+        if ($Browser) { $argList += @('--browser', $Browser) }
         $p = Start-Process -FilePath $forgeExe -ArgumentList $argList -WorkingDirectory "$drive\" -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput "$drive\forge.out.log" -RedirectStandardError "$drive\forge.err.log"
     } finally {
@@ -162,114 +156,43 @@ function Stop-ByPid([int]$procId) {
 function Stop-Forge { Stop-ByPid $script:forgePid; $script:forgePid = $null }
 
 # ---------------------------------------------------------------------------------------------
-# The browser (DevTools protocol over a WebSocket)
+# Captures: the demo Forge's screenshot route (docs/screenshots.md) renders each screen in headless
+# Edge or Chrome; this script only names the route, the viewport and the crop.
 # ---------------------------------------------------------------------------------------------
-$script:edgePid = $null
-$script:sock = $null
-$script:cdpId = 0
-function Start-Browser {
-    $dbg = $Port + 1
-    $argList = @('--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', "--remote-debugging-port=$dbg",
-        "--user-data-dir=$script:browserDir", '--window-size=1600,1000', 'about:blank')
-    $p = Start-Process -FilePath $browserExe -ArgumentList $argList -PassThru -WindowStyle Hidden
-    $script:edgePid = $p.Id
-    Write-Host "browser started (PID $($p.Id)), DevTools on $dbg"
-    # (Invoke-RestMethod returns a JSON array as one object: ForEach-Object unrolls it.)
-    Wait-Until { $script:t = @((Invoke-RestMethod "http://127.0.0.1:$dbg/json/list" -UseBasicParsing) | ForEach-Object { $_ } | Where-Object { $_.type -eq 'page' }); $script:t.Count -gt 0 } 30 'the browser'
-    $target = $script:t[0]
-    $script:sock = New-Object System.Net.WebSockets.ClientWebSocket
-    $script:sock.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(30)
-    $script:sock.ConnectAsync([uri]$target.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
-    Send-Cdp 'Page.enable' @{} | Out-Null
-    Send-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = 1600; height = 1000; deviceScaleFactor = 1; mobile = $false } | Out-Null
-}
-function Receive-Cdp {
-    $buf = New-Object byte[] 1048576
-    $ms = New-Object System.IO.MemoryStream
-    do {
-        $seg = New-Object System.ArraySegment[byte] -ArgumentList @(, $buf)
-        $r = $script:sock.ReceiveAsync($seg, [Threading.CancellationToken]::None).Result
-        $ms.Write($buf, 0, $r.Count)
-    } while (-not $r.EndOfMessage)
-    return [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
-}
-function Send-Cdp([string]$method, $params) {
-    $script:cdpId++
-    $id = $script:cdpId
-    $json = @{ id = $id; method = $method; params = $params } | ConvertTo-Json -Depth 20 -Compress
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-    $seg = New-Object System.ArraySegment[byte] -ArgumentList @(, $bytes)
-    $script:sock.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).Wait()
-    while ($true) {
-        $msg = Receive-Cdp | ConvertFrom-Json
-        if ($msg.id -eq $id) {
-            if ($msg.error) { throw "$method failed: $($msg.error.message)" }
-            return $msg.result
+# A screenshot of `route` (a `#/...` path of the demo Forge) into <OutDir>\<name>.png. `$opts` are the
+# screenshot options (width, height, scale, wait_for, settle_ms, actions, hide, crop, max_height).
+function Save-Shot([string]$name, [string]$route, [hashtable]$opts = @{}, [int]$tries = 2) {
+    if ($Only -and ($Only -notcontains $name)) { return }
+    $body = @{ route = $route; width = 1600; height = 1000; settle_ms = 1500; title = $name }
+    foreach ($k in $opts.Keys) { $body[$k] = $opts[$k] }
+    $json = $body | ConvertTo-Json -Depth 10 -Compress
+    $file = Join-Path $OutDir "$name.png"
+    for ($i = 1; ; $i++) {
+        try {
+            $r = Invoke-WebRequest "$script:base/api/projects/$script:shotProject/screenshots" -Method Post -UseBasicParsing -TimeoutSec 120 `
+                -Headers @{ Accept = 'image/png' } -ContentType 'application/json' -Body ([System.Text.Encoding]::UTF8.GetBytes($json))
+            break
+        } catch {
+            $detail = $_.ErrorDetails.Message
+            if ($i -ge $tries) { throw "screenshot $name failed: $($_.Exception.Message) $detail" }
+            Write-Warning "screenshot $name failed ($detail), trying again"
+            Start-Sleep -Seconds 2
         }
     }
-}
-function Invoke-Js([string]$expr) {
-    $r = Send-Cdp 'Runtime.evaluate' @{ expression = $expr; returnByValue = $true; awaitPromise = $true }
-    if ($r.exceptionDetails) { throw "script failed: $($r.exceptionDetails.text) in: $expr" }
-    return $r.result.value
-}
-function Open-Page([string]$hash, [string]$waitFor, [int]$height = 1000, [int]$settleMs = 1500, [int]$width = 1600) {
-    Send-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = $width; height = $height; deviceScaleFactor = 1; mobile = $false } | Out-Null
-    # Via about:blank: a hash-only change would not reload the app (state and injected styles would stay).
-    Send-Cdp 'Page.navigate' @{ url = 'about:blank' } | Out-Null
-    Start-Sleep -Milliseconds 200
-    Send-Cdp 'Page.navigate' @{ url = "$script:base/$hash" } | Out-Null
-    $sel = $waitFor.Replace("'", "\'")
-    Wait-Until { Invoke-Js "!!document.querySelector('$sel')" } 30 "'$waitFor' on $hash"
-    Start-Sleep -Milliseconds $settleMs
-}
-# A run graph readable at README width (about 880 px): hides the side pane (the graph refits to the
-# wider canvas, at most at zoom 1), renders at device scale 2 and crops to the given nodes (pipeline
-# node ids; `*` = all, for finding a crop) and the wires between them. Open the page with a viewport
-# wide enough for zoom 1. Keep crops to a few nodes: a whole pipeline is too wide to read.
-function Save-GraphShot([string]$name, [string[]]$nodes, [int]$pad = 40) {
-    if ($Only -and ($Only -notcontains $name)) { return }
-    Invoke-Js "(() => { const s = document.createElement('style'); s.textContent = '.side-pane, .panel-resizer { display: none !important; }'; document.head.appendChild(s); return true; })()" | Out-Null
-    $vp = Invoke-Js '[innerWidth, innerHeight]'
-    Send-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = $vp[0]; height = $vp[1]; deviceScaleFactor = 2; mobile = $false } | Out-Null
-    Start-Sleep -Milliseconds 1500
-    $ids = ($nodes | ForEach-Object { "'$_'" }) -join ','
-    $missing = Invoke-Js "(() => { const miss = []; const want = [$ids]; if (want[0] === '*') { for (const e of document.querySelectorAll('.react-flow__node')) e.setAttribute('data-shot', '$name'); return ''; } for (const id of want) { const e = document.querySelector('.react-flow__node[data-id=""' + id + '""]'); if (e) e.setAttribute('data-shot', '$name'); else miss.push(id); } return miss.join(','); })()"
-    if ($missing) { throw "no graph node(s) $missing for $name" }
-    Save-Shot $name "[data-shot=$name]" $pad
-    Send-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = $vp[0]; height = $vp[1]; deviceScaleFactor = 1; mobile = $false } | Out-Null
-}
-# Marks the first element matching `selector` whose text starts with `text` as data-shot=<name>, for Save-Shot.
-function Set-Mark([string]$name, [string]$selector, [string]$text) {
-    $t = $text.Replace("'", "\'")
-    $ok = Invoke-Js "(() => { const e = [...document.querySelectorAll('$selector')].find(e => e.textContent.trim().startsWith('$t')); if (!e) return false; e.setAttribute('data-shot', '$name'); return true; })()"
-    if (-not $ok) { throw "no '$selector' starting with '$text'" }
-}
-# A screenshot of the viewport, or of the box around the elements matching `selector` (plus `pad`).
-function Save-Shot([string]$name, [string]$selector, [int]$pad = 0, [int]$maxHeight = 0) {
-    if ($Only -and ($Only -notcontains $name)) { return }
-    $params = @{ format = 'png'; captureBeyondViewport = $true }
-    if ($selector) {
-        $sel = $selector.Replace("'", "\'")
-        $box = Invoke-Js "(() => { const els = [...document.querySelectorAll('$sel')]; if (!els.length) return null; let x1=1e9,y1=1e9,x2=0,y2=0; for (const e of els) { const r = e.getBoundingClientRect(); x1=Math.min(x1,r.left); y1=Math.min(y1,r.top+scrollY); x2=Math.max(x2,r.right); y2=Math.max(y2,r.bottom+scrollY); } return [x1,y1,x2,y2]; })()"
-        if (-not $box) { throw "nothing matches '$selector' for $name" }
-        $x = [math]::Max(0, $box[0] - $pad); $y = [math]::Max(0, $box[1] - $pad)
-        $h = $box[3] - $box[1] + 2 * $pad
-        if ($maxHeight -gt 0) { $h = [math]::Min($h, $maxHeight) }
-        $params.clip = @{ x = $x; y = $y; width = ($box[2] - $box[0] + 2 * $pad); height = $h; scale = 1 }
-    }
-    $r = Send-Cdp 'Page.captureScreenshot' $params
-    $file = Join-Path $OutDir "$name.png"
-    [System.IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($r.data))
+    [System.IO.File]::WriteAllBytes($file, $r.Content)
     $kb = [math]::Round((Get-Item $file).Length / 1KB)
-    Write-Host ("  {0,-22} {1,5} KB" -f "$name.png", $kb)
+    $meta = $r.Headers['X-Forge-Shot'] | ConvertFrom-Json
+    $blocked = if ($meta.blocked) { " (blocked: $($meta.blocked -join ', '))" } else { '' }
+    Write-Host ("  {0,-22} {1,5} KB{2}" -f "$name.png", $kb, $blocked)
     if ($kb -ge 400) { Write-Warning "$name.png is $kb KB (keep it under 400 KB)" }
 }
-function Stop-Browser {
-    if ($script:sock) { try { Send-Cdp 'Browser.close' @{} | Out-Null } catch { } ; $script:sock = $null }
-    Start-Sleep -Milliseconds 800
-    Stop-ByPid $script:edgePid
-    $script:edgePid = $null
+# A run graph readable at README width (about 880 px): the side pane hidden (the graph refits to the
+# wider canvas, at most at zoom 1), device scale 2, cropped to the given nodes (pipeline node ids)
+# and the wires between them. Keep crops to a few nodes: a whole pipeline is too wide to read.
+function Save-GraphShot([string]$name, [string]$route, [string[]]$nodes, [int]$width = 3000) {
+    $sel = ($nodes | ForEach-Object { ".react-flow__node[data-id=`"$_`"]" }) -join ', '
+    Save-Shot $name $route @{ width = $width; height = 1100; scale = 2; wait_for = '.react-flow__node'; settle_ms = 2500
+        hide = @('.side-pane', '.panel-resizer'); crop = @{ selector = $sel; padding = 40 } }
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -448,88 +371,57 @@ function Invoke-Capture([string]$pid_) {
     $ci = Find-Run $pid_ 'ci on main'
     $dev = Find-Run $pid_ 'sign-in validation'
     $feat = Find-Run $pid_ 'dark mode'
-    Start-Browser
+    $script:shotProject = $pid_
     Write-Host "capturing into $OutDir"
 
     # The project page: the open question first (then minimized, which the UI remembers), the
     # page itself, then the panel's sections from a tall viewport (the panel scrolls on its own).
-    Open-Page "#/projects/$pid_" '.q-dialog' 1000 2500
-    Save-Shot 'question' '.q-dialog'
-    Invoke-Js "[...document.querySelectorAll('.q-dialog button')].find(b => b.textContent.includes('Minimize')).click(); true" | Out-Null
-    Start-Sleep -Milliseconds 800
-    Save-Shot 'overview'
-    Open-Page "#/projects/$pid_" '.pdetail-section' 3400 2500
-    Set-Mark 'roles' '.pdetail-section' 'Roles'
-    Save-Shot 'roles' '[data-shot=roles]'
-    Save-Shot 'pins' '.pins-section'
-    Set-Mark 'triggers' '.pdetail-section' 'Triggers'
-    Save-Shot 'triggers' '[data-shot=triggers]'
-    Set-Mark 'models' '.pdetail-section' 'Models'
-    Save-Shot 'models' '[data-shot=models]'
+    $proj = "#/projects/$pid_"
+    Save-Shot 'question' $proj @{ wait_for = '.q-dialog'; settle_ms = 2500; crop = '.q-dialog' }
+    Save-Shot 'overview' $proj @{ wait_for = '.q-dialog'; settle_ms = 2500; actions = @(@{ click = '.q-dialog button'; text = 'Minimize' }) }
+    $tall = @{ height = 3400; wait_for = '.pdetail-section'; settle_ms = 2500 }
+    Save-Shot 'roles' $proj ($tall + @{ crop = @{ selector = '.pdetail-section'; text = 'Roles' } })
+    Save-Shot 'pins' $proj ($tall + @{ crop = '.pins-section' })
+    Save-Shot 'triggers' $proj ($tall + @{ crop = @{ selector = '.pdetail-section'; text = 'Triggers' } })
+    Save-Shot 'models' $proj ($tall + @{ crop = @{ selector = '.pdetail-section'; text = 'Models' } })
+    # Prime's chat with the screenshot entry the seeding wrote (README: screenshots and app previews).
+    Save-Shot 'screenshot-entry' $proj @{ height = 1100; wait_for = '.chat-shot'; settle_ms = 2500; actions = @(@{ scroll_into_view = '.chat-shot' })
+        crop = @{ selector = '.chat-shot'; padding = 12 } }
 
     # Runs: graphs at 1:1, cropped to the nodes that tell the story (readable at README width), the
     # details pane of a task node, an agent's transcript.
-    Open-Page "#/runs/$($ci.id)" '.react-flow__node' 1100 2500 3000
-    Save-GraphShot 'run-graph' @('build', 'test', 'retry', 'attempt')
-    Open-Page "#/runs/$($ci.id)?exec=test%232" '.react-flow__node' 1100 2500
-    Save-Shot 'node-details' '.side-pane' 0 800
-    Open-Page "#/runs/$($dev.id)" '.react-flow__node' 1100 2500 3400
-    Save-GraphShot 'dev-loop-run' @('code', 'build', 'review', 'build_red', 'tests')
-    if (-not $Only -or $Only -contains 'agent-transcript') {
-        Open-Page "#/runs/$($dev.id)?exec=code%232" '.react-flow__node' 1500 2500
-        # The logs request can wait behind the page's event streams (browsers allow 6 connections per
-        # host); reload once if the transcript doesn't arrive.
-        $loaded = "(() => { const p = document.querySelector('.side-pane'); return !!p && p.textContent.includes('end_turn') && !p.textContent.includes('loading'); })()"
-        try { Wait-Until { Invoke-Js $loaded } 15 'the transcript' } catch {
-            Send-Cdp 'Page.reload' @{ ignoreCache = $true } | Out-Null
-            Wait-Until { Invoke-Js $loaded } 30 'the transcript (after a reload)'
-        }
-        Invoke-Js "(() => { const h = [...document.querySelectorAll('.side-pane *')].find(e => e.children.length <= 2 && e.textContent.trim().startsWith('Transcript')); h.scrollIntoView({ block: 'start' }); return true; })()" | Out-Null
-        Start-Sleep -Milliseconds 800
-        Save-Shot 'agent-transcript' '.side-pane'
-    }
-    Open-Page "#/runs/$($feat.id)" '.react-flow__node' 1100 2500 3000
-    Save-GraphShot 'feature-run' @('design', 'design_ok', 'need_human', 'approve')
+    Save-GraphShot 'run-graph' "#/runs/$($ci.id)" @('build', 'test', 'retry', 'attempt')
+    Save-Shot 'node-details' "#/runs/$($ci.id)?exec=test%232" @{ height = 1100; wait_for = '.react-flow__node'; settle_ms = 2500; crop = '.side-pane'; max_height = 800 }
+    Save-GraphShot 'dev-loop-run' "#/runs/$($dev.id)" @('code', 'build', 'review', 'build_red', 'tests') 3400
+    # The logs request can wait behind the page's event streams; Save-Shot tries again on failure.
+    Save-Shot 'agent-transcript' "#/runs/$($dev.id)?exec=code%232" @{ height = 1500; wait_for = '.side-pane'; settle_ms = 4000
+        actions = @(@{ scroll_into_view = '.side-pane *'; text = 'Transcript' }); crop = '.side-pane' }
+    Save-GraphShot 'feature-run' "#/runs/$($feat.id)" @('design', 'design_ok', 'need_human', 'approve')
 
-    Open-Page "#/projects/$pid_/backlogs/release-0-2" '.backlog-view, main' 860 2000
-    Save-Shot 'backlog-list'
-    Invoke-Js "[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Graph').click(); true" | Out-Null
-    Start-Sleep -Milliseconds 2500
-    Save-Shot 'backlog-graph'
+    $backlog = "#/projects/$pid_/backlogs/release-0-2"
+    Save-Shot 'backlog-list' $backlog @{ height = 860; wait_for = '.backlog-view, main'; settle_ms = 2000 }
+    Save-Shot 'backlog-graph' $backlog @{ height = 860; wait_for = '.backlog-view, main'; settle_ms = 2500; actions = @(@{ click = 'button'; text = 'Graph' }) }
 
-    Open-Page "#/projects/$pid_/pages/release-status" 'iframe' 640 4000
-    Save-Shot 'page'
-    Open-Page "#/projects/$pid_/knowledge" 'main' 480 2500
-    Save-Shot 'knowledge'
-    Open-Page "#/projects/$pid_/improvements?report=r-demo-1" 'main' 900 2500
-    Save-Shot 'improvements'
-    Open-Page '#/overseer' 'main' 640 2500
-    Save-Shot 'overseer'
-    Stop-Browser
+    Save-Shot 'page' "#/projects/$pid_/pages/release-status" @{ height = 640; wait_for = 'iframe'; settle_ms = 4000 }
+    Save-Shot 'knowledge' "#/projects/$pid_/knowledge" @{ height = 480; wait_for = 'main'; settle_ms = 2500 }
+    Save-Shot 'improvements' "#/projects/$pid_/improvements?report=r-demo-1" @{ height = 900; wait_for = 'main'; settle_ms = 2500 }
+    Save-Shot 'overseer' '#/overseer' @{ height = 640; wait_for = 'main'; settle_ms = 2500 }
 }
 # ---------------------------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------------------------
-$browserExe = Find-Browser
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 
 if ($CaptureOnly) {
     # Capture from an instance kept with -Keep (it must be one this script seeded).
     if (Test-PortFree $Port) { throw "nothing listens on port ${Port}: start one with -Keep first" }
-    if (-not (Test-PortFree ($Port + 1))) { throw "port $($Port + 1) is in use" }
-    $tmp = Join-Path $HOME ('forge-screenshots-capture-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-    New-Item -ItemType Directory $tmp | Out-Null
-    $script:browserDir = "$tmp\browser"
-    try { Invoke-Capture 'demo-app' } finally {
-        Stop-Browser
-        if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
-    }
+    Invoke-Capture 'demo-app'
     return
 }
 
 $forgeExe = Find-Forge
 if (-not (Test-Path (Join-Path $repo 'ui\dist\index.html'))) { throw 'ui\dist is missing: run npm run build in ui\' }
-foreach ($p in $Port, ($Port + 1)) { if (-not (Test-PortFree $p)) { throw "port ${p} is in use: pick another -Port" } }
+if (-not (Test-PortFree $Port)) { throw "port ${Port} is in use: pick another -Port" }
 
 $ws = Join-Path $WorkRoot 'demo-app'
 $wt = Join-Path $WorkRoot 'demo-app-worktrees'
@@ -541,7 +433,6 @@ $drive = Get-FreeDrive
 & subst.exe $drive $root
 if ($LASTEXITCODE -ne 0) { throw "subst $drive failed" }
 Write-Host "demo folder $root mapped to $drive"
-$script:browserDir = "$drive\browser"
 
 try {
     New-Item -ItemType Directory -Force "$drive\bin", "$drive\tmp", "$drive\library", "$drive\data" | Out-Null
@@ -620,6 +511,11 @@ try {
     Invoke-Api POST "$P/triggers" @{ name = 'Look into failures'; source = @{ kind = 'event'; type = 'run.failed' }; target = @{ kind = 'prime'; message = 'Run {{ event.data.run_id }} failed: {{ event.data.error }}' } } | Out-Null
     Invoke-Api POST "$P/triggers" @{ name = 'Review pushed branches'; source = @{ kind = 'webhook' }; target = @{ kind = 'run'; pipeline = 'dev-loop'; worktree = 'coder/checkout'; arguments = @{ task = 'Review {{ body.ref }}' } } } | Out-Null
 
+    # A screenshot Prime "took": a REST capture of the Roles section, shown in its transcript below.
+    $script:shotProject = $pid_
+    $shotResp = Invoke-Api POST "$P/screenshots" @{ route = "#/projects/$pid_"; height = 3400; wait_for = '.pdetail-section'; settle_ms = 2500
+        crop = @{ selector = '.pdetail-section'; text = 'Roles' }; title = 'The roles of demo-app' }
+
     # --- what has no REST route: transcripts, notes, a report (written while Forge is stopped) --
     # First let Prime and the overseer finish what the events above started (no turn is cut off).
     Start-Sleep -Seconds 35   # the overseer gets events in 30 s batches
@@ -642,6 +538,8 @@ try {
         (New-Entry (& $s $t2 -2) 'run_started' @{ run_id = $feat.id; pipeline = 'feature'; label = 'dark mode' }),
         (New-Entry (& $s $t3 -20) 'user_message' @{ text = 'Great. Plan release 0.2: sign-in, API client, settings page, a preview deploy, e2e tests and release notes.'; author = 'local' }),
         (New-Entry (& $s $t3 -8) 'agent_text' @{ text = "Dark mode is designed (approved in round 1) and built. I created the backlog **Release 0.2** with six items:`n`n1. Sign-in form, API client, then Settings page (each in its own worktree, merged on success)`n2. Preview deploy (after both), then End-to-end tests and Release notes`n`nAt most two run at a time. I'll report when it is done." }),
+        (New-Entry (& $s $t3 -7) 'agent_text' @{ text = 'These roles work on it (the coder has a worker per worktree):' }),
+        (New-Entry (& $s $t3 -6) 'screenshot' @{ shot = $shotResp.shot; url = $shotResp.url }),
         (New-Entry (& $s $doneAt -5) 'notice' @{ text = 'backlog Release 0.2: End-to-end tests failed; waiting for your decision'; level = 'warning' })
     )
     Write-Transcript "$pdir\chat.jsonl" $chat 'added role'
@@ -693,7 +591,6 @@ try {
     # --- capture -----------------------------------------------------------------------------
     Invoke-Capture 'demo-app'
 } finally {
-    Stop-Browser
     if ($Keep) {
         Write-Host "kept: $script:base (forge PID $script:forgePid), folder $root on $drive"
         Write-Host "stop it with: taskkill /PID $script:forgePid /T /F; subst $drive /D; Remove-Item -Recurse -Force '$root', '$ws', '$wt'"

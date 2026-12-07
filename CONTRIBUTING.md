@@ -13,6 +13,11 @@ a public issue.
   and create temporary git repositories.
 * **Claude Code CLI**, installed and logged in, to actually run agents. The test
   suite does not need it (it uses fake runtimes) and needs no network access.
+* Optional: **Microsoft Edge or Google Chrome** for the screenshot tool and
+  `scripts/screenshots.ps1`. The capture flow's unit tests use a fake DevTools
+  endpoint; the one test with a real browser is ignored by default:
+  `FORGE_TEST_BROWSER=1 cargo test -p forge-engine --test screenshot_browser -- --ignored`
+  (its browser profile goes under `FORGE_TEST_BROWSER_DIR` or your home directory).
 
 Windows is the primary platform and the one the test suite runs on; several
 tests start `powershell` task nodes. Linux and macOS should build, but are
@@ -98,15 +103,16 @@ powershell -ExecutionPolicy Bypass -File scripts\screenshots.ps1
 ```
 
 It never touches a Forge you rely on. It starts its own instance from this
-checkout's build on a free port (`-Port`, default 7391; Edge's DevTools port is
-the next one) with a fresh data dir in a new folder under your home directory,
+checkout's build on a free port (`-Port`, default 7391) with a fresh data dir in a new folder under your home directory,
 and creates a demo git workspace at `C:\work\demo-app` (`-WorkRoot` to change;
 it must not exist yet, because Forge shows the workspace path). Agents are played
 by `scripts/screenshots/fake-claude.ps1`, a stand-in for the Claude Code CLI that
 answers with canned tool calls: no login, no API calls, no tokens. The script
 seeds the project `demo-app` (runs of `ci`, `dev-loop` and `feature`, a backlog,
 worktrees, pins, a page, triggers, knowledge notes, an improvement report),
-captures every screen with headless Edge, stops exactly the processes it started
+captures every screen through the demo Forge's screenshot route
+(`POST /api/projects/{id}/screenshots`: headless Edge or Chrome, found on the machine or
+`-Browser`; see [docs/screenshots.md](docs/screenshots.md)), stops exactly the processes it started
 (by PID) and deletes only the folders it created.
 
 * `-Only overview,roles` regenerates some images only; `-Keep` leaves the
@@ -116,10 +122,11 @@ captures every screen with headless Edge, stops exactly the processes it started
   `-KnowledgeModelDir` with a downloaded embedding model; the script never
   downloads one.
 * A new featured screen: add its seeding to the script and a `Save-Shot` line
-  in `Invoke-Capture` (an element crop by CSS selector keeps images small).
+  in `Invoke-Capture` with the route and the screenshot options (an element
+  crop by CSS selector keeps images small; `actions` click or scroll first).
   For a run graph use `Save-GraphShot` with a few node ids: GitHub shows README
-  images about 880 px wide, so a whole pipeline is unreadable; it renders the
-  graph at zoom 1 and device scale 2 and crops to those nodes.
+  images about 880 px wide, so a whole pipeline is unreadable; it hides the side
+  pane, renders at device scale 2 and crops to those nodes.
 * Look at every image before you commit it: no private project names, absolute
   paths of your machine, hostnames, user or account names or secrets, and each
   PNG under 400 KB. Give each image alt text in the README.
