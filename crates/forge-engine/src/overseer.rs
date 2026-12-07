@@ -302,7 +302,7 @@ impl Overseer {
         self.chat
             .engine()
             .questions()
-            .resolve(project, qid, Reply::Answer(Answer { choices, text, images: vec![] }), "overseer")
+            .resolve(project, qid, Reply::Answer(Answer { choices, text, images: vec![], files: vec![] }), "overseer")
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 

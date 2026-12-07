@@ -132,7 +132,8 @@ impl RunQuestions {
         if q.wait || !matches!(q.status, QuestionStatus::Answered | QuestionStatus::Dismissed) {
             return;
         }
-        let text = q.message();
+        // The answer's files go along as paths and excerpts (the agent opens them with its tools).
+        let text = self.store.reply_text(q);
         if let Some(h) = &handle {
             let tx = h.controls.lock().unwrap().get(exec_id).and_then(|c| c.input.clone());
             if let Some(tx) = tx {

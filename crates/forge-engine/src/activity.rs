@@ -370,7 +370,7 @@ mod tests {
     fn prime_turns() {
         let now = Utc::now();
         let t = |m: i64| now - Duration::minutes(m);
-        let user = |s: &str| LogBody::UserMessage { text: s.into(), author: None, images: vec![], context: None, steer: false };
+        let user = |s: &str| LogBody::UserMessage { text: s.into(), author: None, images: vec![], files: vec![], context: None, steer: false };
         let tool = || LogBody::ToolUse { id: "t".into(), name: "Bash".into(), input: serde_json::Value::Null };
         let result = |cost: f64, err: bool, text: &str| LogBody::AgentResult { subtype: "success".into(), is_error: err, num_turns: 3, cost_usd: cost, cumulative_cost_usd: Some(cost), result: Some(text.into()), structured_output: None, turn: None, usage: None };
         let entries = vec![
@@ -404,7 +404,7 @@ mod tests {
         use crate::turn::TurnStatus;
         let now = Utc::now();
         let t = |m: i64| now - Duration::minutes(m);
-        let user = |s: &str| LogBody::UserMessage { text: s.into(), author: None, images: vec![], context: None, steer: false };
+        let user = |s: &str| LogBody::UserMessage { text: s.into(), author: None, images: vec![], files: vec![], context: None, steer: false };
         let tool = || LogBody::ToolUse { id: "t".into(), name: "Bash".into(), input: serde_json::Value::Null };
         let res = |cost: f64, turn: Option<TurnStatus>, sub: &str, err: bool| LogBody::AgentResult { subtype: sub.into(), is_error: err, num_turns: 1, cost_usd: cost, cumulative_cost_usd: Some(cost), result: Some("r".into()), structured_output: None, turn, usage: None };
         let fin = |started: DateTime<Utc>, state: TurnState| {

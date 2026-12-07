@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod advisor;
+pub mod attachments;
 pub mod backlog;
 pub mod chat;
 pub mod deliveries;

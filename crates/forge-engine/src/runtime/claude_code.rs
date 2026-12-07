@@ -112,6 +112,9 @@ impl ClaudeCodeRuntime {
         opt("--effort", &req.effort);
         opt("--permission-mode", &req.permission_mode);
         opt("--name", &req.session_name);
+        for d in &req.add_dirs {
+            args.extend(["--add-dir".into(), d.display().to_string()]);
+        }
         if let Some(f) = prompt_file {
             args.extend(["--append-system-prompt-file".into(), f.display().to_string()]);
         }
@@ -327,7 +330,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                     return Err(AgentError::Failed(format!("failed to send prompt: {e}")));
                 }
                 let _ = w.flush().await;
-                sink.log(LogBody::UserMessage { text: req.prompt.clone(), author: None, images: vec![], context: None, steer: false });
+                sink.log(LogBody::UserMessage { text: req.prompt.clone(), author: None, images: vec![], files: vec![], context: None, steer: false });
             }
 
             let mut reader = BufReader::new(stdout);
@@ -361,7 +364,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     let line = user_message_with_images(&msg.text, &msg.images) + "\n";
                                     if w.write_all(line.as_bytes()).await.is_ok() {
                                         let _ = w.flush().await;
-                                        sink.log(LogBody::UserMessage { text: msg.text, author: None, images: vec![], context: None, steer: true });
+                                        sink.log(LogBody::UserMessage { text: msg.text, author: None, images: vec![], files: vec![], context: None, steer: true });
                                     } else {
                                         sink.log(LogBody::System { text: "could not deliver message: session input is closed".into() });
                                     }
@@ -523,7 +526,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     for msg in late {
                                         let line = user_message_with_images(&msg.text, &msg.images) + "\n";
                                         if w.write_all(line.as_bytes()).await.is_ok() {
-                                            sink.log(LogBody::UserMessage { text: msg.text, author: None, images: vec![], context: None, steer: true });
+                                            sink.log(LogBody::UserMessage { text: msg.text, author: None, images: vec![], files: vec![], context: None, steer: true });
                                         } else {
                                             sink.log(LogBody::System { text: "could not deliver message: session input is closed".into() });
                                         }
@@ -756,12 +759,14 @@ mod tests {
             model: Some("sonnet".into()),
             allowed_tools: vec!["Read".into(), "Bash(git *)".into()],
             output_schema: Some(json!({"type": "object"})),
+            add_dirs: vec![PathBuf::from("C:/data/projects/demo/attachments")],
             ..Default::default()
         };
         let a = ClaudeCodeRuntime::build_args(&req, Some("abc"), Some(Path::new("/tmp/p.md")));
         assert!(a.windows(2).any(|w| w == ["--session-id", "abc"]));
         assert!(a.windows(2).any(|w| w == ["--allowedTools", "Read,Bash(git *)"]));
         assert!(a.contains(&"--json-schema".to_string()));
+        assert!(a.windows(2).any(|w| w == ["--add-dir", "C:/data/projects/demo/attachments"]));
         assert!(a.windows(2).any(|w| w == ["--append-system-prompt-file", "/tmp/p.md"]));
         assert!(!a.contains(&"--append-system-prompt".to_string()));
         let req = AgentRequest { resume: Some("s1".into()), fork: true, ..Default::default() };

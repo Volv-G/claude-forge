@@ -54,7 +54,8 @@ pub(crate) async fn get_overseer(State(s): State<AppState>, Extension(p): Extens
 pub(crate) async fn post_chat(State(s): State<AppState>, Extension(p): Extension<Principal>, Json(b): Json<pa::ChatBody>) -> ApiResult<Json<Value>> {
     require(&s, &p, Need::Prime, "the overseer requires")?;
     let images = chat_images(b.images)?;
-    let delivery = s.chat.send_user(OVERSEER_ID, &b.text, &p.username, images).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
+    let msg = forge_engine::chat::SendUser { text: b.text, author: p.username.clone(), images, files: crate::support::chat_files(b.files), ..Default::default() };
+    let delivery = s.chat.send_user_with(OVERSEER_ID, msg).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?.delivery;
     Ok(Json(json!({"ok": true, "queued": delivery == Delivery::Queued, "steered": delivery == Delivery::Steered})))
 }
 

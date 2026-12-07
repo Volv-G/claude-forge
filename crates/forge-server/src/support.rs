@@ -43,6 +43,19 @@ pub(crate) fn chat_images(refs: Vec<ChatImageRef>) -> ApiResult<Vec<forge_engine
     Ok(images)
 }
 
+/// A file attached to a chat message or an answer, as the client refers to it (the rest comes
+/// from the attachment store).
+#[derive(Deserialize)]
+pub(crate) struct ChatFileRef {
+    pub(crate) label: String,
+    pub(crate) id: String,
+}
+
+/// The file refs of a message or answer; the engine checks them against the attachment store.
+pub(crate) fn chat_files(refs: Vec<ChatFileRef>) -> Vec<forge_engine::attachments::ChatFile> {
+    refs.into_iter().map(|f| forge_engine::attachments::ChatFile { label: f.label, id: f.id, name: String::new(), size: 0, media_type: String::new() }).collect()
+}
+
 /// A required, non-blank string argument of a tool call.
 pub(crate) fn req_str<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
     a.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| format!("missing `{k}`"))

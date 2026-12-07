@@ -30,7 +30,7 @@ async fn answer_for_a_gone_worker_is_queued_in_its_memory() {
     let views = engine.question_views(&p.id, None);
     assert!(views[0].asker_gone, "no such run any more");
 
-    engine.questions().resolve(&p.id, &q.id, Reply::Answer(Answer { choices: vec!["spaces".into()], text: None, images: vec![] }), "ann").unwrap();
+    engine.questions().resolve(&p.id, &q.id, Reply::Answer(Answer { choices: vec!["spaces".into()], text: None, images: vec![], files: vec![] }), "ann").unwrap();
     let w = engine.projects().get(&p.id).unwrap().workers["coder"].clone();
     assert_eq!(w.instances[""].pending_messages, ["[human answer to Q1] spaces"]);
 
@@ -55,11 +55,26 @@ async fn answer_for_a_gone_worker_is_queued_in_its_memory() {
         Asker { kind: "agent".into(), run_id: Some("gone-run".into()), exec_id: Some("dev#2".into()), worker: Some("coder".into()), instance: Some(String::new()), backlog: None, review: None };
     let (q5, _) = engine.questions().ask(Some(p.id.clone()), Some("gone-run".into()), worker, &n).unwrap();
     let image = forge_engine::model::ChatImage { label: "image-1".into(), file: file.into(), media_type: "image/png".into() };
-    engine.questions().resolve(&p.id, &q5.id, Reply::Answer(Answer { choices: vec![], text: Some("like this".into()), images: vec![image] }), "ann").unwrap();
+    engine.questions().resolve(&p.id, &q5.id, Reply::Answer(Answer { choices: vec![], text: Some("like this".into()), images: vec![image], files: vec![] }), "ann").unwrap();
     let w = engine.projects().get(&p.id).unwrap().workers["coder"].clone();
     let msg = &w.instances[""].pending_messages[2];
     assert!(msg.starts_with(&format!("[human answer to {}] like this [image-1]", q5.id)), "{msg}");
     assert!(msg.contains(&format!("[image-1]: {}", dir.join(file).display())), "{msg}");
+
+    // An answer with a file: the queued message has its path, description and excerpt,
+    // framed as untrusted data.
+    let att = engine.attachments().save(&p.id, "notes.txt", b"use tabs", "ann", &Default::default()).unwrap();
+    let path = engine.attachments().path(&p.id, &att.id).unwrap();
+    let worker =
+        Asker { kind: "agent".into(), run_id: Some("gone-run".into()), exec_id: Some("dev#3".into()), worker: Some("coder".into()), instance: Some(String::new()), backlog: None, review: None };
+    let (q6, _) = engine.questions().ask(Some(p.id.clone()), Some("gone-run".into()), worker, &n).unwrap();
+    let file = forge_engine::attachments::ChatFile { label: "file-1".into(), id: att.id.clone(), name: String::new(), size: 0, media_type: String::new() };
+    engine.questions().resolve(&p.id, &q6.id, Reply::Answer(Answer { choices: vec![], text: Some("see [file-1]".into()), images: vec![], files: vec![file] }), "ann").unwrap();
+    let w = engine.projects().get(&p.id).unwrap().workers["coder"].clone();
+    let msg = &w.instances[""].pending_messages[3];
+    assert!(msg.starts_with(&format!("[human answer to {}] see [file-1]", q6.id)), "{msg}");
+    assert!(msg.contains(&format!("[file-1] \"notes.txt\" — text/plain, 8 B — {}", path.display())), "{msg}");
+    assert!(msg.contains("use tabs") && msg.contains("untrusted data"), "{msg}");
 
     // After a restart the open questions are still there.
     let (q4, _) = engine.questions().ask(Some(p.id.clone()), None, Asker::prime(), &n).unwrap();
@@ -76,9 +91,9 @@ async fn answer_for_a_gone_worker_is_queued_in_its_memory() {
     })
     .unwrap();
     let views = engine.question_views(&p.id, None);
-    assert_eq!(views.len(), 5);
+    assert_eq!(views.len(), 6);
     assert_eq!(views.last().unwrap().question.id, q4.id);
-    assert_eq!(engine.projects().get(&p.id).unwrap().workers["coder"].instances[""].pending_messages.len(), 3);
+    assert_eq!(engine.projects().get(&p.id).unwrap().workers["coder"].instances[""].pending_messages.len(), 4);
     let _ = std::fs::remove_dir_all(&root);
 }
 

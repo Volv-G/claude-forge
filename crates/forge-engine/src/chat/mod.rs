@@ -247,6 +247,8 @@ pub struct SendUser {
     pub text: String,
     pub author: String,
     pub images: Vec<ChatImage>,
+    /// Files from the chat's attachments (`crate::attachments`), referred to as `[file-1]`.
+    pub files: Vec<crate::types::attachments::ChatFile>,
     /// The code the message is about.
     pub context: Option<crate::types::code_context::CodeContext>,
     /// Where Prime finds that code (resolved by the caller, which knows the worktrees).

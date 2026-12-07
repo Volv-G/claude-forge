@@ -98,6 +98,10 @@ const ROUTES: &[Row] = &[
     ("POST", "/overseer/chat/compact", [401, 403, 403, 409]),
     ("POST", "/overseer/chat/images", [401, 403, 403, 400]),
     ("GET", "/overseer/chat/images/{file}", [401, 403, 403, 404]),
+    ("GET", "/overseer/attachments", [401, 403, 403, 200]),
+    ("POST", "/overseer/attachments", [401, 403, 403, 400]),
+    ("GET", "/overseer/attachments/{att}", [401, 403, 403, 404]),
+    ("DELETE", "/overseer/attachments/{att}", [401, 403, 403, 404]),
     ("POST", "/overseer/questions/{qid}/answer", [401, 403, 403, 404]),
     ("POST", "/overseer/questions/{qid}/dismiss", [401, 403, 403, 404]),
     ("GET", "/projects/{id}/events", [401, 404, 404, 404]),
@@ -150,6 +154,10 @@ const ROUTES: &[Row] = &[
     ("POST", "/projects/{id}/triggers/{tid}/secret", [401, 403, 403, 404]),
     ("GET", "/projects/{id}/triggers/{tid}/history", [401, 404, 404, 404]),
     ("POST", "/projects/{id}/chat/images", [401, 403, 403, 404]),
+    ("GET", "/projects/{id}/attachments", [401, 403, 403, 404]),
+    ("POST", "/projects/{id}/attachments", [401, 403, 403, 404]),
+    ("GET", "/projects/{id}/attachments/{att}", [401, 403, 403, 404]),
+    ("DELETE", "/projects/{id}/attachments/{att}", [401, 403, 403, 404]),
     ("GET", "/projects/{id}/chat/images/{file}", [401, 404, 404, 404]),
     ("POST", "/projects/{id}/chat/stop", [401, 403, 403, 404]),
     ("GET", "/projects/{id}/questions", [401, 403, 403, 404]),
@@ -265,7 +273,7 @@ fn table_covers_every_api_route() {
             }
         }
     }
-    assert_eq!(paths.len(), 126, "number of /api routes changed: update route_policy.rs");
+    assert_eq!(paths.len(), 130, "number of /api routes changed: update route_policy.rs");
     for p in &paths {
         assert!(ROUTES.iter().any(|(_, rp, _)| rp == p), "route {p} has no row in ROUTES");
     }

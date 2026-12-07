@@ -169,6 +169,8 @@ pub struct Engine {
 
 struct Inner {
     config: EngineConfig,
+    /// File attachments of chat messages and answers (docs/design/file-attachments.md).
+    attachments: Arc<crate::attachments::AttachmentStore>,
     store: Store,
     library: Arc<FileLibrary>,
     /// The Forge-wide shared pipeline scope.
@@ -254,7 +256,11 @@ impl Engine {
         advisor.seed(&projects.list().into_iter().map(|p| p.id).collect::<Vec<_>>());
         let shared = Arc::new(crate::shared_library::SharedLibrary::new(&config.data_dir));
         let usage_hold = crate::usage_hold::UsageHold::open(&config.data_dir, crate::usage_hold::DEFAULT_BACKOFF);
+        // One attachment store for chats and answers: the question store's.
+        let attachments = questions.attachments().clone();
+        attachments.sweep_all_unsent();
         let inner = Arc::new(Inner {
+            attachments,
             reviews,
             usage_hold,
             advisor: RwLock::new(advisor),
@@ -420,6 +426,11 @@ impl Engine {
     }
 
     // -- ask a human -------------------------------------------------------
+
+    /// File attachments of chat messages and answers.
+    pub fn attachments(&self) -> &Arc<crate::attachments::AttachmentStore> {
+        &self.inner.attachments
+    }
 
     pub fn questions(&self) -> &Arc<QuestionStore> {
         &self.inner.questions

@@ -63,7 +63,7 @@ pub(crate) fn end_turn_prime(s: &AppState, project: &str, a: &Value) -> ToolOut 
 pub(crate) fn ask_human_def() -> Value {
     tool(
         "ask_human",
-        "Ask the human user a question and get their answer. Use it only when the decision is genuinely theirs (a preference, an approval, missing information only they have); don't ask what you can decide or find out yourself. Prefer `options` over open questions. The user sees a dialog and answers with a choice, several choices, free text (which can include images, attached to the answer as [image-1], …), or dismisses the question with an explanation (you then get the explanation).",
+        "Ask the human user a question and get their answer. Use it only when the decision is genuinely theirs (a preference, an approval, missing information only they have); don't ask what you can decide or find out yourself. Prefer `options` over open questions. The user sees a dialog and answers with a choice, several choices, free text (which can include images, attached to the answer as [image-1], …, and files, attached as [file-1], … with their local path), or dismisses the question with an explanation (you then get the explanation).",
         json!({
             "question": {"type": "string", "description": "the question (markdown)"},
             "options": {"type": "array", "items": {"type": "string"}, "description": "choices to offer"},
@@ -127,6 +127,8 @@ pub(crate) async fn ask_human(s: &AppState, who: Asking<'_>, a: &Value) -> ToolO
 /// blocks (each introduced by its label, `[image-1]`), like the images of a chat message.
 pub(crate) fn answer_result(s: &AppState, q: &forge_engine::questions::Question) -> ToolOut {
     let mut text = forge_engine::questions::tool_result(q)?;
+    // Files: paths and excerpts, framed as untrusted data.
+    text.push_str(&s.engine.questions().answer_files_text(q));
     let (images, missing) = s.engine.questions().answer_images(q);
     if !missing.is_empty() {
         text.push_str(&format!("\n({} could not be attached: the files are missing)", missing.iter().map(|l| format!("[{l}]")).collect::<Vec<_>>().join(", ")));

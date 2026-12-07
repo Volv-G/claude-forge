@@ -222,7 +222,7 @@ async fn the_question_decides_and_dismissing_it_does_not() {
     let id = start(&fx, "always");
     let r = until("a second review", || fx.engine.reviews().list("demo").into_iter().find(|x| x.status == ReviewStatus::Open && x.question.is_some())).await;
     let qid = r.question.clone().unwrap();
-    let answer = Answer { choices: vec!["Approve".into()], text: Some("fine".into()), images: vec![] };
+    let answer = Answer { choices: vec!["Approve".into()], text: Some("fine".into()), images: vec![], files: vec![] };
     fx.engine.questions().resolve("demo", &qid, Reply::Answer(answer), "bob").unwrap();
     let run = finished(&fx, &id).await;
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));

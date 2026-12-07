@@ -271,6 +271,8 @@ fn build_request(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declared: &[OutputS
             output_schema: output_schema(declared),
             session_name: Some(format!("forge {} {}", ctx.run.id, exec_id)),
             images: vec![],
+            // The project's attachments folder, so files from answers can be opened (also later in the session).
+            add_dirs: ctx.run.project_id.as_deref().and_then(|p| ctx.questions.attachments().ensure_dir(p)).into_iter().collect(),
         })
     })()?;
     let worker = render_opt(&a.worker)?;

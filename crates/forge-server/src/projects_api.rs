@@ -1,7 +1,7 @@
 //! `/api/projects/...`: projects, their workers and pipelines, and the Prime chat.
 
 use crate::auth::{Principal, Role};
-use crate::support::{snapshot_stream, chat_images, require, ChatImageRef, Need};
+use crate::support::{chat_files, chat_images, require, snapshot_stream, ChatFileRef, ChatImageRef, Need};
 use crate::error::not_found;
 use crate::{err, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
@@ -256,6 +256,9 @@ pub(crate) struct ProjectPatchBody {
     /// Human review policy: `always`, `until_waived`, `never`; empty or `inherit` clears it.
     #[serde(default)]
     human_review: Option<String>,
+    /// Attachment limits and type lists `{max_file_mb?, max_message_mb?, max_files_per_message?, max_project_mb?, allow?, deny?}` (admin only).
+    #[serde(default)]
+    attachments: Option<forge_engine::attachments::AttachmentSettingsPatch>,
 }
 
 pub(crate) async fn update_project(
@@ -270,6 +273,9 @@ pub(crate) async fn update_project(
     let edit_change = b.prime_can_edit.filter(|e| *e != current.prime.can_edit);
     if archive_change == Some(true) {
         crate::backlog_api::refuse_archive(&s, &id).map_err(|m| err(StatusCode::CONFLICT, m))?;
+    }
+    if b.attachments.is_some() && p.role < Role::Admin {
+        return Err(err(StatusCode::FORBIDDEN, "changing the attachment settings requires the admin role"));
     }
     let prime_busy = archive_change == Some(true) && s.chat.status(&id).busy;
     let patch = forge_engine::projects::ProjectPatch {
@@ -289,6 +295,7 @@ pub(crate) async fn update_project(
         models: b.models,
         library: b.library,
         toolchain: b.toolchain,
+        attachments: b.attachments,
     };
     let project = s.engine.patch_project(&id, patch, prime_busy).map_err(crate::ApiError::from)?;
     if let Some(a) = archive_change {
@@ -321,8 +328,14 @@ pub(crate) async fn delete_project(
         return Err(err(StatusCode::CONFLICT, "Prime is working; stop it first"));
     }
     s.chat.close(&id);
+    // Attachments (possibly personal) are removed, not kept with the `.deleted-…` folder.
+    let purge = s.engine.attachments().purge_scope(&id);
     s.engine.projects().delete(&id).map_err(|e| crate::ApiError::from(forge_engine::ProjectError::from(e)))?;
     tracing::info!("{} deleted project {id}", p.username);
+    if let Err(e) = purge {
+        tracing::warn!("project {id}: some attachments couldn't be removed: {e}");
+        return Ok(Json(json!({"ok": true, "warning": format!("Some attachments couldn't be removed: {e}")})));
+    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -671,6 +684,9 @@ pub(crate) struct ChatBody {
     /// Images uploaded with `POST .../chat/images`; the text refers to them as `[label]`.
     #[serde(default)]
     pub(crate) images: Vec<ChatImageRef>,
+    /// Files uploaded with `POST .../attachments`; the text refers to them as `[file-1]`, ....
+    #[serde(default)]
+    pub(crate) files: Vec<ChatFileRef>,
     /// The code the message is about (the VS Code extension); `text` is the question.
     #[serde(default)]
     pub(crate) context: Option<CodeContext>,
@@ -741,7 +757,7 @@ pub(crate) async fn post_chat(
         }
         None => None,
     };
-    let msg = SendUser { text: b.text, author: p.username.clone(), images, context: b.context, place };
+    let msg = SendUser { text: b.text, author: p.username.clone(), images, files: chat_files(b.files), context: b.context, place };
     let sent = s.chat.send_user_with(&id, msg).map_err(|e| err(StatusCode::CONFLICT, format!("{e:#}")))?;
     use forge_engine::chat::Delivery;
     Ok(Json(json!({

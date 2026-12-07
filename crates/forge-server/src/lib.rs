@@ -24,6 +24,7 @@
 
 pub mod auth;
 pub mod deploy;
+mod attachments_api;
 mod backlog_api;
 mod backlog_tools;
 mod error;
@@ -135,6 +136,7 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
     let api = Router::new()
         .route("/health", get(health))
         .merge(users_api::routes())
+        .merge(attachments_api::routes())
         .merge(runs_api::routes())
         .merge(library_api::routes())
         .merge(projects_api::routes())

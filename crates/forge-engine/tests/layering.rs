@@ -35,6 +35,8 @@ fn only_allowed() -> Vec<(&'static str, &'static [&'static str])> {
         ("text", &[]),
         // Toolchain settings and detection (docs/design/pipeline-library.md section 3).
         ("toolchain", &[]),
+        // File attachments: a leaf store (docs/design/file-attachments.md).
+        ("attachments", &["types", "util"]),
     ]
 }
 

@@ -263,6 +263,9 @@ pub struct Project {
     /// user and in run logs: never put secrets here.
     #[serde(default, skip_serializing_if = "crate::toolchain::Toolchain::is_default")]
     pub toolchain: crate::toolchain::Toolchain,
+    /// File attachment limits and type lists (docs/design/file-attachments.md).
+    #[serde(default, skip_serializing_if = "crate::types::attachments::AttachmentSettings::is_default")]
+    pub attachments: crate::types::attachments::AttachmentSettings,
 }
 
 /// A project's view of the shared pipeline scope.
@@ -380,6 +383,8 @@ pub struct ProjectPatch {
     pub library: Option<serde_json::Value>,
     /// `{commands?: {<key>: string | null}, env?, test_wrapper?}`: see [`crate::toolchain::apply_patch`].
     pub toolchain: Option<serde_json::Value>,
+    /// File attachment limits and type lists: only the given fields change (docs/design/file-attachments.md).
+    pub attachments: Option<crate::types::attachments::AttachmentSettingsPatch>,
 }
 
 /// Apply a `models` patch (see [ProjectPatch::models]) to `cur`, validating everything.
@@ -717,6 +722,7 @@ impl ProjectStore {
             models: Default::default(),
             library: Default::default(),
             toolchain: Default::default(),
+            attachments: Default::default(),
         };
         self.save(&p)?;
         projects.insert(id, p.clone());
@@ -758,6 +764,10 @@ impl ProjectStore {
         };
         let toolchain = match &patch.toolchain {
             Some(v) => Some(crate::toolchain::apply_patch(&current.toolchain, v).map_err(invalid)?),
+            None => None,
+        };
+        let attachments = match &patch.attachments {
+            Some(a) => Some(current.attachments.patched(a).map_err(invalid)?),
             None => None,
         };
         let prime_model = match &patch.prime_model {
@@ -803,6 +813,9 @@ impl ProjectStore {
             }
             if let Some(t) = toolchain {
                 proj.toolchain = t;
+            }
+            if let Some(a) = attachments {
+                proj.attachments = a;
             }
             if let Some(e) = edit_change {
                 proj.prime.can_edit = e;
@@ -901,6 +914,10 @@ impl ProjectStore {
     pub fn delete(&self, id: &str) -> Result<()> {
         let mut projects = self.projects.write().unwrap();
         anyhow::ensure!(projects.contains_key(id), "project `{id}` not found");
+        // Attachments (possibly personal documents) are not kept in the `.deleted-…` folder.
+        if let Err(e) = crate::attachments::purge_dir(&self.dir(id).join("attachments")) {
+            tracing::warn!("project {id}: some attachments couldn't be removed: {e}");
+        }
         let target = self.root.join(format!(".deleted-{id}-{}", Utc::now().format("%Y%m%d%H%M%S")));
         std::fs::rename(self.dir(id), &target).with_context(|| format!("moving project dir to {}", target.display()))?;
         projects.shift_remove(id);
@@ -1232,6 +1249,35 @@ mod tests {
         assert!(store.save_pipeline("demo", "../evil", "x").is_err());
         store.delete("demo-2").unwrap();
         assert!(store.get("demo-2").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_project_removes_its_attachments() {
+        let dir = std::env::temp_dir().join(format!("forge-proj-attach-{}", rand::random::<u32>()));
+        let store = ProjectStore::open(&dir).unwrap();
+        store.create("Demo", None, &dir, None).unwrap();
+        let attachments = crate::attachments::AttachmentStore::new(&dir);
+        let a = attachments.save("demo", "cv.md", b"# CV", "ann", &Default::default()).unwrap();
+        assert!(attachments.path("demo", &a.id).unwrap().is_file());
+        store.delete("demo").unwrap();
+        let deleted: Vec<_> = std::fs::read_dir(dir.join("projects")).unwrap().flatten().map(|e| e.path()).filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(".deleted-demo-")).collect();
+        assert_eq!(deleted.len(), 1, "the project folder is kept");
+        assert!(deleted[0].join("project.json").is_file());
+        assert!(!deleted[0].join("attachments").exists(), "but not its attachments");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn attachment_settings_are_patched() {
+        let dir = std::env::temp_dir().join(format!("forge-proj-attach-set-{}", rand::random::<u32>()));
+        let store = ProjectStore::open(&dir).unwrap();
+        store.create("Demo", None, &dir, None).unwrap();
+        let patch = |j: serde_json::Value| ProjectPatch { attachments: Some(serde_json::from_value(j).unwrap()), ..Default::default() };
+        let p = store.apply_patch("demo", patch(serde_json::json!({"max_file_mb": 5, "allow": ["ps1"]})), None).unwrap();
+        assert_eq!((p.attachments.max_file_mb, p.attachments.allow.clone(), p.attachments.max_project_mb), (5, vec!["ps1".to_string()], 1024));
+        assert!(store.apply_patch("demo", patch(serde_json::json!({"max_file_mb": 0})), None).is_err());
+        assert_eq!(ProjectStore::open(&dir).unwrap().get("demo").unwrap().attachments.max_file_mb, 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

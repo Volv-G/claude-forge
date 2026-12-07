@@ -74,7 +74,7 @@ async fn chat_messages_get_their_ts_and_last_resolves() {
     let e = env("chat");
     let s = Scope::Project(e.project.clone());
     let chat = e.chat.chat(&e.project).unwrap();
-    let user = chat.append(LogBody::UserMessage { text: "we decide:\n  use  X".into(), author: Some("ann".into()), images: vec![], context: None, steer: false });
+    let user = chat.append(LogBody::UserMessage { text: "we decide:\n  use  X".into(), author: Some("ann".into()), images: vec![], files: vec![], context: None, steer: false });
     let agent = chat.append(LogBody::AgentText { text: "ok, X it is".into() });
     let link = format!("https://f/#/projects/{}?msg={}", e.project, user.seq);
     let p = prep(&e, &s, &link, &Caller::User).unwrap();

@@ -285,9 +285,9 @@ impl ChatManager {
     /// typed plus the context, Prime receives the text rendered from both
     /// ([`CodeContext::render_for_agent`](crate::types::code_context::CodeContext::render_for_agent)).
     pub fn send_user_with(self: &Arc<Self>, project: &str, msg: SendUser) -> Result<SentMessage> {
-        let SendUser { text, author, images, context, place } = msg;
+        let SendUser { text, author, images, files, context, place } = msg;
         let (text, author) = (text.trim(), author.as_str());
-        anyhow::ensure!(!text.is_empty() || !images.is_empty() || context.is_some(), "message is empty");
+        anyhow::ensure!(!text.is_empty() || !images.is_empty() || !files.is_empty() || context.is_some(), "message is empty");
         if let Some(c) = &context {
             c.validate().map_err(anyhow::Error::msg)?;
         }
@@ -297,24 +297,32 @@ impl ChatManager {
         );
         anyhow::ensure!(images.len() <= 20, "at most 20 images per message");
         self.validate_images(project, &images)?;
+        // Files: checked against the chat's attachments (name, size and type from the store).
+        let attachments = self.engine.attachments();
+        let limits = self.projects().get(project).map(|p| p.attachments).unwrap_or_default();
+        let files = attachments.validate_refs(project, &files, &limits).map_err(|e| anyhow::anyhow!("{e}"))?;
         let chat = self.chat(project)?;
         // Read the files before taking the lock: a busy turn may take the message.
         let loaded = self.load_images(&chat, images.clone());
         let rendered = context.as_ref().map(|c| c.render_for_agent(text, place.as_ref()));
+        // The agent gets the files as paths and excerpts after the text, framed as untrusted data.
+        let files_text = attachments.render_for_agent(project, &files);
         let sent = {
             // Append under the state lock so the transcript order matches delivery.
             let mut st = chat.state.lock().unwrap();
-            let routed = rendered.as_deref().unwrap_or(text);
-            let delivery = route(&mut st, Incoming::User { text: routed, author, images: &images, loaded });
+            let routed = format!("{}{files_text}", rendered.as_deref().unwrap_or(text));
+            let delivery = route(&mut st, Incoming::User { text: &routed, author, images: &images, loaded });
             let entry = chat.append(LogBody::UserMessage {
                 text: text.to_string(),
                 author: Some(author.to_string()),
                 images,
+                files: files.clone(),
                 context,
                 steer: delivery == Delivery::Steered,
             });
             SentMessage { delivery, seq: entry.seq }
         };
+        attachments.mark_sent(project, &files.iter().map(|f| f.id.clone()).collect::<Vec<_>>());
         self.kick(&chat);
         Ok(sent)
     }
@@ -908,6 +916,8 @@ impl ChatManager {
                     env,
                     extra_args: vec!["--mcp-config".into(), mcp_config.display().to_string(), "--strict-mcp-config".into()],
                     session_name: Some(kind.session_name(&id)),
+                    // The chat's attachments folder: the files users attach are read from there.
+                    add_dirs: self.engine.attachments().ensure_dir(&id).into_iter().collect(),
                     ..Default::default()
                 };
                 let sink = Arc::new(ChatSink::new(chat.clone(), self.primes.clone(), id.clone()));
@@ -1072,6 +1082,10 @@ impl ChatManager {
                     QuestionStatus::Answered => q.answer.as_ref().map(|a| a.images.clone()).unwrap_or_default(),
                     _ => vec![],
                 },
+                files: match q.status {
+                    QuestionStatus::Answered => q.answer.as_ref().map(|a| a.files.clone()).unwrap_or_default(),
+                    _ => vec![],
+                },
                 by: q.resolved_by.clone(),
                 run_id: q.run_id.clone(),
             });
@@ -1083,7 +1097,7 @@ impl ChatManager {
             for label in missing {
                 chat.notice(format!("Couldn't attach [{label}] of the answer to {}: the file is missing", q.id), "warning", None);
             }
-            self.deliver_to_prime(&chat, q.message(), images);
+            self.deliver_to_prime(&chat, self.engine.questions().reply_text(q), images);
         }
     }
 }

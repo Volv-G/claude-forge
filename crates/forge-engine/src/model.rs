@@ -610,6 +610,10 @@ pub enum LogBody {
         /// Images pasted into a chat message; the text refers to them as `[label]`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<ChatImage>,
+        /// Files attached to a chat message (`crate::attachments`); the text refers to them as
+        /// `[file-1]`. The agent got their paths and excerpts appended to the text.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<crate::types::attachments::ChatFile>,
         /// The code the message is about (a question from the VS Code extension); `text` is
         /// the question as typed, Prime got it rendered with this context.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -653,6 +657,9 @@ pub enum LogBody {
         /// The answer's images (served as the chat's images).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<ChatImage>,
+        /// The answer's files (served as the project's attachments).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<crate::types::attachments::ChatFile>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

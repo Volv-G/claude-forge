@@ -44,6 +44,9 @@ pub struct AgentRequest {
     pub session_name: Option<String>,
     /// Images sent with the prompt (each preceded by its label in the message).
     pub images: Vec<PromptImage>,
+    /// Extra directories the agent may read (`--add-dir`): the attachments folder of its project
+    /// (or the overseer's), so it can open the files users attach (docs/design/file-attachments.md).
+    pub add_dirs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]

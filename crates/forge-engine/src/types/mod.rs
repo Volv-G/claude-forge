@@ -2,6 +2,7 @@
 //! that store them (projects, model, deliveries, ...) don't have to import the modules that
 //! produce them. Each type is re-exported from the module it used to live in.
 
+pub mod attachments;
 pub mod cleanup;
 pub mod code_context;
 pub mod events;

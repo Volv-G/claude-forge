@@ -20,6 +20,7 @@
 //! held while taking the write lock, and `pre_hooks`/`observers`/`triage_gate` are only held to
 //! copy what they hold.
 
+use crate::attachments::{AttachmentStore, ChatFile};
 use crate::model::ChatImage;
 use crate::projects::ProjectStore;
 use crate::runtime::PromptImage;
@@ -138,6 +139,10 @@ pub struct Answer {
     /// as `[image-1]`, .... Older answers have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ChatImage>,
+    /// Files attached to the answer (`crate::attachments`, in the question's project or the
+    /// overseer folder); the text refers to them as `[file-1]`, .... Older answers have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ChatFile>,
 }
 
 impl Answer {
@@ -152,8 +157,9 @@ impl Answer {
             (true, Some(t)) => t.to_string(),
             (true, None) => String::new(),
         };
-        for img in &self.images {
-            let marker = format!("[{}]", img.label);
+        let labels = self.images.iter().map(|i| &i.label).chain(self.files.iter().map(|f| &f.label));
+        for label in labels {
+            let marker = format!("[{label}]");
             if !text.is_some_and(|t| t.contains(&marker)) {
                 if !out.is_empty() {
                     out.push(' ');
@@ -332,13 +338,14 @@ pub fn validate_answer(q: &Question, a: &Answer) -> Result<Answer, QuestionError
         return Err(invalid("this question does not take a free-text answer"));
     }
     let images = validate_images(&a.images)?;
-    if !images.is_empty() && !q.allow_free_text {
-        return Err(invalid("this question does not take images (it takes no free-text answer)"));
+    if (!images.is_empty() || !a.files.is_empty()) && !q.allow_free_text {
+        return Err(invalid("this question does not take images or files (it takes no free-text answer)"));
     }
-    if choices.is_empty() && text.is_none() && images.is_empty() {
+    if choices.is_empty() && text.is_none() && images.is_empty() && a.files.is_empty() {
         return Err(invalid(if q.options.is_empty() { "an answer is required" } else { "choose an option (or write an answer)" }));
     }
-    Ok(Answer { choices, text, images })
+    // The files are checked against the attachment store by `QuestionStore::resolve`.
+    Ok(Answer { choices, text, images, files: a.files.clone() })
 }
 
 /// Labels `image-<n>` (unique) and uploaded file names `<uuid>.<ext>`; the media type comes
@@ -399,6 +406,8 @@ pub struct QuestionStore {
     /// Is the overseer able to triage right now? (unset: nothing is triaged)
     triage_gate: Mutex<Option<TriageGate>>,
     overseer_dir: PathBuf,
+    /// Files attached to answers (shared with the chats: the engine uses this store).
+    attachments: Arc<AttachmentStore>,
 }
 
 /// Held by a blocking asker; dropping it before the answer arrived (the tool
@@ -458,7 +467,12 @@ impl Drop for Pending {
 
 impl QuestionStore {
     pub fn new(projects: Arc<ProjectStore>, data_dir: &std::path::Path) -> Arc<Self> {
-        Arc::new(QuestionStore { projects, runs_dir: data_dir.join("runs"), scopes: Mutex::new(HashMap::new()), observers: Mutex::new(vec![]), pre_hooks: Mutex::new(vec![]), triage_gate: Mutex::new(None), overseer_dir: data_dir.join("overseer") })
+        Arc::new(QuestionStore { projects, runs_dir: data_dir.join("runs"), scopes: Mutex::new(HashMap::new()), observers: Mutex::new(vec![]), pre_hooks: Mutex::new(vec![]), triage_gate: Mutex::new(None), overseer_dir: data_dir.join("overseer"), attachments: Arc::new(AttachmentStore::new(data_dir)) })
+    }
+
+    /// The attachment store (chat and answer files).
+    pub fn attachments(&self) -> &Arc<AttachmentStore> {
+        &self.attachments
     }
 
     /// Route project questions to the overseer first while gate says it can take them.
@@ -534,6 +548,20 @@ impl QuestionStore {
     pub fn answer_image_paths(&self, q: &Question) -> Vec<(String, PathBuf)> {
         let (Some(answer), Some(dir)) = (q.answer.as_ref(), self.images_dir(&q.scope())) else { return vec![] };
         answer.images.iter().map(|i| (i.label.clone(), dir.join(&i.file))).collect()
+    }
+
+    /// The files of an answered question as text for the asking agent: paths, descriptions and
+    /// excerpts, framed as untrusted data (empty without files).
+    pub fn answer_files_text(&self, q: &Question) -> String {
+        match q.answer.as_ref().filter(|a| q.status == QuestionStatus::Answered && !a.files.is_empty()) {
+            Some(a) => self.attachments.render_for_agent(&q.scope(), &a.files),
+            None => String::new(),
+        }
+    }
+
+    /// [`Question::message`] plus the answer's files ([`Self::answer_files_text`]).
+    pub fn reply_text(&self, q: &Question) -> String {
+        q.message() + &self.answer_files_text(q)
     }
 
     fn path(&self, scope: &str) -> PathBuf {
@@ -696,10 +724,17 @@ impl QuestionStore {
     /// The user answers or dismisses an open question.
     pub fn resolve(&self, scope: &str, id: &str, reply: Reply, by: &str) -> Result<Question, QuestionError> {
         let images_dir = self.images_dir(scope);
-        self.close(scope, id, |q| {
+        let limits = self.projects.get(scope).map(|p| p.attachments).unwrap_or_default();
+        let attachments = self.attachments.clone();
+        let mut sent: Vec<String> = Vec::new();
+        let q = self.close(scope, id, |q| {
             match reply {
                 Reply::Answer(a) => {
-                    let a = validate_answer(q, &a)?;
+                    let mut a = validate_answer(q, &a)?;
+                    if !a.files.is_empty() {
+                        a.files = attachments.validate_refs(scope, &a.files, &limits).map_err(|e| invalid(e.to_string()))?;
+                        sent = a.files.iter().map(|f| f.id.clone()).collect();
+                    }
                     if !a.images.is_empty() {
                         let dir = images_dir.as_ref().ok_or_else(|| invalid("answers to questions of runs without a project take no images"))?;
                         if let Some(img) = a.images.iter().find(|i| !dir.join(&i.file).is_file()) {
@@ -720,7 +755,9 @@ impl QuestionStore {
             }
             q.resolved_by = Some(by.to_string());
             Ok(())
-        })
+        })?;
+        self.attachments.mark_sent(scope, &sent);
+        Ok(q)
     }
 
     /// The overseer passes a question it is deciding on to the user, with a note.
@@ -832,7 +869,7 @@ mod tests {
     fn answers_are_validated() {
         let (s, _, dir) = store();
         let (single, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b"], false, false, false)).unwrap();
-        let ans = |choices: &[&str], text: Option<&str>| Reply::Answer(Answer { choices: choices.iter().map(|c| c.to_string()).collect(), text: text.map(String::from), images: vec![] });
+        let ans = |choices: &[&str], text: Option<&str>| Reply::Answer(Answer { choices: choices.iter().map(|c| c.to_string()).collect(), text: text.map(String::from), images: vec![], files: vec![] });
         for bad in [ans(&[], None), ans(&["zzz"], None), ans(&["a", "b"], None), ans(&[], Some("free")), ans(&["a"], Some("free"))] {
             assert!(matches!(s.resolve("demo", &single.id, bad, "ann"), Err(QuestionError::Invalid(_))));
         }
@@ -859,7 +896,7 @@ mod tests {
         let file = format!("{}.png", uuid::Uuid::new_v4());
         std::fs::write(img_dir.join(&file), b"\x89PNG\r\n\x1a\nx").unwrap();
         let img = |label: &str, file: &str| ChatImage { label: label.into(), file: file.into(), media_type: "text/html".into() };
-        let ans = |text: Option<&str>, images: Vec<ChatImage>| Reply::Answer(Answer { choices: vec![], text: text.map(String::from), images });
+        let ans = |text: Option<&str>, images: Vec<ChatImage>| Reply::Answer(Answer { choices: vec![], text: text.map(String::from), images, files: vec![] });
 
         let (q, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&[], false, true, false)).unwrap();
         let never_uploaded = format!("{}.png", uuid::Uuid::new_v4());
@@ -886,7 +923,7 @@ mod tests {
 
         // a question without free text takes no images
         let (opts, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a"], false, false, false)).unwrap();
-        let with_choice = Reply::Answer(Answer { choices: vec!["a".into()], text: None, images: vec![img("image-1", &file)] });
+        let with_choice = Reply::Answer(Answer { choices: vec!["a".into()], text: None, images: vec![img("image-1", &file)], files: vec![] });
         assert!(matches!(s.resolve("demo", &opts.id, with_choice, "ann"), Err(QuestionError::Invalid(_))));
         // runs without a project have no image folder
         assert!(s.images_dir("run:r1").is_none());
@@ -897,7 +934,7 @@ mod tests {
     #[test]
     fn answer_display_names_the_images_the_text_does_not_mention() {
         let img = |label: &str| ChatImage { label: label.into(), file: "f.png".into(), media_type: "image/png".into() };
-        let a = Answer { choices: vec!["a".into()], text: Some("see [image-2]".into()), images: vec![img("image-1"), img("image-2")] };
+        let a = Answer { choices: vec!["a".into()], text: Some("see [image-2]".into()), images: vec![img("image-1"), img("image-2")], files: vec![] };
         assert_eq!(a.display(), "a; other: see [image-2] [image-1]");
         // An answer stored before answers had images still loads.
         let old: Answer = serde_json::from_str(r#"{"choices":["a"],"text":"t"}"#).unwrap();
@@ -922,7 +959,7 @@ mod tests {
         let (s, _, dir) = store();
         let (q, p) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b"], false, true, true)).unwrap();
         let waiter = tokio::spawn(p.unwrap().wait());
-        s.resolve("demo", &q.id, Reply::Answer(Answer { choices: vec!["a".into()], text: None, images: vec![] }), "ann").unwrap();
+        s.resolve("demo", &q.id, Reply::Answer(Answer { choices: vec!["a".into()], text: None, images: vec![], files: vec![] }), "ann").unwrap();
         let done = waiter.await.unwrap();
         assert_eq!(tool_result(&done).unwrap(), "The user answered Q1: a");
 
@@ -951,7 +988,7 @@ mod tests {
         let (a, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["x", "y"], false, true, false)).unwrap();
         let _keep = s.ask(Some("demo".into()), Some("r1".into()), agent("r1", "n#1"), &nq(&[], false, true, true)).unwrap();
         s.ask(None, Some("r2".into()), agent("r2", "n#1"), &nq(&[], false, true, false)).unwrap();
-        s.resolve("demo", &a.id, Reply::Answer(Answer { choices: vec!["y".into()], text: None, images: vec![] }), "ann").unwrap();
+        s.resolve("demo", &a.id, Reply::Answer(Answer { choices: vec!["y".into()], text: None, images: vec![], files: vec![] }), "ann").unwrap();
         assert_eq!(*seen.lock().unwrap(), [("Q1".to_string(), QuestionStatus::Open), ("Q2".into(), QuestionStatus::Open), ("Q1".into(), QuestionStatus::Open), ("Q1".into(), QuestionStatus::Answered)]);
 
         let again = QuestionStore::new(projects, &dir);
