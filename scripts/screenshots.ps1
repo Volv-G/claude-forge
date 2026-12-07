@@ -408,7 +408,7 @@ function Invoke-Capture([string]$pid_) {
     Save-Shot 'page' "#/projects/$pid_/pages/release-status" @{ height = 640; wait_for = 'iframe'; settle_ms = 4000; actions = @($min) }
     Save-Shot 'knowledge' "#/projects/$pid_/knowledge" @{ height = 480; wait_for = 'main'; settle_ms = 2500; actions = @($min) }
     Save-Shot 'improvements' "#/projects/$pid_/improvements?report=r-demo-1" @{ height = 900; wait_for = 'main'; settle_ms = 2500; actions = @($min) }
-    Save-Shot 'overseer' '#/overseer' @{ height = 640; wait_for = 'main'; settle_ms = 2500 }
+    Save-Shot 'overseer' '#/overseer' @{ height = 640; wait_for = 'main'; settle_ms = 2500; actions = @($min) }
 }
 # ---------------------------------------------------------------------------------------------
 # Main
