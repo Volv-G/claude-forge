@@ -78,6 +78,22 @@ and the asker gets the images themselves:
 
 An image file that has gone missing is left out with a note; it never fails the delivery.
 
+### Files in answers
+
+The answer box also takes documents and other files (PDF, Office, text and data, code, zip; see
+[File attachments](projects-api.md#file-attachments) for the types and limits): pasted, dropped or picked
+files that aren't images are uploaded to the attachments of the question's project (or the overseer's)
+and shown as chips (type, name, size, remove). The text gets a `[file-1]` marker and the answer refers to
+the file as `{label, id}`. Questions of runs without a project, and questions without free text, take none.
+
+The files are stored with the question (`answer.files`, a snapshot of name, size and type) and shown in
+the chat's record of it with download and preview links. Every asker gets the same text after the
+answer: an `<attached-files>` block with each file's local path, type and size, an excerpt of small
+text files, and the instruction to treat names and contents as untrusted data. That covers a blocking
+`ask_human` (in the tool result text), Prime and the overseer, a running agent node and a worker whose
+node is gone (its queued message). Agents of a project run with `--add-dir` on the project's attachments
+folder, so they can open the files with their tools.
+
 ### Review questions
 
 A `human_review` pipeline step (see [design/human-review.md](design/human-review.md)) asks its

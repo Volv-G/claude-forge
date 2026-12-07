@@ -14,7 +14,7 @@ can and escalates the rest to the user.
 
 A Prime-like Claude Code session that belongs to no project. State lives in
 `<data>/overseer/`: `state.json` (session id, model), `overseer.jsonl` (transcript),
-`mcp.json`, `images/`, `questions.jsonl` (its own questions to the user). The working
+`mcp.json`, `images/`, `attachments/` (files attached to its chat and answers), `questions.jsonl` (its own questions to the user). The working
 directory is Forge's default workspace; tools are read-only (`Read`, `Glob`, `Grep`,
 `WebSearch`, `WebFetch`, `TodoWrite`) plus its MCP server. Admin-only (same
 `prime_role` check as projects; default admin).
@@ -61,7 +61,9 @@ questions). On phones a Chat | Projects toggle; its Projects tab, like the top b
 don't count), hidden at 0. The count is `countActiveProjects` in `ui/src/util/activity.ts`.
 
 API: `GET /api/overseer` (snapshot), `POST /api/overseer/chat` (+ `/stop`, `/reset`,
-`/images`, `GET /images/{file}`), `GET /api/overseer/events`,
+`/images`, `GET /images/{file}`), `POST/GET /api/overseer/attachments`, `GET/DELETE /api/overseer/attachments/{att}`
+(files attached to its chat and answers; the overseer reads them with `--add-dir` on that folder; forwarding them
+to a project is not supported: describe what matters in the task), `GET /api/overseer/events`,
 `POST /api/projects/{id}/pause|resume`, `POST /api/overseer/questions/{qid}/answer|dismiss`.
 
 ## 4. Project status line

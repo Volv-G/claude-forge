@@ -119,7 +119,9 @@ these changes/additions to the body union:
   `ChatImage = { label: "image-1", file: "<uuid>.<png|jpg|gif|webp>", media_type }`. The text
   refers to them as `[image-1]` (clients render the image inline there; unknown markers stay text;
   images the text doesn't mention follow it). Prime receives each image as an image content block
-  introduced by a text block `[image-1]:`. Also optional `steer` (boolean, omitted when
+  introduced by a text block `[image-1]:`. Optional `files: ChatFile[]`: files attached to the
+  message, referred to as `[file-1]` (see [File attachments](#file-attachments)); Prime received
+  their paths and excerpts after the text. Also optional `steer` (boolean, omitted when
   false): the message was delivered into a turn that was already running (its images go
   along). `queued` in ChatStatus does not count steered messages. Forge's own notifications
   (run finished, events, answers, deploy outcome...) take the same path: steered into the
@@ -335,7 +337,7 @@ GET    /api/projects/{id}/chat/events        SSE:
                             (stored state changed: workers defined/changed/removed or busy flag flipped,
                              pipelines saved/deleted, settings/archive/Prime session; only emitted on real
                              changes, whoever made them: MCP tools, REST, or the engine. Re-fetch the project.)
-POST   /api/projects/{id}/chat {text, images?: [{label, file}], context?: CodeContext}
+POST   /api/projects/{id}/chat {text, images?: [{label, file}], files?: [{label, id}], context?: CodeContext}
           -> { ok, queued, steered, seq }   (prime_role)
           `seq` is the new `user_message` entry's (deep link `#/projects/{id}?msg={seq}`).
           `context` (see `user_message` above) is validated (400 when invalid; then `text` may be
@@ -348,6 +350,12 @@ POST   /api/projects/{id}/chat {text, images?: [{label, file}], context?: CodeCo
           process died) is queued again for the next turn, without a second transcript entry.
           `text` may be empty if there are images. Labels are
           `image-<n>` (unique), files come from the upload below (409 for unknown/invalid ones).
+          `files`: attachments uploaded with `POST .../attachments` (below) under labels `file-<n>`
+          that the text refers to as `[file-1]`; checked against the project's attachments (409 for
+          unknown/deleted ones, a bad label, more than `max_files_per_message` or more than
+          `max_message_mb` together). The transcript keeps `files: ChatFile[]` (name, size and
+          type from the store); Prime gets the text plus an `<attached-files>` block (see
+          [File attachments](#file-attachments)).
 POST   /api/projects/{id}/chat/images       body: the raw image bytes -> { file, media_type, url }   (prime_role)
           PNG/JPEG/GIF/WebP, type sniffed from the bytes (the Content-Type header is not trusted);
           400 for anything else, 413 above 5 MB, 409 if the project is archived. `url` is relative
@@ -361,27 +369,80 @@ POST   /api/projects/{id}/chat/compact       {instructions?} -> { ok }  (prime_r
 POST   /api/projects/{id}/pause | /resume    -> { ok }           (prime_role)  paused: no new Prime turns or runs (messages queue); `paused_at`, `status` (Prime's status line) are on the project
 GET    /api/overseer, POST /api/overseer/chat ... the overseer chat and project cards: see docs/overseer.md
 
+### File attachments
+
+Files (documents, data, code) attached to chat messages and answers; design: [design/file-attachments.md](design/file-attachments.md).
+Stored per scope under the data dir (`<data>/projects/<id>/attachments/<uuid>/<safe name>`, the overseer's in
+`<data>/overseer/attachments/`), never in a repository or workspace. Every route needs the prime_role and
+none is reachable from a shared page (`/p/...`). Every response has `X-Content-Type-Options: nosniff`,
+`Cache-Control: private, no-store` and `Cross-Origin-Resource-Policy: same-origin`.
+
+`Attachment = { id (uuid), name (original), stored (safe name on disk), size, media_type, kind: "text" | "pdf" |
+"office" | "zip" | "image" | "other", uploaded_by, uploaded_at, sent_at?, url }`.
+`ChatFile = { label: "file-1", id, name, size, media_type }` (on `user_message`, `question` entries and
+`Question.answer.files`): a snapshot, so a deleted file still shows (its download is 404).
+
+```
+POST   /api/projects/{id}/attachments?name=<file name>   body: the raw bytes -> 201 Attachment   (prime_role)
+          The extension of the (sanitised) name AND the content decide the type: 415 for a refused type
+          ("`setup.exe` was refused: executable files (.exe) can't be attached. ...", "`report.pdf` was
+          refused: its content isn't a PDF."), 413 above `max_file_mb` or when the project's attachments
+          would exceed `max_project_mb`, 409 if archived, 400 without `name`.
+GET    /api/projects/{id}/attachments -> { dir, total_bytes, limits: AttachmentSettings, items: Attachment[] }
+          `dir` is the absolute folder (shown in the UI). Uploads never sent with a message or answer are
+          deleted after 24 hours (on listing and at start).
+GET    /api/projects/{id}/attachments/{att}  -> the file as `application/octet-stream`, `Content-Disposition:
+          attachment; filename="<ascii>"; filename*=UTF-8''<name>`. `?inline=1` previews text (as
+          `text/plain; charset=utf-8`, HTML too, with `Content-Security-Policy: sandbox; default-src 'none'`)
+          and PDF (`application/pdf`, `default-src 'none'`); 400 for other kinds. 404 for a file of
+          another project, a deleted one or an id that isn't a uuid.
+DELETE /api/projects/{id}/attachments/{att} -> { ok, id }
+POST/GET /api/overseer/attachments, GET/DELETE /api/overseer/attachments/{att}   the same for the overseer
+```
+
+Types (built in): text (txt md csv tsv json jsonl yaml xml html log ini toml cfg conf, source code by
+extension incl. js/mjs, and files without an extension: valid UTF-8 or UTF-16 with a BOM, no NUL), pdf
+(`%PDF-` in the first KB), office (docx xlsx pptx odt ods odp: zip header), zip (stored, never extracted),
+images (png jpg gif webp, sniffed). Always refused unless the project allows them: exe dll sys drv msi msp
+msix appx appxbundle bat cmd com scr pif cpl ps1 psm1 psd1 vbs vbe jse wsf wsh hta lnk url reg jar inf scf
+gadget application msc. Precedence: the project's `deny`, then its `allow` (no content check for a type only
+the project allows), then the built-in deny list, then the built-in kinds.
+
+`Project.attachments` (`AttachmentSettings`, omitted while default) = `{ max_file_mb: 25 (1..=100),
+max_message_mb: 50 (1..=500), max_files_per_message: 10 (1..=50), max_project_mb: 1024 (1..=100000),
+allow?: string[], deny?: string[] }` (extensions without the dot, at most 100 each). Change it with
+`PATCH /api/projects/{id} {attachments: {...}}` (only the given fields change; admin only, 403 otherwise).
+
+Agents get each file as its local path plus a short description, and for small text files an excerpt
+(at most 4 KB or 80 lines per file, 12 KB per message), in an `<attached-files>` block that frames
+names and contents as untrusted data. Prime, the overseer and agent nodes of a project run with
+`--add-dir <attachments folder>` so they can read the files. Deleting a project removes its attachments
+(they are not kept in the `.deleted-…` folder).
+
 ### Questions agents ask the user ("ask a human")
 
 See [ask-human.md](ask-human.md). `Question` = `{ id: "Q<n>", project?, run_id?, asker: { kind: "prime" | "agent",
 run_id?, exec_id?, worker?, instance? }, question (markdown), options: string[], multiple, allow_free_text,
 context?, wait, status: "open" | "answered" | "dismissed" | "cancelled", created_at, resolved_at?,
-resolved_by?, answer?: { choices: string[], text?, images?: ChatImage[] }, explanation?, asker_gone? }`. `asker_gone` (in
+resolved_by?, answer?: { choices: string[], text?, images?: ChatImage[], files?: ChatFile[] }, explanation?, asker_gone? }`. `asker_gone` (in
 responses): the asking node no longer exists (e.g. after a restart).
 
 GET    /api/projects/{id}/questions          -> { questions: Question[] }   (prime_role)  all open + the 50 latest resolved, oldest first
-POST   /api/projects/{id}/questions/{qid}/answer  {choices?: string[], text?: string, images?: [{label, file}]} -> { ok, question }   (prime_role)
+POST   /api/projects/{id}/questions/{qid}/answer  {choices?: string[], text?: string, images?: [{label, file}], files?: [{label, id}]} -> { ok, question }   (prime_role)
 POST   /api/projects/{id}/questions/{qid}/dismiss {explanation: string}               -> { ok, question }   (prime_role)
 GET    /api/runs/{id}/questions              -> { questions: Question[] }   questions of the agents of this run (any run)
 POST   /api/runs/{id}/questions/{qid}/answer | /dismiss    same bodies (operator)
 
 Validation (400): every choice must be one of `options`; a single-choice question takes at most one;
-`text` only if `allow_free_text`; an answer needs a choice, text or an image; `explanation` is required to dismiss.
+`text` only if `allow_free_text`; an answer needs a choice, text, an image or a file; `explanation` is required to dismiss.
 `images` (only with `allow_free_text`; at most 20): files uploaded with `POST /api/projects/{id}/chat/images`
 (`/api/overseer/chat/images` for the overseer's questions) under labels `image-<n>` that the text refers to
 as `[image-1]`; a bad label or file name, or a file that was never uploaded, is 400, and questions of runs
 without a project take none. The asker gets them as image blocks (blocking `ask_human`: MCP image content
 in the tool result; see [ask-human.md](ask-human.md#images-in-answers)).
+`files` (only with `allow_free_text`): attachments of the question's project (or the overseer's) under labels
+`file-<n>`, checked like a chat message's files (400 for unknown ones or a broken limit). The asker gets
+their paths and excerpts after the answer text (see [File attachments](#file-attachments)).
 404 unknown question, 409 already answered/dismissed/cancelled. Answering a question whose asker is a
 blocked tool call returns the answer to it; for a non-blocking one it is delivered as a message
 `[human answer to Q<n>] …` / `[human dismissed Q<n>] …`. Nodes waiting on a question have

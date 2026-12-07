@@ -105,6 +105,17 @@ Prime turns that into a tool call such as:
 { "tool": "run_worker", "arguments": { "role": "reviewer", "prompt": "Review the uncommitted changes in src/api for error handling. List concrete problems with file and line." } }
 ```
 
+Messages (and answers to questions) can carry images and files: paste, drop or
+pick them with the paperclip. Documents, data, code and zip archives show as
+chips; Forge stores them per project under its data directory (never in the
+repository or workspace), and the agent gets each file's local path, type, size
+and, for small text files, an excerpt, framed as untrusted data. Executables and
+scripts (exe, msi, bat, ps1, ...) are refused unless an admin allows the type;
+files are checked by extension and content, within per-file (25 MB), per-message
+and per-project limits. The project panel lists them with download, preview and
+delete; deleting the project deletes them
+([docs/projects-api.md](docs/projects-api.md#file-attachments)).
+
 A project can also start from an existing Claude Code session (its transcript is
 forked, the original stays untouched). Every turn ends with an `end_turn` status
 (`done`, `waiting_for_run`, `waiting_for_human`, `blocked`); Forge reminds agents
@@ -458,8 +469,9 @@ Any agent (Prime, a pipeline agent, a worker, a backlog) can ask you a question
 with choices or free text, blocking until you answer or carrying on meanwhile.
 Open questions pop up in the UI (minimize them to a pill), the answer goes back
 to the asker, and questions of workers whose run already ended reach them in
-their next turn. Like a chat message, a free-text answer can carry images
-(paste, drop or attach them); the asker sees them as images.
+their next turn. Like a chat message, a free-text answer can carry images and
+files (paste, drop or attach them); the asker sees images as images and gets
+files as local paths with a short description.
 
 ```json
 { "tool": "ask_human", "arguments": { "question": "Ship release 0.2 today?", "options": ["yes", "wait for the e2e fix"], "allow_free_text": true } }

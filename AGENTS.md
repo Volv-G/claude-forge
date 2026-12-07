@@ -45,14 +45,14 @@ Never make a lower crate depend on a higher one.
   `error.rs`: the error types. `knowledge/`: the knowledge base (store, files, search, recall, write, approval, consolidation).
 - Layering (guarded by `crates/forge-engine/tests/layering.rs`): `types`/`error`/`util`/`git`/`process`/`toolchain` are leaves; the stores
   (`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`, `usage_hold`) don't import `engine`, `chat`, `overseer` or `triggers`;
-  `knowledge` and `reviews` import only `types`, `util`, `git`, `projects`, `questions`; `usage_hold` only `types`, `util`, `runtime`;
+  `knowledge` and `reviews` import only `types`, `util`, `git`, `projects`, `questions`; `usage_hold` only `types`, `util`, `runtime`; `attachments` (a store) only `types` and `util`;
   `advisor` only `types`, `util`, `runtime`, `projects`, `model`, `usage_hold` (it reads the hold, never waits); `engine` doesn't import `chat`, `overseer` or `triggers`.
 - `library.rs`: pipeline and component lookup by scope (`FileLibrary`: project > shared > library > built-in, refs like
   `shared/x@2`, canonical ids). `shared_library.rs`: the Forge-wide shared scope store (versions, owners, publish/delete);
   `engine/shared.rs` adds what needs the engine (shadowing, neutral-view validation, pins, events). `toolchain.rs`
   (a leaf): the project toolchain setting and the deterministic detector; `engine/toolchain.rs` computes it per run.
 - `chat/`: Prime and overseer chats: `manager.rs` (`ChatManager`), `delivery.rs` (`route`, event/worker delivery), `steer.rs`,
-  `recovery.rs` (`end_turn`, interrupted turns), `watchers.rs`, `sink.rs`, `prime_store.rs`, `progress.rs`; `ChatKind` in `mod.rs`. Image limits, sniffing and file names (chat and answer images) are in `util/images.rs`.
+  `recovery.rs` (`end_turn`, interrupted turns), `watchers.rs`, `sink.rs`, `prime_store.rs`, `progress.rs`; `ChatKind` in `mod.rs`. Image limits, sniffing and file names (chat and answer images) are in `util/images.rs`. File attachments (documents and other files of messages and answers): `attachments/` (`mod.rs` the store, `policy.rs` safe names, the type policy by extension AND content, limits; `render.rs` the text agents get); settings type in `types/attachments.rs`; routes in `forge-server/src/attachments_api.rs`.
 - `worker_runs.rs`: worker turns outside a pipeline (a run of a one-node pipeline); engine side, used by triggers, event
   delivery and Prime's `run_worker`. `text.rs`: small text helpers. `turn.rs` + `turn/driver.rs`: turn status and the attempt
   loop shared by chats and workers.

@@ -172,7 +172,7 @@ ends at a Claude usage limit returns `AgentError::UsageLimit` (see "The usage ho
 
 ### ChatManager, Prime and the overseer
 
-`chat/` (`ChatManager` in `manager.rs`) runs the **project chats**. Its files: `delivery.rs` (`route`, event and worker delivery), `steer.rs`, `recovery.rs` (`end_turn`, interrupted turns), `watchers.rs`, `sink.rs`, `prime_store.rs`, `progress.rs`; `ChatKind` (Prime or overseer) in `mod.rs`; the image helpers it shares with answers to questions are in `util/images.rs`. Worker runs outside a pipeline are started by `worker_runs.rs` (engine side); `text.rs` holds the small text helpers. One `ProjectChat` per
+`chat/` (`ChatManager` in `manager.rs`) runs the **project chats**. Its files: `delivery.rs` (`route`, event and worker delivery), `steer.rs`, `recovery.rs` (`end_turn`, interrupted turns), `watchers.rs`, `sink.rs`, `prime_store.rs`, `progress.rs`; `ChatKind` (Prime or overseer) in `mod.rs`; the image helpers it shares with answers to questions are in `util/images.rs`; files attached to messages and answers live in the `attachments/` store (`mod.rs` store, `policy.rs` names, types and limits, `render.rs` the `<attached-files>` block agents get; a leaf: only `types` and `util`; design: docs/design/file-attachments.md). Worker runs outside a pipeline are started by `worker_runs.rs` (engine side); `text.rs` holds the small text helpers. One `ProjectChat` per
 project (plus one for the overseer, id `_overseer`) holds the transcript
 (`<project>/chat.jsonl`), a pending-message queue and turn state.
 
@@ -374,9 +374,10 @@ Default data dir `~/.claude-forge` (`--data-dir` / `FORGE_DATA_DIR`).
     pages/<page>/                 page.json, v<N>.tsx, state.json
     backlogs/<id>.json, <id>.log.jsonl   backlogs: the snapshot (items, ledger, rev) and the audit log
     images/                       uploaded chat images
+    attachments/                  files attached to messages and answers: <uuid>/<safe name> (read-only) + index.json; removed with the project
     knowledge/                    project notes (notes/<id>.md) + search index
     worktrees/<role>/<name>/    git worktrees (or under the project's worktrees_dir)
-  overseer/                       overseer chat, state.json, questions.jsonl
+  overseer/                       overseer chat, state.json, questions.jsonl, images/, attachments/
   shared/pipelines/<name>/        the shared scope: meta.json (kind, owner, versions) + v<N>.yaml (never changed)
   knowledge/                      global notes + index
   models/                         local embedding model (FORGE_KNOWLEDGE_MODEL_DIR)

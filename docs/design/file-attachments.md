@@ -1,6 +1,6 @@
 # File attachments in chats and answers
 
-Status: design (round 1). Scope: Prime chat, overseer chat, answers to questions.
+Status: implemented (see "Implementation notes" at the end for where the code differs). Scope: Prime chat, overseer chat, answers to questions.
 
 ## Problem
 
@@ -346,3 +346,25 @@ keeps passing.
 1. Download and list need the configured Prime role (`ServerOptions::prime_role`). Users below it can read chat images
    and the transcript, including attachment names, but not the documents. Is that the right line?
 2. Default limits: 25 MB per file, 50 MB per message, 10 files, 1 GB per project. Are these acceptable?
+
+## Implementation notes
+
+Where the code differs from the design above, or settles an open question:
+
+- **One store instance.** `QuestionStore` owns the `AttachmentStore` (it validates answer files) and the
+  engine hands out the same instance (`Engine::attachments()`), so one mutex guards every index write.
+- **Chat delivery.** The `<attached-files>` block is appended to the routed text once, in
+  `ChatManager::send_user_with`; starting, steering, queueing and re-queueing an unanswered steer all carry that
+  text, so `Pending::User` and `SteerMsg` need no `files` field. The transcript keeps the text as typed plus `files`.
+- **Answers.** `QuestionStore::reply_text(q)` (= `q.message()` + the block) is what Prime, the overseer, a live
+  agent node and a gone worker's queued message get; a blocking `ask_human` appends `answer_files_text(q)` to its
+  tool result text.
+- **PDF preview.** Text previews get `Content-Security-Policy: sandbox; default-src 'none'`. PDFs get
+  `default-src 'none'; object-src 'self'; plugin-types application/pdf` without `sandbox`, because browsers don't
+  render PDFs in a sandboxed document.
+- **Prompts.** The paragraph is in `prime_prompt.md`, `overseer_prompt.md` and the worker guidance next to the
+  `ask_human` hint (`engine/agent_mcp.rs` `HUMAN_GUIDANCE`).
+- **Project deletion.** Both `DELETE /api/projects/{id}` (which reports a `warning` when files couldn't be removed)
+  and `ProjectStore::delete` remove `attachments/` before the folder is renamed.
+- **Open questions.** Access stays at the Prime role (question 1) and the defaults stay as proposed (question 2).
+  Users who may answer questions but are below the Prime role can't attach files (or images) to an answer.
