@@ -1,8 +1,8 @@
 # Access grants: temporary permission requests
 
-Status: **design, round 3. Not approved.** This is a security-critical feature: nothing here gets built until the user
-approves the design (section 13 lists the decisions the user has to make first). Section 18 maps every point of the
-round-1 and round-2 reviews to the place where it is addressed.
+Status: **approved** (round 3). Section 13 records the user's decision on each open choice; section 17 says which
+implementation steps are built. Section 18 maps every point of the round-1 and round-2 reviews to the place where it
+is addressed.
 
 Scope:
 
@@ -442,7 +442,7 @@ requested mode; if that works (e.g. `Authenticated Users` has Modify on a non-sy
 | project paused, archived or removed | Forge | all its grants `revoke_requested`. |
 | Revoke button (Forge UI), agent `release_access` | Forge | `revoke_requested`. Always safe to honour: removing access cannot escalate. |
 | Revoke in the helper tray, lockout notification | helper | removed immediately; reported. |
-| Forge restart | Forge at startup marks every applied grant `revoke_requested` (`forge_restart`); the helper also sees the **boot id** change in the pending response | removed (choice 3: or keep Timed grants). |
+| Forge restart | Forge at startup marks every approved or applied **run-scoped** grant `revoke_requested` (`forge_restart`); the helper also sees the **boot id** change in the pending response and drops run-scoped grants | run-scoped grants removed; Timed grants keep their TTL (choice 3). |
 | **Forge unreachable** (no MAC-verified poll for 5 min) | helper | **run-scoped** grants removed (`forge_unreachable`); Timed grants keep only their TTL. |
 | helper exits (Quit, logoff `WM_ENDSESSION`, shutdown) | helper | removes every ACE it manages before exiting (S4 checks the logoff time budget); grants never outlive the user's desktop session. |
 | helper start | helper | `reconcile()` from its own store: expired or orphaned ACEs removed, unfinished cleanups resumed. |
@@ -562,8 +562,8 @@ release_access(grant_id)
 
 | Route | Who | Purpose |
 |---|---|---|
-| `GET /api/grants?status=&project=` | admin | pending, active and recent grants |
-| `GET /api/grants/audit?project=&since=` | admin | Forge's audit records |
+| `GET /api/grants?status=&project=` | operator (choice 6) | pending, active and recent grants |
+| `GET /api/grants/audit?project=&since=` | operator (choice 6) | Forge's audit records |
 | `POST /api/projects/{id}/grants` | admin | a user-originated request (requester = the user; e.g. the session-import button). Still decided on the desktop. |
 | `POST /api/grants/{id}/deny` | admin | deny a pending request |
 | `POST /api/grants/{id}/revoke` | operator | ask for removal |
@@ -713,41 +713,27 @@ malicious Windows.
 - **SECURITY.md** gets an "Access grants" bullet (what a grant exposes: T20, T21, T14) and the R0 recommendation; the
   session-import bullet points to it.
 
-## 13. Open choices for the user
+## 13. Decided choices
 
-1. **Where the decisive approval happens.**
-   - **A. Desktop dialog of the helper (recommended).** Meets the invariants of section 3 against a fully compromised
-     forge account (with R0 as a pre-existing residual). You must be at the host's desktop (console or RDP) to approve;
-     the Forge UI can only deny, revoke and show.
-   - B. Forge UI click is decisive (the helper applies what Forge says is approved, after its own policy and limits).
-     Works remotely. Gives up T2/T3: a compromised agent with a shell approves its own requests for any non-Forbidden
-     path up to the maximum TTL. Would add an approve route requiring a browser session (not Basic/token/open mode), the
-     CSRF header, the digest in the body, and a password re-entry within 5 minutes for Dangerous.
-   - C. A plus **standing rules** in the helper's user-only config (e.g. "read-only, ≤ 1 h, under
-     `D:\Shared\forge-in\**`"), applied without a dialog and only notified. A compromised forge then gets only what you
-     pre-approved.
-2. **Durations.** Default 1 h; 15 min / 1 h / 4 h / 24 h; max 24 h, Dangerous max 1 h, Run max 2 h. *Recommended as
-   stated*; alternative: max 8 h.
-3. **Forge restart.** Revoke every grant (*recommended*, as in the brief; a self-deploy also drops grants) or keep Timed
-   grants and revoke only run-scoped ones.
-4. **Re-authentication for Dangerous.** *Windows Hello / Windows password* (recommended; meets the brief's "re-auth";
-   spike S5 decides between `UserConsentVerifier` (needs the `windows` crate in the helper only) and
-   `CredUIPromptForWindowsCredentialsW` with a verification that also works for PIN users). Fallback "type the folder
-   name" is a departure from the brief and only used if S5 finds neither workable.
-5. **Rights of `fs_write`.** *Modify, including delete* (recommended: editors write a temp file and rename) / write and
-   create without delete (safer against wiping, breaks many tools).
-6. **Who sees requests and grants in the Forge UI.** *Admin only* (recommended: paths can be sensitive) / operators too.
-7. **Targets outside the profile** (e.g. `D:\Media`). *Allowed when the user can change their ACL* (recommended; the
-   dialog says when the user lacks the right). Note for such drives: `Authenticated Users` often already has Modify
-   there (the "already accessible" probe then answers without a request, and you may want to tighten that drive's ACL),
-   and `CREATOR OWNER` ACEs give `forge` Full Control over what it creates, which the cleanup of 7.5 hands back to you.
-   Alternative: profile only.
-8. **Optional admin step** (boot cleanup task + event-log source). *Offer it* (recommended) / skip it and accept T22
-   and no event-log mirror.
-9. **Kinds in the first version.** *fs_read and fs_write only* (recommended); network, executable and secret kinds as
-   later designs.
-10. **Write grants at all in the first version.** *Yes, with 6.2–7.5* (recommended: they replace real manual work) /
-    read-only first, write in a second release after the cleanup has been tried on real folders.
+The user decided every open choice. These decisions are binding, and the rest of this document follows them.
+
+1. **Where the decisive approval happens. Decided: A**, the desktop dialog of the helper. The Forge UI only denies,
+   revokes and shows. Rejected: B, a decisive click in the Forge UI (it gives up T2/T3), and C, standing rules in
+   the helper.
+2. **Durations. Decided:** default 1 h; choices 15 min / 1 h / 4 h / 24 h; max 24 h; Dangerous max 1 h; Run max 2 h.
+3. **Forge restart. Decided: keep Timed grants, revoke only run-scoped ones.** At startup Forge marks every approved
+   or applied grant of scope Run `revoke_requested` (`forge_restart`). Timed grants keep running until their TTL
+   runs out, the user revokes them or one of the helper's own triggers fires (7.4).
+4. **Re-authentication for Dangerous requests. Decided:** Windows Hello / Windows password; spike S5 picks the API.
+   "Type the folder name" is used only if S5 finds neither workable.
+5. **Rights of `fs_write`. Decided:** Modify, including delete.
+6. **Who sees requests and grants in the Forge UI. Decided: operators too.** Operators can open the listing and the
+   audit. Deny stays admin-only, and Revoke is open to operators (9.2).
+7. **Targets outside the profile. Decided: allowed** where the user can change the target's ACL. The dialog says
+   when the user lacks that right.
+8. **Optional admin step. Decided: offer it** (the boot cleanup task and the event-log source).
+9. **Kinds in the first version. Decided:** `fs_read` and `fs_write` only.
+10. **Write grants in the first version. Decided: yes**, with 6.2–7.5, including the ownership cleanup.
 
 ## 14. Open questions and spikes
 
