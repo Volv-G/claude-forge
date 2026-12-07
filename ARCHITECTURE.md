@@ -8,6 +8,7 @@ rather than repeated. File names are given instead of line numbers, which rot.
 
 ```
 forge-pipeline  <-  forge-engine  <-  forge-server  <-  forge-app  (the `forge` binary)
+forge-grants    <-  forge-engine   (pure; shared with the future desktop grant helper)
                                                           ui/      (separate; talks HTTP/SSE to forge-server)
                                                           extensions/vscode/  (separate; HTTP/SSE with an API token)
 ```
@@ -15,6 +16,7 @@ forge-pipeline  <-  forge-engine  <-  forge-server  <-  forge-app  (the `forge` 
 | crate | role | no dependency on |
 |---|---|---|
 | `forge-pipeline` | Pure data and logic: pipeline/component specs (`spec.rs`), wire syntax (`wire.rs`), node resolution (`graph.rs`), static validation (`validate.rs`), `{{ }}` templates and expressions (`template.rs`, `expr.rs`), a UI-friendly graph view (`view.rs`). No I/O, no async. | everything else |
+| `forge-grants` | Pure access-grant logic (docs/design/access-grants.md): the request object and its digest (`request.rs`), lexical Windows path parsing (`path.rs`), the path policy and risk levels with the reference folders as input (`policy.rs`), durations and caps (`limits.rs`), the HMAC of the helper channel (`channel.rs`), text sanitising (`text.rs`). No I/O, no clock reads. | everything else |
 | `forge-engine` | The runtime: runs and the scheduler, task/agent execution, the Claude Code runtime, projects/roles/worktrees, Prime and overseer chats, questions, events, triggers, pages, knowledge base, file persistence. No HTTP. | axum, the server |
 | `forge-server` | HTTP API (axum) with SSE streams, auth, the MCP endpoints agents call back into, public page/webhook endpoints, self-deploy support. Thin: it validates, authorizes and calls into the engine. | the CLI |
 | `forge-app` | The `forge` CLI (clap): `serve`, `run`, `validate`, `user`, `deploy-stage`. Builds `EngineConfig` and `ServerOptions` from flags. `build.rs` embeds the git commit. | |

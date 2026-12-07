@@ -774,6 +774,7 @@ Repository layout:
 ```
 crates/
   forge-pipeline/  specs, wires, {{ }} templates and expressions, graph validation
+  forge-grants/    access grants: request types, path policy, limits, helper channel MAC (pure)
   forge-engine/    scheduler, task/agent execution, Claude Code runtime, projects, roles/workers,
                    worktrees, Prime/overseer chats, questions, events, triggers, pages,
                    knowledge base, backlogs, insights, persistence

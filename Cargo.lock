@@ -982,6 +982,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-grants"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hmac",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "forge-pipeline"
 version = "0.1.0"
 dependencies = [

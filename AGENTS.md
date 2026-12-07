@@ -20,9 +20,11 @@ don't rename them, and never write "instance" in user- or agent-facing text.
 
 ## Crates (dependency direction: left is depended on by right)
 
-`forge-pipeline` <- `forge-engine` <- `forge-server` <- `forge-app`, plus `ui/` and `extensions/vscode/`.
+`forge-pipeline` <- `forge-engine` <- `forge-server` <- `forge-app`, plus `ui/` and `extensions/vscode/`. `forge-grants` (pure) <- `forge-engine`.
 
 - `crates/forge-pipeline`: the pipeline language (spec, graph, expressions, templates, validation, wire/view types). Pure: no I/O.
+- `crates/forge-grants`: access grants (docs/design/access-grants.md): request types, digest, path policy and risk levels, limits, the
+  helper channel MAC. Pure: no I/O, no clock reads; shared by Forge and the desktop grant helper, so it depends on nothing of Forge.
 - `crates/forge-engine`: runs, runtimes, worktrees, stores, questions, knowledge, triggers, overseer, Prime chat.
 - `crates/forge-server`: HTTP API, auth, MCP endpoints, pages, deploy; wraps the engine.
 - `crates/forge-app`: the `forge` binary (`main.rs`): wiring, CLI, serving.
