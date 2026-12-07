@@ -9,10 +9,11 @@ import { Markdown } from "./Markdown";
 import { backlogHref } from "../util/routes";
 import { workerLabel } from "../util/agents";
 import { useDraft } from "../state/useDraft";
-import { useImageUploads } from "../state/useImageUploads";
-import { nextImageLabel } from "../util/images";
-import { dragHasFiles, droppedImages, pastedImages } from "../util/imagePaste";
+import { useAttachments } from "../state/useAttachments";
+import { dragHasFiles } from "../util/imagePaste";
+import { droppedFiles, pastedFiles } from "../util/attachments";
 import { AttachButton, ImageThumbs } from "./ImageThumbs";
+import { AttachmentChips } from "./AttachmentChips";
 import "./question.css";
 
 /** Who asked, for people: `Prime`, `worker coder (<node>)` / `worker coder@coder/x (<node>)` (a role's worker in the main workspace / a worktree), `agent <node>`, `backlog:<backlog>/<item>`. */
@@ -102,17 +103,18 @@ export function QuestionDialog({
 function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase; canAnswer: boolean }) {
   const [choices, setChoices] = useState<string[]>([]);
   const [other, setOther] = useState(false);
-  // The free-text answer works like the chat composer: pasted, dropped or picked images are
-  // uploaded to the chat images of the question's project (or the overseer's) and the text
-  // refers to them as [image-1]. Runs without a project have nowhere to keep images.
+  // The free-text answer works like the chat composer: pasted, dropped or picked files are
+  // uploaded to the question's project (or the overseer's): images as chat images, other files
+  // as attachments; the text refers to them as [image-1] / [file-1]. Runs without a project
+  // have nowhere to keep them.
   const draft = useDraft(`${q.project ?? ""}/${q.id}`);
-  const { text, labelsRef } = draft;
+  const { text } = draft;
   const [dismissing, setDismissing] = useState(false);
   const [why, setWhy] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const imageChat = q.project && q.allow_free_text ? q.project : "";
-  const uploads = useImageUploads(imageChat, setErr);
+  const uploads = useAttachments(imageChat, draft, setErr);
   const [dragging, setDragging] = useState(false);
   const hasOptions = q.options.length > 0;
 
@@ -133,40 +135,31 @@ function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase;
   const textOpen = q.allow_free_text && (!hasOptions || other);
   const freeText = textOpen ? text.trim() : "";
   const canAttach = textOpen && imageChat !== "" && canAnswer && !busy;
-  const images = textOpen ? uploads.ready : [];
+  const images = textOpen ? uploads.ready.images : [];
+  const files = textOpen ? uploads.ready.files : [];
   const pendingImages = textOpen && (uploads.uploading || uploads.hasError);
-  const ready = (choices.length > 0 || freeText !== "" || images.length > 0) && !pendingImages;
+  const ready = (choices.length > 0 || freeText !== "" || images.length > 0 || files.length > 0) && !pendingImages;
 
-  const addImage = (blob: Blob) => {
-    const label = nextImageLabel(labelsRef.current);
-    if (!uploads.add(blob, label)) return;
-    labelsRef.current = [...labelsRef.current, label];
-    draft.insertMarker(label);
-  };
-  const removeImage = (label: string) => {
-    uploads.remove(label);
-    draft.removeMarker(label);
-  };
   const onPaste = (e: React.ClipboardEvent) => {
     if (!canAttach) return;
-    const imgs = pastedImages(e.clipboardData);
-    if (imgs.length === 0) return;
+    const picked = pastedFiles(e.clipboardData);
+    if (picked.length === 0) return;
     e.preventDefault();
     draft.readSelection();
-    imgs.forEach(addImage);
+    uploads.add(picked);
   };
   const onDrop = (e: React.DragEvent) => {
     setDragging(false);
     if (!canAttach) return;
-    const files = droppedImages(e.dataTransfer);
+    const files = droppedFiles(e.dataTransfer);
     if (files.length === 0) return;
     e.preventDefault();
     draft.readSelection();
-    files.forEach(addImage);
+    uploads.add(files);
   };
   const onPick = (files: File[]) => {
     draft.prepareAttach();
-    files.forEach(addImage);
+    uploads.add(files);
   };
 
   const run = async (fn: () => Promise<unknown>) => {
@@ -180,7 +173,7 @@ function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase;
       setBusy(false);
     }
   };
-  const submit = () => run(() => api.answerQuestion(base, q.id, { choices, ...(freeText ? { text: freeText } : {}), ...(images.length > 0 ? { images } : {}) }));
+  const submit = () => run(() => api.answerQuestion(base, q.id, { choices, ...(freeText ? { text: freeText } : {}), ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}) }));
   const dismiss = () => run(() => api.dismissQuestion(base, q.id, why.trim()));
 
   const canSubmit = canAnswer && !busy && ready;
@@ -264,14 +257,15 @@ function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase;
             onDragLeave={() => setDragging(false)}
             onDrop={onDrop}
           >
-            <ImageThumbs images={uploads.images} onRemove={removeImage} />
+            <ImageThumbs images={uploads.images} onRemove={uploads.remove} />
+            <AttachmentChips files={uploads.files} onRemove={uploads.remove} />
             <div className="q-answer-row">
               <textarea
                 ref={draft.ref}
                 className="q-other"
                 rows={3}
                 autoFocus={!hasOptions}
-                placeholder={(hasOptions ? "Your own answer" : "Your answer") + (imageChat ? " (paste or drop images)" : "")}
+                placeholder={(hasOptions ? "Your own answer" : "Your answer") + (imageChat ? " (paste or drop files)" : "")}
                 value={text}
                 onChange={draft.onChange}
                 onSelect={draft.readSelection}

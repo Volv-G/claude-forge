@@ -2,11 +2,12 @@ import { chatImagePath } from "../api/client";
 import type { LogEntry } from "../api/types";
 import { fmtTime } from "../util/format";
 import { Markdown } from "./Markdown";
+import { SentFileChips } from "./AttachmentChips";
 import "./question.css";
 
 type QuestionLog = Extract<LogEntry, { kind: "question" }>;
 
-/** Transcript record of a question and how it ended (answered, dismissed, cancelled), with the answer's images (`chatId`: whose chat images they are). */
+/** Transcript record of a question and how it ended (answered, dismissed, cancelled), with the answer's images and files (`chatId`: whose chat images and attachments they are). */
 export function QuestionEntry({ entry, chatId }: { entry: QuestionLog; chatId: string }) {
   const label = entry.status === "answered" ? "answered" : entry.status === "dismissed" ? "dismissed" : "cancelled";
   const images = entry.images ?? [];
@@ -35,6 +36,7 @@ export function QuestionEntry({ entry, chatId }: { entry: QuestionLog; chatId: s
           ))}
         </div>
       )}
+      <SentFileChips chatId={chatId} files={entry.files ?? []} />
       {entry.status === "cancelled" && <div className="muted small">The asker gave up before an answer.</div>}
     </div>
   );

@@ -59,6 +59,8 @@ import type {
   Me,
   Role,
   ApiTokenInfo,
+  AttachmentItem,
+  AttachmentList,
   CreatedApiToken,
   VscodeExtensionInfo,
   HoldView,
@@ -217,6 +219,8 @@ export const api = {
       worktree_cleanup?: string[];
       /** "" clears (the default: never). */
       human_review?: ReviewPolicy | "";
+      /** Admin only: attachment limits and type lists (only the given fields change). */
+      attachments?: Partial<import("../util/attachments").AttachmentLimits>;
     },
   ) =>
     request<Project>("PATCH", `api/projects/${enc(id)}`, patch),
@@ -351,11 +355,17 @@ export const api = {
   regenerateTriggerSecret: (id: string, tid: string) => request<{ trigger: Trigger }>("POST", `api/projects/${enc(id)}/triggers/${enc(tid)}/secret`),
   triggerHistory: (id: string, tid: string) => request<{ history: TriggerHistoryEntry[] }>("GET", `api/projects/${enc(id)}/triggers/${enc(tid)}/history?limit=100`),
   chat: (id: string) => request<{ seq: number; entries: LogEntry[]; status: ChatStatus }>("GET", `${chatRoot(id)}/chat`),
-  sendChat: (id: string, text: string, images?: Array<{ label: string; file: string }>) =>
-    request<{ ok: boolean; queued: boolean; steered: boolean }>("POST", `${chatRoot(id)}/chat`, images?.length ? { text, images } : { text }),
+  sendChat: (id: string, text: string, images?: Array<{ label: string; file: string }>, files?: Array<{ label: string; id: string }>) =>
+    request<{ ok: boolean; queued: boolean; steered: boolean }>("POST", `${chatRoot(id)}/chat`, { text, ...(images?.length ? { images } : {}), ...(files?.length ? { files } : {}) }),
   /** Upload an image for the chat (raw bytes); `url` is relative (`api/...`). */
   uploadChatImage: (id: string, image: Blob) =>
     request<{ file: string; media_type: string; url: string }>("POST", `${chatRoot(id)}/chat/images`, image),
+  /** Upload a file to a chat's attachments (raw bytes; the name's extension and the content decide the type). */
+  uploadAttachment: (id: string, file: File) =>
+    request<AttachmentItem>("POST", `${attachmentsRoot(id)}?name=${enc(file.name)}`, file.type ? file : new Blob([file], { type: "application/octet-stream" })),
+  /** The attachments of a project (or the overseer), where they are stored and the limits. */
+  attachments: (id: string) => request<AttachmentList>("GET", attachmentsRoot(id)),
+  deleteAttachment: (id: string, attachment: string) => request<{ ok: boolean }>("DELETE", `${attachmentsRoot(id)}/${enc(attachment)}`),
   stopChat: (id: string) => request<{ ok: boolean }>("POST", `${chatRoot(id)}/chat/stop`),
   resetChat: (id: string) => request<{ ok: boolean }>("POST", `${chatRoot(id)}/chat/reset`),
   /** Compact the agent's Claude Code session (only when idle); `instructions` = optional one-line focus. */
@@ -392,6 +402,16 @@ export const OVERSEER_ID = "_overseer";
 /** Root of a chat's endpoints: `api/projects/<id>`, or `api/overseer` for the overseer's chat. */
 function chatRoot(id: string): string {
   return id === OVERSEER_ID ? "api/overseer" : `api/projects/${enc(id)}`;
+}
+
+/** Root of a chat's attachments: `api/projects/<id>/attachments`, or `api/overseer/attachments`. */
+export function attachmentsRoot(id: string): string {
+  return `${chatRoot(id)}/attachments`;
+}
+
+/** Download (or, with `inline`, preview: text and PDF only) URL of an attachment (relative). */
+export function attachmentUrl(id: string, attachment: string, inline = false): string {
+  return `${attachmentsRoot(id)}/${enc(attachment)}${inline ? "?inline=1" : ""}`;
 }
 
 /** Where chat images are served from (relative URL). */

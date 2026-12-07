@@ -43,6 +43,8 @@ export interface Project {
   library?: { pins?: Record<string, number> };
   /** The project's human review policy (unset: never). */
   human_review?: ReviewPolicy | null;
+  /** File attachment limits and type lists (absent while at the defaults). */
+  attachments?: import("../../util/attachments").AttachmentLimits;
 }
 
 export interface ProjectSummary {

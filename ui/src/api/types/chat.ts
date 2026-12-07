@@ -10,6 +10,41 @@ export interface ChatImage {
   media_type: string;
 }
 
+/** A file attached to a chat message or an answer; the text refers to it as `[file-1]`. A snapshot of the stored attachment (it may have been deleted since). */
+export interface ChatFile {
+  label: string;
+  /** The attachment id (`api/.../attachments/<id>`). */
+  id: string;
+  name: string;
+  size: number;
+  media_type: string;
+}
+
+/** A stored attachment of a project (or the overseer), as `GET .../attachments` lists it. */
+export interface AttachmentItem {
+  id: string;
+  /** The original file name. */
+  name: string;
+  /** The sanitised name on disk (inside `<dir>/<id>/`). */
+  stored: string;
+  size: number;
+  media_type: string;
+  kind: import("../../util/attachments").FileKind;
+  uploaded_by: string;
+  uploaded_at: string;
+  sent_at?: string;
+  /** Relative download URL (`api/...`). */
+  url: string;
+}
+
+/** `GET .../attachments`: where they are stored, their total and the limits. */
+export interface AttachmentList {
+  dir: string;
+  total_bytes: number;
+  limits: import("../../util/attachments").AttachmentLimits;
+  items: AttachmentItem[];
+}
+
 /** One selected range of a code question; lines are 1-based and inclusive. */
 export interface CodeRange {
   start_line: number;

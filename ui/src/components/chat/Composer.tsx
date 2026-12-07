@@ -3,12 +3,13 @@ import { api } from "../../api/client";
 import type { ChatStatus } from "../../api/types";
 import { useAction } from "../../state/useAction";
 import { useDraft } from "../../state/useDraft";
-import { useImageUploads } from "../../state/useImageUploads";
+import { useAttachments } from "../../state/useAttachments";
 import { useIsMobile } from "../../util/mobile";
-import { nextImageLabel } from "../../util/images";
-import { dragHasFiles, droppedImages, pastedImages } from "../../util/imagePaste";
+import { dragHasFiles } from "../../util/imagePaste";
+import { droppedFiles, pastedFiles } from "../../util/attachments";
 import type { ChatTarget } from "../../util/chatTarget";
 import { AttachButton, ImageThumbs } from "../ImageThumbs";
+import { AttachmentChips } from "../AttachmentChips";
 
 export function Composer({
   target,
@@ -28,59 +29,47 @@ export function Composer({
   const who = target.who;
   const archived = target.archived;
   const draft = useDraft(projectId);
-  const { text, ref, labelsRef } = draft;
+  const { text, ref } = draft;
   const [err, setErr] = useState<string | null>(null);
-  const uploads = useImageUploads(projectId, setErr);
-  const { images, uploading, hasError, ready } = uploads;
+  const uploads = useAttachments(projectId, draft, setErr);
+  const { images, files, uploading, hasError, ready } = uploads;
   const { working: sending, run } = useAction(setErr);
   const [dragging, setDragging] = useState(false);
   const mobile = useIsMobile();
 
   useEffect(() => setErr(null), [projectId]);
 
-  const addImage = (blob: Blob) => {
-    const label = nextImageLabel(labelsRef.current);
-    if (!uploads.add(blob, label)) return;
-    labelsRef.current = [...labelsRef.current, label];
-    draft.insertMarker(label);
-  };
-
   quoteRef.current = canChat && !archived ? draft.quote : null;
   useEffect(() => () => void (quoteRef.current = null), [quoteRef]);
 
-  const removeImage = (label: string) => {
-    uploads.remove(label);
-    draft.removeMarker(label);
-  };
-
   const onPaste = (e: React.ClipboardEvent) => {
-    const imgs = pastedImages(e.clipboardData);
-    if (imgs.length === 0) return;
+    const picked = pastedFiles(e.clipboardData);
+    if (picked.length === 0) return;
     e.preventDefault();
     draft.readSelection();
-    imgs.forEach(addImage);
+    uploads.add(picked);
   };
 
   const onPick = (files: File[]) => {
     draft.prepareAttach();
-    files.forEach(addImage);
+    uploads.add(files);
   };
 
   const onDrop = (e: React.DragEvent) => {
     setDragging(false);
-    const files = droppedImages(e.dataTransfer);
+    const files = droppedFiles(e.dataTransfer);
     if (files.length === 0) return;
     e.preventDefault();
     draft.readSelection();
-    files.forEach(addImage);
+    uploads.add(files);
   };
 
-  const canSend = (!!text.trim() || ready.length > 0) && !sending && !uploading && !hasError;
+  const canSend = (!!text.trim() || !uploads.empty) && !sending && !uploading && !hasError;
 
   const send = async () => {
     const t = text.trim();
     if (!canSend) return;
-    await run(() => api.sendChat(projectId, t, ready), {
+    await run(() => api.sendChat(projectId, t, ready.images, ready.files), {
       after: () => {
         draft.clear();
         uploads.clear();
@@ -116,7 +105,8 @@ export function Composer({
       onDrop={onDrop}
     >
       {err && <div className="callout error">{err}</div>}
-      <ImageThumbs images={images} onRemove={removeImage} />
+      <ImageThumbs images={images} onRemove={uploads.remove} />
+      <AttachmentChips files={files} onRemove={uploads.remove} />
       <div className="chat-composer-row">
         <textarea
           ref={ref}
@@ -129,7 +119,7 @@ export function Composer({
                 : `Message ${who}…`
               : status?.busy
                 ? `${who} is working — your message will be delivered into the current turn…`
-                : `Message ${who}…  (Enter to send, Shift+Enter for a new line; paste or drop images)`
+                : `Message ${who}…  (Enter to send, Shift+Enter for a new line; paste or drop files)`
           }
           onChange={draft.onChange}
           onSelect={draft.readSelection}
@@ -142,7 +132,7 @@ export function Composer({
           }}
         />
         <AttachButton onFiles={onPick} />
-        <button className="btn primary" disabled={!canSend} title={uploading ? "Waiting for the images to upload" : hasError ? "Remove the failed image first" : undefined} onClick={() => void send()}>
+        <button className="btn primary" disabled={!canSend} title={uploading ? "Waiting for the attachments to upload" : hasError ? "Remove the failed attachment first" : undefined} onClick={() => void send()}>
           {sending ? "…" : status?.busy ? "Steer" : "Send"}
         </button>
       </div>

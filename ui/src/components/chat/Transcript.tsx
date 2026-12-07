@@ -14,6 +14,7 @@ import { StatusPill } from "../common";
 import { Stamp, ToolTime } from "../Stamp";
 import { Markdown } from "../Markdown";
 import { QuestionEntry } from "../QuestionEntry";
+import { SentFileChips } from "../AttachmentChips";
 import { ChatPinsContext, PinMark } from "./ChatPins";
 import { CodeQuote } from "./CodeQuote";
 
@@ -254,6 +255,7 @@ function Entry({
             <PinMark seq={entry.seq} />
             {entry.context && <CodeQuote context={entry.context} />}
             <UserText text={entry.text} images={entry.images ?? []} projectId={target.id} />
+            <SentFileChips chatId={target.id} files={entry.files ?? []} />
           </div>
         </div>
       );

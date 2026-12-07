@@ -18,6 +18,7 @@ import { ProjectReviewPolicy } from "./ProjectReviewPolicy";
 import { ModelsSection } from "./ModelsSection";
 import { ToolchainSection } from "./ToolchainSection";
 import { ImprovementsSection } from "./ImprovementsSection";
+import { AttachmentsSection } from "./AttachmentsSection";
 import type { ChatStatus, ProjectDetail } from "../../api/types";
 
 export function ProjectDetails({
@@ -102,6 +103,8 @@ export function ProjectDetails({
       <ToolchainSection projectId={p.id} refreshKey={JSON.stringify(p.toolchain ?? null)} />
 
       <ImprovementsSection projectId={p.id} />
+
+      <AttachmentsSection chatId={p.id} canView={canManage} canEditSettings={can("admin")} onChanged={onChanged} />
 
       <div className="pdetail-section">
         <div className="pdetail-h">
