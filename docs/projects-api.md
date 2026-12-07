@@ -471,7 +471,7 @@ event in its project.
 
 ```
 Project.toolchain = {
-  commands?: { build?, test?, lint?, format?, typecheck? };  // absent = auto-detect, "" = none, else a bash command
+  commands?: { build?, test?, test_full?, lint?, format?, typecheck? };  // absent = auto-detect, "" = none, else a bash command
   env?: { NAME: template };          // every run of the project ({{ worktree.* }}; FORGE_* reserved); worktree_env wins
   test_wrapper?: string;             // must contain {{ command }}; wraps build and test (settings or detected)
 }
@@ -486,10 +486,17 @@ PATCH  /api/projects/{id} also takes toolchain: {commands?: {<key>: string | nul
 Detection is deterministic (no agent, no process): the repository root's files decide the first matching ecosystem
 (cargo, package.json with npm/pnpm/yarn, python with uv/poetry, go, dotnet, gradle, maven, make); the table is in
 docs/design/pipeline-library.md 3.3. Every node of a project run gets `FORGE_CMD_BUILD`, `FORGE_CMD_TEST`,
-`FORGE_CMD_LINT`, `FORGE_CMD_FORMAT`, `FORGE_CMD_TYPECHECK` (empty when none), `FORGE_TOOLCHAIN` (the ecosystem, or
+`FORGE_CMD_TEST_FULL`, `FORGE_CMD_LINT`, `FORGE_CMD_FORMAT`, `FORGE_CMD_TYPECHECK` (empty when none), `FORGE_TOOLCHAIN` (the ecosystem, or
 `settings`) and `toolchain.env`, computed for the run's final folder (worktree or workspace); the root execution's
 log gets one `toolchain: …` line. MCP (Prime): `get_toolchain {}` (the same object); `update_project {toolchain}`
 returns `effective_toolchain`.
+
+`test` is what a loop runs every round, ideally only what the change touches (for example `bash scripts/test-changed.sh`,
+which selects tests from the git diff); `test_full` is the complete suite, run once at the end. The detector never fills
+`test_full`; unset, it equals `test` (the loop then runs one command). The `test_wrapper` wraps `test_full` too. The built-in
+`dev-loop` runs `test_full` (its input `full_test_command` wins, then `FORGE_CMD_TEST_FULL`, then the test command) as the final
+`full_tests` task once the reviewer approved and build and tests are green, before the human review; a failure loops back into
+the coder like a test failure (output `full_tests` holds its report). It is skipped when it equals the round's test command.
 
 MCP (Prime): `list_pipelines {scope?, kind?}` -> `{pipelines: PipelineEntry[]}` (this project's view);
 `get_pipeline {name: <ref>}` -> `{name, yaml, problems, scope, version, canonical, shadows, owner?, latest?,

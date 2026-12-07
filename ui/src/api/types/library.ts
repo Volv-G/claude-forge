@@ -70,7 +70,7 @@ export interface ToolchainSettings {
   test_wrapper?: string;
 }
 
-export type ToolchainKey = "build" | "test" | "lint" | "format" | "typecheck";
+export type ToolchainKey = "build" | "test" | "test_full" | "lint" | "format" | "typecheck";
 
 export interface EffectiveCommand {
   key: ToolchainKey;

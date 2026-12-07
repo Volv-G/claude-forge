@@ -12,6 +12,12 @@ description: >
   build. An agent only picks the test command when neither gives one; with no
   build and no lint command the build step is skipped.
   Then, if the human review policy asks for it (`human_review`, else the
+  Every round runs the (ideally changed-only) test command; once the reviewer
+  approved and build and tests are green, a final `full_tests` step runs the
+  complete suite once (input `full_test_command`, else FORGE_CMD_TEST_FULL, else
+  the test command; skipped when it is the command the round already ran). Its
+  failure loops back into the coder like a test failure, and the next rounds
+  run the changed-only tests again until green, then the full suite again.
   backlog's or the project's; default never), a person reviews the change (in
   VS Code or Forge): their requested changes loop back into the coder like the
   other feedback, with a fresh agent budget.
@@ -25,6 +31,10 @@ inputs:
     type: string
     description: "Optional shell command (bash) that compiles the project and exits 0 on success (e.g. `cargo build --workspace --tests`, `npm run build`); empty = the project's toolchain build command, else no separate build step"
     default: ""
+  - name: full_test_command
+    type: string
+    description: "Shell command (bash) for the complete test suite, run once after the review approved and build and tests are green; empty = FORGE_CMD_TEST_FULL, else the test command (then the step is skipped, the round already ran it)"
+    default: ""
   - name: human_review
     type: string
     description: "Human review of the change once it is approved and green: always | until_waived | never; empty = inherit (the backlog's, then the project's setting; default never)"
@@ -34,13 +44,15 @@ nodes:
     display_name: "build & test commands"
     task:
       shell: bash
-      env: { TEST_IN: "{{ inputs.test }}", BUILD_IN: "{{ inputs.build }}" }
+      env: { TEST_IN: "{{ inputs.test }}", BUILD_IN: "{{ inputs.build }}", FULL_IN: "{{ inputs.full }}" }
       script: |
         blank() { [ -z "$(printf '%s' "$1" | tr -d '[:space:]')" ]; }
         t="$TEST_IN"; if blank "$t"; then t="${FORGE_CMD_TEST:-}"; fi
         b="$BUILD_IN"; if blank "$b"; then b="${FORGE_CMD_BUILD:-}"; fi
         printf '%s' "$t" > "$FORGE_OUTPUT_TEST"
         printf '%s' "$b" > "$FORGE_OUTPUT_BUILD"
+        f="$FULL_IN"; if blank "$f"; then f="${FORGE_CMD_TEST_FULL:-}"; fi
+        printf '%s' "$f" > "$FORGE_OUTPUT_FULL"
         printf '%s' "${FORGE_CMD_LINT:-}" > "$FORGE_OUTPUT_LINT"
         if blank "${FORGE_CMD_TYPECHECK:-}"; then
           printf '%s' 'for example `cargo check -p <crate>`, or a type check of the package you touched' > "$FORGE_OUTPUT_CHECKS"
@@ -54,9 +66,11 @@ nodes:
     inputs:
       test: { from: pipeline.test_command, required: false, default: "" }
       build: { from: pipeline.build_command, required: false, default: "" }
+      full: { from: pipeline.full_test_command, required: false, default: "" }
     outputs:
       - { name: test, type: string }
       - { name: build, type: string }
+      - { name: full, type: string }
       - { name: lint, type: string }
       - { name: checks, type: string }
       - { name: format, type: string }
@@ -99,6 +113,7 @@ nodes:
       review: needs_fix.comments
       build: build_red.report
       tests: tests_red.report
+      full: full_red.report
       human: human.feedback
   code:
     agent:
@@ -109,7 +124,8 @@ nodes:
         {{ inputs.feedback }}
         If the input is from `start`, it is the task itself: implement it. Otherwise it is
         feedback from the reviewer (`review`), the build (`build`, the tail of its output), the
-        test run (`tests`, the tail of its output) or a person who reviewed the change (`human`):
+        test run (`tests`, the tail of its output), the final full test suite (`full`, the tail of its
+        output) or a person who reviewed the change (`human`):
         address it (feedback from a person: address every point, and reply to each in your summary).
         Only write code. Do NOT run full builds or the test suite: the pipeline builds and runs the
         tests right after you finish and sends you any failure. At most run a fast check when you
@@ -250,6 +266,48 @@ nodes:
       green: tests_red.negative
     outputs:
       - { name: primary, type: boolean }
+  full_tests:
+    display_name: "full test suite"
+    task:
+      shell: bash
+      allow_failure: true
+      env: { FULL: "{{ inputs.full }}", ROUND: "{{ inputs.cmd }}" }
+      script: |
+        blank() { [ -z "$(printf '%s' "$1" | tr -d '[:space:]')" ]; }
+        trim() { printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
+        f="$FULL"; if blank "$f"; then f="$ROUND"; fi
+        if [ "$(trim "$f")" = "$(trim "$ROUND")" ]; then
+          echo true > "$FORGE_OUTPUT_PASSED"; echo "full test command is the round's test command, which already passed; skipped" > "$FORGE_OUTPUT_REPORT"; echo "skipped: the round already ran the full command"; exit 0
+        fi
+        mkdir -p "${USERPROFILE:-$HOME}/forge-test-logs"; out="${USERPROFILE:-$HOME}/forge-test-logs/$(date +%Y%m%d-%H%M%S)-full-$$.log"
+        ( eval "$f" ) > "$out" 2>&1
+        code=$?
+        if [ $code -eq 0 ]; then echo true > "$FORGE_OUTPUT_PASSED"; else echo false > "$FORGE_OUTPUT_PASSED"; fi
+        { echo "full test suite exit code $code; last lines of output:"; tail -n 120 "$out"; } > "$FORGE_OUTPUT_REPORT"
+        tail -n 30 "$out"
+        rm -f "$out"
+        exit $code
+    inputs:
+      full: commands.full
+      cmd: cmd.value
+      enabled: checks_ok.primary
+    outputs:
+      - { name: passed, type: boolean }
+      - { name: report, type: string }
+  full_red:
+    display_name: "full tests: red?"
+    if:
+      shell: bash
+      env: { PASSED: "{{ inputs.passed }}", REPORT: "{{ inputs.report }}" }
+      script: |
+        if [ "$PASSED" = "true" ]; then echo false > "$FORGE_OUTPUT_PRIMARY"; else echo true > "$FORGE_OUTPUT_PRIMARY"; fi
+        printf '%s' "$REPORT" > "$FORGE_OUTPUT_REPORT"
+    inputs:
+      passed: full_tests.passed
+      report: full_tests.report
+    outputs:
+      - { name: primary, type: boolean }
+      - { name: report, type: string }
   human:
     display_name: "human review"
     human_review:
@@ -260,7 +318,7 @@ nodes:
 
         Reviewer agent: {{ inputs.reviewer }}
     inputs:
-      enabled: checks_ok.primary
+      enabled: full_red.negative
       policy: { from: pipeline.human_review, required: false, default: "" }
       task: pipeline.task
       coder: code.result
@@ -281,3 +339,4 @@ output_values:
   review: review.comments
   build: build.report
   tests: tests.report
+  full_tests: full_tests.report

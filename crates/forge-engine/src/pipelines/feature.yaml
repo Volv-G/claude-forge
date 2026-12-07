@@ -10,6 +10,7 @@ inputs:
   - { name: human_review, type: string, default: "", description: "Human reviews of the design and of the change: always | until_waived | never; empty = inherit (the backlog's, then the project's setting; default never)" }
   - { name: approve_design, type: boolean, default: false, description: "Kept for compatibility: true = until_waived for the design review when human_review is empty" }
   - { name: test_command, type: string, optional: true, description: "Overrides dev-loop's own test command; unset = dev-loop's default" }
+  - { name: full_test_command, type: string, optional: true, description: "Overrides dev-loop's full test command (run once at the end); unset = dev-loop's default" }
 outputs:                                                  # typed, so backlog's success_when default (outputs.done) applies
   - { name: done, type: boolean }
   - { name: doc_path, type: string }
@@ -61,6 +62,7 @@ nodes:
     inputs:
       task: compose.task
       test_command: { from: pipeline.test_command, required: false }   # unset -> left out -> dev-loop's own default
+      full_test_command: { from: pipeline.full_test_command, required: false }
       # human_review isn't wired (older project copies of dev-loop don't have it): a review step
       # without its own policy inherits this run's `human_review` argument.
 output_values:

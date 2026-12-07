@@ -155,3 +155,33 @@ fn patches_merge_and_validate() {
     assert!(bad(json!({"commands": {"test": "x".repeat(MAX_COMMAND_CHARS + 1)}})).contains("too long"));
     assert!(bad(json!({"other": 1})).contains("unknown field"));
 }
+
+#[test]
+fn test_full_is_a_key_that_is_never_detected_and_gets_the_wrapper() {
+    assert!(COMMAND_KEYS.contains(&"test_full"));
+    let repo = Repo::new(&[("Cargo.toml", "")]);
+    assert!(detect(&repo.0).commands.get("test_full").is_none());
+    let t = apply_patch(&Toolchain::default(), &json!({"commands": {"lint": "x", "test_full": " cargo test --workspace ", "test": "cargo test -p a"}, "test_wrapper": "w {{ command }}"})).unwrap();
+    assert_eq!(
+        t.commands.keys().collect::<Vec<_>>(),
+        ["test", "test_full", "lint"]
+    );
+    assert_eq!(t.commands["test_full"], "cargo test --workspace");
+    let e = effective(&t, &repo.0, &json!({})).unwrap();
+    assert_eq!(e.command("test_full"), Some("w 'cargo test --workspace'"));
+    assert!(e.run_env().contains(&(
+        "FORGE_CMD_TEST_FULL".into(),
+        "w 'cargo test --workspace'".into()
+    )));
+    // Unset: no command, an empty FORGE_CMD_TEST_FULL (the pipelines then use `test`).
+    let e = effective(&Toolchain::default(), &repo.0, &json!({})).unwrap();
+    assert_eq!(e.command("test_full"), None);
+    assert!(e
+        .run_env()
+        .contains(&("FORGE_CMD_TEST_FULL".into(), String::new())));
+    assert!(apply_patch(
+        &Toolchain::default(),
+        &json!({"commands": {"test_full": 3}})
+    )
+    .is_err());
+}

@@ -125,7 +125,8 @@ The built-in **`dev-loop`** is the workhorse: the coder writes, then the
 reviewer and a deterministic build check the change in parallel, the tests run
 once the build is green, and review comments, build or test failures loop back
 into the same coder (same session, so it remembers) until the reviewer approves
-and build and tests pass on the same version:
+and build and tests pass on the same version, then runs the complete test suite once (the
+`full_tests` step; rounds only run the test command, ideally just the tests of what changed):
 
 ![The middle of a dev-loop run graph: the code node (worker coder, 2 activations) feeds review and build in parallel; build feeds the 'build: red?' check and then 'run tests'; the blue wires on the left are the loop back into the coder's feedback input](docs/images/dev-loop-run.png)
 
@@ -209,9 +210,11 @@ settings give the commands, and whatever is unset is detected from the repositor
 npm/pnpm/yarn, python with uv/poetry, go, dotnet, gradle, maven, make; a small deterministic
 detector, no agent). `dev-loop` (and `feature` through it) uses them when its `test_command` /
 `build_command` inputs are empty, runs the lint command after the build and tells the coder the
-typecheck and format commands. Every project run gets them as `FORGE_CMD_BUILD`, `FORGE_CMD_TEST`,
+typecheck and format commands. Every project run gets them as `FORGE_CMD_BUILD`, `FORGE_CMD_TEST`, `FORGE_CMD_TEST_FULL`,
 `FORGE_CMD_LINT`, `FORGE_CMD_FORMAT` and `FORGE_CMD_TYPECHECK`, so your own pipelines can use them
-too. Ask Prime, or patch the project:
+too. `test` is what `dev-loop` runs every round (for example `bash scripts/test-changed.sh`, which tests only what the
+diff touches); `test_full` is the complete suite, which it runs once at the end, before the human review, and a failure
+loops back into the coder (unset: same as `test`, one command). Ask Prime, or patch the project:
 
 ```bash
 curl -u admin -X PATCH http://127.0.0.1:7300/api/projects/demo-app -H 'Content-Type: application/json' \

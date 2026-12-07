@@ -71,7 +71,7 @@ Never make a lower crate depend on a higher one.
   (typed engine errors -> HTTP), `support.rs` (shared helpers, `ToolErr`).
 - Repo-root `docs/*.md` (outside that directory): design docs per subsystem (turns, events, worktrees, triggers, pages,
   knowledge, ...); `docs/design/` for larger designs. `ARCHITECTURE.md` at the root is the full overview.
-- `scripts/`: maintenance scripts; `screenshots.ps1` (with `screenshots/fake-claude.*`) regenerates `docs/images/`.
+- `scripts/`: maintenance scripts; `test-changed.sh` (tests only for what changed; `crates/forge-engine/tests/test_changed_script.rs`); `screenshots.ps1` (with `screenshots/fake-claude.*`) regenerates `docs/images/`.
 
 ## Testing
 
@@ -81,6 +81,11 @@ Never make a lower crate depend on a higher one.
   `dist/forge-vscode.vsix`).
 - Targeted runs while you work: `cargo test -p <crate> --test <file>` or `cargo test -p <crate> <name filter>`;
   `cargo check -p <crate>` for a fast compile check; `npm run typecheck` in `ui/`.
+- `bash scripts/test-changed.sh` runs only the tests of what changed against the merge-base with `main` (or `$FORGE_BASE`),
+  uncommitted files included: `cargo test -p` for each changed crate and the crates depending on it, `npm test` in `ui/` when
+  `ui/` changed; it falls back to the whole workspace when `Cargo.toml`/`Cargo.lock` changed or detection fails, and `--dry-run`
+  prints the choice. It is the intended `test` toolchain command; set `test_full` to the complete suite (`cargo test --workspace`),
+  which the dev-loop runs once at the end.
 - Docs-only changes need no build.
 
 ### Tests (convention)

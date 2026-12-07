@@ -321,7 +321,7 @@ steps inside loops). Declared outputs are read from files written to
 `{{ outputs.<name> }}` / `$FORGE_OUTPUT_<NAME>` (JSON-parsed when possible).
 
 **Toolchain env.** Every node of a project run (tasks and agents) gets the project's
-toolchain commands: `FORGE_CMD_BUILD`, `FORGE_CMD_TEST`, `FORGE_CMD_LINT`,
+toolchain commands: `FORGE_CMD_BUILD`, `FORGE_CMD_TEST`, `FORGE_CMD_TEST_FULL`, `FORGE_CMD_LINT`,
 `FORGE_CMD_FORMAT`, `FORGE_CMD_TYPECHECK` (empty when there is none),
 `FORGE_TOOLCHAIN` (the detected ecosystem, or `settings`) and the project's
 `toolchain.env`; worktree runs add `FORGE_WORKTREE*` and `worktree_env`, which wins

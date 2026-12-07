@@ -375,7 +375,7 @@ toolchain:
   test_wrapper: "bash scripts/run-slot.sh {{ command }}"
 ```
 
-- **`commands`**: the keys are `build`, `test`, `lint`, `format` and `typecheck`; unknown keys are refused. Each value is
+- **`commands`**: the keys are `build`, `test`, `test_full`, `lint`, `format` and `typecheck`; unknown keys are refused. Each value is
   at most 2000 chars.
 - **`env`**: follows the `worktree_env` rules (`validate_worktree_env`; values may use `{{ worktree.* }}`; `FORGE_*`
   names are reserved). It applies to **all** runs of the project, in the main workspace too. Where both set a variable,
@@ -428,7 +428,7 @@ matching ecosystem wins**, in this order:
   - `plan_run` stays free of side effects and does no detection; dry checks that only call `plan_run` don't pay for it.
   - Project-less runs get `None`.
 - **What nodes see.** `launch` appends to the run's `extra_env`:
-  - `FORGE_CMD_BUILD`, `FORGE_CMD_TEST`, `FORGE_CMD_LINT`, `FORGE_CMD_FORMAT`, `FORGE_CMD_TYPECHECK` (empty string when
+  - `FORGE_CMD_BUILD`, `FORGE_CMD_TEST`, `FORGE_CMD_TEST_FULL`, `FORGE_CMD_LINT`, `FORGE_CMD_FORMAT`, `FORGE_CMD_TYPECHECK` (empty string when
     none);
   - `FORGE_TOOLCHAIN` (the detected ecosystem, or `settings`);
   - the expanded `toolchain.env`, placed **before** the `worktree_env` entries, so those override it.
@@ -468,8 +468,17 @@ matching ecosystem wins**, in this order:
   3. With both empty, the task reports "no build or lint command; skipped" and passes (as today).
 - **`code` prompt**: "At most run a fast check: `{{ inputs.checks }}`" (today's wording when empty), and "run
   `$FORGE_CMD_FORMAT` before you finish if it is set".
-- **The contract is unchanged**: inputs `task`, `test_command`, `build_command`; outputs `done`, `rounds`, `review`,
-  `build`, `tests`. Project copies and `feature` stay valid (`subpipelines.md` §6).
+- **The contract only grows**: inputs `task`, `test_command`, `build_command` and the optional `full_test_command`; outputs `done`,
+  `rounds`, `review`, `build`, `tests` and `full_tests`. Project copies and `feature` stay valid (`subpipelines.md` §6).
+- **Changed-only rounds, one full run (`test_full`).**
+  - The `test` command is what every round runs, ideally only the tests of what changed (`scripts/test-changed.sh` does that
+    from the git diff); `test_full` is the complete suite and is never detected, so unset it equals `test`.
+  - `dev-loop`'s `commands` node resolves the full command: input `full_test_command`, else `FORGE_CMD_TEST_FULL`.
+    The `full_tests` task falls back to the round's test command and runs after `checks_ok` (reviewer approved, build and tests
+    green on the same version), before the `human` review step; `full_red` loops a failure back into `work` as `full` with the
+    output tail. The next round runs the changed-only tests again, then the full suite again.
+  - The step is skipped (it reports so and passes) when the full command equals the round's test command: that already ran.
+  - The `test_wrapper` wraps `test_full` like `test`.
 
 `feature.yaml` needs **no change**. `dev` leaves `test_command` unset when the caller does, so the child's `commands` node
 reads `FORGE_CMD_TEST` and `FORGE_CMD_BUILD` for the same project and worktree. `feature` deliberately doesn't wire

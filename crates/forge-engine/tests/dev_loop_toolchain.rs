@@ -182,3 +182,83 @@ async fn feature_passes_the_toolchain_to_its_dev_loop_child() {
     let log: Vec<String> = fx.engine.read_log(&child.id, "root").unwrap().into_iter().filter_map(|e| serde_json::to_value(&e.body).ok()?["text"].as_str().map(String::from)).collect();
     assert!(log.iter().any(|l| l.starts_with("toolchain: ") && l.contains("test = `exit 0` (setting)")), "{log:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_full_suite_runs_once_at_the_end_and_a_failure_loops_back_to_the_coder() {
+    // `test` runs every round; `test_full` fails the first time, then passes.
+    let fx = fixture(
+        "full",
+        json!({"commands": {"test": "touch -- round-test; exit 0", "test_full": "if [ -f full-ok ]; then exit 0; fi; touch full-ok; echo full suite broke; exit 4"}}),
+    );
+    let r = run(&fx, "dev-loop", json!({"task": "fix it"})).await;
+    assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
+    assert_eq!(r.outputs["rounds"], json!(2), "{}", dump(&r));
+    assert_eq!(
+        r.executions["work#2"].outputs["source"],
+        json!("full"),
+        "{}",
+        dump(&r)
+    );
+    let second = coder_prompts(&fx).remove(1);
+    assert!(
+        second.contains("full test suite exit code 4") && second.contains("full suite broke"),
+        "{second}"
+    );
+    // Once per approved, green round: the changed-only tests ran again in between.
+    assert_eq!(statuses(&r, "full_tests").len(), 2, "{}", dump(&r));
+    assert_eq!(statuses(&r, "tests").len(), 2, "{}", dump(&r));
+    assert_eq!(
+        r.outputs["full_tests"]
+            .as_str()
+            .map(|s| s.starts_with("full test suite exit code 0")),
+        Some(true),
+        "{}",
+        dump(&r)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_full_step_is_skipped_when_it_is_the_command_the_round_ran() {
+    let fx = fixture("fullskip", json!({"commands": {"test": "exit 0"}}));
+    let r = run(&fx, "dev-loop", json!({"task": "fix it"})).await;
+    assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
+    assert!(
+        r.outputs["full_tests"]
+            .as_str()
+            .unwrap()
+            .contains("skipped"),
+        "{}",
+        dump(&r)
+    );
+    // The same command spelled in test_full is skipped too.
+    let fx = fixture(
+        "fullskip2",
+        json!({"commands": {"test": "exit 0", "test_full": " exit 0 "}}),
+    );
+    let r = run(&fx, "dev-loop", json!({"task": "fix it"})).await;
+    assert!(
+        r.outputs["full_tests"]
+            .as_str()
+            .unwrap()
+            .contains("skipped"),
+        "{}",
+        dump(&r)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_full_test_command_input_wins_over_the_setting() {
+    let fx = fixture(
+        "fullinput",
+        json!({"commands": {"test": "exit 0", "test_full": "exit 9"}}),
+    );
+    let r = run(
+        &fx,
+        "dev-loop",
+        json!({"task": "fix it", "full_test_command": "touch -- full-by-input; exit 0"}),
+    )
+    .await;
+    assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
+    assert_eq!(r.outputs["rounds"], json!(1), "{}", dump(&r));
+    assert!(fx.ws.join("full-by-input").exists(), "{}", dump(&r));
+}

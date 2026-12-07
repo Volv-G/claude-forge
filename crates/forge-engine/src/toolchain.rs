@@ -11,7 +11,10 @@ use serde_json::Value;
 use std::path::Path;
 
 /// The command keys, in display order.
-pub const COMMAND_KEYS: [&str; 5] = ["build", "test", "lint", "format", "typecheck"];
+/// `test` is what a loop runs every round (ideally only what the change touches); `test_full` is
+/// the complete suite, run once at the end. The detector never fills `test_full`: unset, the
+/// pipelines use `test` for it.
+pub const COMMAND_KEYS: [&str; 6] = ["build", "test", "test_full", "lint", "format", "typecheck"];
 
 /// The longest command (and wrapper) text.
 pub const MAX_COMMAND_CHARS: usize = 2000;
@@ -356,7 +359,7 @@ pub fn effective(settings: &Toolchain, dir: &Path, scope: &Value) -> Result<Effe
                     None => (None, Source::None),
                 },
             };
-            let wrapper = settings.test_wrapper.as_deref().filter(|_| matches!(*key, "build" | "test"));
+            let wrapper = settings.test_wrapper.as_deref().filter(|_| matches!(*key, "build" | "test" | "test_full"));
             match (cmd, wrapper) {
                 (Some(c), Some(w)) => EffectiveCommand { key, command: Some(wrap(w, &c)), source, wrapped: true },
                 (c, _) => EffectiveCommand { key, command: c, source, wrapped: false },

@@ -120,7 +120,7 @@ impl ToolSet for ProjectTools {
                     "toolchain": {
                         "type": "object",
                         "properties": {
-                            "commands": {"type": "object", "properties": {"build": {"type": ["string", "null"]}, "test": {"type": ["string", "null"]}, "lint": {"type": ["string", "null"]}, "format": {"type": ["string", "null"]}, "typecheck": {"type": ["string", "null"]}}, "description": "bash commands; MERGED: a string sets one (\"\" = explicitly none), null removes it (back to auto-detect)"},
+                            "commands": {"type": "object", "properties": {"build": {"type": ["string", "null"]}, "test": {"type": ["string", "null"], "description": "what the loop runs every round (ideally only what the change touches)"}, "test_full": {"type": ["string", "null"], "description": "the complete suite, run once at the end; empty = same as test"}, "lint": {"type": ["string", "null"]}, "format": {"type": ["string", "null"]}, "typecheck": {"type": ["string", "null"]}}, "description": "bash commands; MERGED: a string sets one (\"\" = explicitly none), null removes it (back to auto-detect)"},
                             "env": {"type": "object", "additionalProperties": {"type": "string"}, "description": "env vars for every run of the project (values may use {{ worktree.* }}); REPLACES the map. worktree_env wins where both set a variable"},
                             "test_wrapper": s("wraps the build and test commands, e.g. `bash scripts/slot.sh {{ command }}` ({{ command }} becomes the single-quoted command); \"\" clears it"),
                         },
