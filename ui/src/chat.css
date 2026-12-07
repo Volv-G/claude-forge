@@ -1492,3 +1492,20 @@ a.tag.turn-chip {
 .role-workers [role="listitem"] > .worker-labels {
   margin: 2px 0 4px 16px;
 }
+
+/* count badge next to a nav label (e.g. active projects on "Projects") */
+.nav-badge {
+  margin-left: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

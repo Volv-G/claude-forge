@@ -208,6 +208,13 @@ percent escapes, `\`, trailing dots), else
 
 ```
 GET    /api/projects                         -> ProjectSummary[]            (viewer)
+GET    /api/activity                         -> { runs, workers, primes, overseer, paused_projects, archived_projects }  (any signed-in user)
+          what works right now (in memory, cheap): running runs {id, pipeline, label, project, project_name, paused},
+          busy workers {project, project_name, worker, place} and Primes mid-turn {project, project_name} of
+          unarchived projects, overseer: its turn is running (false below the prime role); paused_projects /
+          archived_projects: project ids. The UI polls it every 5 s for the top bar's activity dot and the
+          active-projects count on "Projects" (a project with a busy Prime, a running run or a busy worker,
+          neither paused nor archived).
 POST   /api/projects {name, description?, workspace?, resume?}  -> Project   (prime_role)
           resume: a Claude Code session id, found in the server account's ~/.claude/projects
           (or CLAUDE_CONFIG_DIR) and any --sessions-dir; admins may give a server path to a

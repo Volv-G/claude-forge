@@ -1,42 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api/client";
-import { activityItems, type Activity } from "../util/activity";
+import { useActivity } from "../state/activity";
+import { activityItems } from "../util/activity";
 import { navigate } from "../util/nav";
 
-const POLL_MS = 5000;
 const ICON = { run: "▶", worker: "⚙", prime: "◆", overseer: "◈" } as const;
-
-/** Polls the global activity snapshot, every 5 s and only while the tab is visible. */
-function useActivity(): Activity | null {
-  const [a, setA] = useState<Activity | null>(null);
-  useEffect(() => {
-    let alive = true;
-    let timer: ReturnType<typeof setInterval> | undefined;
-    const load = () => {
-      api.activity()
-        .then((v) => alive && setA(v))
-        .catch(() => {});
-    };
-    const start = () => {
-      if (timer || document.hidden) return;
-      load();
-      timer = setInterval(load, POLL_MS);
-    };
-    const stop = () => {
-      if (timer) clearInterval(timer);
-      timer = undefined;
-    };
-    const onVis = () => (document.hidden ? stop() : start());
-    start();
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      alive = false;
-      stop();
-      document.removeEventListener("visibilitychange", onVis);
-    };
-  }, []);
-  return a;
-}
 
 /** Top-bar dot: pulses with a count while anything works (dim when idle); click lists what, linking to each. */
 export function ActivityIndicator() {

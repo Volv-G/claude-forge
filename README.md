@@ -382,7 +382,7 @@ One agent above all projects, with its own chat and pins. It receives compact
 events from every project (runs finished or failed, questions, pauses), can
 look into any project, message its Prime, pause and resume projects, and
 triages questions: it answers what it can and passes the rest on to you with a
-note.
+note. A count on **Projects** (top bar and the overseer page) shows how many projects are working right now.
 
 > Anything that needs me today?
 

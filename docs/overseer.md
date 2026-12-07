@@ -55,7 +55,10 @@ dot + model, active runs, open/escalated questions, last activity, spend as
 information, paused/archived badges) with a ⋯ menu (open, pause/resume, stop Prime, new
 conversation, model / can-edit, archive) and a "New project" button. Live through
 `GET /api/overseer/events` (SSE: overseer chat events plus changed cards and
-questions). On phones a Chat | Projects toggle.
+questions). On phones a Chat | Projects toggle; its Projects tab, like the top bar's
+"Projects" entry (from `GET /api/activity`), shows how many projects are active right now
+(Prime working or queued, a run running, a worker busy; paused, archived and idle projects
+don't count), hidden at 0. The count is `countActiveProjects` in `ui/src/util/activity.ts`.
 
 API: `GET /api/overseer` (snapshot), `POST /api/overseer/chat` (+ `/stop`, `/reset`,
 `/images`, `GET /images/{file}`), `GET /api/overseer/events`,

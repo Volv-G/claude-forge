@@ -12,6 +12,8 @@ import { useAuth } from "../state/auth";
 import { useOverseerStream } from "../state/overseerState";
 import { useNow } from "../util/format";
 import { navigate } from "../util/nav";
+import { ActiveProjectsBadge } from "../components/ActiveProjectsBadge";
+import { cardWork, countActiveProjects } from "../util/activity";
 import { activityLabel, primeDot, primeLabel, questionSummary, spendLine } from "../util/overseer";
 import { clampPanelWidth } from "../util/panel";
 import { PanelResizer } from "../components/ui/PanelResizer";
@@ -170,6 +172,15 @@ export function OverseerPage({ msg = null }: { msg?: number | null }) {
   const active = useMemo(() => state.cards.filter((c) => !c.archived), [state.cards]);
   const archived = useMemo(() => state.cards.filter((c) => c.archived), [state.cards]);
   const waiting = state.questions.filter((q) => q.status === "open" && q.triage !== "overseer").length;
+  // Live from the overseer stream's cards: the "Projects" tab counts the projects working right now.
+  const working = useMemo(() => countActiveProjects(state.cards.map(cardWork)), [state.cards]);
+  const switchLabels: [React.ReactNode, React.ReactNode] = [
+    "Chat",
+    <>
+      Projects
+      <ActiveProjectsBadge count={working} />
+    </>,
+  ];
 
   if (!allowed) {
     return (
@@ -181,7 +192,7 @@ export function OverseerPage({ msg = null }: { msg?: number | null }) {
   return (
     <div className={`projects-page mv-${view}`} ref={page} style={panelWidth ? ({ "--pp-w": `${panelWidth}px` } as React.CSSProperties) : undefined}>
       <div className="chat-pane">
-        <ChatPanel target={OVERSEER_TARGET} chat={state} switcher={<ViewSwitch view={view} onChange={setView} labels={["Chat", "Projects"]} />} focusMsg={msg} />
+        <ChatPanel target={OVERSEER_TARGET} chat={state} switcher={<ViewSwitch view={view} onChange={setView} labels={switchLabels} />} focusMsg={msg} />
       </div>
       <PanelResizer page={page} width={panelWidth} onCommit={commitWidth} />
       <div className="projects-panel ov-panel">
@@ -192,7 +203,7 @@ export function OverseerPage({ msg = null }: { msg?: number | null }) {
           badges={waiting > 0 && <span className="tag tag-warn" title="Questions waiting for you">{waiting} question{waiting === 1 ? "" : "s"}</span>}
           actions={
             <>
-              <ViewSwitch view={view} onChange={setView} labels={["Chat", "Projects"]} />
+              <ViewSwitch view={view} onChange={setView} labels={switchLabels} />
               <button className="btn small" title="The overseer's own model and effort" onClick={() => setPickingOwn(true)}>
                 Overseer model{ownModel ? `: ${modelLabel(ownModel.model, ownModel.effort)}` : ""}
               </button>

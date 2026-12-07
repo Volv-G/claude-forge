@@ -17,6 +17,9 @@ import { KnowledgePage } from "./pages/KnowledgePage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { AgentView } from "./components/AgentView";
 import { ActivityIndicator } from "./components/ActivityIndicator";
+import { ActiveProjectsBadge } from "./components/ActiveProjectsBadge";
+import { useActivity } from "./state/activity";
+import { activityProjects, countActiveProjects } from "./util/activity";
 import { UserMenu } from "./components/UserMenu";
 import { UsageHoldBanner } from "./components/UsageHoldBanner";
 import { useUsageHold } from "./state/usageHold";
@@ -59,6 +62,11 @@ function HealthBadge({ state }: { state: { health: Health | null; down: boolean 
       v{health.version}{health.commit ? ` (${health.commit})` : ""} · {health.claude_bin ? "claude ✓" : "claude not found"}
     </span>
   );
+}
+
+/** Active projects on the "Projects" nav item, from the shared activity snapshot (the same poll as the activity dot). */
+function ProjectsNavBadge() {
+  return <ActiveProjectsBadge count={countActiveProjects(activityProjects(useActivity()))} />;
 }
 
 export function App() {
@@ -143,6 +151,7 @@ function Shell() {
             </a>
             <a className={`topnav-item ${section === "projects" ? "active" : ""}`} href="#/projects">
               Projects
+              <ProjectsNavBadge />
             </a>
             <a className={`topnav-item ${section === "runs" ? "active" : ""}`} href="#/runs">
               <Icon name="runs" size={16} /> Runs
