@@ -482,7 +482,7 @@ matching ecosystem wins**, in this order:
 
 `feature.yaml` needs **no change**. `dev` leaves `test_command` unset when the caller does, so the child's `commands` node
 reads `FORGE_CMD_TEST` and `FORGE_CMD_BUILD` for the same project and worktree. `feature` deliberately doesn't wire
-`build_command`, because a project copy of dev-loop without that input would break the contract.
+`build_command` or `full_test_command`, because a project copy of dev-loop without that input would break the contract.
 
 Other pipelines can opt in by reading `$FORGE_CMD_*` in their task scripts. This is documented in `docs/graph-model.md`.
 
