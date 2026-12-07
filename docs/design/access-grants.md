@@ -831,6 +831,13 @@ The user decided every open choice. These decisions are binding, and the rest of
 Each step is one commit with its tests and docs. Until step 5 is done no agent sees the tools (they appear only once a
 helper is paired, and pairing needs the UI of step 5).
 
+**Status:** steps 1–3 are built (`crates/forge-grants`, `crates/forge-engine/src/grants/` + `engine/grants.rs`,
+`crates/forge-server/src/grants_api.rs`; REST and MCP in `docs/projects-api.md`, events in `docs/events.md`). The
+helper (step 4), the UI (step 5) and the installation and migration (step 6) come in later rounds; their APIs (the
+helper endpoints, the report outcomes, the pairing route) are in place. Until a helper is paired, agents see no grant
+tools. With a key paired through the REST route but no helper polling, `request_access` answers "No grant helper is
+connected" and stores nothing.
+
 0. **Spikes S1–S7** on a scratch branch (not merged), written up here as "As built" notes; choices 4 and 7 are confirmed
    with their results.
 1. **`crates/forge-grants`**: types, lexical policy, classification (read/write lists, "above" rule), limits, digest,

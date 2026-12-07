@@ -678,6 +678,67 @@ MCP (Prime and overseer): `get_usage_hold {}` -> the HoldView (read-only). The o
 starts and a `[forge]` message when it ends. CLI: `forge serve --usage-limit-backoff <minutes>`
 (`FORGE_USAGE_LIMIT_BACKOFF`, default 30): the hold's length when the CLI's reset time can't be read.
 
+### Access grants (temporary file/folder access)
+
+See [design/access-grants.md](design/access-grants.md). Agents ask; only the desktop grant helper's dialog decides and
+applies. There is **no approve route and no approve tool**: Forge can make a request appear, deny it or ask for
+removal, never add access.
+
+```
+GET    /api/grants?status=&project=   -> {grants: [Grant], helper: HelperStatus, denylist: [{project?, path, until}]}   (operator)
+          status: pending | active | ended | an exact GrantStatus
+GET    /api/grants/audit?project=&since=  -> {records: [Record]}   Forge's audit, oldest first (operator)
+POST   /api/projects/{id}/grants      {path, mode?: "read"|"write", reason, minutes?} -> 201 {outcome: "requested", grant}
+          | 200 {outcome: "pending" | "auto_denied" | "already_accessible", grant?, message?}   (admin; requester = the user)
+          409 {code: "no_grant_helper"} while no helper polls
+POST   /api/grants/{id}/deny          -> Grant   (admin; 409 when not pending)
+POST   /api/grants/{id}/revoke        -> Grant   (operator; asks the helper to remove an active grant; 409 when not active)
+POST   /api/grants/denylist/clear     {project?} -> {cleared, denylist}   (admin)
+GET    /api/grant-helper              -> HelperStatus   (operator)
+POST   /api/grant-helper/pairing      -> {key, note}  a new 32-byte pairing key (hex), shown once. Only an admin's browser
+          session or the open-mode admin, always with X-Forge-Request; Basic and API tokens get 403
+DELETE /api/grant-helper/pairing      -> {unpaired, revoking}   (admin) tools disappear, pending requests are withdrawn, active
+          grants are asked to be revoked; the helper keeps its access to the channel until they are
+GET    /api/grant-helper/pending      helper only (MAC) -> {boot_id, server_time, pending: [GrantRequest] (≤50), revoke: [{id, trigger}], active: [id]}
+POST   /api/grant-helper/report       helper only (MAC) {id, digest, outcome, resolved_path?, duration_s?, risk?, detail?, trigger?}
+          -> {id, status}; 400 digest mismatch / invalid, 404, 409 transition does not fit (a refused `approved`: apply nothing)
+          outcome: approved | applied | denied | failed | revoked | cleaned | cleanup_incomplete
+
+HelperStatus = {paired, connected (verified poll within 30 s), retiring, last_poll_at?}
+GrantRequest = {id: "G<n>", created_at, requester: {kind: prime|overseer|exec|user, project?, run_id?, exec_id?, node?, role?,
+                worker?, user?}, access: {kind: fs_read|fs_write, path}, reason, ttl_s, scope: timed|run,
+                risk: normal|elevated|dangerous|forbidden, pending_until, resolved_path?}
+Grant = GrantRequest + {status, wait, risk_reasons?, detail?, decided_by?, decided_at?, duration_s?, helper_risk?, applied_at?,
+        expires_at?, revoke_requested?, revoked_by?, ended_at?, still_accessible?}
+GrantStatus = requested | auto_denied | withdrawn | unanswered | denied | approved | applied | failed | revoked | cleaned |
+              cleanup_incomplete
+Record = {at, id?, event: requested | auto_denied | withdrawn | unanswered | denied | approved | applied | failed |
+          revoke_requested | revoked | cleaned | cleanup_incomplete | still_accessible | denylist_cleared, ...}
+```
+
+The helper channel: every helper request carries `X-Grant-Nonce` (32 hex digits), `X-Grant-Time` (Unix seconds) and
+`X-Grant-Mac = hex(HMAC-SHA256(K, "helper\n" method "\n" path "\n" nonce "\n" time "\n" hex(sha256(body))))` with the
+full path (`/api/grant-helper/pending`); Forge accepts ±60 s and refuses a nonce seen in the last 2 minutes. Every
+response (also refusals) carries `X-Grant-Mac = hex(HMAC-SHA256(K, "forge\n" nonce "\n" status "\n" hex(sha256(body))))`.
+Requests that came through a reverse proxy are refused. The key is kept in `<data>/grants/helper.key`.
+
+MCP, on the Prime, overseer and agent (`/mcp-human`) surfaces, **listed only while a helper is paired**:
+
+```
+request_access {path, mode?: read|write, reason, minutes?, scope?: timed|run (agents only), wait?}
+access_status  {grant_id}
+release_access {grant_id}
+```
+
+The requester comes from the endpoint's token. `wait` defaults to true for agents (the call blocks until the request is
+settled, up to 30 minutes, and the node shows "waiting for you") and false for Prime and the overseer (the result
+arrives as a message `[forge] access G<n>: …`). Paired but no verified poll within 30 s: `request_access` answers
+"No grant helper is connected; …" and stores nothing. Forbidden paths are refused with the reason; an accessible path
+answers "Already accessible: no request needed." Limits: 3 pending per requester, 10 requests per project and hour,
+20 pending Forge-wide; two denials of a path in a project within 24 h refuse it for 24 h. Scope `run` lasts until the
+requesting execution ends (at most 2 h); a Forge restart revokes run-scoped grants and keeps timed ones. Events:
+`grant.*` ([events.md](events.md)).
+
 ### Human reviews
 
 See [design/human-review.md](design/human-review.md). A `human_review` pipeline step opens a review and waits

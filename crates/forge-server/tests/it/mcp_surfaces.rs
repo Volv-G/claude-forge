@@ -313,6 +313,34 @@ const HUMAN_TOOLS: &[&str] = &[
     "update_page_source",
 ];
 
+/// Added to every surface once a grant helper is paired (docs/design/access-grants.md section 9.1).
+const GRANT_TOOLS: &[&str] = &["request_access", "access_status", "release_access"];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grant_tools_appear_on_all_three_endpoints_once_a_helper_is_paired() {
+    let c = setup("mcp-grants", &[], ServerOptions::default());
+    let ws = c.data.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    c.engine.projects().create("Demo", None, &ws, None).unwrap();
+    let r = call(&c.app, "POST", "/api/grant-helper/pairing", &[("x-forge-request", "1")], None).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let with = |base: &[&str]| names(&base.iter().chain(GRANT_TOOLS).copied().collect::<Vec<_>>());
+    check_shapes(&c, "/mcp/demo", &c.chat.token("demo"), &with(PRIME_TOOLS), true).await;
+    check_shapes(&c, "/mcp/overseer", &c.chat.token(forge_engine::chat::OVERSEER_ID), &with(OVERSEER_TOOLS), false).await;
+    let yaml = "name: slow\nnodes:\n  wait:\n    task:\n      command: [\"powershell\", \"-NoProfile\", \"-Command\", \"Start-Sleep -Seconds 60\"]\n";
+    let run = c.engine.start_run(StartRunRequest { yaml: Some(yaml.into()), project: Some("demo".into()), ..Default::default() }).unwrap();
+    let exec_id = loop {
+        let r = c.engine.get_run(&run.id).unwrap();
+        if let Some(e) = r.executions.values().find(|e| e.kind != ExecKind::Pipeline) {
+            break e.id.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    check_shapes(&c, "/mcp-human", &c.engine.issue_exec_token(&run.id, &exec_id), &with(HUMAN_TOOLS), false).await;
+    let _ = c.engine.cancel_run(&run.id, "test");
+    let _ = std::fs::remove_dir_all(&c.data);
+}
+
 fn call_req(id: u64, name: &str, args: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}})
 }

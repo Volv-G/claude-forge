@@ -17,6 +17,7 @@ pub(crate) mod toolset;
 
 pub(crate) use rpc::ToolOut;
 pub(crate) use toolset::{Surface, ToolSet};
+#[cfg(test)]
 pub(crate) use defs::tool_list;
 #[cfg(test)]
 pub(crate) use defs::tool_names;

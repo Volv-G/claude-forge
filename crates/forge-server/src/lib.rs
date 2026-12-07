@@ -28,6 +28,7 @@ mod attachments_api;
 mod backlog_api;
 mod backlog_tools;
 mod error;
+mod grants_api;
 mod improvements_api;
 mod insights_api;
 mod knowledge_api;
@@ -158,6 +159,7 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         .merge(usage_api::routes())
         .merge(screenshot_api::routes())
         .merge(app_api::routes())
+        .merge(grants_api::routes())
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state.clone());
 
@@ -285,6 +287,15 @@ fn required_role(method: &Method, path: &str) -> Option<Role> {
         p if p == "/users" || p.starts_with("/users/") => Some(Role::Admin),
         // The overseer checks the prime role itself (it is admin-only by default, even to read).
         p if p == "/overseer" || p.starts_with("/overseer/") => Some(Role::Operator),
+        // Access grants (docs/design/access-grants.md): the helper's endpoints authenticate with the pairing key (MAC)
+        // in the handler; listing is for operators (decided choice 6); deny, the deny list, user requests and pairing
+        // are for admins; revoke (always safe) for operators.
+        "/grant-helper/pending" | "/grant-helper/report" => None,
+        "/grant-helper/pairing" => Some(Role::Admin),
+        "/grant-helper" => Some(Role::Operator),
+        p if (p == "/grants" || p.starts_with("/grants/")) && matches!(*method, Method::GET | Method::HEAD) => Some(Role::Operator),
+        p if p.starts_with("/grants/") && (p.ends_with("/deny") || p == "/grants/denylist/clear") => Some(Role::Admin),
+        p if p.starts_with("/projects/") && p.ends_with("/grants") => Some(Role::Admin),
         _ if matches!(*method, Method::GET | Method::HEAD) => Some(Role::Viewer),
         // Writes to the shared library and to project pipeline copies change what runs: admins only.
         p if p.starts_with("/library/") || (p.starts_with("/projects/") && p.contains("/pipelines/")) => Some(Role::Admin),

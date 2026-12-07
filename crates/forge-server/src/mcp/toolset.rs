@@ -56,11 +56,14 @@ mod tests {
         vec![
             ("prime", prime_surface(false)),
             ("prime with self-deploy", prime_surface(true)),
-            ("human", human_surface(false, false, false)),
-            ("human backlog item", human_surface(false, true, false)),
-            ("human investigator", human_surface(true, false, false)),
-            ("human optimizer", human_surface(false, false, true)),
+            ("prime with grants", super::super::defs::prime_surface_with(true, true)),
+            ("human", human_surface(false, false, false, false)),
+            ("human backlog item", human_surface(false, true, false, false)),
+            ("human investigator", human_surface(true, false, false, false)),
+            ("human optimizer", human_surface(false, false, true, false)),
+            ("human with grants", human_surface(false, false, false, true)),
             ("overseer", overseer_surface()),
+            ("overseer with grants", crate::overseer_api::overseer_surface_with(true)),
         ]
     }
 

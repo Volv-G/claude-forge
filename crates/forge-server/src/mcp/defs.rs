@@ -332,7 +332,13 @@ impl ToolSet for EventTools {
 }
 
 /// The tools of Prime's endpoint, in the order of `tools/list`.
+#[cfg(test)]
 pub(crate) fn prime_surface(self_deploy: bool) -> Surface {
+    prime_surface_with(self_deploy, false)
+}
+
+/// Prime's tools; the access-grant tools only while a grant helper is paired.
+pub(crate) fn prime_surface_with(self_deploy: bool, grants: bool) -> Surface {
     Surface::new(vec![
         Box::new(ProjectTools),
         Box::new(QuestionTools),
@@ -349,9 +355,11 @@ pub(crate) fn prime_surface(self_deploy: bool) -> Surface {
         Box::new(crate::screenshot_api::ScreenshotTools { overseer: false }),
         Box::new(crate::app_api::AppTools),
         Box::new(DeployTools { enabled: self_deploy }),
+        Box::new(crate::grants_api::GrantTools { enabled: grants, exec: false }),
     ])
 }
 
+#[cfg(test)]
 pub(crate) fn tool_list(self_deploy: bool) -> Vec<Value> {
     prime_surface(self_deploy).defs()
 }

@@ -270,7 +270,10 @@ helper's reports (digest-checked, transitions validated), expiry and revocation 
 requester from the caller's identity, blocks a waiting agent node with "waiting for you", withdraws pending requests
 and revokes run-scoped grants when their execution ends, ends the grants of paused, archived or removed projects,
 revokes run-scoped grants at startup (timed grants keep their TTL), emits the `grant.*` events and delivers results to
-non-blocking agents; the chat manager delivers them to Prime and the overseer. Forge never adds access itself: the
+non-blocking agents; the chat manager delivers them to Prime and the overseer. `forge-server/src/grants_api.rs` adds
+the REST routes (list, audit, deny, revoke, deny list, user requests), the pairing key and the helper's MAC-checked
+`pending`/`report` endpoints, and the MCP tools `request_access`, `access_status`, `release_access`, listed on the
+three surfaces only while a helper is paired. There is no approve route or tool: Forge never adds access itself; the
 desktop grant helper (a later step) decides and applies.
 
 ### Projects, roles, workers and worktrees

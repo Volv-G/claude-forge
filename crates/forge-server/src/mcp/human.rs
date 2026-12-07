@@ -37,7 +37,7 @@ impl rpc::ToolHost for HumanHost {
         let (s, run_id, exec_id) = (&self.s, &self.run_id, &self.exec_id);
         let investigator = s.engine.exec_identity(run_id, exec_id).ok().is_some_and(|i| i.project.as_deref().is_some_and(|p| s.engine.knowledge().is_investigator(p, i.worker.as_deref())));
         let optimizer = s.engine.exec_identity(run_id, exec_id).ok().is_some_and(|i| crate::insights_api::is_optimizer(s, run_id, i.project.as_deref(), i.worker.as_deref()));
-        human_surface(investigator, crate::backlog_api::is_backlog_run(s, run_id), optimizer).defs()
+        human_surface(investigator, crate::backlog_api::is_backlog_run(s, run_id), optimizer, s.grant_helper.paired()).defs()
     }
 
     async fn call(&self, name: &str, args: &Value) -> ToolOut {
@@ -54,6 +54,8 @@ impl rpc::ToolHost for HumanHost {
         } else if let Some(r) = crate::app_api::mcp_call(s, crate::app_api::Who::Exec { run_id, exec_id }, name, args).await {
             r
         } else if let Some(r) = crate::screenshot_api::mcp_call(s, crate::screenshot_api::Who::Exec { run_id, exec_id }, name, args).await {
+            r
+        } else if let Some(r) = crate::grants_api::mcp_call(s, forge_engine::GrantAsker::Exec(run_id, exec_id), name, args).await {
             r
         } else if let Some(r) = crate::insights_api::mcp_call(s, run_id, exec_id, name, args) {
             r
@@ -78,10 +80,11 @@ impl rpc::ToolHost for HumanHost {
 }
 
 /// The tools of a pipeline agent's endpoint; investigators also get the knowledge write tools, optimizers the improvement tools and
-/// the item run of a backlog its note tool.
-pub(crate) fn human_surface(investigator: bool, backlog: bool, optimizer: bool) -> Surface {
+/// the item run of a backlog its note tool; the access-grant tools are listed while a grant helper is paired.
+pub(crate) fn human_surface(investigator: bool, backlog: bool, optimizer: bool, grants: bool) -> Surface {
     let mut sets: Vec<Box<dyn ToolSet>> = vec![
         Box::new(QuestionTools),
+        Box::new(crate::grants_api::GrantTools { enabled: grants, exec: true }),
         Box::new(PageTools),
         Box::new(crate::pins_api::PinTools { overseer: false }),
         Box::new(crate::knowledge_api::KnowledgeTools { writer: investigator }),

@@ -22,6 +22,8 @@ pub(crate) struct AppState {
     pub(crate) stream_counts: crate::pages_api::StreamCounts,
     /// Project remotes for `GET /api/workspaces/resolve`.
     pub(crate) remotes: Arc<forge_engine::worktrees::resolve::RemoteCache>,
+    /// The desktop grant helper's pairing and connection (see `grants_api`).
+    pub(crate) grant_helper: Arc<crate::grants_api::GrantHelper>,
 }
 
 impl AppState {
@@ -33,7 +35,8 @@ impl AppState {
         let overseer = forge_engine::overseer::Overseer::new(chat.clone());
         let pin_resolver = forge_engine::pin_resolve::PinResolver::with_pages(chat.clone(), pages.clone());
         let backlogs = forge_engine::backlog::BacklogManager::new(engine.clone());
-        AppState { engine, auth, opts: Arc::new(opts), chat, pages, triggers, pin_resolver, overseer, backlogs, stream_counts: Default::default(), remotes: Default::default() }
+        let grant_helper = Arc::new(crate::grants_api::GrantHelper::open(&engine.config().data_dir));
+        AppState { engine, auth, opts: Arc::new(opts), chat, pages, triggers, pin_resolver, overseer, backlogs, stream_counts: Default::default(), remotes: Default::default(), grant_helper }
     }
 }
 

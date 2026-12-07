@@ -28,7 +28,7 @@ impl rpc::ToolHost for Ctx {
     }
 
     fn tools(&self) -> Vec<Value> {
-        tool_list(self.s.opts.self_deploy)
+        super::defs::prime_surface_with(self.s.opts.self_deploy, self.s.grant_helper.paired()).defs()
     }
 
     async fn call(&self, name: &str, args: &Value) -> ToolOut {
@@ -92,6 +92,7 @@ impl Ctx {
             }
             other if other.starts_with("app_") => crate::app_api::mcp_call(&self.s, crate::app_api::Who::Prime(&self.project), other, a).await.unwrap_or_else(|| Err(format!("unknown tool `{other}`"))),
             other if other == "screenshot" => crate::screenshot_api::mcp_call(&self.s, crate::screenshot_api::Who::Prime(&self.project), other, a).await.unwrap_or_else(|| Err(format!("unknown tool `{other}`"))),
+            other if crate::grants_api::handles(other) => crate::grants_api::mcp_call(&self.s, forge_engine::GrantAsker::Prime(&self.project), other, a).await.unwrap_or_else(|| Err(format!("unknown tool `{other}`"))),
             other if crate::pins_api::mcp_handles(other) => crate::pins_api::mcp_call(&self.s, crate::pins_api::Who::Prime(&self.project), other, a).await.unwrap_or_else(|| Err(format!("unknown tool `{other}`"))),
             other if (crate::backlog_tools::BacklogTools { overseer: false }).handles(other) => {
                 crate::backlog_tools::mcp_call(&self.s, crate::backlog_tools::Who::Prime(&self.project), other, a).await.unwrap_or_else(|| Err(format!("unknown tool `{other}`")))

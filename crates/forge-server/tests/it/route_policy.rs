@@ -192,6 +192,19 @@ const ROUTES: &[Row] = &[
     ("GET", "/workspaces/resolve", [401, 200, 200, 200]),
     ("GET", "/vscode", [401, 200, 200, 200]),
     ("GET", "/vscode/forge-vscode.vsix", [401, 404, 404, 404]),
+    ("GET", "/grants", [401, 403, 200, 200]),
+    ("GET", "/grants/audit", [401, 403, 200, 200]),
+    ("POST", "/grants/denylist/clear", [401, 403, 403, 200]),
+    ("POST", "/grants/{id}/deny", [401, 403, 403, 404]),
+    ("POST", "/grants/{id}/revoke", [401, 403, 404, 404]),
+    ("POST", "/projects/{id}/grants", [401, 403, 403, 404]),
+    ("GET", "/grant-helper", [401, 403, 200, 200]),
+    // Pairing needs an admin's browser session (or the open-mode admin): Basic is refused.
+    ("POST", "/grant-helper/pairing", [401, 403, 403, 403]),
+    ("DELETE", "/grant-helper/pairing", [401, 403, 403, 200]),
+    // The helper's endpoints authenticate with the pairing key (MAC), never with users.
+    ("GET", "/grant-helper/pending", [401, 401, 401, 401]),
+    ("POST", "/grant-helper/report", [401, 401, 401, 401]),
     ("GET", "/usage-hold", [401, 200, 200, 200]),
     ("POST", "/usage-hold/resume", [401, 403, 403, 200]),
     ("PUT", "/usage-hold", [401, 403, 403, 422]),
@@ -284,7 +297,7 @@ fn table_covers_every_api_route() {
             }
         }
     }
-    assert_eq!(paths.len(), 139, "number of /api routes changed: update route_policy.rs");
+    assert_eq!(paths.len(), 149, "number of /api routes changed: update route_policy.rs");
     for p in &paths {
         assert!(ROUTES.iter().any(|(_, rp, _)| rp == p), "route {p} has no row in ROUTES");
     }

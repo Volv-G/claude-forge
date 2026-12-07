@@ -223,7 +223,7 @@ impl rpc::ToolHost for OverseerHost {
     }
 
     fn tools(&self) -> Vec<Value> {
-        tool_defs()
+        overseer_surface_with(self.s.grant_helper.paired()).defs()
     }
 
     async fn call(&self, name: &str, args: &Value) -> ToolOut {
@@ -241,10 +241,25 @@ impl crate::mcp::ToolSet for OverseerTools {
 }
 
 /// The tools of the overseer's endpoint.
+#[cfg(test)]
 pub(crate) fn overseer_surface() -> crate::mcp::Surface {
-    crate::mcp::Surface::new(vec![Box::new(OverseerTools), Box::new(mcp::QuestionTools), Box::new(crate::pins_api::PinTools { overseer: true }), Box::new(crate::backlog_tools::BacklogTools { overseer: true }), Box::new(crate::insights_api::ImprovementReadTools { overseer: true }), Box::new(crate::screenshot_api::ScreenshotTools { overseer: true })])
+    overseer_surface_with(false)
 }
 
+/// The overseer's tools; the access-grant tools only while a grant helper is paired.
+pub(crate) fn overseer_surface_with(grants: bool) -> crate::mcp::Surface {
+    crate::mcp::Surface::new(vec![
+        Box::new(OverseerTools),
+        Box::new(mcp::QuestionTools),
+        Box::new(crate::pins_api::PinTools { overseer: true }),
+        Box::new(crate::backlog_tools::BacklogTools { overseer: true }),
+        Box::new(crate::insights_api::ImprovementReadTools { overseer: true }),
+        Box::new(crate::screenshot_api::ScreenshotTools { overseer: true }),
+        Box::new(crate::grants_api::GrantTools { enabled: grants, exec: false }),
+    ])
+}
+
+#[cfg(test)]
 pub(crate) fn tool_defs() -> Vec<Value> {
     overseer_surface().defs()
 }
@@ -592,6 +607,7 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
         "pin" | "unpin" | "list_pins" | "get_pin" => crate::pins_api::mcp_call(s, crate::pins_api::Who::Overseer, name, a).await.unwrap_or_else(|| Err(format!("unknown tool `{name}`"))),
         "backlog_get" | "backlog_control" => crate::backlog_tools::mcp_call(s, crate::backlog_tools::Who::Overseer, name, a).await.unwrap_or_else(|| Err(format!("unknown tool `{name}`"))),
         "screenshot" => crate::screenshot_api::mcp_call(s, crate::screenshot_api::Who::Overseer, name, a).await.unwrap_or_else(|| Err(format!("unknown tool `{name}`"))),
+        other if crate::grants_api::handles(other) => crate::grants_api::mcp_call(s, forge_engine::GrantAsker::Overseer, other, a).await.unwrap_or_else(|| Err(format!("unknown tool `{other}`"))),
         other => Err(format!("unknown tool `{other}`")),
     }
 }
