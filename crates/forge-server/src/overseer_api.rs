@@ -242,7 +242,7 @@ impl crate::mcp::ToolSet for OverseerTools {
 
 /// The tools of the overseer's endpoint.
 pub(crate) fn overseer_surface() -> crate::mcp::Surface {
-    crate::mcp::Surface::new(vec![Box::new(OverseerTools), Box::new(mcp::QuestionTools), Box::new(crate::pins_api::PinTools { overseer: true }), Box::new(crate::backlog_tools::BacklogTools { overseer: true }), Box::new(crate::insights_api::ImprovementReadTools { overseer: true })])
+    crate::mcp::Surface::new(vec![Box::new(OverseerTools), Box::new(mcp::QuestionTools), Box::new(crate::pins_api::PinTools { overseer: true }), Box::new(crate::backlog_tools::BacklogTools { overseer: true }), Box::new(crate::insights_api::ImprovementReadTools { overseer: true }), Box::new(crate::screenshot_api::ScreenshotTools { overseer: true })])
 }
 
 pub(crate) fn tool_defs() -> Vec<Value> {
@@ -591,6 +591,7 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
         "list_improvements" | "get_improvement_report" => crate::insights_api::read_call(s, opt_str(a, "project"), name, a).unwrap_or_else(|| Err(format!("unknown tool `{name}`"))),
         "pin" | "unpin" | "list_pins" | "get_pin" => crate::pins_api::mcp_call(s, crate::pins_api::Who::Overseer, name, a).await.unwrap_or_else(|| Err(format!("unknown tool `{name}`"))),
         "backlog_get" | "backlog_control" => crate::backlog_tools::mcp_call(s, crate::backlog_tools::Who::Overseer, name, a).await.unwrap_or_else(|| Err(format!("unknown tool `{name}`"))),
+        "screenshot" => crate::screenshot_api::mcp_call(s, crate::screenshot_api::Who::Overseer, name, a).await.unwrap_or_else(|| Err(format!("unknown tool `{name}`"))),
         other => Err(format!("unknown tool `{other}`")),
     }
 }

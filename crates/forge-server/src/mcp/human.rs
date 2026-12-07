@@ -51,6 +51,10 @@ impl rpc::ToolHost for HumanHost {
             crate::backlog_api::note(s, run_id, args).await
         } else if name == "end_turn" {
             s.engine.end_turn_exec(run_id, exec_id, args).map(end_turn_ack).map_err(|e| e.to_string())
+        } else if let Some(r) = crate::app_api::mcp_call(s, crate::app_api::Who::Exec { run_id, exec_id }, name, args).await {
+            r
+        } else if let Some(r) = crate::screenshot_api::mcp_call(s, crate::screenshot_api::Who::Exec { run_id, exec_id }, name, args).await {
+            r
         } else if let Some(r) = crate::insights_api::mcp_call(s, run_id, exec_id, name, args) {
             r
         } else if let Some(r) = crate::pins_api::mcp_call(s, crate::pins_api::Who::Exec { run_id, exec_id }, name, args).await {
@@ -82,6 +86,8 @@ pub(crate) fn human_surface(investigator: bool, backlog: bool, optimizer: bool) 
         Box::new(crate::pins_api::PinTools { overseer: false }),
         Box::new(crate::knowledge_api::KnowledgeTools { writer: investigator }),
         Box::new(crate::insights_api::ImprovementTools { optimizer }),
+        Box::new(crate::screenshot_api::ScreenshotTools { overseer: false }),
+        Box::new(crate::app_api::AppTools),
     ];
     if backlog {
         sets.push(Box::new(crate::backlog_api::BacklogNoteTool));

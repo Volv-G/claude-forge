@@ -331,6 +331,8 @@ pub(crate) fn prime_surface(self_deploy: bool) -> Surface {
         Box::new(crate::backlog_tools::BacklogTools { overseer: false }),
         Box::new(crate::triggers_api::TriggerTools),
         Box::new(crate::insights_api::ImprovementReadTools { overseer: false }),
+        Box::new(crate::screenshot_api::ScreenshotTools { overseer: false }),
+        Box::new(crate::app_api::AppTools),
         Box::new(DeployTools { enabled: self_deploy }),
     ])
 }

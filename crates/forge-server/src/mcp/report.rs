@@ -130,6 +130,7 @@ pub(super) fn log_line(b: &LogBody) -> Option<String> {
             format!("[tool {}] {}", if *is_error { "error" } else { "result" }, clip(content, 600))
         }
         LogBody::UserMessage { text, .. } => format!("[prompt] {}", clip(text, 1000)),
+        LogBody::Screenshot { shot, url } => format!("[screenshot] {} {}x{} {url}", shot.target.label(), shot.width, shot.height),
         LogBody::AgentResult { subtype, is_error, num_turns, cost_usd, structured_output, .. } => format!(
             "[result] {subtype}{} turns={num_turns} cost=${cost_usd:.4}{}",
             if *is_error { " (error)" } else { "" },

@@ -24,6 +24,14 @@ pub(crate) fn content_result(blocks: Vec<Value>) -> Value {
     json!({ CONTENT_KEY: blocks })
 }
 
+/// An image (PNG) plus a text that stands on its own (runtimes without images still get it): the
+/// screenshot tool's result.
+pub(crate) fn with_image(png: &[u8], text: &str) -> Value {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(png);
+    content_result(vec![json!({"type": "image", "data": data, "mimeType": "image/png"}), json!({"type": "text", "text": text})])
+}
+
 /// How a batch (JSON array) is answered. The endpoints differ today and keep doing so.
 #[derive(Clone, Copy)]
 pub(crate) enum BatchMode {

@@ -169,6 +169,11 @@ async fn mcp_human_endpoint_of_a_backlog_item_has_backlog_note() {
 }
 
 const PRIME_TOOLS: &[&str] = &[
+    "app_list",
+    "app_logs",
+    "app_start",
+    "app_stop",
+    "app_wait",
     "backlog_create",
     "backlog_get",
     "backlog_add",
@@ -226,6 +231,7 @@ const PRIME_TOOLS: &[&str] = &[
     "run_worker",
     "publish_pipeline",
     "save_pipeline",
+    "screenshot",
     "send_to_agent",
     "set_review_policy",
     "set_status",
@@ -270,6 +276,7 @@ const OVERSEER_TOOLS: &[&str] = &[
     "recall",
     "reset_prime",
     "resume_project",
+    "screenshot",
     "send_to_project",
     "set_overseer_model",
     "set_prime",
@@ -278,6 +285,11 @@ const OVERSEER_TOOLS: &[&str] = &[
 ];
 
 const HUMAN_TOOLS: &[&str] = &[
+    "app_list",
+    "app_logs",
+    "app_start",
+    "app_stop",
+    "app_wait",
     "get_pin",
     "list_pins",
     "pin",
@@ -296,6 +308,7 @@ const HUMAN_TOOLS: &[&str] = &[
     "rate_note",
     "recall",
     "rollback_page",
+    "screenshot",
     "share_page",
     "update_page_source",
 ];

@@ -40,6 +40,8 @@ mod projects_api;
 mod questions_api;
 mod reviews_api;
 mod runs_api;
+mod screenshot_api;
+mod app_api;
 mod sessions_api;
 mod state;
 mod support;
@@ -131,6 +133,7 @@ pub fn router(engine: Engine, auth: Arc<Auth>, opts: ServerOptions) -> Router {
 }
 
 pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: Arc<ChatManager>) -> Router {
+    let marker_auth = auth.clone();
     let state = AppState::new(engine, auth, opts.clone(), chat);
     start_background(&state);
     let api = Router::new()
@@ -153,6 +156,8 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         .merge(workspaces_api::routes())
         .merge(vscode_api::routes())
         .merge(usage_api::routes())
+        .merge(screenshot_api::routes())
+        .merge(app_api::routes())
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state.clone());
 
@@ -177,11 +182,9 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         app = app.layer(axum::middleware::from_fn(hide_static_vscode));
     }
     let app = app.layer(axum::middleware::from_fn(security_headers));
-    if opts.dev_cors {
-        app.layer(CorsLayer::very_permissive())
-    } else {
-        app
-    }
+    let app = if opts.dev_cors { app.layer(CorsLayer::very_permissive()) } else { app };
+    // Outermost: sees /api, the UI, /p/, the MCP routes and the webhooks.
+    app.layer(axum::middleware::from_fn_with_state(marker_auth, capture_marker))
 }
 
 pub async fn serve(engine: Engine, addr: SocketAddr, opts: ServerOptions) -> anyhow::Result<()> {
@@ -204,6 +207,8 @@ pub async fn serve(engine: Engine, addr: SocketAddr, opts: ServerOptions) -> any
     // Prime runs on this machine and always reaches Forge over loopback.
     chat.set_mcp_base(format!("http://127.0.0.1:{}", local.port()));
     engine.set_mcp_base(format!("http://127.0.0.1:{}", local.port()));
+    // App instances never get Forge's own port.
+    engine.apps().set_forge_port(local.port());
     // Turns that were in progress when the server last stopped: mark interrupted, re-prompt once.
     chat.recover_interrupted();
     // The local embedding model loads (and downloads on first use) in the background.
@@ -212,7 +217,16 @@ pub async fn serve(engine: Engine, addr: SocketAddr, opts: ServerOptions) -> any
         tracing::info!("self-deploy enabled (running commit {})", opts.commit);
         deploy::report_last_deploy(&engine, &chat, &opts.commit);
     }
-    axum::serve(listener, router_with(engine, auth, opts, chat).into_make_service_with_connect_info::<SocketAddr>()).await?;
+    let apps = engine.apps().clone();
+    let server = axum::serve(listener, router_with(engine, auth, opts, chat).into_make_service_with_connect_info::<SocketAddr>());
+    tokio::select! {
+        r = server => r?,
+        _ = tokio::signal::ctrl_c() => {
+            // Stop the app instances before exiting (job objects would also end them on Windows).
+            let n = tokio::time::timeout(std::time::Duration::from_secs(10), apps.stop_all()).await.unwrap_or(0);
+            tracing::info!("shutting down; stopped {n} app instance(s)");
+        }
+    }
     Ok(())
 }
 
@@ -295,6 +309,11 @@ async fn guard(State(s): State<AppState>, mut req: Request, next: Next) -> Respo
         s.auth.identify(req.headers())
     };
     if let Identify::Ok(p) = &identity {
+        // Screenshots are read-only on every /api path, also those without a role check
+        // (docs/screenshots.md).
+        if p.method == auth::AuthMethod::Capture && !matches!(method, Method::GET | Method::HEAD) {
+            return err(StatusCode::FORBIDDEN, "screenshots are read-only").into_response();
+        }
         req.extensions_mut().insert(p.clone());
     }
     let Some(min) = required_role(&method, &path) else {
@@ -321,6 +340,26 @@ async fn guard(State(s): State<AppState>, mut req: Request, next: Next) -> Respo
         && req.headers().get(CSRF_HEADER).is_none()
     {
         return err(StatusCode::FORBIDDEN, format!("missing {CSRF_HEADER} header")).into_response();
+    }
+    next.run(req).await
+}
+
+/// The outermost layer of the whole app (docs/screenshots.md, "the capture marker"): a request from
+/// a screenshot browser (`User-Agent: … ForgeCapture/<nonce>`) must carry the live capture token of
+/// that same capture, else 403. So a request that slipped past the browser's interception never
+/// reaches a route, and never becomes the open-mode `local` admin.
+async fn capture_marker(State(auth): State<Arc<Auth>>, req: Request, next: Next) -> Response {
+    if let Some(nonce) = auth::capture_marker(req.headers()) {
+        let grant = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(auth::bearer)
+            .filter(|t| t.starts_with(auth::CAPTURE_PREFIX))
+            .and_then(|t| auth.captures.lookup(t));
+        if !grant.is_some_and(|g| !nonce.is_empty() && g.nonce == nonce) {
+            return err(StatusCode::FORBIDDEN, "request from a screenshot browser without its capture token").into_response();
+        }
     }
     next.run(req).await
 }

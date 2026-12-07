@@ -257,6 +257,9 @@ pub(crate) struct ProjectPatchBody {
     /// Toolchain settings `{commands?: {<key>: string | null}, env?, test_wrapper?}`.
     #[serde(default)]
     toolchain: Option<Value>,
+    /// App instance settings `{start?, ready_path?, env?, seed?, cwd?, …}` (docs/screenshots.md).
+    #[serde(default)]
+    app: Option<Value>,
     /// Human review policy: `always`, `until_waived`, `never`; empty or `inherit` clears it.
     #[serde(default)]
     human_review: Option<String>,
@@ -301,6 +304,7 @@ pub(crate) async fn update_project(
         library: b.library,
         toolchain: b.toolchain,
         attachments: b.attachments,
+        app: b.app,
     };
     let project = s.engine.patch_project(&id, patch, prime_busy).map_err(crate::ApiError::from)?;
     if let Some(a) = archive_change {

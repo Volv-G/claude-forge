@@ -626,6 +626,59 @@ impl LoginLimiter {
 }
 
 // ---------------------------------------------------------------------------
+// Capture tokens (docs/screenshots.md)
+// ---------------------------------------------------------------------------
+
+/// The prefix of a capture token.
+pub const CAPTURE_PREFIX: &str = "forge_cap_";
+
+/// What a capture token stands for: whose eyes the screenshot browser uses, and the capture's marker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureGrant {
+    pub username: String,
+    pub role: Role,
+    /// The nonce of the browser's `ForgeCapture/<nonce>` user agent; the token is good only with it.
+    pub nonce: String,
+}
+
+/// Capture tokens of running screenshots: in memory only, minted per capture, expiring after the
+/// capture's time limit and revoked when it ends.
+#[derive(Default)]
+pub struct CaptureTokens {
+    map: Mutex<HashMap<String, (CaptureGrant, std::time::Instant)>>,
+}
+
+impl CaptureTokens {
+    pub fn issue(&self, grant: CaptureGrant, ttl: std::time::Duration) -> String {
+        let token = format!("{CAPTURE_PREFIX}{}", URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()));
+        let mut m = self.map.lock().unwrap();
+        let now = std::time::Instant::now();
+        m.retain(|_, (_, exp)| *exp > now);
+        m.insert(token.clone(), (grant, now + ttl));
+        token
+    }
+
+    pub fn revoke(&self, token: &str) {
+        self.map.lock().unwrap().remove(token);
+    }
+
+    /// The grant of a live token.
+    pub fn lookup(&self, token: &str) -> Option<CaptureGrant> {
+        let mut m = self.map.lock().unwrap();
+        let now = std::time::Instant::now();
+        m.retain(|_, (_, exp)| *exp > now);
+        m.get(token).map(|(g, _)| g.clone())
+    }
+}
+
+/// The nonce of a capture browser's user agent (`… ForgeCapture/<nonce>`), if the request has one.
+pub fn capture_marker(headers: &axum::http::HeaderMap) -> Option<String> {
+    let ua = String::from_utf8_lossy(headers.get(axum::http::header::USER_AGENT)?.as_bytes()).into_owned();
+    let i = ua.find("ForgeCapture/")?;
+    Some(ua[i + "ForgeCapture/".len()..].split_whitespace().next().unwrap_or("").to_string())
+}
+
+// ---------------------------------------------------------------------------
 // Request identity
 // ---------------------------------------------------------------------------
 
@@ -637,6 +690,8 @@ pub enum AuthMethod {
     Basic,
     /// A personal API token (`Authorization: Bearer forge_pat_...`).
     Token,
+    /// A screenshot's capture token (`Bearer forge_cap_...`, docs/screenshots.md): read-only.
+    Capture,
 }
 
 #[derive(Debug, Clone)]
@@ -659,6 +714,8 @@ pub struct Auth {
     /// valid while the user's stored hash is unchanged, so password changes (also
     /// via `forge user`), removal and disabling take effect immediately.
     basic_cache: Mutex<HashMap<String, (String, String, DateTime<Utc>)>>,
+    /// Short-lived capture tokens of running screenshots (in memory only).
+    pub captures: CaptureTokens,
 }
 
 pub enum Identify {
@@ -725,6 +782,7 @@ impl Auth {
             require,
             secure_cookies,
             basic_cache: Mutex::new(HashMap::new()),
+            captures: CaptureTokens::default(),
         })
     }
 
@@ -738,6 +796,16 @@ impl Auth {
     }
 
     pub fn identify(&self, headers: &axum::http::HeaderMap) -> Identify {
+        // A capture token comes first, before open mode: a value that looks like one and isn't live
+        // is refused, never served as `local` (docs/screenshots.md).
+        if let Some(token) = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(bearer) {
+            if token.starts_with(CAPTURE_PREFIX) {
+                return match self.captures.lookup(token) {
+                    Some(g) => Identify::Ok(Principal { username: g.username, role: g.role, method: AuthMethod::Capture }),
+                    None => Identify::Unauthenticated,
+                };
+            }
+        }
         if !self.enabled() {
             if came_through_proxy(headers) {
                 return Identify::NotConfigured;

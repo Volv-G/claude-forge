@@ -11,6 +11,8 @@ pub(crate) enum ApiError {
     Status(StatusCode, String),
     /// A refusal with a stable reason for clients: `{"error": <message>, "code": <code>}`.
     Coded(StatusCode, &'static str, String),
+    /// A refusal with a JSON body of its own (`{"error": …, …}`).
+    Body(StatusCode, serde_json::Value),
 }
 
 pub(crate) fn err(status: StatusCode, msg: impl Into<String>) -> ApiError {
@@ -38,6 +40,7 @@ impl IntoResponse for ApiError {
             }
             ApiError::Status(s, m) => (*s, json!({"error": m})),
             ApiError::Coded(s, code, m) => (*s, json!({"error": m, "code": code})),
+            ApiError::Body(s, b) => (*s, b.clone()),
         };
         (status, Json(body)).into_response()
     }

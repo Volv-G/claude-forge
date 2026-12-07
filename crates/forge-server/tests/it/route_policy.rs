@@ -195,6 +195,17 @@ const ROUTES: &[Row] = &[
     ("GET", "/usage-hold", [401, 200, 200, 200]),
     ("POST", "/usage-hold/resume", [401, 403, 403, 200]),
     ("PUT", "/usage-hold", [401, 403, 403, 422]),
+    ("GET", "/projects/{id}/screenshots", [401, 404, 404, 404]),
+    ("POST", "/projects/{id}/screenshots", [401, 403, 404, 404]),
+    ("GET", "/projects/{id}/screenshots/{shot}", [401, 404, 404, 404]),
+    ("GET", "/runs/{id}/screenshots", [401, 404, 404, 404]),
+    ("GET", "/runs/{id}/screenshots/{shot}", [401, 404, 404, 404]),
+    ("GET", "/overseer/screenshots/{shot}", [401, 403, 403, 404]),
+    ("GET", "/projects/{id}/app/instances", [401, 404, 404, 404]),
+    ("POST", "/projects/{id}/app/instances", [401, 403, 404, 404]),
+    ("GET", "/projects/{id}/app/instances/{iid}", [401, 404, 404, 404]),
+    ("GET", "/projects/{id}/app/instances/{iid}/log", [401, 404, 404, 404]),
+    ("POST", "/projects/{id}/app/instances/{iid}/stop", [401, 403, 404, 404]),
 ];
 
 /// Status only: some routes answer with a never-ending SSE stream.
@@ -273,7 +284,7 @@ fn table_covers_every_api_route() {
             }
         }
     }
-    assert_eq!(paths.len(), 130, "number of /api routes changed: update route_policy.rs");
+    assert_eq!(paths.len(), 139, "number of /api routes changed: update route_policy.rs");
     for p in &paths {
         assert!(ROUTES.iter().any(|(_, rp, _)| rp == p), "route {p} has no row in ROUTES");
     }
