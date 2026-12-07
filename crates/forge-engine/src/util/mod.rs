@@ -1,6 +1,7 @@
 //! Small helpers shared by several modules. Each caller keeps its own limits and
 //! fallbacks and passes them as parameters; nothing here picks a default for them.
 
+pub mod acl;
 pub mod fsx;
 pub mod ids;
 pub mod images;

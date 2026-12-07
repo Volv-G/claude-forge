@@ -150,6 +150,8 @@ const SECRET_DIRS: &[&str] = &[
     ".docker",
     ".config\\gh",
     ".git-credentials",
+    // Claude Code's user config: MCP servers, their environment and tokens.
+    ".claude.json",
 ];
 
 /// Profile sub-paths forbidden for write: the user's programs run or load code from there.

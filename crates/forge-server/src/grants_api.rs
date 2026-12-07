@@ -14,7 +14,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use forge_engine::grants::{outcome_text, status_text, Grant, GrantError, GrantStatus, HelperReport, Requested};
+use forge_engine::grants::{
+    outcome_text, status_text, Grant, GrantError, GrantStatus, HelperReport, Requested,
+};
 use forge_engine::GrantAsker;
 use forge_grants::channel::{self, NonceCache, KEY_LEN, MAC_HEADER, NONCE_HEADER, TIME_HEADER};
 use forge_grants::{GrantScope, Mode};
@@ -48,13 +50,19 @@ pub(crate) struct GrantHelper {
 }
 
 fn random_hex(n: usize) -> String {
-    (0..n).map(|_| format!("{:02x}", rand::random::<u8>())).collect()
+    (0..n)
+        .map(|_| format!("{:02x}", rand::random::<u8>()))
+        .collect()
 }
 
 impl GrantHelper {
     pub(crate) fn open(data_dir: &std::path::Path) -> GrantHelper {
         let dir = data_dir.join("grants");
-        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok().and_then(|s| channel::parse_key(&s).ok());
+        let read = |name: &str| {
+            std::fs::read_to_string(dir.join(name))
+                .ok()
+                .and_then(|s| channel::parse_key(&s).ok())
+        };
         let (key, retiring) = match read("helper.key") {
             Some(k) => (Some(k), false),
             None => match read("helper.key.retiring") {
@@ -62,6 +70,9 @@ impl GrantHelper {
                 None => (None, false),
             },
         };
+        for name in ["helper.key", "helper.key.retiring"] {
+            warn_if_readable(&dir.join(name));
+        }
         GrantHelper {
             dir,
             key: RwLock::new(key),
@@ -79,7 +90,12 @@ impl GrantHelper {
 
     /// Paired, and the helper completed a verified poll recently.
     pub(crate) fn connected(&self) -> bool {
-        self.paired() && self.last_poll.lock().unwrap().is_some_and(|(t, _)| t.elapsed() < HELPER_STALE)
+        self.paired()
+            && self
+                .last_poll
+                .lock()
+                .unwrap()
+                .is_some_and(|(t, _)| t.elapsed() < HELPER_STALE)
     }
 
     fn key(&self) -> Option<[u8; KEY_LEN]> {
@@ -96,7 +112,16 @@ impl GrantHelper {
         let key: [u8; KEY_LEN] = std::array::from_fn(|_| rand::random::<u8>());
         std::fs::create_dir_all(&self.dir)?;
         let _ = std::fs::remove_file(self.dir.join("helper.key.retiring"));
-        forge_engine::util::fsx::write_atomic(&self.dir.join("helper.key"), channel::key_hex(&key).as_bytes())?;
+        // Written to a temporary name, restricted to this account (plus SYSTEM and Administrators), then renamed: the
+        // key is never readable by anyone else, not even briefly.
+        let (tmp, path) = (self.dir.join("helper.key.tmp"), self.dir.join("helper.key"));
+        std::fs::write(&tmp, channel::key_hex(&key).as_bytes())?;
+        if let Err(e) = forge_engine::util::acl::restrict_to_owner(&tmp) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        std::fs::rename(&tmp, &path)?;
+        warn_if_readable(&path);
         *self.key.write().unwrap() = Some(key);
         *self.retiring.write().unwrap() = false;
         *self.last_poll.lock().unwrap() = None;
@@ -125,24 +150,50 @@ impl GrantHelper {
     }
 
     /// Verify a helper request's MAC headers; `Ok(nonce)` on success.
-    fn verify(&self, headers: &HeaderMap, method: &str, path: &str, body: &[u8]) -> Result<([u8; KEY_LEN], String), Response> {
+    fn verify(
+        &self,
+        headers: &HeaderMap,
+        method: &str,
+        path: &str,
+        body: &[u8],
+    ) -> Result<([u8; KEY_LEN], String), Response> {
         let unauthorized = |m: &str| (StatusCode::UNAUTHORIZED, m.to_string()).into_response();
         if crate::auth::came_through_proxy(headers) {
-            return Err((StatusCode::FORBIDDEN, "the grant helper endpoints are only available locally").into_response());
+            return Err((
+                StatusCode::FORBIDDEN,
+                "the grant helper endpoints are only available locally",
+            )
+                .into_response());
         }
         let Some(key) = self.key() else {
             return Err(unauthorized("no grant helper is paired"));
         };
-        let h = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
-        let (Some(nonce), Some(time), Some(mac)) = (h(NONCE_HEADER), h(TIME_HEADER), h(MAC_HEADER)) else {
+        let h = |n: &str| {
+            headers
+                .get(n)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let (Some(nonce), Some(time), Some(mac)) = (h(NONCE_HEADER), h(TIME_HEADER), h(MAC_HEADER))
+        else {
             return Err(unauthorized("missing grant helper MAC headers"));
         };
         let Ok(time) = time.trim().parse::<i64>() else {
             return Err(unauthorized("invalid time"));
         };
         let now = chrono::Utc::now().timestamp();
-        channel::verify_request(&key, method, path, &nonce, time, body, &mac, now, &mut self.nonces.lock().unwrap())
-            .map_err(|e| unauthorized(&e.to_string()))?;
+        channel::verify_request(
+            &key,
+            method,
+            path,
+            &nonce,
+            time,
+            body,
+            &mac,
+            now,
+            &mut self.nonces.lock().unwrap(),
+        )
+        .map_err(|e| unauthorized(&e.to_string()))?;
         Ok((key, nonce))
     }
 
@@ -152,7 +203,14 @@ impl GrantHelper {
 
     /// While retiring: once no grant is active any more, the key goes.
     fn finish_retiring(&self, s: &AppState) {
-        if *self.retiring.read().unwrap() && !s.engine.grants().list().iter().any(|g| g.status.is_active()) {
+        if *self.retiring.read().unwrap()
+            && !s
+                .engine
+                .grants()
+                .list()
+                .iter()
+                .any(|g| g.status.is_active())
+        {
             let _ = self.unpair(false);
         }
     }
@@ -165,7 +223,10 @@ fn signed(key: &[u8], nonce: &str, status: StatusCode, body: Value) -> Response 
     (
         status,
         [
-            (axum::http::header::CONTENT_TYPE, "application/json".to_string()),
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/json".to_string(),
+            ),
             (axum::http::HeaderName::from_static(MAC_HEADER), mac),
         ],
         bytes,
@@ -223,7 +284,9 @@ async fn list(State(s): State<AppState>, Query(q): Query<ListQuery>) -> Json<Val
         .filter(|g| q.status.as_deref().is_none_or(|w| status_matches(g, w)))
         .filter(|g| q.project.as_deref().is_none_or(|p| g.project() == Some(p)))
         .collect();
-    Json(json!({"grants": grants, "helper": s.grant_helper.status(), "denylist": s.engine.grants().denylist()}))
+    Json(
+        json!({"grants": grants, "helper": s.grant_helper.status(), "denylist": s.engine.grants().denylist()}),
+    )
 }
 
 #[derive(Deserialize, Default)]
@@ -249,26 +312,56 @@ async fn audit(State(s): State<AppState>, Query(q): Query<AuditQuery>) -> ApiRes
         .filter(|r| since.is_none_or(|t| r.at >= t))
         .filter(|r| match q.project.as_deref() {
             None => true,
-            Some(p) => r.id.as_deref().and_then(|id| grants.get(id)).is_some_and(|g| g.project() == Some(p)),
+            Some(p) => {
+                r.id.as_deref()
+                    .and_then(|id| grants.get(id))
+                    .is_some_and(|g| g.project() == Some(p))
+            }
         })
         .collect();
     Ok(Json(json!({"records": records})))
 }
 
 /// `POST /api/grants/{id}/deny` (admin): deny a pending request.
-async fn deny(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Grant>> {
-    s.engine.grants().deny(&id, &p.username).map(Json).map_err(grant_err)
+async fn deny(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Grant>> {
+    s.engine
+        .grants()
+        .deny(&id, &p.username)
+        .map(Json)
+        .map_err(grant_err)
 }
 
 /// `POST /api/grants/{id}/revoke` (operator): ask the helper to remove an active grant.
-async fn revoke(State(s): State<AppState>, Extension(p): Extension<Principal>, Path(id): Path<String>) -> ApiResult<Json<Grant>> {
-    s.engine.grants().request_revoke(&id, "user", Some(&p.username)).map(Json).map_err(grant_err)
+async fn revoke(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Grant>> {
+    s.engine
+        .grants()
+        .request_revoke(&id, "user", Some(&p.username))
+        .map(Json)
+        .map_err(grant_err)
 }
 
 /// `POST /api/grants/denylist/clear` (admin), body `{project?}`.
-async fn clear_denylist(State(s): State<AppState>, Extension(p): Extension<Principal>, body: Option<Json<Value>>) -> Json<Value> {
-    let project = body.as_ref().and_then(|b| b.get("project")).and_then(Value::as_str).map(String::from);
-    s.engine.grants().clear_denylist(project.as_deref(), &p.username);
+async fn clear_denylist(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    body: Option<Json<Value>>,
+) -> Json<Value> {
+    let project = body
+        .as_ref()
+        .and_then(|b| b.get("project"))
+        .and_then(Value::as_str)
+        .map(String::from);
+    s.engine
+        .grants()
+        .clear_denylist(project.as_deref(), &p.username);
     Json(json!({"cleared": true, "denylist": s.engine.grants().denylist()}))
 }
 
@@ -284,19 +377,34 @@ async fn user_request(
         return Err(crate::error::not_found(&project));
     }
     if !s.grant_helper.connected() {
-        return Err(ApiError::Coded(StatusCode::CONFLICT, "no_grant_helper", NO_HELPER.into()));
+        return Err(ApiError::Coded(
+            StatusCode::CONFLICT,
+            "no_grant_helper",
+            NO_HELPER.into(),
+        ));
     }
     let args = parse_args(&a, false).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
     let who = GrantAsker::User(&p.username, Some(&project));
-    let r = s
-        .engine
-        .request_access(who, args.mode, &args.path, &args.reason, args.ttl_s, GrantScope::Timed, false)
+    let r = request_off_thread(&s, who, &args, GrantScope::Timed, false)
+        .await
         .map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
     Ok(match r {
-        Requested::Created(g) => (StatusCode::CREATED, Json(json!({"outcome": "requested", "grant": g}))),
-        Requested::Existing(g) => (StatusCode::OK, Json(json!({"outcome": "pending", "grant": g}))),
-        Requested::AutoDenied(g) => (StatusCode::OK, Json(json!({"outcome": "auto_denied", "message": outcome_text(&g), "grant": g}))),
-        Requested::AlreadyAccessible => (StatusCode::OK, Json(json!({"outcome": "already_accessible", "message": ALREADY}))),
+        Requested::Created(g) => (
+            StatusCode::CREATED,
+            Json(json!({"outcome": "requested", "grant": g})),
+        ),
+        Requested::Existing(g) => (
+            StatusCode::OK,
+            Json(json!({"outcome": "pending", "grant": g})),
+        ),
+        Requested::AutoDenied(g) => (
+            StatusCode::OK,
+            Json(json!({"outcome": "auto_denied", "message": outcome_text(&g), "grant": g})),
+        ),
+        Requested::AlreadyAccessible => (
+            StatusCode::OK,
+            Json(json!({"outcome": "already_accessible", "message": ALREADY})),
+        ),
     })
 }
 
@@ -308,18 +416,30 @@ async fn helper_status(State(s): State<AppState>) -> Json<Value> {
 /// `POST /api/grant-helper/pairing`: a new pairing key, shown once. Only an admin's browser session, or the open-mode
 /// admin (no users configured), with the `X-Forge-Request` header (required in open mode too); Basic and API tokens
 /// are refused.
-async fn pair(State(s): State<AppState>, Extension(p): Extension<Principal>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+async fn pair(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Value>> {
     if !matches!(p.method, AuthMethod::Session | AuthMethod::Open) {
-        return Err(err(StatusCode::FORBIDDEN, "pairing the grant helper needs a browser session"));
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "pairing the grant helper needs a browser session",
+        ));
     }
     if headers.get(CSRF_HEADER).is_none() {
-        return Err(err(StatusCode::FORBIDDEN, format!("missing {CSRF_HEADER} header")));
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            format!("missing {CSRF_HEADER} header"),
+        ));
     }
     let h = s.grant_helper.clone();
-    let key = s
-        .blocking(move || h.pair())
-        .await?
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("writing the pairing key: {e}")))?;
+    let key = s.blocking(move || h.pair()).await?.map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("writing the pairing key: {e}"),
+        )
+    })?;
     tracing::info!("grant helper pairing key created by {}", p.username);
     Ok(Json(
         json!({"key": key, "note": "Paste this key into the grant helper's setup now; it is not shown again."}),
@@ -328,20 +448,33 @@ async fn pair(State(s): State<AppState>, Extension(p): Extension<Principal>, hea
 
 /// `DELETE /api/grant-helper/pairing` (admin): unpair. Active grants are asked to be revoked first; until they are,
 /// the helper can still poll (to remove them) but no new requests are possible.
-async fn unpair(State(s): State<AppState>, Extension(p): Extension<Principal>) -> ApiResult<Json<Value>> {
+async fn unpair(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+) -> ApiResult<Json<Value>> {
     let store = s.engine.grants();
     let mut asked = 0;
     for g in store.list().into_iter().filter(|g| g.status.is_active()) {
-        if store.request_revoke(g.id(), "unpaired", Some(&p.username)).is_ok() {
+        if store
+            .request_revoke(g.id(), "unpaired", Some(&p.username))
+            .is_ok()
+        {
             asked += 1;
         }
     }
-    for g in store.list().into_iter().filter(|g| g.status == GrantStatus::Requested) {
+    for g in store
+        .list()
+        .into_iter()
+        .filter(|g| g.status == GrantStatus::Requested)
+    {
         let _ = store.withdraw(g.id(), "the grant helper was unpaired");
     }
-    s.grant_helper
-        .unpair(asked > 0)
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("removing the pairing key: {e}")))?;
+    s.grant_helper.unpair(asked > 0).map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("removing the pairing key: {e}"),
+        )
+    })?;
     Ok(Json(json!({"unpaired": true, "revoking": asked})))
 }
 
@@ -383,7 +516,14 @@ async fn helper_report(State(s): State<AppState>, headers: HeaderMap, body: Byte
     s.grant_helper.polled();
     let report: HelperReport = match serde_json::from_slice(&body) {
         Ok(r) => r,
-        Err(e) => return signed(&key, &nonce, StatusCode::BAD_REQUEST, json!({"error": format!("invalid report: {e}")})),
+        Err(e) => {
+            return signed(
+                &key,
+                &nonce,
+                StatusCode::BAD_REQUEST,
+                json!({"error": format!("invalid report: {e}")}),
+            )
+        }
     };
     let store = s.engine.grants().clone();
     match store.report(&report) {
@@ -392,7 +532,12 @@ async fn helper_report(State(s): State<AppState>, headers: HeaderMap, body: Byte
                 verify_revocation(&s, &g);
             }
             s.grant_helper.finish_retiring(&s);
-            signed(&key, &nonce, StatusCode::OK, json!({"id": g.id(), "status": g.status.as_str()}))
+            signed(
+                &key,
+                &nonce,
+                StatusCode::OK,
+                json!({"id": g.id(), "status": g.status.as_str()}),
+            )
         }
         Err(e) => {
             let status = match &e {
@@ -407,8 +552,15 @@ async fn helper_report(State(s): State<AppState>, headers: HeaderMap, body: Byte
 
 /// After a revocation: can Forge still open the path (through other permissions)? Recorded for the UI and audit.
 fn verify_revocation(s: &AppState, g: &Grant) {
-    let (store, path, mode, id) = (s.engine.grants().clone(), g.shown_path().to_string(), g.mode(), g.id().to_string());
-    let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+    let (store, path, mode, id) = (
+        s.engine.grants().clone(),
+        g.shown_path().to_string(),
+        g.mode(),
+        g.id().to_string(),
+    );
+    let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
     rt.spawn_blocking(move || {
         if forge_engine::grants::default_probe(&path, mode) {
             let _ = store.mark_still_accessible(&id);
@@ -418,7 +570,8 @@ fn verify_revocation(s: &AppState, g: &Grant) {
 
 // -- MCP tools ----------------------------------------------------------------------------------------------------
 
-pub(crate) const NO_HELPER: &str = "No grant helper is connected; access requests can't be approved right now.";
+pub(crate) const NO_HELPER: &str =
+    "No grant helper is connected; access requests can't be approved right now.";
 const ALREADY: &str = "Already accessible: no request needed.";
 const TOOL_NAMES: &[&str] = &["request_access", "access_status", "release_access"];
 
@@ -494,7 +647,12 @@ fn parse_args(a: &Value, exec: bool) -> Result<Args, String> {
     let scope = match (opt_str(a, "scope"), exec) {
         (None | Some("timed"), _) => GrantScope::Timed,
         (Some("run"), true) => GrantScope::Run,
-        (Some("run"), false) => return Err("\"this run only\" (scope `run`) is only for pipeline agents and worker turns".into()),
+        (Some("run"), false) => {
+            return Err(
+                "\"this run only\" (scope `run`) is only for pipeline agents and worker turns"
+                    .into(),
+            )
+        }
         (Some(_), _) => return Err("`scope` must be timed or run".into()),
     };
     let wait = match a.get("wait") {
@@ -521,7 +679,12 @@ fn visible(g: &Grant, who: &GrantAsker<'_>, project: Option<&str>) -> bool {
 }
 
 /// Dispatch a grant tool; `None` if `name` is not one.
-pub(crate) async fn mcp_call(s: &AppState, who: GrantAsker<'_>, name: &str, a: &Value) -> Option<Result<Value, String>> {
+pub(crate) async fn mcp_call(
+    s: &AppState,
+    who: GrantAsker<'_>,
+    name: &str,
+    a: &Value,
+) -> Option<Result<Value, String>> {
     if !handles(name) {
         return None;
     }
@@ -530,7 +693,9 @@ pub(crate) async fn mcp_call(s: &AppState, who: GrantAsker<'_>, name: &str, a: &
 
 async fn call(s: &AppState, who: GrantAsker<'_>, name: &str, a: &Value) -> Result<Value, String> {
     if !s.grant_helper.paired() {
-        return Err("access requests are not available: no grant helper is paired with this Forge".into());
+        return Err(
+            "access requests are not available: no grant helper is paired with this Forge".into(),
+        );
     }
     let exec = matches!(who, GrantAsker::Exec(..));
     let requester = s.engine.grant_requester(who).map_err(|e| e.to_string())?;
@@ -542,9 +707,7 @@ async fn call(s: &AppState, who: GrantAsker<'_>, name: &str, a: &Value) -> Resul
                 return Ok(Value::String(NO_HELPER.into()));
             }
             let wait = args.wait.unwrap_or(exec);
-            let r = s
-                .engine
-                .request_access(who, args.mode, &args.path, &args.reason, args.ttl_s, args.scope, wait)?;
+            let r = request_off_thread(s, who, &args, args.scope, wait).await?;
             let g = match r {
                 Requested::AlreadyAccessible => return Ok(Value::String(ALREADY.into())),
                 Requested::AutoDenied(g) => return Ok(Value::String(outcome_text(&g))),
@@ -561,7 +724,11 @@ async fn call(s: &AppState, who: GrantAsker<'_>, name: &str, a: &Value) -> Resul
                 _ => None,
             };
             // Dropping this future (the call was abandoned) withdraws the request.
-            let done = s.engine.wait_grant(g.id(), exec_ids).await.ok_or("the request disappeared")?;
+            let done = s
+                .engine
+                .wait_grant(g.id(), exec_ids)
+                .await
+                .ok_or("the request disappeared")?;
             Ok(Value::String(outcome_text(&done)))
         }
         "access_status" => {
@@ -576,12 +743,59 @@ async fn call(s: &AppState, who: GrantAsker<'_>, name: &str, a: &Value) -> Resul
         }
         "release_access" => {
             let id = req_str(a, "grant_id")?;
-            let g = s.engine.grants().release(id, &requester).map_err(|e| e.to_string())?;
+            let g = s
+                .engine
+                .grants()
+                .release(id, &requester)
+                .map_err(|e| e.to_string())?;
             Ok(Value::String(match g.status {
                 GrantStatus::Withdrawn => format!("Request {id} withdrawn."),
                 _ => format!("Access {id} is being removed."),
             }))
         }
         other => Err(format!("unknown tool `{other}`")),
+    }
+}
+
+/// Design 9.3: warn when anyone besides this account, SYSTEM and Administrators can read the pairing key (another
+/// local user who reads it could pose as Forge to the helper, or as the helper to Forge).
+fn warn_if_readable(path: &std::path::Path) {
+    if !path.exists() {
+        return;
+    }
+    match forge_engine::util::acl::other_readers(path) {
+        Ok(others) if others.is_empty() => {}
+        Ok(others) => tracing::warn!(
+            "{} (the grant helper's pairing key) can be read by {}: only the Forge account, SYSTEM and Administrators should; pair the helper again to rewrite it",
+            path.display(),
+            others.join(", ")
+        ),
+        Err(e) => tracing::warn!("could not check who can read {}: {e}", path.display()),
+    }
+}
+
+/// Create a request off the async workers: the store probes the path as the forge account ("already accessible"),
+/// which can block on a slow target (an online-only OneDrive file, a removable drive).
+async fn request_off_thread(
+    s: &AppState,
+    who: GrantAsker<'_>,
+    args: &Args,
+    scope: GrantScope,
+    wait: bool,
+) -> Result<Requested, String> {
+    let requester = s.engine.grant_requester(who).map_err(|e| e.to_string())?;
+    let store = s.engine.grants().clone();
+    let n = forge_engine::grants::NewRequest {
+        requester,
+        mode: args.mode,
+        path: args.path.clone(),
+        reason: args.reason.clone(),
+        ttl_s: args.ttl_s,
+        scope,
+        wait,
+    };
+    match s.blocking(move || store.request(n)).await {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err("internal error while creating the request".into()),
     }
 }

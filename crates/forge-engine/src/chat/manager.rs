@@ -1,5 +1,8 @@
 use super::*;
 
+/// At most one "access requests are being refused" notice per chat in this time.
+const GRANT_LIMIT_NOTICE_EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 /// How one attempt (one runtime session) of a turn ended.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum AttemptOutcome {
@@ -93,10 +96,28 @@ impl ChatManager {
                 m.on_question(q);
             }
         }));
-        // The result of a non-blocking access request reaches Prime or the overseer as a `[forge] access …` message.
+        // The result of a non-blocking access request reaches Prime or the overseer as a `[forge] access …` message;
+        // requests refused for a rate limit get one notice per burst in the project's (or the overseer's) chat.
         let grant_weak = weak.clone();
+        let last_limit_notice: Mutex<HashMap<String, std::time::Instant>> = Mutex::new(HashMap::new());
         mgr.engine.grants().add_observer(Arc::new(move |g, r| {
             let (Some(m), Some(g)) = (grant_weak.upgrade(), g) else { return };
+            if let crate::grants::Change::AutoDenied { reason } = &r.change {
+                if reason.starts_with("rate limit") {
+                    let id = g.project().map(String::from).unwrap_or_else(|| super::OVERSEER_ID.to_string());
+                    let mut last = last_limit_notice.lock().unwrap();
+                    if last.get(&id).is_none_or(|t| t.elapsed() >= GRANT_LIMIT_NOTICE_EVERY) {
+                        last.insert(id.clone(), std::time::Instant::now());
+                        drop(last);
+                        let text = format!(
+                            "Access requests from {} are being refused ({reason}). Further refusals in the next {} minutes are not announced.",
+                            g.request.requester.describe(),
+                            GRANT_LIMIT_NOTICE_EVERY.as_secs() / 60
+                        );
+                        m.notice(&id, text, "warning", g.request.requester.run_id.clone());
+                    }
+                }
+            }
             if !crate::engine::grant_delivers(g, r) {
                 return;
             }

@@ -720,7 +720,9 @@ The helper channel: every helper request carries `X-Grant-Nonce` (32 hex digits)
 `X-Grant-Mac = hex(HMAC-SHA256(K, "helper\n" method "\n" path "\n" nonce "\n" time "\n" hex(sha256(body))))` with the
 full path (`/api/grant-helper/pending`); Forge accepts ±60 s and refuses a nonce seen in the last 2 minutes. Every
 response (also refusals) carries `X-Grant-Mac = hex(HMAC-SHA256(K, "forge\n" nonce "\n" status "\n" hex(sha256(body))))`.
-Requests that came through a reverse proxy are refused. The key is kept in `<data>/grants/helper.key`.
+Requests that came through a reverse proxy are refused. The key is kept in `<data>/grants/helper.key`, written with
+a protected ACL for the Forge account, SYSTEM and Administrators only; Forge logs a warning at startup and after pairing
+if anyone else can read it.
 
 MCP, on the Prime, overseer and agent (`/mcp-human`) surfaces, **listed only while a helper is paired**:
 
@@ -735,7 +737,9 @@ settled, up to 30 minutes, and the node shows "waiting for you") and false for P
 arrives as a message `[forge] access G<n>: …`). Paired but no verified poll within 30 s: `request_access` answers
 "No grant helper is connected; …" and stores nothing. Forbidden paths are refused with the reason; an accessible path
 answers "Already accessible: no request needed." Limits: 3 pending per requester, 10 requests per project and hour,
-20 pending Forge-wide; two denials of a path in a project within 24 h refuse it for 24 h. Scope `run` lasts until the
+20 pending Forge-wide (above them: auto-denied, with at most one notice per 10 minutes in the project's or the
+overseer's chat); two denials of a path in a project within 24 h refuse it for 24 h. A duplicate request of the same
+caller returns the pending one; an abandoned blocking call withdraws it only when no other call waits on it. Scope `run` lasts until the
 requesting execution ends (at most 2 h); a Forge restart revokes run-scoped grants and keeps timed ones. Events:
 `grant.*` ([events.md](events.md)).
 

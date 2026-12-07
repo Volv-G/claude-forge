@@ -19,11 +19,21 @@ use tower::ServiceExt;
 static NONCE: AtomicU64 = AtomicU64::new(1);
 
 fn nonce() -> String {
-    format!("{:032x}", NONCE.fetch_add(1, Ordering::SeqCst) + ((std::process::id() as u64) << 40))
+    format!(
+        "{:032x}",
+        NONCE.fetch_add(1, Ordering::SeqCst) + ((std::process::id() as u64) << 40)
+    )
 }
 
 /// A helper request with valid MAC headers (or a given nonce); returns (status, body, response MAC valid).
-async fn helper(c: &Ctx, key: &[u8], method: &str, path: &str, body: Option<Value>, fixed_nonce: Option<&str>) -> (StatusCode, Value, bool) {
+async fn helper(
+    c: &Ctx,
+    key: &[u8],
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    fixed_nonce: Option<&str>,
+) -> (StatusCode, Value, bool) {
     let n = fixed_nonce.map(String::from).unwrap_or_else(nonce);
     let bytes = body.map(|b| b.to_string()).unwrap_or_default().into_bytes();
     let time = chrono::Utc::now().timestamp();
@@ -39,10 +49,21 @@ async fn helper(c: &Ctx, key: &[u8], method: &str, path: &str, body: Option<Valu
         .unwrap();
     let res = c.app.clone().oneshot(req).await.unwrap();
     let status = res.status();
-    let rmac = res.headers().get(channel::MAC_HEADER).and_then(|v| v.to_str().ok()).map(String::from);
-    let out = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
-    let valid = rmac.is_some_and(|m| channel::verify_response(key, &n, status.as_u16(), &out, &m).is_ok());
-    (status, serde_json::from_slice(&out).unwrap_or(Value::Null), valid)
+    let rmac = res
+        .headers()
+        .get(channel::MAC_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let out = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let valid =
+        rmac.is_some_and(|m| channel::verify_response(key, &n, status.as_u16(), &out, &m).is_ok());
+    (
+        status,
+        serde_json::from_slice(&out).unwrap_or(Value::Null),
+        valid,
+    )
 }
 
 async fn poll(c: &Ctx, key: &[u8]) -> Value {
@@ -69,10 +90,14 @@ async fn mcp(c: &Ctx, path: &str, token: &str, method: &str, params: Value) -> V
         .uri(path)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::from(json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string()))
+        .body(Body::from(
+            json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string(),
+        ))
         .unwrap();
     let res = c.app.clone().oneshot(req).await.unwrap();
-    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
     let v: Value = serde_json::from_slice(&bytes).unwrap();
     if v.is_array() {
         v[0].clone()
@@ -82,7 +107,10 @@ async fn mcp(c: &Ctx, path: &str, token: &str, method: &str, params: Value) -> V
 }
 
 fn tools(resp: &Value) -> Vec<Value> {
-    resp["result"]["tools"].as_array().cloned().unwrap_or_default()
+    resp["result"]["tools"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn has(tools: &[Value], name: &str) -> bool {
@@ -97,7 +125,16 @@ fn tool_text(resp: &Value) -> String {
 }
 
 async fn call_tool(c: &Ctx, path: &str, token: &str, name: &str, args: Value) -> String {
-    tool_text(&mcp(c, path, token, "tools/call", json!({"name": name, "arguments": args})).await)
+    tool_text(
+        &mcp(
+            c,
+            path,
+            token,
+            "tools/call",
+            json!({"name": name, "arguments": args}),
+        )
+        .await,
+    )
 }
 
 /// A running run (one slow task) whose execution plays the agent.
@@ -124,7 +161,9 @@ fn project(c: &Ctx) {
     let ws = c.data.join("ws");
     std::fs::create_dir_all(&ws).unwrap();
     c.engine.projects().create("Demo", None, &ws, None).unwrap();
-    c.engine.grants().set_probe(std::sync::Arc::new(|_, _| false));
+    c.engine
+        .grants()
+        .set_probe(std::sync::Arc::new(|_, _| false));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -137,47 +176,110 @@ async fn open_mode_pairing_tools_and_the_helper_channel() {
     let exec = c.engine.issue_exec_token(&run_id, &exec_id);
 
     // Without pairing: no grant tools anywhere, and a call is refused.
-    for (path, token) in [("/mcp/demo", &prime), ("/mcp/overseer", &overseer), ("/mcp-human", &exec)] {
+    for (path, token) in [
+        ("/mcp/demo", &prime),
+        ("/mcp/overseer", &overseer),
+        ("/mcp-human", &exec),
+    ] {
         let t = tools(&mcp(&c, path, token, "tools/list", json!({})).await);
-        assert!(!has(&t, "request_access") && !has(&t, "access_status") && !has(&t, "release_access"), "{path}");
+        assert!(
+            !has(&t, "request_access") && !has(&t, "access_status") && !has(&t, "release_access"),
+            "{path}"
+        );
     }
-    let text = call_tool(&c, "/mcp/demo", &prime, "request_access", json!({"path": r"D:\Media", "reason": "r"})).await;
+    let text = call_tool(
+        &c,
+        "/mcp/demo",
+        &prime,
+        "request_access",
+        json!({"path": r"D:\Media", "reason": "r"}),
+    )
+    .await;
     assert!(text.contains("no grant helper is paired"), "{text}");
 
     // Pairing in open mode needs the X-Forge-Request header.
     let r = call(&c.app, "POST", "/api/grant-helper/pairing", &[], None).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{:?}", r.body);
-    let r = call(&c.app, "POST", "/api/grant-helper/pairing", &[("x-forge-request", "1")], None).await;
+    let r = call(
+        &c.app,
+        "POST",
+        "/api/grant-helper/pairing",
+        &[("x-forge-request", "1")],
+        None,
+    )
+    .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     let key = channel::parse_key(r.body["key"].as_str().unwrap()).unwrap();
-    let st = call(&c.app, "GET", "/api/grant-helper", &[], None).await.body;
-    assert_eq!((st["paired"].clone(), st["connected"].clone()), (json!(true), json!(false)));
+    // Design 9.3: only the Forge account (plus SYSTEM and Administrators) can read the key file; no temp file is left.
+    let key_file = c.data.join("grants").join("helper.key");
+    assert_eq!(
+        std::fs::read_to_string(&key_file).unwrap().trim(),
+        r.body["key"].as_str().unwrap()
+    );
+    assert!(forge_engine::util::acl::other_readers(&key_file)
+        .unwrap()
+        .is_empty());
+    assert!(!c.data.join("grants").join("helper.key.tmp").exists());
+    let st = call(&c.app, "GET", "/api/grant-helper", &[], None)
+        .await
+        .body;
+    assert_eq!(
+        (st["paired"].clone(), st["connected"].clone()),
+        (json!(true), json!(false))
+    );
 
     // Paired: the three tools on every surface; `scope` only for the agent; never a decide tool.
-    for (path, token, scope) in [("/mcp/demo", &prime, false), ("/mcp/overseer", &overseer, false), ("/mcp-human", &exec, true)] {
+    for (path, token, scope) in [
+        ("/mcp/demo", &prime, false),
+        ("/mcp/overseer", &overseer, false),
+        ("/mcp-human", &exec, true),
+    ] {
         let t = tools(&mcp(&c, path, token, "tools/list", json!({})).await);
         for n in ["request_access", "access_status", "release_access"] {
             assert!(has(&t, n), "{path}: {n}");
         }
         let req = t.iter().find(|x| x["name"] == "request_access").unwrap();
-        assert_eq!(req["inputSchema"]["properties"].get("scope").is_some(), scope, "{path}");
+        assert_eq!(
+            req["inputSchema"]["properties"].get("scope").is_some(),
+            scope,
+            "{path}"
+        );
         assert!(
-            !t.iter().any(|x| x["name"]
-                .as_str()
-                .is_some_and(|n| n.contains("approve") || n.contains("decide_access") || n.contains("grant_access"))),
+            !t.iter()
+                .any(|x| x["name"].as_str().is_some_and(|n| n.contains("approve")
+                    || n.contains("decide_access")
+                    || n.contains("grant_access"))),
             "{path}"
         );
     }
 
     // Paired but the helper never polled: refused at once, nothing stored.
-    let text = call_tool(&c, "/mcp/demo", &prime, "request_access", json!({"path": r"D:\Media", "reason": "r"})).await;
-    assert_eq!(text, "No grant helper is connected; access requests can't be approved right now.");
+    let text = call_tool(
+        &c,
+        "/mcp/demo",
+        &prime,
+        "request_access",
+        json!({"path": r"D:\Media", "reason": "r"}),
+    )
+    .await;
+    assert_eq!(
+        text,
+        "No grant helper is connected; access requests can't be approved right now."
+    );
     assert!(c.engine.grants().list().is_empty());
 
     // The helper channel: no MAC, a wrong key, a replayed nonce are refused.
     let r = call(&c.app, "GET", "/api/grant-helper/pending", &[], None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    let (st, _, _) = helper(&c, &[9u8; 32], "GET", "/api/grant-helper/pending", None, None).await;
+    let (st, _, _) = helper(
+        &c,
+        &[9u8; 32],
+        "GET",
+        "/api/grant-helper/pending",
+        None,
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     let n = nonce();
     let (st, _, _) = helper(&c, &key, "GET", "/api/grant-helper/pending", None, Some(&n)).await;
@@ -186,7 +288,12 @@ async fn open_mode_pairing_tools_and_the_helper_channel() {
     assert_eq!(st, StatusCode::UNAUTHORIZED, "replay");
     let first = poll(&c, &key).await;
     assert!(first["boot_id"].is_string() && first["pending"].as_array().unwrap().is_empty());
-    assert_eq!(call(&c.app, "GET", "/api/grant-helper", &[], None).await.body["connected"], json!(true));
+    assert_eq!(
+        call(&c.app, "GET", "/api/grant-helper", &[], None)
+            .await
+            .body["connected"],
+        json!(true)
+    );
 
     // Prime asks (non-blocking); the helper sees it with the requester from the token.
     let text = call_tool(
@@ -209,7 +316,10 @@ async fn open_mode_pairing_tools_and_the_helper_channel() {
         ),
         (json!("G1"), json!("prime"), json!("demo"), json!(1800))
     );
-    assert_eq!(item["access"], json!({"kind": "fs_read", "path": r"D:\Media\Shows"}));
+    assert_eq!(
+        item["access"],
+        json!({"kind": "fs_read", "path": r"D:\Media\Shows"})
+    );
     // Prime can't ask for "this run only".
     let text = call_tool(
         &c,
@@ -221,8 +331,18 @@ async fn open_mode_pairing_tools_and_the_helper_channel() {
     .await;
     assert!(text.contains("only for pipeline agents"), "{text}");
     // A forbidden path is refused with the reason, without reaching the helper.
-    let text = call_tool(&c, "/mcp/demo", &prime, "request_access", json!({"path": r"C:\Users\someone", "reason": "r"})).await;
-    assert!(text.starts_with(r"Refused: C:\Users\someone is a profile root"), "{text}");
+    let text = call_tool(
+        &c,
+        "/mcp/demo",
+        &prime,
+        "request_access",
+        json!({"path": r"C:\Users\someone", "reason": "r"}),
+    )
+    .await;
+    assert!(
+        text.starts_with(r"Refused: C:\Users\someone is a profile root"),
+        "{text}"
+    );
 
     // A report with a wrong digest is refused; the right one is recorded with the resolved path.
     let (st, b, _) = helper(
@@ -235,13 +355,30 @@ async fn open_mode_pairing_tools_and_the_helper_channel() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
-    let (st, b) = report(&c, &key, "G1", "approved", json!({"resolved_path": r"D:\Media\Shows", "duration_s": 1800})).await;
+    let (st, b) = report(
+        &c,
+        &key,
+        "G1",
+        "approved",
+        json!({"resolved_path": r"D:\Media\Shows", "duration_s": 1800}),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{b}");
     let (st, _) = report(&c, &key, "G1", "applied", json!({})).await;
     assert_eq!(st, StatusCode::OK);
     let g = c.engine.grants().get("G1").unwrap();
-    assert_eq!((g.status.as_str(), g.request.resolved_path.as_deref()), ("applied", Some(r"D:\Media\Shows")));
-    let text = call_tool(&c, "/mcp/demo", &prime, "access_status", json!({"grant_id": "G1"})).await;
+    assert_eq!(
+        (g.status.as_str(), g.request.resolved_path.as_deref()),
+        ("applied", Some(r"D:\Media\Shows"))
+    );
+    let text = call_tool(
+        &c,
+        "/mcp/demo",
+        &prime,
+        "access_status",
+        json!({"grant_id": "G1"}),
+    )
+    .await;
     assert!(text.contains("applied"), "{text}");
 
     // An agent blocks until the decision (shown as waiting for the human).
@@ -255,12 +392,19 @@ async fn open_mode_pairing_tools_and_the_helper_channel() {
             .body(Body::from(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "request_access", "arguments": {"path": r"D:\Media\Out", "mode": "write", "reason": "save the list", "scope": "run"}}}).to_string()))
             .unwrap();
         let res = c2.oneshot(req).await.unwrap();
-        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
         serde_json::from_slice::<Value>(&bytes).unwrap()
     });
     let id = loop {
         let p = poll(&c, &key).await;
-        if let Some(i) = p["pending"].as_array().unwrap().iter().find(|i| i["requester"]["kind"] == "exec") {
+        if let Some(i) = p["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["requester"]["kind"] == "exec")
+        {
             assert_eq!(i["scope"], json!("run"));
             assert_eq!(i["requester"]["exec_id"], json!(exec_id));
             break i["id"].as_str().unwrap().to_string();
@@ -269,16 +413,26 @@ async fn open_mode_pairing_tools_and_the_helper_channel() {
     };
     let (st, _) = report(&c, &key, &id, "denied", json!({})).await;
     assert_eq!(st, StatusCode::OK);
-    let resp = tokio::time::timeout(Duration::from_secs(10), waiter).await.unwrap().unwrap();
+    let resp = tokio::time::timeout(Duration::from_secs(10), waiter)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(tool_text(&resp), format!("Denied by the user ({id})."));
 
     // Revoke from the UI reaches the helper; there is no approve route, also in open mode.
     let r = call(&c.app, "POST", "/api/grants/G1/revoke", &[], None).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    assert_eq!(poll(&c, &key).await["revoke"][0], json!({"id": "G1", "trigger": "user"}));
+    assert_eq!(
+        poll(&c, &key).await["revoke"][0],
+        json!({"id": "G1", "trigger": "user"})
+    );
     for path in ["/api/grants/G1/approve", "/api/grants/G1/decide"] {
         let r = call(&c.app, "POST", path, &[], Some(json!({}))).await;
-        assert!(matches!(r.status.as_u16(), 404 | 405), "{path}: {}", r.status);
+        assert!(
+            matches!(r.status.as_u16(), 404 | 405),
+            "{path}: {}",
+            r.status
+        );
     }
     let r = call(&c.app, "GET", "/api/grants?status=active", &[], None).await;
     assert_eq!(r.body["grants"].as_array().unwrap().len(), 1);
@@ -288,9 +442,14 @@ async fn open_mode_pairing_tools_and_the_helper_channel() {
     // Unpairing with an active grant: tools disappear, the helper may still poll to remove it.
     let r = call(&c.app, "DELETE", "/api/grant-helper/pairing", &[], None).await;
     assert_eq!(r.body["revoking"], json!(1));
-    assert!(!has(&tools(&mcp(&c, "/mcp/demo", &prime, "tools/list", json!({})).await), "request_access"));
+    assert!(!has(
+        &tools(&mcp(&c, "/mcp/demo", &prime, "tools/list", json!({})).await),
+        "request_access"
+    ));
     let p = poll(&c, &key).await;
-    assert!(p["pending"].as_array().unwrap().is_empty() && p["revoke"].as_array().unwrap().len() == 1);
+    assert!(
+        p["pending"].as_array().unwrap().is_empty() && p["revoke"].as_array().unwrap().len() == 1
+    );
     let (st, _) = report(&c, &key, "G1", "revoked", json!({"trigger": "user"})).await;
     assert_eq!(st, StatusCode::OK);
     // Once nothing is active the key is gone.
@@ -303,7 +462,11 @@ async fn open_mode_pairing_tools_and_the_helper_channel() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pairing_with_users_needs_an_admin_browser_session() {
-    let c = setup("grants-pairing", &[("opie", Role::Operator), ("alice", Role::Admin)], ServerOptions::default());
+    let c = setup(
+        "grants-pairing",
+        &[("opie", Role::Operator), ("alice", Role::Admin)],
+        ServerOptions::default(),
+    );
     let admin = basic("alice", "alice-password");
     // Basic (and API tokens) are refused, even for an admin.
     let r = call(
@@ -317,20 +480,48 @@ async fn pairing_with_users_needs_an_admin_browser_session() {
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     // An operator's session: not an admin.
     let op = login(&c.app, "opie").await;
-    let r = call(&c.app, "POST", "/api/grant-helper/pairing", &[("cookie", &op), ("x-forge-request", "1")], None).await;
+    let r = call(
+        &c.app,
+        "POST",
+        "/api/grant-helper/pairing",
+        &[("cookie", &op), ("x-forge-request", "1")],
+        None,
+    )
+    .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     // An admin's session without the CSRF header: refused; with it: the key.
     let s = login(&c.app, "alice").await;
-    let r = call(&c.app, "POST", "/api/grant-helper/pairing", &[("cookie", &s)], None).await;
+    let r = call(
+        &c.app,
+        "POST",
+        "/api/grant-helper/pairing",
+        &[("cookie", &s)],
+        None,
+    )
+    .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
-    let r = call(&c.app, "POST", "/api/grant-helper/pairing", &[("cookie", &s), ("x-forge-request", "1")], None).await;
+    let r = call(
+        &c.app,
+        "POST",
+        "/api/grant-helper/pairing",
+        &[("cookie", &s), ("x-forge-request", "1")],
+        None,
+    )
+    .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(r.body["key"].as_str().unwrap().len(), 64);
     // Operators see grants (decided choice 6) but can't deny.
     let r = call(&c.app, "GET", "/api/grants", &[("cookie", &op)], None).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.body["helper"]["paired"], json!(true));
-    let r = call(&c.app, "POST", "/api/grants/G1/deny", &[("cookie", &op), ("x-forge-request", "1")], None).await;
+    let r = call(
+        &c.app,
+        "POST",
+        "/api/grants/G1/deny",
+        &[("cookie", &op), ("x-forge-request", "1")],
+        None,
+    )
+    .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     let _ = std::fs::remove_dir_all(&c.data);
 }

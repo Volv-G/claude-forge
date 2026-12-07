@@ -1089,3 +1089,75 @@ async fn a_restart_re_delivers_the_held_turn_with_its_steered_messages() {
     let _ = engine;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Approve and apply a grant as the desktop helper would.
+fn helper_grants(engine: &Engine, id: &str) {
+    use crate::grants::{HelperReport, ReportOutcome};
+    for outcome in [ReportOutcome::Approved, ReportOutcome::Applied] {
+        let digest = engine.grants().get(id).unwrap().request.digest();
+        engine.grants().report(&HelperReport { id: id.into(), digest, outcome, resolved_path: None, duration_s: None, risk: None, detail: None, trigger: None }).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_non_blocking_access_result_reaches_prime_and_the_overseer() {
+    use crate::engine::GrantAsker;
+    use forge_grants::{GrantScope, Mode};
+    let (mgr, engine, id, root) = question_env("grant-delivery");
+    engine.grants().set_probe(Arc::new(|_, _| false));
+    let chat = mgr.chat(&id).unwrap();
+    let (tx, mut srx) = mpsc::unbounded_channel();
+    {
+        let mut st = chat.state.lock().unwrap();
+        st.busy = true;
+        st.steer = Some(tx);
+    }
+    let g = match engine.request_access(GrantAsker::Prime(&id), Mode::Read, r"D:\Media\Shows", "list them", None, GrantScope::Timed, false).unwrap() {
+        crate::grants::Requested::Created(g) => g,
+        other => panic!("{other:?}"),
+    };
+    assert!(srx.try_recv().is_err(), "nothing until the helper decides");
+    helper_grants(&engine, g.id());
+    let m = srx.try_recv().unwrap();
+    assert!(m.text.starts_with(&format!(r"[forge] access {}: Access granted: read on D:\Media\Shows until ", g.id())), "{}", m.text);
+    assert!(srx.try_recv().is_err(), "delivered once");
+
+    // A denial reaches the overseer the same way.
+    let ochat = mgr.chat(super::OVERSEER_ID).unwrap();
+    let (otx, mut orx) = mpsc::unbounded_channel();
+    {
+        let mut st = ochat.state.lock().unwrap();
+        st.busy = true;
+        st.steer = Some(otx);
+    }
+    let o = match engine.request_access(GrantAsker::Overseer, Mode::Read, r"D:\Media\Other", "look", None, GrantScope::Timed, false).unwrap() {
+        crate::grants::Requested::Created(g) => g,
+        other => panic!("{other:?}"),
+    };
+    engine.grants().deny(o.id(), "ann").unwrap();
+    let m = orx.try_recv().unwrap();
+    assert!(m.text.starts_with(&format!("[forge] access {0}: Denied by the user ({0}).", o.id())), "{}", m.text);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn rate_limited_access_requests_get_one_notice_per_burst() {
+    use crate::engine::GrantAsker;
+    use forge_grants::{GrantScope, Mode};
+    let (mgr, engine, id, root) = question_env("grant-limit");
+    engine.grants().set_probe(Arc::new(|_, _| false));
+    let notices = || {
+        let (_, entries) = mgr.entries(&id).unwrap();
+        entries.iter().filter(|e| matches!(&e.body, LogBody::Notice { text, .. } if text.starts_with("Access requests from"))).count()
+    };
+    for i in 0..3 {
+        engine.request_access(GrantAsker::Prime(&id), Mode::Read, &format!(r"D:\p{i}"), "r", None, GrantScope::Timed, false).unwrap();
+    }
+    assert_eq!(notices(), 0);
+    for i in 3..6 {
+        let r = engine.request_access(GrantAsker::Prime(&id), Mode::Read, &format!(r"D:\p{i}"), "r", None, GrantScope::Timed, false).unwrap();
+        assert!(matches!(r, crate::grants::Requested::AutoDenied(_)), "{r:?}");
+    }
+    assert_eq!(notices(), 1, "one notice for the burst");
+    let _ = std::fs::remove_dir_all(&root);
+}

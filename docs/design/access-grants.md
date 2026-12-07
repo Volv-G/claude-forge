@@ -262,7 +262,8 @@ it, and **every folder above it** (a target that contains a forbidden path is fo
   default layout), the Forge data and app folders wherever they are, `$Recycle.Bin`, `System Volume Information`;
 - the user's `AppData` (browser profiles and cookies, including Forge's own session cookie; credential stores; the
   Startup folder; the helper's store and install folder);
-- `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.config\gh`, `.git-credentials`;
+- `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.config\gh`, `.git-credentials`, `.claude.json` (Claude Code's MCP servers, their environment and
+  tokens);
 - **`.claude`**, except that `.claude\projects\<folder>\...` may be **read** (and `.claude\projects` itself, read,
   is Dangerous). `.claude` holds `.credentials.json`, settings and hooks.
 

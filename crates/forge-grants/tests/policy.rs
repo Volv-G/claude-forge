@@ -130,6 +130,7 @@ fn forbidden_for_read_and_write() {
             r"C:\Users\alice\.config\gh",
             r"C:\Users\alice\.config",
             r"C:\Users\alice\.git-credentials",
+            r"C:\Users\alice\.claude.json",
             r"C:\Users\alice\.claude",
             r"C:\Users\alice\.claude\.credentials.json",
             r"C:\Users\alice\.claude\settings.json",

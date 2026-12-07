@@ -11,7 +11,9 @@
 
 use chrono::{DateTime, Duration, Utc};
 use forge_grants::policy::{classify, Reference, TargetFacts};
-use forge_grants::{Access, GrantRequest, GrantScope, Limits, Mode, Requester, RequesterKind, Risk, WinPath};
+use forge_grants::{
+    Access, GrantRequest, GrantScope, Limits, Mode, Requester, RequesterKind, Risk, WinPath,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -72,7 +74,11 @@ impl GrantStatus {
     pub fn is_refused(self) -> bool {
         matches!(
             self,
-            GrantStatus::AutoDenied | GrantStatus::Withdrawn | GrantStatus::Unanswered | GrantStatus::Denied | GrantStatus::Failed
+            GrantStatus::AutoDenied
+                | GrantStatus::Withdrawn
+                | GrantStatus::Unanswered
+                | GrantStatus::Denied
+                | GrantStatus::Failed
         )
     }
 }
@@ -299,7 +305,10 @@ pub fn reference_from_env(data_dir: &Path) -> Reference {
         ("ProgramFiles(x86)", "Program Files (x86)"),
         ("ProgramData", "ProgramData"),
     ] {
-        if let Some(p) = env(var).and_then(|v| parse(&v)).or_else(|| parse(&format!("{drive}\\{default}"))) {
+        if let Some(p) = env(var)
+            .and_then(|v| parse(&v))
+            .or_else(|| parse(&format!("{drive}\\{default}")))
+        {
             if !system_dirs.iter().any(|d: &WinPath| d.same(&p)) {
                 system_dirs.push(p);
             }
@@ -308,7 +317,10 @@ pub fn reference_from_env(data_dir: &Path) -> Reference {
     let mut forge_dirs: Vec<WinPath> = vec![];
     let abs = std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
     forge_dirs.extend(parse(&abs.to_string_lossy()));
-    if let Some(app) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+    if let Some(app) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+    {
         forge_dirs.extend(parse(&app.to_string_lossy()));
     }
     Reference {
@@ -417,7 +429,9 @@ pub enum GrantError {
 impl std::fmt::Display for GrantError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            GrantError::NotFound(m) | GrantError::Invalid(m) | GrantError::Conflict(m) => f.write_str(m),
+            GrantError::NotFound(m) | GrantError::Invalid(m) | GrantError::Conflict(m) => {
+                f.write_str(m)
+            }
         }
     }
 }
@@ -454,6 +468,8 @@ pub struct GrantStore {
     state: Mutex<State>,
     /// Changes whose observers have not run yet.
     outbox: Mutex<Vec<(Option<Grant>, Record)>>,
+    /// How many callers block on each pending grant ([`GrantStore::begin_wait`]).
+    waiters: Mutex<std::collections::HashMap<String, usize>>,
     version: watch::Sender<u64>,
     observers: RwLock<Vec<Observer>>,
     config: RwLock<GrantsConfig>,
@@ -479,7 +495,11 @@ impl GrantStore {
                         apply(&mut st, &r);
                         st.records.push(r);
                     }
-                    Err(e) => tracing::warn!("{}:{}: skipped a malformed grant record: {e}", file.display(), n + 1),
+                    Err(e) => tracing::warn!(
+                        "{}:{}: skipped a malformed grant record: {e}",
+                        file.display(),
+                        n + 1
+                    ),
                 }
             }
         }
@@ -487,6 +507,7 @@ impl GrantStore {
             file,
             state: Mutex::new(st),
             outbox: Mutex::new(vec![]),
+            waiters: Mutex::new(Default::default()),
             version: watch::channel(0).0,
             observers: RwLock::new(vec![]),
             config: RwLock::new(config),
@@ -522,6 +543,42 @@ impl GrantStore {
     }
 
     /// A receiver that changes after every change of the store.
+    /// A caller starts blocking on `id`.
+    pub fn begin_wait(&self, id: &str) {
+        *self
+            .waiters
+            .lock()
+            .unwrap()
+            .entry(id.to_string())
+            .or_default() += 1;
+    }
+
+    /// A caller stops blocking on `id`; how many still wait.
+    pub fn end_wait(&self, id: &str) -> usize {
+        let mut w = self.waiters.lock().unwrap();
+        let left = w.get(id).copied().unwrap_or(1).saturating_sub(1);
+        if left == 0 {
+            w.remove(id);
+        } else {
+            w.insert(id.to_string(), left);
+        }
+        left
+    }
+
+    /// How many callers block on `id` now.
+    pub fn waiters(&self, id: &str) -> usize {
+        self.waiters.lock().unwrap().get(id).copied().unwrap_or(0)
+    }
+
+    /// Does any caller still block on a grant requested by this execution?
+    pub fn has_waiters_for_exec(&self, run_id: &str, exec_id: &str) -> bool {
+        let ids: Vec<String> = self.waiters.lock().unwrap().keys().cloned().collect();
+        ids.iter().filter_map(|id| self.get(id)).any(|g| {
+            g.request.requester.run_id.as_deref() == Some(run_id)
+                && g.request.requester.exec_id.as_deref() == Some(exec_id)
+        })
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.version.subscribe()
     }
@@ -532,7 +589,14 @@ impl GrantStore {
 
     /// Every grant, newest first.
     pub fn list(&self) -> Vec<Grant> {
-        self.state.lock().unwrap().grants.values().rev().cloned().collect()
+        self.state
+            .lock()
+            .unwrap()
+            .grants
+            .values()
+            .rev()
+            .cloned()
+            .collect()
     }
 
     /// The records, oldest first.
@@ -569,7 +633,8 @@ impl GrantStore {
 
     /// Call the observers for the changes committed so far (outside the state lock).
     fn flush(&self) {
-        let changed: Vec<(Option<Grant>, Record)> = std::mem::take(&mut *self.outbox.lock().unwrap());
+        let changed: Vec<(Option<Grant>, Record)> =
+            std::mem::take(&mut *self.outbox.lock().unwrap());
         if changed.is_empty() {
             return;
         }
@@ -591,7 +656,12 @@ impl GrantStore {
 
     /// Forge's lexical estimate for a path and mode.
     pub fn estimate(&self, path: &WinPath, mode: Mode) -> forge_grants::Classification {
-        classify(path, mode, &self.config.read().unwrap().reference, &TargetFacts::default())
+        classify(
+            path,
+            mode,
+            &self.config.read().unwrap().reference,
+            &TargetFacts::default(),
+        )
     }
 
     /// Create a request (design 6.5 order: validate, dedupe, limits, deny list, policy, probe).
@@ -604,30 +674,40 @@ impl GrantStore {
         }
         let reason = forge_grants::text::reason(&n.reason);
         if reason.is_empty() {
-            return Err(GrantError::Invalid("give a short reason the user can check".into()));
+            return Err(GrantError::Invalid(
+                "give a short reason the user can check".into(),
+            ));
         }
         let requested_path = n.path.trim().to_string();
         let now = self.now();
         let mut st = self.lock();
         let parsed = WinPath::parse(&requested_path);
-        let shown = parsed
-            .as_ref()
-            .map(|p| p.to_string())
-            .unwrap_or_else(|_| forge_grants::text::one_line(&requested_path, forge_grants::text::PATH_MAX));
+        let shown = parsed.as_ref().map(|p| p.to_string()).unwrap_or_else(|_| {
+            forge_grants::text::one_line(&requested_path, forge_grants::text::PATH_MAX)
+        });
         let key = requester_key(&n.requester);
 
         // Dedupe: the same requester asking for the same access while one is pending.
-        if let Some(g) = st
-            .grants
-            .values()
-            .find(|g| g.status == GrantStatus::Requested && requester_key(&g.request.requester) == key && g.mode() == n.mode && same_path(g.path(), &shown))
-        {
+        if let Some(g) = st.grants.values().find(|g| {
+            g.status == GrantStatus::Requested
+                && requester_key(&g.request.requester) == key
+                && g.mode() == n.mode
+                && same_path(g.path(), &shown)
+        }) {
             return Ok(Requested::Existing(g.clone()));
         }
 
-        let classification = parsed.as_ref().ok().map(|p| classify(p, n.mode, &cfg.reference, &TargetFacts::default()));
-        let risk = classification.as_ref().map(|c| c.risk).unwrap_or(Risk::Forbidden);
-        let ttl_s = cfg.limits.clamp_ttl(n.ttl_s, risk.min(Risk::Dangerous), n.scope);
+        let classification = parsed
+            .as_ref()
+            .ok()
+            .map(|p| classify(p, n.mode, &cfg.reference, &TargetFacts::default()));
+        let risk = classification
+            .as_ref()
+            .map(|c| c.risk)
+            .unwrap_or(Risk::Forbidden);
+        let ttl_s = cfg
+            .limits
+            .clamp_ttl(n.ttl_s, risk.min(Risk::Dangerous), n.scope);
         let id_num = st.next.max(1);
         let id = format!("G{id_num}");
         let mut request = GrantRequest {
@@ -651,7 +731,10 @@ impl GrantStore {
                     change: Change::Requested {
                         request: request.clone(),
                         wait: n.wait,
-                        risk_reasons: classification.as_ref().map(|c| c.reasons.clone()).unwrap_or_default(),
+                        risk_reasons: classification
+                            .as_ref()
+                            .map(|c| c.reasons.clone())
+                            .unwrap_or_default(),
                     },
                 },
                 Record {
@@ -661,24 +744,38 @@ impl GrantStore {
                 },
             ];
             self.commit(st, recs);
-            Ok(Requested::AutoDenied(st.by_id(&id).cloned().expect("just stored")))
+            Ok(Requested::AutoDenied(
+                st.by_id(&id).cloned().expect("just stored"),
+            ))
         };
 
         // Limits.
-        let pending_total = st.grants.values().filter(|g| g.status == GrantStatus::Requested).count();
+        let pending_total = st
+            .grants
+            .values()
+            .filter(|g| g.status == GrantStatus::Requested)
+            .count();
         let pending_mine = st
             .grants
             .values()
-            .filter(|g| g.status == GrantStatus::Requested && requester_key(&g.request.requester) == key)
+            .filter(|g| {
+                g.status == GrantStatus::Requested && requester_key(&g.request.requester) == key
+            })
             .count();
         if pending_mine >= cfg.max_pending_per_requester {
             return auto_deny(
                 &mut st,
-                format!("rate limit: you already have {} requests waiting", cfg.max_pending_per_requester),
+                format!(
+                    "rate limit: you already have {} requests waiting",
+                    cfg.max_pending_per_requester
+                ),
             );
         }
         if pending_total >= cfg.max_pending_total {
-            return auto_deny(&mut st, "rate limit: too many requests are waiting for the user".into());
+            return auto_deny(
+                &mut st,
+                "rate limit: too many requests are waiting for the user".into(),
+            );
         }
         if let Some(project) = request.requester.project.as_deref() {
             let hour_ago = now - Duration::hours(1);
@@ -686,13 +783,21 @@ impl GrantStore {
                 .grants
                 .values()
                 .filter(|g| {
-                    g.project() == Some(project) && g.request.created_at > hour_ago && !g.detail.as_deref().is_some_and(|d| d.starts_with("rate limit"))
+                    g.project() == Some(project)
+                        && g.request.created_at > hour_ago
+                        && !g
+                            .detail
+                            .as_deref()
+                            .is_some_and(|d| d.starts_with("rate limit"))
                 })
                 .count();
             if recent >= cfg.max_per_project_hour {
                 return auto_deny(
                     &mut st,
-                    format!("rate limit: {} requests in this project in the last hour", cfg.max_per_project_hour),
+                    format!(
+                        "rate limit: {} requests in this project in the last hour",
+                        cfg.max_per_project_hour
+                    ),
                 );
             }
         }
@@ -702,11 +807,20 @@ impl GrantStore {
             Err(e) => return auto_deny(&mut st, format!("refused: {e}")),
         };
         if risk == Risk::Forbidden {
-            let why = classification.as_ref().map(|c| c.reason().to_string()).unwrap_or_default();
+            let why = classification
+                .as_ref()
+                .map(|c| c.reason().to_string())
+                .unwrap_or_default();
             return auto_deny(&mut st, format!("refused: {why}"));
         }
         // Deny list.
-        if let Some(until) = denied_until(&st, request.requester.project.as_deref(), &path.to_string(), now, cfg.denials_for_denylist) {
+        if let Some(until) = denied_until(
+            &st,
+            request.requester.project.as_deref(),
+            &path.to_string(),
+            now,
+            cfg.denials_for_denylist,
+        ) {
             return auto_deny(
                 &mut st,
                 format!(
@@ -735,12 +849,21 @@ impl GrantStore {
             },
         };
         self.commit(&mut st, vec![rec]);
-        Ok(Requested::Created(st.by_id(&id).cloned().expect("just stored")))
+        Ok(Requested::Created(
+            st.by_id(&id).cloned().expect("just stored"),
+        ))
     }
 
-    fn change_if(&self, id: &str, ok: impl FnOnce(&Grant) -> Result<Vec<Change>, GrantError>) -> Result<Grant, GrantError> {
+    fn change_if(
+        &self,
+        id: &str,
+        ok: impl FnOnce(&Grant) -> Result<Vec<Change>, GrantError>,
+    ) -> Result<Grant, GrantError> {
         let mut st = self.lock();
-        let g = st.by_id(id).cloned().ok_or_else(|| GrantError::NotFound(format!("grant `{id}` not found")))?;
+        let g = st
+            .by_id(id)
+            .cloned()
+            .ok_or_else(|| GrantError::NotFound(format!("grant `{id}` not found")))?;
         let changes = ok(&g)?;
         let recs = changes.into_iter().map(|c| self.rec(Some(id), c)).collect();
         self.commit(&mut st, recs);
@@ -751,7 +874,10 @@ impl GrantStore {
     pub fn deny(&self, id: &str, by: &str) -> Result<Grant, GrantError> {
         self.change_if(id, |g| {
             if g.status != GrantStatus::Requested {
-                return Err(GrantError::Conflict(format!("grant {id} is {}, not waiting for a decision", g.status.as_str())));
+                return Err(GrantError::Conflict(format!(
+                    "grant {id} is {}, not waiting for a decision",
+                    g.status.as_str()
+                )));
             }
             Ok(vec![Change::Denied {
                 by: by.to_string(),
@@ -765,17 +891,30 @@ impl GrantStore {
     pub fn withdraw(&self, id: &str, reason: &str) -> Result<Grant, GrantError> {
         self.change_if(id, |g| {
             if g.status != GrantStatus::Requested {
-                return Err(GrantError::Conflict(format!("grant {id} is {}, not waiting for a decision", g.status.as_str())));
+                return Err(GrantError::Conflict(format!(
+                    "grant {id} is {}, not waiting for a decision",
+                    g.status.as_str()
+                )));
             }
-            Ok(vec![Change::Withdrawn { reason: reason.to_string() }])
+            Ok(vec![Change::Withdrawn {
+                reason: reason.to_string(),
+            }])
         })
     }
 
     /// Ask the helper to remove an active grant. Always safe: removing access can't escalate.
-    pub fn request_revoke(&self, id: &str, trigger: &str, by: Option<&str>) -> Result<Grant, GrantError> {
+    pub fn request_revoke(
+        &self,
+        id: &str,
+        trigger: &str,
+        by: Option<&str>,
+    ) -> Result<Grant, GrantError> {
         self.change_if(id, |g| {
             if !g.status.is_active() {
-                return Err(GrantError::Conflict(format!("grant {id} is {}, not active", g.status.as_str())));
+                return Err(GrantError::Conflict(format!(
+                    "grant {id} is {}, not active",
+                    g.status.as_str()
+                )));
             }
             if g.revoke_requested.is_some() {
                 return Ok(vec![]);
@@ -789,19 +928,32 @@ impl GrantStore {
 
     /// The requester gives a grant back: a pending request is withdrawn, an active grant revoked.
     pub fn release(&self, id: &str, requester: &Requester) -> Result<Grant, GrantError> {
-        let g = self.get(id).ok_or_else(|| GrantError::NotFound(format!("grant `{id}` not found")))?;
+        let g = self
+            .get(id)
+            .ok_or_else(|| GrantError::NotFound(format!("grant `{id}` not found")))?;
         if requester_key(&g.request.requester) != requester_key(requester) {
-            return Err(GrantError::Invalid(format!("grant {id} was not requested by you")));
+            return Err(GrantError::Invalid(format!(
+                "grant {id} was not requested by you"
+            )));
         }
         match g.status {
             GrantStatus::Requested => self.withdraw(id, "released by the requester"),
             s if s.is_active() => self.request_revoke(id, "released", None),
-            s => Err(GrantError::Conflict(format!("grant {id} is {} already", s.as_str()))),
+            s => Err(GrantError::Conflict(format!(
+                "grant {id} is {} already",
+                s.as_str()
+            ))),
         }
     }
 
     /// Pending requests that match, withdrawn; active ones that match, revoked (with `trigger`).
-    fn end_matching(&self, pending: impl Fn(&Grant) -> bool, active: impl Fn(&Grant) -> bool, withdraw_reason: &str, trigger: &str) -> usize {
+    fn end_matching(
+        &self,
+        pending: impl Fn(&Grant) -> bool,
+        active: impl Fn(&Grant) -> bool,
+        withdraw_reason: &str,
+        trigger: &str,
+    ) -> usize {
         let mut st = self.lock();
         let now = self.now();
         let mut recs = vec![];
@@ -832,7 +984,10 @@ impl GrantStore {
 
     /// An execution ended: its pending requests are withdrawn, its run-scoped grants revoked (design 7.4).
     pub fn execution_ended(&self, run_id: &str, exec_id: &str) -> usize {
-        let mine = |g: &Grant| g.request.requester.run_id.as_deref() == Some(run_id) && g.request.requester.exec_id.as_deref() == Some(exec_id);
+        let mine = |g: &Grant| {
+            g.request.requester.run_id.as_deref() == Some(run_id)
+                && g.request.requester.exec_id.as_deref() == Some(exec_id)
+        };
         self.end_matching(
             mine,
             |g| mine(g) && g.request.scope == GrantScope::Run,
@@ -844,13 +999,23 @@ impl GrantStore {
     /// A run ended: as [`GrantStore::execution_ended`] for each of its executions.
     pub fn run_ended(&self, run_id: &str) -> usize {
         let mine = |g: &Grant| g.request.requester.run_id.as_deref() == Some(run_id);
-        self.end_matching(mine, |g| mine(g) && g.request.scope == GrantScope::Run, "the requesting run ended", "run_ended")
+        self.end_matching(
+            mine,
+            |g| mine(g) && g.request.scope == GrantScope::Run,
+            "the requesting run ended",
+            "run_ended",
+        )
     }
 
     /// A project was paused, archived or removed: all its grants end (`trigger`: `project_paused`, …).
     pub fn project_ended(&self, project: &str, trigger: &str) -> usize {
         let mine = |g: &Grant| g.project() == Some(project);
-        self.end_matching(mine, mine, &format!("the project ended ({trigger})"), trigger)
+        self.end_matching(
+            mine,
+            mine,
+            &format!("the project ended ({trigger})"),
+            trigger,
+        )
     }
 
     /// Forge started (decided choice 3): run-scoped grants are revoked, Timed grants keep their TTL; pending requests
@@ -876,7 +1041,10 @@ impl GrantStore {
                     id: Some(g.id().to_string()),
                     change: Change::Unanswered,
                 });
-            } else if g.status.is_active() && g.revoke_requested.is_none() && g.expires_at.is_some_and(|t| t <= now) {
+            } else if g.status.is_active()
+                && g.revoke_requested.is_none()
+                && g.expires_at.is_some_and(|t| t <= now)
+            {
                 recs.push(Record {
                     at: now,
                     id: Some(g.id().to_string()),
@@ -922,14 +1090,25 @@ impl GrantStore {
     pub fn report(&self, r: &HelperReport) -> Result<Grant, GrantError> {
         let cfg = self.config();
         let now = self.now();
-        let detail = r.detail.as_deref().map(|d| forge_grants::text::one_line(d, 1000)).filter(|d| !d.is_empty());
+        let detail = r
+            .detail
+            .as_deref()
+            .map(|d| forge_grants::text::one_line(d, 1000))
+            .filter(|d| !d.is_empty());
         let resolved = match r.resolved_path.as_deref() {
             None => None,
-            Some(p) => Some(WinPath::parse(p).map_err(|e| GrantError::Invalid(format!("resolved_path: {e}")))?.to_string()),
+            Some(p) => Some(
+                WinPath::parse(p)
+                    .map_err(|e| GrantError::Invalid(format!("resolved_path: {e}")))?
+                    .to_string(),
+            ),
         };
         self.change_if(&r.id, |g| {
             if g.request.digest() != r.digest {
-                return Err(GrantError::Invalid(format!("digest mismatch for grant {}", r.id)));
+                return Err(GrantError::Invalid(format!(
+                    "digest mismatch for grant {}",
+                    r.id
+                )));
             }
             let state = g.status;
             let conflict = || {
@@ -950,12 +1129,19 @@ impl GrantStore {
                     }
                     let risk = r.risk.unwrap_or(g.request.risk);
                     if risk == Risk::Forbidden {
-                        return Err(GrantError::Invalid("a Forbidden target can't be approved".into()));
+                        return Err(GrantError::Invalid(
+                            "a Forbidden target can't be approved".into(),
+                        ));
                     }
-                    let max = cfg.limits.max_for(risk.max(g.request.risk.min(Risk::Dangerous)), g.request.scope);
+                    let max = cfg.limits.max_for(
+                        risk.max(g.request.risk.min(Risk::Dangerous)),
+                        g.request.scope,
+                    );
                     let duration_s = r.duration_s.unwrap_or(g.request.ttl_s);
                     if duration_s == 0 || duration_s > max {
-                        return Err(GrantError::Invalid(format!("duration {duration_s} s is outside 1..={max} s")));
+                        return Err(GrantError::Invalid(format!(
+                            "duration {duration_s} s is outside 1..={max} s"
+                        )));
                     }
                     vec![Change::Approved {
                         duration_s,
@@ -968,7 +1154,9 @@ impl GrantStore {
                     if state != GrantStatus::Approved {
                         return Err(conflict());
                     }
-                    vec![Change::Applied { detail: detail.clone() }]
+                    vec![Change::Applied {
+                        detail: detail.clone(),
+                    }]
                 }
                 ReportOutcome::Denied => {
                     if state != GrantStatus::Requested {
@@ -985,7 +1173,9 @@ impl GrantStore {
                         return Err(conflict());
                     }
                     vec![Change::Failed {
-                        detail: detail.clone().unwrap_or_else(|| "could not be applied".into()),
+                        detail: detail
+                            .clone()
+                            .unwrap_or_else(|| "could not be applied".into()),
                     }]
                 }
                 ReportOutcome::Revoked => {
@@ -1002,17 +1192,25 @@ impl GrantStore {
                     vec![Change::Revoked { trigger }]
                 }
                 ReportOutcome::Cleaned => {
-                    if !matches!(state, GrantStatus::Revoked | GrantStatus::CleanupIncomplete) || g.mode() != Mode::Write {
+                    if !matches!(state, GrantStatus::Revoked | GrantStatus::CleanupIncomplete)
+                        || g.mode() != Mode::Write
+                    {
                         return Err(conflict());
                     }
-                    vec![Change::Cleaned { detail: detail.clone() }]
+                    vec![Change::Cleaned {
+                        detail: detail.clone(),
+                    }]
                 }
                 ReportOutcome::CleanupIncomplete => {
-                    if !matches!(state, GrantStatus::Revoked | GrantStatus::CleanupIncomplete) || g.mode() != Mode::Write {
+                    if !matches!(state, GrantStatus::Revoked | GrantStatus::CleanupIncomplete)
+                        || g.mode() != Mode::Write
+                    {
                         return Err(conflict());
                     }
                     vec![Change::CleanupIncomplete {
-                        detail: detail.clone().unwrap_or_else(|| "objects left for an administrator".into()),
+                        detail: detail
+                            .clone()
+                            .unwrap_or_else(|| "objects left for an administrator".into()),
                     }]
                 }
             })
@@ -1021,7 +1219,13 @@ impl GrantStore {
 
     /// After a revocation Forge could still open the path (through other permissions).
     pub fn mark_still_accessible(&self, id: &str) -> Result<Grant, GrantError> {
-        self.change_if(id, |g| Ok(if g.still_accessible { vec![] } else { vec![Change::StillAccessible] }))
+        self.change_if(id, |g| {
+            Ok(if g.still_accessible {
+                vec![]
+            } else {
+                vec![Change::StillAccessible]
+            })
+        })
     }
 
     /// The paths on the auto-deny list now.
@@ -1084,7 +1288,8 @@ impl GrantStore {
                 }
                 _ => g.request.pending_until,
             };
-            let sleep = (until - now).to_std().unwrap_or_default() + std::time::Duration::from_millis(500);
+            let sleep =
+                (until - now).to_std().unwrap_or_default() + std::time::Duration::from_millis(500);
             tokio::select! {
                 r = rx.changed() => {
                     if r.is_err() {
@@ -1103,7 +1308,12 @@ impl GrantStore {
 fn apply(st: &mut State, r: &Record) {
     let Some(id) = r.id.as_deref() else { return };
     let Some(num) = number(id) else { return };
-    if let Change::Requested { request, wait, risk_reasons } = &r.change {
+    if let Change::Requested {
+        request,
+        wait,
+        risk_reasons,
+    } = &r.change
+    {
         st.next = st.next.max(num + 1);
         st.grants.insert(
             num,
@@ -1127,7 +1337,9 @@ fn apply(st: &mut State, r: &Record) {
         );
         return;
     }
-    let Some(g) = st.grants.get_mut(&num) else { return };
+    let Some(g) = st.grants.get_mut(&num) else {
+        return;
+    };
     match &r.change {
         Change::Requested { .. } | Change::DenylistCleared { .. } => {}
         Change::AutoDenied { reason } => {
@@ -1146,7 +1358,11 @@ fn apply(st: &mut State, r: &Record) {
             g.detail = Some("not answered in time".into());
             g.ended_at = Some(r.at);
         }
-        Change::Denied { by, detail, resolved_path } => {
+        Change::Denied {
+            by,
+            detail,
+            resolved_path,
+        } => {
             g.status = GrantStatus::Denied;
             g.decided_by = Some(by.clone());
             g.decided_at = Some(r.at);
@@ -1212,19 +1428,31 @@ fn apply(st: &mut State, r: &Record) {
 
 /// When the deny list stops refusing `path` for `project`, if it refuses it now: the user denied it `n` times within
 /// 24 h (after the last clear), and the newest of those denials is less than 24 h old.
-fn denied_until(st: &State, project: Option<&str>, path: &str, now: DateTime<Utc>, n: usize) -> Option<DateTime<Utc>> {
+fn denied_until(
+    st: &State,
+    project: Option<&str>,
+    path: &str,
+    now: DateTime<Utc>,
+    n: usize,
+) -> Option<DateTime<Utc>> {
     let cleared = st
         .records
         .iter()
         .filter_map(|r| match &r.change {
-            Change::DenylistCleared { project: p, .. } if p.is_none() || p.as_deref() == project => Some(r.at),
+            Change::DenylistCleared { project: p, .. }
+                if p.is_none() || p.as_deref() == project =>
+            {
+                Some(r.at)
+            }
             _ => None,
         })
         .max();
     let mut times: Vec<DateTime<Utc>> = st
         .grants
         .values()
-        .filter(|g| g.status == GrantStatus::Denied && g.project() == project && same_path(g.path(), path))
+        .filter(|g| {
+            g.status == GrantStatus::Denied && g.project() == project && same_path(g.path(), path)
+        })
         .filter_map(|g| g.decided_at)
         .filter(|t| cleared.is_none_or(|c| *t > c) && *t > now - Duration::hours(24))
         .collect();
@@ -1248,7 +1476,11 @@ fn requester_key(r: &Requester) -> String {
     match r.kind {
         RequesterKind::Prime => format!("prime/{}", r.project.as_deref().unwrap_or("")),
         RequesterKind::Overseer => "overseer".into(),
-        RequesterKind::Exec => format!("exec/{}/{}", r.run_id.as_deref().unwrap_or(""), r.exec_id.as_deref().unwrap_or("")),
+        RequesterKind::Exec => format!(
+            "exec/{}/{}",
+            r.run_id.as_deref().unwrap_or(""),
+            r.exec_id.as_deref().unwrap_or("")
+        ),
         RequesterKind::User => format!("user/{}", r.user.as_deref().unwrap_or("")),
     }
 }
@@ -1280,7 +1512,10 @@ fn append_lines(file: &Path, recs: &[Record]) -> std::io::Result<()> {
         buf.push_str(&serde_json::to_string(r).map_err(std::io::Error::other)?);
         buf.push('\n');
     }
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)?;
     f.write_all(buf.as_bytes())?;
     f.flush()
 }
@@ -1289,14 +1524,23 @@ fn append_lines(file: &Path, recs: &[Record]) -> std::io::Result<()> {
 /// writing (nothing is written), or create and delete a uniquely named empty file in a folder.
 pub fn default_probe(path: &str, mode: Mode) -> bool {
     let p = Path::new(path);
-    let Ok(meta) = std::fs::metadata(p) else { return false };
+    let Ok(meta) = std::fs::metadata(p) else {
+        return false;
+    };
     match (mode, meta.is_dir()) {
         (Mode::Read, true) => std::fs::read_dir(p).is_ok(),
         (Mode::Read, false) => std::fs::File::open(p).is_ok(),
         (Mode::Write, false) => std::fs::OpenOptions::new().write(true).open(p).is_ok(),
         (Mode::Write, true) => {
-            let probe = p.join(format!(".forge-access-probe-{:016x}", rand::random::<u64>()));
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+            let probe = p.join(format!(
+                ".forge-access-probe-{:016x}",
+                rand::random::<u64>()
+            ));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe)
+            {
                 Ok(f) => {
                     drop(f);
                     let _ = std::fs::remove_file(&probe);
