@@ -286,6 +286,13 @@ the Active grants page (`#/grants`, from the account menu) with the helper pairi
 Revoke, incomplete cleanups, the auto-deny list and the audit tab, a grants section on each project page and the header
 indicator.
 
+The helper is installed by `deploy/install-grant-helper.ps1`, run as the approving user from that user's own clone (never the
+Forge-writable checkout): diff of the build inputs, build-input checks (`-CheckOnly`: no cargo config in or above the clone, no
+toolchain file, no `[patch]`/`[replace]`, every package from crates.io or the two helper crates), a scrubbed-environment build, binary
+under `%LOCALAPPDATA%\Programs`, config, pairing, `HKCU\...\Run`, self-check. The optional admin step (`admin-setup`, elevated)
+registers an at-startup SYSTEM task running `boot-cleanup` (removes the ACEs of every grant still in the helper's store) and the
+event-log source. See docs/access-grants.md.
+
 ### Projects, roles, workers and worktrees
 
 Terminology: a **type** is a built-in template (`worker_types.rs`); a **role** is a

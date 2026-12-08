@@ -23,6 +23,10 @@
       (never .claude or the profile). Asks for confirmation (y/N) unless -Yes.
       -Remove reverses it. Per-folder entries are kept (redundant but harmless).
 
+    PREFER A TEMPORARY GRANT: this script is for a *permanent* read-only session folder (an administrator's decision).
+    For a one-off, an agent or you can ask for read access to the folder (access grants, approved on the desktop,
+    expires by itself, no service restart): docs/design/access-grants.md, docs/access-grants.md.
+
     WARNING: anything running as the service account (Prime, workers, agents) can
     read every transcript in that folder - they contain your prompts, file contents
     and tool output. Grant only folders you are happy to expose that way.

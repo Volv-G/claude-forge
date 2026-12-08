@@ -838,7 +838,7 @@ helper is paired, and pairing needs the UI of step 5).
 **Status:** steps 1–4 are built (`crates/forge-grants`, `crates/forge-engine/src/grants/` + `engine/grants.rs`,
 `crates/forge-server/src/grants_api.rs`, `crates/forge-grant-helper`; REST and MCP in `docs/projects-api.md`, events in
 `docs/events.md`; what step 4 settled is in section 19). Step 5 (the UI) is built (section 20). The installation and migration (step 6)
-comes in a later round; their APIs (the helper endpoints, the report outcomes, the pairing route, the helper's CLI) are in
+is built (section 21), apart from the two items listed there as not done. The helper endpoints, the report outcomes, the pairing route and the helper's CLI are in
 place. Until a helper is paired, agents see no grant tools. With a key paired through the REST route but no helper
 polling, `request_access` answers "No grant helper is connected" and stores nothing.
 
@@ -1005,3 +1005,49 @@ poll of `GET /api/grants`), the pure helpers in `ui/src/util/grants.ts` (tests: 
 - **Header indicator**: "🛡 2 grants active" (plus "· 1 cleanup incomplete", orange) for operators, linking to the page.
 - Not in this step: the agent-side texts ("waiting for access approval (G17)" in a waiting node, Prime's `[forge] access …` message)
   and screenshots for the README (step 6).
+
+## 21. As built: install, migration and the optional steps (step 6 and 7)
+
+Code and scripts: `deploy/install-grant-helper.ps1`, `crates/forge-grant-helper/src/app.rs` (`admin-setup`, `boot-cleanup`),
+`deploy/grant-sessions.ps1` and `deploy/uninstall.ps1` (headers and cleanup), tests in
+`crates/forge-server/tests/it/install_checks.rs`; the operator's page is `docs/access-grants.md`. Nothing here was run
+against a real machine: the installer, `admin-setup` and `boot-cleanup` are for the user to run, and the tests exercise
+only `-CheckOnly` on fixture folders and saved `cargo metadata` output (no git, no network, no build).
+
+- **The installer follows section 12.** It refuses to run elevated, as the service account, or from a folder that is not
+  `%LOCALAPPDATA%\ClaudeForgeGrantHelper\src\<commit>`; requires a clean clone; shows the build-input diff (or the files in full
+  on the first install); runs the checks before building; builds with the scrubbed environment into
+  `ClaudeForgeGrantHelper\build\<commit>`; refuses to replace a running helper (it asks the user to quit it from the tray; nothing is
+  killed by name); writes the config through `forge-grant-helper init`, pairs through `pair` (the key is read as a secure string and
+  piped, never on a command line), registers the Run entry, runs the self-check and starts the helper.
+- **The `.cargo` question of section 19 is settled by deletion, not by moving the file.** The repository keeps
+  `.cargo/config.toml` (the `rust-lld` linker, a test environment variable) for everyone's builds. The installer deletes exactly
+  that file from the user's own clone after the diff was shown and confirmed, then runs the checks, which refuse every other
+  cargo config. Deleting can't add a key, so it cannot reintroduce what the refusal is for. `-CheckOnly` never deletes: a clone
+  with the file fails there. The helper's `build.rs` is covered because the whole `crates/forge-grant-helper` folder is a build input.
+- **Check details beyond the text.** The `[patch]`/`[replace]` check also matches dotted keys (`patch.crates-io.x = ...`) and spaced
+  or quoted headers; the resolve walk starts at the path package `forge-grant-helper`, follows `deps` of every kind and accepts a path
+  package only when its name is one of the two helper crates and its manifest is the one inside the clone's `crates/` folder, and a
+  registry package only from `registry+https://github.com/rust-lang/crates.io-index`. The ancestor walk covers every folder up to
+  the drive root, which includes the user's own `%USERPROFILE%\.cargo\config.toml`: that file also stops the install (cargo would
+  read it as `CARGO_HOME` config); the user moves it away for the install. The tool-folder check (`git`, `cargo`, `rustup`, `rustc`)
+  needs the real machine and is not part of `-CheckOnly`; it refuses an owner other than the user, SYSTEM, Administrators or
+  TrustedInstaller and any allow ACE with a write, delete, ACL or owner right for another SID.
+- **Optional admin step (choice 8, offered).** `forge-grant-helper admin-setup [--remove]` (elevated; the installer offers it at
+  the end with a UAC prompt) registers the scheduled task "ClaudeForge Grant Helper Boot Cleanup" (trigger: at startup, account
+  SYSTEM, highest run level, action `"<exe>" boot-cleanup --dir "<helper folder>"`) and the event-log source "ClaudeForge Grant
+  Helper" (message file `EventCreate.exe`). `boot-cleanup` loads the user's config and store, removes the grantee's ACEs from every
+  grant that still holds access (`tree::remove`) and records `boot_cleanup` in the audit; it changes nothing in the store (the helper
+  reconciles at the next logon). **Not done:** the helper does not write its audit to the event log yet; the source only exists so a
+  mirror can be added without another admin step.
+- **Legacy ACEs (T24).** No script in the repository carries `icacls` loops for Documents, Downloads or OneDrive (those were typed by
+  hand); `forge-grant-helper legacy-scan` (step 4) replaces them and the installer offers to run it. The `icacls` calls of
+  `install-service.ps1` and `install-self-deploy.ps1` are the service's own folders and stay.
+- **Docs.** README (a feature section and the Security bullets), SECURITY.md (T14, T20, T21, R0), ARCHITECTURE.md, AGENTS.md,
+  `docs/overseer.md`, and the headers of `grant-sessions.ps1` point to the temporary path. README screenshots of the request card and
+  the Active grants page are **not** added: they need a regenerated demo instance with a paired helper (`scripts/screenshots.ps1`
+  has no helper), which was out of reach for this round.
+- **Not done in step 6:** the session-import button ("Request read access for 1 hour") and `sessions.rs` reading an active `fs_read`
+  grant on a `.claude\projects\<folder>` as an extra session folder (section 12, third bullet). Still described as the design; the
+  grants API they use exists.
+- **Not done in step 7 (not chosen):** standing rules, context flags and the port-owner check (S6).

@@ -568,6 +568,19 @@ Alternatively take the `forge-vscode-vsix` artifact from CI or build it
 (`cd extensions/vscode && npm ci && npm run build`). Details:
 [extensions/vscode/README.md](extensions/vscode/README.md).
 
+### Access grants
+
+When an agent needs a folder or file the `forge` service account can't reach (a Documents folder, a session folder, a
+tool), it asks for temporary access (`request_access`) instead of you running `icacls`. **You approve on the desktop,
+never in the browser:** a small helper (`forge-grant-helper`, running as you) shows its own dialog with the resolved
+path, the access (read, or modify including delete), the duration (15 min to 24 h) and the risk. Forge's UI only shows
+requests and active grants (Access grants in the account menu), denies and revokes. Access is removed when the time is
+up, when you revoke it, when the run ends, or when the helper stops; after a write grant the helper cleans up what the
+forge account created. Everything is audited. Install the helper once, as your normal user, from a clone you made
+yourself: [docs/access-grants.md](docs/access-grants.md) (install, optional admin step, uninstall) and the full design
+[docs/design/access-grants.md](docs/design/access-grants.md). The older `deploy\grant-sessions.ps1` remains only for a
+*permanent* read-only session folder; prefer a grant.
+
 ### Self-deploy
 
 On Windows, Prime can rebuild and redeploy Forge itself (optional, off by
@@ -758,7 +771,10 @@ are in [SECURITY.md](SECURITY.md).
   writes into the agent's own MCP config.
 * **Session import.** Giving the service read access to your own Claude Code
   transcripts (`deploy\grant-sessions.ps1`, `--sessions-dir`) lets every agent
-  it runs read them; do that deliberately.
+  it runs read them; do that deliberately. Prefer a temporary access grant (approved on the desktop, expires by itself).
+* **Access grants.** A grant exposes a folder to everything running as the service account until it ends; the dialog on
+  your desktop is the only approval. The helper is built from a clone only you can write (the forge account must not be
+  able to change what you build or run): [SECURITY.md](SECURITY.md) and [docs/access-grants.md](docs/access-grants.md).
 
 ## Development
 

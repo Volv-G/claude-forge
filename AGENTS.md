@@ -83,6 +83,7 @@ Never make a lower crate depend on a higher one.
   (typed engine errors -> HTTP), `support.rs` (shared helpers, `ToolErr`).
 - Repo-root `docs/*.md` (outside that directory): design docs per subsystem (turns, events, worktrees, triggers, pages,
   knowledge, ...); `docs/design/` for larger designs. `ARCHITECTURE.md` at the root is the full overview.
+- `deploy/`: the Windows install scripts (service, self-deploy, IIS, session folders); `install-grant-helper.ps1` builds and installs the grant helper from the user's own clone, with a `-CheckOnly` mode that `forge-server/tests/it/install_checks.rs` runs against fixtures (docs/access-grants.md). The installer is never run in tests.
 - `scripts/`: maintenance scripts; `test-changed.sh` (tests only for what changed; `crates/forge-engine/tests/it/test_changed_script.rs`); `build-changed.sh` (cargo build of everything, the UI only when `ui/` changed or `ui/dist` is missing; same test file); `screenshots.ps1` (with `screenshots/fake-claude.*`) regenerates `docs/images/`.
 
 ## Testing
@@ -117,6 +118,7 @@ Never make a lower crate depend on a higher one.
 - Opt-in suites that need a real Windows ACL (ignored by default): `FORGE_GRANT_WIN_TESTS=1 cargo test -p forge-grant-helper --test it win_acl -- --ignored`
   (no admin rights; also the spike probes S1 and S7, run with `--nocapture`); the ownership cases need an elevated shell and
   `FORGE_GRANT_ADMIN_TESTS=1` as well. Each works in its own temp folder and deletes only that.
+- The grant helper installer's build-input checks: `cargo test -p forge-server --test it install_checks` (PowerShell `-CheckOnly` on fixture folders and saved `cargo metadata`; no git, network or build).
 - Server safety nets: `forge-server/tests/it/route_policy.rs` (status of every `/api` route per role) and
   `tests/it/mcp_surfaces.rs` (tool sets and response shapes of the three MCP endpoints). A new route or MCP tool needs a row there.
 - No test needs the Claude Code CLI, a login or the network: use the fake runtimes and local git repositories.

@@ -60,7 +60,15 @@ run a recent `main` build.
   MCP tokens, all as plain files readable by the service account.
 * **Session import.** Giving the service read access to your own Claude Code
   transcripts (`--sessions-dir`, `deploy/grant-sessions.ps1`) lets every agent
-  it runs read them.
+  it runs read them. Prefer a temporary access grant (see Access grants).
+* **Access grants** (Windows, docs/design/access-grants.md). Agents can ask for temporary access to a folder or file; only the
+  desktop grant helper (running as you) approves, in its own dialog, and Forge never adds access itself. While a grant is
+  active it is available to *everything* that runs as the service account, not only the requester (T20). Data an agent
+  copied during a grant stays readable afterwards, and files it changed stay changed (T21). A write grant lets the account
+  create objects whose owner keeps control; the helper takes ownership and cleans up afterwards, and a folder that locks
+  you out is contained by a rename but needs an administrator to remove (T14). Recommendation (R0): build and run what you
+  use from a clone the forge account cannot write; the helper installer insists on this for itself
+  ([docs/access-grants.md](docs/access-grants.md)).
 
 Out of scope: anything that requires an already authorised `admin` (they can run
 arbitrary commands by design), and the behaviour of Claude Code itself (report
