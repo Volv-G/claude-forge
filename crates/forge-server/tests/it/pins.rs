@@ -164,3 +164,158 @@ async fn github_pins_are_enriched_through_gh_and_refreshable() {
     assert_eq!(call(&c.app, "POST", &format!("{base}/pin_nope/refresh"), &h, Some(json!({}))).await.status, StatusCode::NOT_FOUND);
     let _ = std::fs::remove_dir_all(&c.data);
 }
+
+// ---------------------------------------------------------------------------
+// File pins (docs/design/pins.md, "File pins")
+// ---------------------------------------------------------------------------
+
+/// A request whose body is not JSON: (status, headers, bytes).
+async fn raw(app: &axum::Router, path: &str, auth: Option<&str>) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    use tower::ServiceExt;
+    let mut req = axum::http::Request::builder().method("GET").uri(path);
+    if let Some(a) = auth {
+        req = req.header("authorization", a);
+    }
+    let res = app.clone().oneshot(req.body(axum::body::Body::empty()).unwrap()).await.unwrap();
+    let (status, headers) = (res.status(), res.headers().clone());
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 22).await.unwrap().to_vec();
+    (status, headers, bytes)
+}
+
+fn hdr<'a>(h: &'a axum::http::HeaderMap, name: &str) -> &'a str {
+    h.get(name).and_then(|v| v.to_str().ok()).unwrap_or("")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn file_pins_roots_validation_serving_and_access_control() {
+    let c = setup("pins-files", &[("op", Role::Operator), ("view", Role::Viewer), ("boss", Role::Admin)], ServerOptions { require_auth: true, ..Default::default() });
+    let ws = c.data.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let id = c.engine.projects().create("Demo", None, &ws, None).unwrap().id;
+    let other_project = c.engine.projects().create("Other", None, &ws, None).unwrap().id;
+    // A folder outside the data dir and the workspace, made by this test (and removed by it).
+    let outside = std::env::temp_dir().join(format!("forge-pinfiles-srv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(outside.join("sub")).unwrap();
+    std::fs::write(outside.join("draft.html"), "<h1>hi</h1><script>alert(1)</script>").unwrap();
+    std::fs::write(outside.join("draft.pdf"), b"%PDF-1.4 fake").unwrap();
+    std::fs::write(outside.join("Lebenslauf äö.docx"), b"PK-fake-docx").unwrap();
+    std::fs::write(outside.join("secret.bin"), b"\x00\x01\x02").unwrap();
+    std::fs::write(ws.join("notes.txt"), "workspace note").unwrap();
+    let op = basic("op", "op-password");
+    let view = basic("view", "view-password");
+    let boss = basic("boss", "boss-password");
+    let base = format!("/api/projects/{id}/pins");
+    let abs = |n: &str| outside.join(n).display().to_string();
+    let post = |reference: String| {
+        let (app, op, base) = (c.app.clone(), op.clone(), base.clone());
+        async move { call(&app, "POST", &base, &[("authorization", op.as_str())], Some(json!({"ref": reference}))).await }
+    };
+
+    // Outside every allowed root: refused, and the message names the roots.
+    let r = post(abs("draft.pdf")).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    let msg = r.body["error"].as_str().unwrap_or_default().to_string();
+    assert!(msg.contains("workspace") && msg.contains("pin_roots"), "{msg}");
+
+    // pin_roots validation: relative, missing, a file, the data folder, a drive root.
+    let patch = |roots: serde_json::Value| {
+        let (app, op, id) = (c.app.clone(), boss.clone(), id.clone());
+        async move { call(&app, "PATCH", &format!("/api/projects/{id}"), &[("authorization", op.as_str())], Some(json!({"pin_roots": roots}))).await }
+    };
+    for bad in [json!(["relative/dir"]), json!([abs("nope")]), json!([abs("draft.pdf")]), json!([c.data.display().to_string()]), json!([if cfg!(windows) { "C:\\" } else { "/" }])] {
+        let r = patch(bad.clone()).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}: {:?}", r.body);
+    }
+    assert_eq!(call(&c.app, "PATCH", &format!("/api/projects/{id}"), &[("authorization", view.as_str())], Some(json!({"pin_roots": []}))).await.status, StatusCode::FORBIDDEN);
+    let r = patch(json!([outside.display().to_string()])).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(c.engine.projects().get(&id).unwrap().pin_roots.len(), 1);
+
+    // Now the pin works: the title is the file name, the link and the list carry no folder.
+    let r = post(abs("draft.html")).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    assert_eq!(r.body["title"], "draft.html");
+    assert_eq!(r.body["href"], "file:draft.html");
+    assert_eq!(r.body["missing"], false);
+    assert_eq!((r.body["resolved"]["status"].as_str(), r.body["resolved"]["preview"].as_str()), (Some("ok"), Some("inline")));
+    assert!(r.body["resolved"]["path"].as_str().unwrap().ends_with("draft.html"));
+    let html = r.body["id"].as_str().unwrap().to_string();
+    let pdf = post(abs("draft.pdf")).await.body["id"].as_str().unwrap().to_string();
+    let docx = post(abs("Lebenslauf äö.docx")).await.body["id"].as_str().unwrap().to_string();
+    let bin = post(abs("secret.bin")).await.body["id"].as_str().unwrap().to_string();
+    let folder = post(abs("sub")).await;
+    assert_eq!(folder.status, StatusCode::CREATED, "{:?}", folder.body);
+    assert_eq!(folder.body["resolved"]["is_dir"], true);
+    let folder = folder.body["id"].as_str().unwrap().to_string();
+    // A workspace file pins relative; `..` out of the workspace is refused.
+    let r = post("file:notes.txt".into()).await;
+    assert_eq!((r.status, r.body["target"]["path"].as_str()), (StatusCode::CREATED, Some("notes.txt")));
+    assert_eq!(post(format!("file:../{}", outside.file_name().unwrap().to_string_lossy())).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(post(format!("{}/../ws/notes.txt", ws.display())).await.body["target"]["path"], "notes.txt");
+
+    // HTML: inline, sandboxed, nosniff.
+    let (st, h, body) = raw(&c.app, &format!("{base}/{html}/file"), Some(&view)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hdr(&h, "content-type"), "text/html; charset=utf-8");
+    let csp = hdr(&h, "content-security-policy");
+    assert!(csp.starts_with("sandbox;") && !csp.contains("allow-scripts") && csp.contains("default-src 'none'") && csp.contains("img-src data:") && csp.contains("style-src 'unsafe-inline'"), "{csp}");
+    assert_eq!(hdr(&h, "x-content-type-options"), "nosniff");
+    assert!(hdr(&h, "content-disposition").starts_with("inline;"), "{}", hdr(&h, "content-disposition"));
+    assert_eq!(body, b"<h1>hi</h1><script>alert(1)</script>");
+    // ?download=1 forces an attachment.
+    let (_, h, _) = raw(&c.app, &format!("{base}/{html}/file?download=1"), Some(&view)).await;
+    assert!(hdr(&h, "content-disposition").starts_with("attachment;"));
+    let (_, h, _) = raw(&c.app, &format!("{base}/{html}/file?download=true"), Some(&view)).await;
+    assert!(hdr(&h, "content-disposition").starts_with("attachment;"));
+    // PDF: inline.
+    let (st, h, body) = raw(&c.app, &format!("{base}/{pdf}/file"), Some(&view)).await;
+    assert_eq!((st, hdr(&h, "content-type"), body.as_slice()), (StatusCode::OK, "application/pdf", &b"%PDF-1.4 fake"[..]));
+    assert!(hdr(&h, "content-disposition").starts_with("inline;") && hdr(&h, "x-content-type-options") == "nosniff");
+    assert_eq!(hdr(&h, "content-length"), "13");
+    // docx with a non-ASCII name: a download that keeps the name.
+    let (st, h, _) = raw(&c.app, &format!("{base}/{docx}/file"), Some(&view)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hdr(&h, "content-type"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    let cd = hdr(&h, "content-disposition");
+    assert!(cd.starts_with("attachment;") && cd.contains("filename*=UTF-8''Lebenslauf%20%C3%A4%C3%B6.docx"), "{cd}");
+    assert!(cd.is_ascii());
+    // An unknown type is an octet-stream download.
+    let (_, h, _) = raw(&c.app, &format!("{base}/{bin}/file"), Some(&view)).await;
+    assert_eq!((hdr(&h, "content-type"), hdr(&h, "content-disposition").starts_with("attachment;")), ("application/octet-stream", true));
+    // A folder has no file to serve.
+    assert_eq!(raw(&c.app, &format!("{base}/{folder}/file"), Some(&view)).await.0, StatusCode::BAD_REQUEST);
+
+    // Access control: no login, another project, the pages' share routes.
+    assert_eq!(raw(&c.app, &format!("{base}/{html}/file"), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(raw(&c.app, &format!("/api/projects/{other_project}/pins/{html}/file"), Some(&view)).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(raw(&c.app, &format!("/api/projects/nope/pins/{html}/file"), Some(&view)).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(raw(&c.app, &format!("/p/{id}/page/secret/pins/{html}/file"), None).await.0, StatusCode::NOT_FOUND);
+    // Pins of other kinds have no file.
+    let run = call(&c.app, "POST", &base, &[("authorization", op.as_str())], Some(json!({"ref": "https://example.com/x"}))).await.body["id"].as_str().unwrap().to_string();
+    assert_eq!(raw(&c.app, &format!("{base}/{run}/file"), Some(&view)).await.0, StatusCode::BAD_REQUEST);
+
+    // A file that was deleted is missing (404, flagged in the list).
+    std::fs::remove_file(outside.join("secret.bin")).unwrap();
+    assert_eq!(raw(&c.app, &format!("{base}/{bin}/file"), Some(&view)).await.0, StatusCode::NOT_FOUND);
+    let list = call(&c.app, "GET", &base, &[("authorization", view.as_str())], None).await;
+    let st = |pin: &str| list.body["pins"].as_array().unwrap().iter().find(|p| p["id"] == pin).map(|p| (p["missing"].clone(), p["resolved"]["status"].clone())).unwrap();
+    assert_eq!(st(&bin), (json!(true), json!("missing")));
+
+    // The root is removed later: the same pins stop resolving, and nothing is served.
+    assert_eq!(patch(json!([])).await.status, StatusCode::OK);
+    assert_eq!(raw(&c.app, &format!("{base}/{html}/file"), Some(&view)).await.0, StatusCode::FORBIDDEN);
+    let list = call(&c.app, "GET", &base, &[("authorization", view.as_str())], None).await;
+    let p = list.body["pins"].as_array().unwrap().iter().find(|p| p["id"] == html.as_str()).unwrap().clone();
+    assert_eq!((p["missing"].clone(), p["resolved"]["status"].clone()), (json!(true), json!("not_allowed")));
+    assert!(p["resolved"]["message"].as_str().unwrap().contains("workspace"));
+    // Workspace pins are unaffected.
+    assert!(list.body["pins"].as_array().unwrap().iter().any(|p| p["target"]["path"] == "notes.txt" && p["missing"] == false));
+
+    // Prime's pinned block shows a marker and the name, never the folder.
+    let block = forge_engine::pin_resolve::pinned_block(&c.engine, &forge_engine::pins::Scope::Project(id.clone()), "Pinned", "").unwrap();
+    assert!(block.contains(" file \"draft.html\" (not allowed)"), "{block}");
+    assert!(!block.contains(&outside.display().to_string()), "{block}");
+    let _ = std::fs::remove_dir_all(&outside);
+    let _ = std::fs::remove_dir_all(&c.data);
+}
