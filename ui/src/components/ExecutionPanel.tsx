@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Execution, LogEntry, Run, SubRunInfo } from "../api/types";
 import { Copyable, JsonView, KV, Section, StatusPill } from "./common";
-import { LogView } from "./LogView";
+import { LogText, LogView } from "./LogView";
 import { ExecScreenshots } from "./ExecScreenshots";
 import { agentHref, placeLabel, workerLabel } from "../util/agents";
 import { inputRows, nodeCost } from "../util/runNode";
@@ -125,7 +125,7 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
             ["started", exec.started_at ? fmtTime(exec.started_at) : undefined],
             ["duration", exec.started_at ? elapsed(exec.started_at, exec.ended_at, now) : undefined],
             ["attempt", exec.max_attempts > 1 ? `${exec.attempt} / ${exec.max_attempts}` : undefined],
-            ["command", exec.task ? <span className="mono wrap">{exec.task.command_line}</span> : undefined],
+            ["command", exec.task ? <span className="mono wrap"><LogText text={`$ ${exec.task.command_line}`} system /></span> : undefined],
             ["cwd", exec.task?.cwd ?? exec.agent?.cwd],
             ["exit code", exec.task?.exit_code !== undefined && exec.task?.exit_code !== null ? String(exec.task.exit_code) : undefined],
             [

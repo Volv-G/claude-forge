@@ -170,15 +170,14 @@ nodes:
         mkdir -p "${USERPROFILE:-$HOME}/forge-test-logs"; out="${USERPROFILE:-$HOME}/forge-test-logs/$(date +%Y%m%d-%H%M%S)-build-$$.log"
         # step <label> <command>: run it; on failure report and stop.
         step() {
-          ( eval "$2" ) > "$out" 2>&1
-          code=$?
+          ( eval "$2" ) 2>&1 | tee "$out"
+          code=${PIPESTATUS[0]}
           if [ $code -ne 0 ]; then
             echo false > "$FORGE_OUTPUT_PASSED"
             { echo "$1 exit code $code; last lines of output:"; tail -n 120 "$out"; } > "$FORGE_OUTPUT_REPORT"
-            tail -n 30 "$out"; rm -f "$out"
+            rm -f "$out"
             exit $code
           fi
-          tail -n 30 "$out"
         }
         done_steps=""
         if ! blank "$CMD"; then step build "$CMD"; done_steps="build"; fi
@@ -216,11 +215,10 @@ nodes:
       env: { CMD: "{{ inputs.cmd }}" }
       script: |
         mkdir -p "${USERPROFILE:-$HOME}/forge-test-logs"; out="${USERPROFILE:-$HOME}/forge-test-logs/$(date +%Y%m%d-%H%M%S)-$$.log"
-        ( eval "$CMD" ) > "$out" 2>&1
-        code=$?
+        ( eval "$CMD" ) 2>&1 | tee "$out"
+        code=${PIPESTATUS[0]}
         if [ $code -eq 0 ]; then echo true > "$FORGE_OUTPUT_PASSED"; else echo false > "$FORGE_OUTPUT_PASSED"; fi
         { echo "exit code $code; last lines of output:"; tail -n 120 "$out"; } > "$FORGE_OUTPUT_REPORT"
-        tail -n 30 "$out"
         rm -f "$out"
         exit $code
     inputs:
@@ -281,11 +279,10 @@ nodes:
           echo true > "$FORGE_OUTPUT_PASSED"; echo "full test command is the round's test command, which already passed; skipped" > "$FORGE_OUTPUT_REPORT"; echo "skipped: the round already ran the full command"; exit 0
         fi
         mkdir -p "${USERPROFILE:-$HOME}/forge-test-logs"; out="${USERPROFILE:-$HOME}/forge-test-logs/$(date +%Y%m%d-%H%M%S)-full-$$.log"
-        ( eval "$f" ) > "$out" 2>&1
-        code=$?
+        ( eval "$f" ) 2>&1 | tee "$out"
+        code=${PIPESTATUS[0]}
         if [ $code -eq 0 ]; then echo true > "$FORGE_OUTPUT_PASSED"; else echo false > "$FORGE_OUTPUT_PASSED"; fi
         { echo "full test suite exit code $code; last lines of output:"; tail -n 120 "$out"; } > "$FORGE_OUTPUT_REPORT"
-        tail -n 30 "$out"
         rm -f "$out"
         exit $code
     inputs:

@@ -7,6 +7,7 @@ import { ScreenshotEntry } from "./ScreenshotEntry";
 import { ChatPinsContext, MessageActions, PinMark, focusMessage } from "./chat/ChatPins";
 import type { ChatPins } from "./chat/ChatPins";
 import { useContext } from "react";
+import { LOG_WINDOW, compactScript, parseAnsi } from "../util/logText";
 
 type ToolUse = Extract<LogEntry, { kind: "tool_use" }>;
 type ToolResult = Extract<LogEntry, { kind: "tool_result" }>;
@@ -182,7 +183,7 @@ function AgentTranscript({ entries }: { entries: LogEntry[] }) {
           case "system":
             return (
               <div key={e.seq} data-msg={e.seq} className={`log-line ${e.kind}`}>
-                <Stamp ts={e.ts} /> {e.text}
+                <Stamp ts={e.ts} /> <LogText text={e.text} system={e.kind === "system"} />
               </div>
             );
         }
@@ -191,16 +192,48 @@ function AgentTranscript({ entries }: { entries: LogEntry[] }) {
   );
 }
 
+/** A log line's text: ANSI colours rendered; a multi-line logged command (`$ bash -c "…"`) shown as its first line with the full script expandable. */
+export function LogText({ text, system }: { text: string; system?: boolean }) {
+  if (system && text.startsWith("$ ")) {
+    const { head, full } = compactScript(text);
+    if (full) {
+      return (
+        <details className="log-script">
+          <summary>{head}</summary>
+          <pre>{full}</pre>
+        </details>
+      );
+    }
+  }
+  return (
+    <>
+      {parseAnsi(text).map((sp, i) => (
+        <span key={i} className={[sp.cls, sp.bold ? "ansi-bold" : ""].filter(Boolean).join(" ") || undefined}>
+          {sp.text}
+        </span>
+      ))}
+    </>
+  );
+}
+
 function PlainLog({ entries }: { entries: LogEntry[] }) {
+  const [shown, setShown] = useState(LOG_WINDOW);
+  const hidden = Math.max(0, entries.length - shown);
+  const visible = hidden > 0 ? entries.slice(hidden) : entries;
   return (
     <div className="plain-log">
-      {entries.map((e) => (
+      {hidden > 0 && (
+        <button className="btn small log-more" onClick={() => setShown(shown + LOG_WINDOW)}>
+          {hidden} earlier entries hidden: show {Math.min(hidden, LOG_WINDOW)} more
+        </button>
+      )}
+      {visible.map((e) => (
         <Fragment key={e.seq}>
           {e.kind === "screenshot" ? (
             <ScreenshotEntry seq={e.seq} ts={e.ts} shot={e.shot} url={e.url} />
           ) : "text" in e ? (
             <div className={`log-line ${e.kind}`} data-msg={e.seq}>
-              <Stamp ts={e.ts} /> {e.text}
+              <Stamp ts={e.ts} /> <LogText text={e.text} system={e.kind === "system"} />
             </div>
           ) : (
             <div className="log-line system" data-msg={e.seq}>

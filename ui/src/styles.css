@@ -987,6 +987,39 @@ textarea {
 .log-line.system {
   color: var(--muted);
 }
+.log-script {
+  display: inline-block;
+  vertical-align: top;
+  max-width: 100%;
+}
+.log-script summary {
+  cursor: pointer;
+}
+.log-script pre {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.log-more {
+  margin: 2px 0 6px;
+}
+.ansi-bold { font-weight: 700; }
+.ansi-black { color: #6b6b6b; }
+.ansi-red { color: #e5534b; }
+.ansi-green { color: #3fb950; }
+.ansi-yellow { color: #d29922; }
+.ansi-blue { color: #539bf5; }
+.ansi-magenta { color: #b083f0; }
+.ansi-cyan { color: #39c5cf; }
+.ansi-white { color: #c9d1d9; }
+.ansi-bright-black { color: #8b949e; }
+.ansi-bright-red { color: #ff7b72; }
+.ansi-bright-green { color: #56d364; }
+.ansi-bright-yellow { color: #e3b341; }
+.ansi-bright-blue { color: #79c0ff; }
+.ansi-bright-magenta { color: #d2a8ff; }
+.ansi-bright-cyan { color: #56d4dd; }
+.ansi-bright-white { color: #f0f6fc; }
 .transcript {
   display: flex;
   flex-direction: column;
