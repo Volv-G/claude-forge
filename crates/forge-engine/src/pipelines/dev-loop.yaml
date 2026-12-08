@@ -17,6 +17,10 @@ description: >
   the test command; skipped when it is the command the round already ran). Its
   failure loops back into the coder like a test failure, and the next rounds
   run the changed-only tests again until green, then the full suite again.
+  Then a deterministic `commit` step commits any uncommitted changes when the
+  run is in a worktree (or in the workspace with `commit_in_workspace: true`),
+  refusing build artefacts and oversized files (that loops back into the
+  coder); its hash is the `commit` output.
   Then, if the human review policy asks for it (`human_review`, else the
   backlog's or the project's; default never), a person reviews the change (in
   VS Code or Forge): their requested changes loop back into the coder like the
@@ -38,6 +42,14 @@ inputs:
   - name: human_review
     type: string
     description: "Human review of the change once it is approved and green: always | until_waived | never; empty = inherit (the backlog's, then the project's setting; default never)"
+    default: ""
+  - name: commit_in_workspace
+    type: string
+    description: "`true` = the final commit step also commits in the project's main workspace; by default it only commits in worktrees"
+    default: ""
+  - name: commit_max_file_kb
+    type: string
+    description: "The commit step refuses files bigger than this many KiB (empty = 5120)"
     default: ""
 nodes:
   commands:
@@ -114,6 +126,7 @@ nodes:
       build: build_red.report
       tests: tests_red.report
       full: full_red.report
+      commit: commit_red.report
       human: human.feedback
   code:
     agent:
@@ -125,12 +138,15 @@ nodes:
         If the input is from `start`, it is the task itself: implement it. Otherwise it is
         feedback from the reviewer (`review`), the build (`build`, the tail of its output), the
         test run (`tests`, the tail of its output), the final full test suite (`full`, the tail of its
-        output) or a person who reviewed the change (`human`):
+        output), the final commit step (`commit`, it refused to commit files that look like build
+        artefacts or are too big) or a person who reviewed the change (`human`):
         address it (feedback from a person: address every point, and reply to each in your summary).
         Only write code. Do NOT run builds or tests yourself, not even a single test (that compiles
         whole test binaries and makes you wait): the pipeline builds and runs the tests right after you
         finish and sends you any failure. Never wait for a long command and never leave one running in
         the background. At most run a fast check when you need one ({{ inputs.checks }}). {{ inputs.format }}
+        Committing is optional: when the checks are green the pipeline commits any uncommitted
+        changes itself (in a worktree), so you don't have to.
         (For reference, the tests are run with: {{ inputs.test_command }})
     inputs:
       task: pipeline.task
@@ -306,6 +322,82 @@ nodes:
     outputs:
       - { name: primary, type: boolean }
       - { name: report, type: string }
+  commit:
+    display_name: "commit"
+    task:
+      shell: bash
+      allow_failure: true
+      env: { TASK: "{{ inputs.task }}", SUMMARY: "{{ inputs.summary }}", IN_WS: "{{ inputs.in_workspace }}", MAXKB: "{{ inputs.max_kb }}" }
+      script: |
+        out() { local v="FORGE_OUTPUT_$1"; printf '%s' "$2" > "${!v}"; }
+        first_line() { printf '%s\n' "$1" | sed -n '/[^[:space:]]/{s/^[[:space:]]*//;s/[[:space:]]*$//;p;q}'; }
+        out HASH ""; out COMMITTED false
+        finish_ok() { out PASSED true; out REPORT "$1"; echo "$1"; exit 0; }
+        if [ -z "${FORGE_WORKTREE:-}" ] && [ "$IN_WS" != "true" ]; then
+          finish_ok "not a worktree run (main workspace); nothing committed (input commit_in_workspace is false)"
+        fi
+        if ! git rev-parse --is-inside-work-tree > /dev/null 2>&1; then finish_ok "not a git repository; skipped"; fi
+        if [ -z "$(git status --porcelain)" ]; then
+          h="$(git rev-parse HEAD 2> /dev/null)"; out HASH "$h"
+          finish_ok "tree is clean; nothing to commit"
+        fi
+        refuse() {
+          git reset -q > /dev/null 2>&1
+          out PASSED false
+          printf '%s\n' "commit refused: $1" "Remove these files (or add them to .gitignore) and leave the rest of the work as it is." > "$FORGE_OUTPUT_REPORT"
+          cat "$FORGE_OUTPUT_REPORT"; exit 1
+        }
+        git add -A || refuse "git add failed"
+        limit=$(( ${MAXKB:-5120} * 1024 ))
+        bad=""
+        while IFS= read -r -d '' f; do
+          case "/$f" in
+            */target/*|*/node_modules/*|*/__pycache__/*|*/.venv/*|*/dist/*|*/build/*|*.exe|*.dll|*.pdb|*.obj|*.o|*.rlib|*.rmeta|*.class|*.pyc|*.so|*.dylib)
+              bad="$bad
+        $f (build artefact)"; continue ;;
+          esac
+          size=$(wc -c < "$f" 2> /dev/null | tr -d '[:space:]')
+          if [ -n "$size" ] && [ "$size" -gt "$limit" ]; then bad="$bad
+        $f ($((size / 1024)) KiB, over the limit of $((limit / 1024)) KiB)"; fi
+        done < <(git diff --cached --name-only --diff-filter=AM -z)
+        if [ -n "$bad" ]; then refuse "would add files that look wrong:$bad"; fi
+        title="$(first_line "$TASK")"; title="${title:0:100}"
+        sum="$(first_line "$SUMMARY")"; sum="${sum:0:300}"
+        msg="${title:-Forge change}"
+        if [ -n "$sum" ]; then msg="$msg
+
+        $sum"; fi
+        name="${FORGE_GIT_NAME:-Claude Forge}"; email="${FORGE_GIT_EMAIL:-forge@localhost}"
+        if ! GIT_COMMITTER_NAME="$name" GIT_COMMITTER_EMAIL="$email" git -c "user.name=$name" -c "user.email=$email" -c commit.gpgsign=false commit -q -m "$msg"; then
+          out PASSED false; printf '%s' "git commit failed" > "$FORGE_OUTPUT_REPORT"; echo "git commit failed"; exit 1
+        fi
+        h="$(git rev-parse HEAD)"; out HASH "$h"; out COMMITTED true
+        finish_ok "committed $h: $title"
+    inputs:
+      task: pipeline.task
+      summary: code.result
+      in_workspace: { from: pipeline.commit_in_workspace, required: false, default: "" }
+      max_kb: { from: pipeline.commit_max_file_kb, required: false, default: "" }
+      enabled: full_red.negative
+    outputs:
+      - { name: passed, type: boolean }
+      - { name: report, type: string }
+      - { name: hash, type: string }
+      - { name: committed, type: boolean }
+  commit_red:
+    display_name: "commit: refused?"
+    if:
+      shell: bash
+      env: { PASSED: "{{ inputs.passed }}", REPORT: "{{ inputs.report }}" }
+      script: |
+        if [ "$PASSED" = "true" ]; then echo false > "$FORGE_OUTPUT_PRIMARY"; else echo true > "$FORGE_OUTPUT_PRIMARY"; fi
+        printf '%s' "$REPORT" > "$FORGE_OUTPUT_REPORT"
+    inputs:
+      passed: commit.passed
+      report: commit.report
+    outputs:
+      - { name: primary, type: boolean }
+      - { name: report, type: string }
   human:
     display_name: "human review"
     human_review:
@@ -316,7 +408,7 @@ nodes:
 
         Reviewer agent: {{ inputs.reviewer }}
     inputs:
-      enabled: full_red.negative
+      enabled: commit_red.negative
       policy: { from: pipeline.human_review, required: false, default: "" }
       task: pipeline.task
       coder: code.result
@@ -338,3 +430,5 @@ output_values:
   build: build.report
   tests: tests.report
   full_tests: full_tests.report
+  commit: commit.hash
+  commit_report: commit.report

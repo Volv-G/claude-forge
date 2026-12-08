@@ -201,7 +201,14 @@ pub fn run_env(project: &Project, wt: &Worktree) -> std::result::Result<Vec<(Str
     let scope = json!({"worktree": {
         "id": id, "name": wt.name, "worker": wt.worker, "slug": id.replace('/', "-"), "path": wt.path,
     }});
-    let mut env = vec![("FORGE_WORKTREE".to_string(), id), ("FORGE_WORKTREE_PATH".to_string(), wt.path.clone())];
+    // The identity Forge commits with (as merge_worktree), for pipeline steps that commit.
+    let who = resolve_identity(project, Path::new(&project.workspace), &wt.branch);
+    let mut env = vec![
+        ("FORGE_WORKTREE".to_string(), id),
+        ("FORGE_WORKTREE_PATH".to_string(), wt.path.clone()),
+        ("FORGE_GIT_NAME".to_string(), who.name),
+        ("FORGE_GIT_EMAIL".to_string(), who.email),
+    ];
     for (k, tpl) in &project.worktree_env {
         let v = forge_pipeline::template::render_str(tpl, &scope).map_err(|e| format!("worktree_env `{k}`: {e}"))?;
         env.retain(|(ek, _)| ek != k);

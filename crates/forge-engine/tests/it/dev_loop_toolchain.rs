@@ -295,3 +295,163 @@ async fn a_failing_tests_command_keeps_its_exit_code_through_tee() {
     let report = t.outputs["report"].as_str().unwrap();
     assert!(report.starts_with("exit code 3; last lines of output:") && report.contains("before") && report.contains("boom"), "{report}");
 }
+
+// ---- the final `commit` step ----
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("git");
+    assert!(
+        o.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// A fixture whose workspace is a git repo (branch main, one commit) with worktree `coder/feat`.
+fn git_fixture(tag: &str) -> (Fx, PathBuf) {
+    let fx = fixture(tag, json!({"commands": {"test": "exit 0"}}));
+    git(&fx.ws, &["init", "-q", "-b", "main"]);
+    git(&fx.ws, &["config", "user.name", "Repo Person"]);
+    git(&fx.ws, &["config", "user.email", "repo@example.com"]);
+    git(&fx.ws, &["config", "core.autocrlf", "false"]);
+    std::fs::write(fx.ws.join("a.txt"), "one\n").unwrap();
+    git(&fx.ws, &["add", "-A"]);
+    git(&fx.ws, &["commit", "-q", "-m", "first"]);
+    for w in ["coder", "reviewer"] {
+        fx.engine
+            .projects()
+            .define_worker(
+                "demo",
+                forge_engine::projects::WorkerDefaults {
+                    role: "r".into(),
+                    ..Default::default()
+                },
+                w,
+            )
+            .unwrap();
+    }
+    let wt = fx
+        .engine
+        .create_worktree("demo", "coder", "feat", None)
+        .unwrap();
+    (fx, PathBuf::from(wt.path))
+}
+
+async fn run_in_worktree(fx: &Fx, arguments: Value) -> Run {
+    let req = StartRunRequest {
+        pipeline: Some("dev-loop".into()),
+        project: Some("demo".into()),
+        worktree: Some("coder/feat".into()),
+        arguments: arguments.as_object().cloned().unwrap_or_default(),
+        ..Default::default()
+    };
+    let id = fx.engine.start_run(req).unwrap().id;
+    for _ in 0..1200 {
+        let run = fx.engine.get_run(&id).unwrap();
+        if run.status.is_terminal() {
+            return run;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("run timed out");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_step_commits_a_dirty_worktree() {
+    let (fx, wt) = git_fixture("commit-dirty");
+    std::fs::write(wt.join("new.txt"), "hello\n").unwrap();
+    let r = run_in_worktree(&fx, json!({"task": "Add the greeting\nsecond line"})).await;
+    assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
+    let hash = r.outputs["commit"].as_str().unwrap().to_string();
+    assert_eq!(hash, git(&wt, &["rev-parse", "HEAD"]), "{}", dump(&r));
+    assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+    assert_eq!(git(&wt, &["log", "-1", "--format=%s"]), "Add the greeting");
+    assert!(git(&wt, &["log", "-1", "--format=%B"]).contains("done"));
+    assert_eq!(
+        git(&wt, &["log", "-1", "--format=%an <%ae>"]),
+        "Repo Person <repo@example.com>"
+    );
+    assert_eq!(
+        git(&wt, &["show", "--name-only", "--format=", "HEAD"]),
+        "new.txt"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_step_leaves_a_clean_worktree_alone() {
+    let (fx, wt) = git_fixture("commit-clean");
+    let before = git(&wt, &["rev-parse", "HEAD"]);
+    let r = run_in_worktree(&fx, json!({"task": "nothing to do"})).await;
+    assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"]), before);
+    assert_eq!(r.outputs["commit"].as_str().unwrap(), before);
+    assert!(
+        r.outputs["commit_report"]
+            .as_str()
+            .unwrap()
+            .contains("clean"),
+        "{}",
+        dump(&r)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_step_skips_the_main_workspace_unless_asked() {
+    let (fx, _wt) = git_fixture("commit-main");
+    std::fs::write(fx.ws.join("edit.txt"), "x\n").unwrap();
+    let before = git(&fx.ws, &["rev-parse", "HEAD"]);
+    let r = run(&fx, "dev-loop", json!({"task": "edit in place"})).await;
+    assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
+    assert_eq!(git(&fx.ws, &["rev-parse", "HEAD"]), before);
+    assert!(git(&fx.ws, &["status", "--porcelain"]).contains("edit.txt"));
+    assert!(
+        r.outputs["commit_report"]
+            .as_str()
+            .unwrap()
+            .contains("main workspace"),
+        "{}",
+        dump(&r)
+    );
+    // With the input it commits there too.
+    let r = run(
+        &fx,
+        "dev-loop",
+        json!({"task": "edit in place", "commit_in_workspace": "true"}),
+    )
+    .await;
+    assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
+    assert_ne!(git(&fx.ws, &["rev-parse", "HEAD"]), before);
+    assert_eq!(git(&fx.ws, &["status", "--porcelain"]), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_step_refuses_build_artefacts_and_loops_back() {
+    let (fx, wt) = git_fixture("commit-refuse");
+    std::fs::create_dir_all(wt.join("target")).unwrap();
+    std::fs::write(wt.join("target").join("junk.bin"), "x").unwrap();
+    // The fake coder cannot remove it, so the run ends without being done; the coder is told why.
+    let r = run_in_worktree(&fx, json!({"task": "bad change"})).await;
+    assert_ne!(r.outputs.get("done"), Some(&json!(true)), "{}", dump(&r));
+    assert!(
+        coder_prompts(&fx)
+            .iter()
+            .any(|p| p.contains("commit refused") && p.contains("target/junk.bin")),
+        "{:?}",
+        coder_prompts(&fx)
+    );
+    assert_eq!(
+        git(&wt, &["log", "--oneline"]).lines().count(),
+        1,
+        "nothing was committed"
+    );
+    assert!(
+        git(&wt, &["diff", "--cached", "--name-only"]).is_empty(),
+        "the index was reset"
+    );
+}

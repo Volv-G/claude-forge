@@ -477,6 +477,16 @@ matching ecosystem wins**, in this order:
     The `full_tests` task falls back to the round's test command and runs after `checks_ok` (reviewer approved, build and tests
     green on the same version), before the `human` review step; `full_red` loops a failure back into `work` as `full` with the
     output tail. The next round runs the changed-only tests again, then the full suite again.
+- **Final `commit` step.** After `full_red` is negative and before the `human` review, the `commit` task commits whatever the
+  coder left uncommitted, so a backlog merge never meets a dirty worktree. Coders may still commit; it is optional.
+  - Only in a worktree run (`FORGE_WORKTREE` set); in the main workspace it is skipped unless the input `commit_in_workspace`
+    is `true`. A clean tree (or a non-git folder) is a no-op; the `commit` output is then the current `HEAD`.
+  - `git add -A` (so `.gitignore` applies), then it refuses (unstages, reports, `commit_red` loops it back into `work` as
+    `commit`) when a file is over `commit_max_file_kb` KiB (default 5120) or looks like a build artefact (`target/`,
+    `node_modules/`, `dist/`, `build/`, `*.exe`, `*.dll`, `*.o`, `*.pyc`, ...).
+  - Message: the first line of the task, a blank line, the first line of the coder's summary. Identity: `FORGE_GIT_NAME` /
+    `FORGE_GIT_EMAIL` (project setting, repository config, branch tip author, else `Claude Forge`; as `merge_worktree`).
+  - Outputs `commit` (the hash) and `commit_report`.
   - The step is skipped (it reports so and passes) when the full command equals the round's test command: that already ran.
   - The `test_wrapper` wraps `test_full` like `test`.
 

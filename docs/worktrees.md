@@ -52,7 +52,9 @@ deletes the `worktrees_dir` folder itself, only the worktree directories it crea
 `start_run` (REST `worktree`, MCP `worktree`, "New run" page picker) makes the
 worktree the run's workspace: every node's default cwd is the worktree, role
 nodes use their worker's memory for it, and nodes get `FORGE_WORKTREE=<id>` and
-`FORGE_WORKTREE_PATH`. The project setting `worktree_env` (PATCH project) adds
+`FORGE_WORKTREE_PATH`, plus `FORGE_GIT_NAME` / `FORGE_GIT_EMAIL` (the commit identity `merge_worktree` uses). The
+built-in `dev-loop` ends with a deterministic `commit` step that commits any uncommitted changes in a worktree (so the
+merge never fails on a dirty tree); see `docs/design/pipeline-library.md`. The project setting `worktree_env` (PATCH project) adds
 env vars to runs in any worktree, templated with `{{ worktree.id }}`,
 `{{ worktree.name }}`, `{{ worktree.worker }}` (the owning role), `{{ worktree.slug }}` (id with `/`
 replaced by `-`) and `{{ worktree.path }}`, e.g.
