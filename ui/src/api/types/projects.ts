@@ -27,6 +27,8 @@ export interface Project {
   worktree_env?: Record<string, string>;
   /** Folders (path templates) deleted when a worktree is merged/removed; unset: the CARGO_TARGET_DIR template of worktree_env. */
   worktree_cleanup?: string[];
+  /** Build folders of new worktrees seeded from a template folder; absent = off. */
+  worktree_seed?: { from: string; to?: string }[];
   /** Archived projects are read-only (no chat, no new runs). */
   archived_at?: string;
   /** Paused: no new Prime turns and no new runs (messages queue). */

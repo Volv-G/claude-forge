@@ -304,6 +304,14 @@ impl Ctx {
             }
             Some(_) => return Err("`worktree_cleanup` must be an array of path templates ([] turns the default off)".into()),
         };
+        let seed = match a.get("worktree_seed") {
+            None | Some(Value::Null) => None,
+            Some(v @ Value::Array(_)) => Some(
+                serde_json::from_value::<Vec<forge_engine::projects::WorktreeSeed>>(v.clone())
+                    .map_err(|e| format!("`worktree_seed` must be an array of {{from, to?}} objects with string values: {e}"))?,
+            ),
+            Some(_) => return Err("`worktree_seed` must be an array of {from, to?} objects ([] turns seeding off)".into()),
+        };
         let worktrees_dir = match a.get("worktrees_dir") {
             None | Some(Value::Null) => None,
             Some(Value::String(d)) => Some(d.clone()),
@@ -340,8 +348,8 @@ impl Ctx {
             Some(Value::String(c)) => Some(c.clone()),
             Some(_) => return Err("`human_review` must be a string (always, until_waived, never; \"\" clears it)".into()),
         };
-        if model.is_none() && effort.is_none() && models.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() && worker_context.is_none() && library.is_none() && toolchain.is_none() && app.is_none() && human_review.is_none() {
-            return Err("give at least one of prime_model, prime_effort, models, worktree_env, worktree_cleanup, worktrees_dir, description, git_identity, knowledge, worker_context, library, toolchain, app, human_review".into());
+        if model.is_none() && effort.is_none() && models.is_none() && description.is_none() && env.is_none() && cleanup.is_none() && seed.is_none() && worktrees_dir.is_none() && git_identity.is_none() && knowledge.is_none() && worker_context.is_none() && library.is_none() && toolchain.is_none() && app.is_none() && human_review.is_none() {
+            return Err("give at least one of prime_model, prime_effort, models, worktree_env, worktree_cleanup, worktree_seed, worktrees_dir, description, git_identity, knowledge, worker_context, library, toolchain, app, human_review".into());
         }
         let patch = forge_engine::projects::ProjectPatch {
             description,
@@ -350,6 +358,7 @@ impl Ctx {
             models,
             worktree_env: env,
             worktree_cleanup: cleanup,
+            worktree_seed: seed,
             worktrees_dir,
             git_identity,
             knowledge,
@@ -362,7 +371,7 @@ impl Ctx {
         };
         let project = self.s.engine.patch_project(&self.project, patch, false).map_err(|e| e.message().to_string())?;
         self.s.chat.notice(&self.project, "Prime updated the project settings", "info", None);
-        let mut out = json!({"prime_model": project.prime.model, "prime_effort": project.prime.effort, "models": project.models, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity, "worker_context": project.worker_context, "human_review": project.human_review, "library": project.library, "toolchain": project.toolchain, "app": project.app});
+        let mut out = json!({"prime_model": project.prime.model, "prime_effort": project.prime.effort, "models": project.models, "description": project.description, "worktree_env": project.worktree_env, "worktree_cleanup": forge_engine::worktree_cleanup::effective_templates(&project), "worktree_seed": project.worktree_seed, "worktrees_dir": project.worktrees_dir, "git_identity": project.git_identity, "worker_context": project.worker_context, "human_review": project.human_review, "library": project.library, "toolchain": project.toolchain, "app": project.app});
         if toolchain_changed {
             // The commands runs in the main workspace now get.
             if let Ok(info) = self.s.engine.toolchain_info(&self.project) {
@@ -1050,6 +1059,20 @@ mod prime_tools_tests {
         let out = c.call("update_project", &json!({"worktree_cleanup": []})).await.unwrap();
         assert_eq!(out["worktree_cleanup"], json!([]));
         assert!(c.call("update_project", &json!({"prime_model": 3})).await.is_err());
+        // worktree_seed: same validation as REST, replaces the list, [] = off
+        let base = std::env::temp_dir().display().to_string().replace('\\', "/");
+        assert!(c.call("update_project", &json!({"worktree_seed": "x"})).await.is_err());
+        assert!(c.call("update_project", &json!({"worktree_seed": [{"from": 1}]})).await.is_err());
+        assert!(c.call("update_project", &json!({"worktree_seed": [{"from": "relative/dir"}]})).await.is_err());
+        // an empty `to` needs a CARGO_TARGET_DIR template in worktree_env
+        assert!(c.call("update_project", &json!({"worktree_seed": [{"from": format!("{base}/tpl")}]})).await.is_err());
+        let to = format!("{base}/s-{{{{ worktree.slug }}}}");
+        let out = c.call("update_project", &json!({"worktree_seed": [{"from": format!("{base}/tpl"), "to": to}]})).await.unwrap();
+        assert_eq!(out["worktree_seed"], json!([{"from": format!("{base}/tpl"), "to": to}]));
+        assert_eq!(c.s.engine.projects().get("demo").unwrap().worktree_seed.len(), 1);
+        let out = c.call("update_project", &json!({"worktree_seed": []})).await.unwrap();
+        assert_eq!(out["worktree_seed"], json!([]));
+        assert!(c.s.engine.projects().get("demo").unwrap().worktree_seed.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

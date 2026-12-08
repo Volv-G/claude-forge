@@ -104,6 +104,8 @@ folder of the main checkout) into the new worktree's build folder when the workt
 * `from` is an absolute folder; `to` is a path template (same variables and safety rules as `worktree_cleanup`: absolute,
   contains the worktree slug, never the worktree, data folder, workspace or profile). An empty `to` means the
   `CARGO_TARGET_DIR` template of `worktree_env`. At most 10 entries; validated on PATCH (400 otherwise).
+  Prime sets it with `update_project(worktree_seed)` (same validation, replaces the list, `[]` = off); the project page
+  shows it read-only next to `worktree_env`.
 * The copy runs in the background (`robocopy /MIR` on Windows, `cp -a` elsewhere); `create_worktree` returns at once and
   the first run in the worktree waits for the copy to finish.
 * It is skipped when the source is missing, when it is larger than 30 GB, or when the destination already has files, and

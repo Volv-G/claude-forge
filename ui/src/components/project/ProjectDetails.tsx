@@ -17,6 +17,7 @@ import { PrimeModel } from "./PrimeModel";
 import { ProjectReviewPolicy } from "./ProjectReviewPolicy";
 import { ModelsSection } from "./ModelsSection";
 import { ToolchainSection } from "./ToolchainSection";
+import { WorktreeSection } from "./WorktreeSection";
 import { AppSection } from "./AppSection";
 import { ImprovementsSection } from "./ImprovementsSection";
 import { AttachmentsSection } from "./AttachmentsSection";
@@ -100,6 +101,8 @@ export function ProjectDetails({
       <WorkersSection projectId={p.id} workers={allWorkers} worktrees={detail.worktrees ?? []} models={p.models} canManage={canManage} onChanged={onChanged} />
 
       <ModelsSection p={p} canManage={canManage} onChanged={onChanged} />
+
+      <WorktreeSection p={p} />
 
       <ToolchainSection projectId={p.id} refreshKey={JSON.stringify(p.toolchain ?? null)} />
 
