@@ -2,6 +2,7 @@
 export * from "./auth";
 export * from "./backlog";
 export * from "./chat";
+export * from "./grants";
 export * from "./improvements";
 export * from "./knowledge";
 export * from "./library";

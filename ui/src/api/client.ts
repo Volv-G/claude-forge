@@ -66,6 +66,12 @@ import type {
   CreatedApiToken,
   VscodeExtensionInfo,
   HoldView,
+  GrantList,
+  Grant,
+  GrantRecord,
+  HelperStatus,
+  DenyEntry,
+  PairingKey,
   StartRunRequest,
   UserInfo,
   ValidateResponse,
@@ -147,6 +153,12 @@ const pinsPath = (scope: PinScope) => (scope === "overseer" ? "api/overseer/pins
 
 const enc = encodeURIComponent;
 
+/** `?a=b&c=d` from the set values of `q`, or an empty string. */
+const query = (q: Record<string, string | undefined>) => {
+  const qs = new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]).toString();
+  return qs ? `?${qs}` : "";
+};
+
 const improvementsPath = (project: string | null) => (project ? `api/projects/${enc(project)}/improvements` : "api/overseer/improvements");
 const backlogPath = (project: string, id: string) => `api/projects/${enc(project)}/backlogs/${enc(id)}`;
 
@@ -178,6 +190,15 @@ export const api = {
   resumeUsage: () => request<HoldView>("POST", "api/usage-hold/resume", {}),
   /** "Pause agents until" (prime role): a manual hold. */
   pauseAgents: (until: string, note?: string) => request<HoldView>("PUT", "api/usage-hold", note ? { until, note } : { until }),
+  /** Access grants (docs/design/access-grants.md). There is no approve call: the decision happens in the helper's dialog. */
+  grants: (q: { status?: string; project?: string } = {}) => request<GrantList>("GET", `api/grants${query(q)}`),
+  grantAudit: (q: { project?: string; since?: string } = {}) => request<{ records: GrantRecord[] }>("GET", `api/grants/audit${query(q)}`),
+  denyGrant: (id: string) => request<Grant>("POST", `api/grants/${enc(id)}/deny`, {}),
+  revokeGrant: (id: string) => request<Grant>("POST", `api/grants/${enc(id)}/revoke`, {}),
+  clearGrantDenylist: (project?: string) => request<{ cleared: boolean; denylist: DenyEntry[] }>("POST", "api/grants/denylist/clear", project ? { project } : {}),
+  grantHelper: () => request<HelperStatus>("GET", "api/grant-helper"),
+  pairGrantHelper: () => request<PairingKey>("POST", "api/grant-helper/pairing", {}),
+  unpairGrantHelper: () => request<{ unpaired: boolean; revoking: number }>("DELETE", "api/grant-helper/pairing"),
   pipelines: () => request<PipelineListItem[]>("GET", "api/pipelines"),
   pipeline: (name: string) => request<PipelineDetail>("GET", `api/pipelines/${enc(name)}`),
   validate: (yaml: string) => request<ValidateResponse>("POST", "api/validate", { yaml }),
