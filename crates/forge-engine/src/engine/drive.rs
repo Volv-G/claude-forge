@@ -12,6 +12,9 @@ pub(super) fn lost_activation(e: &tokio::task::JoinError) -> String {
 }
 
 pub(super) async fn drive_run(ctx: Arc<RunCtx>, spec: ComponentSpec, arguments: Value) {
+    if !ctx.worktree.is_empty() {
+        crate::worktree_seed::wait(&ctx.workspace).await;
+    }
     match Sched::build(ctx.library.as_ref(), &spec, &arguments) {
         Ok(s) => drive(ctx, s, Vec::new()).await,
         Err(e) => {

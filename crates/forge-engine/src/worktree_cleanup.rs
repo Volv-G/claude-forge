@@ -78,7 +78,7 @@ pub fn effective_templates(p: &Project) -> Vec<String> {
     p.worktree_env.get("CARGO_TARGET_DIR").cloned().into_iter().collect()
 }
 
-fn scope_of(id: &str, name: &str, worker: &str, path: &str) -> Value {
+pub(crate) fn scope_of(id: &str, name: &str, worker: &str, path: &str) -> Value {
     json!({"worktree": {"id": id, "name": name, "worker": worker, "slug": id.replace('/', "-"), "path": path}})
 }
 

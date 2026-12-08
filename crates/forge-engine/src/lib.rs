@@ -42,6 +42,7 @@ pub mod worker_types;
 mod turn_tests;
 pub mod worker_runs;
 pub mod worktree_cleanup;
+pub mod worktree_seed;
 pub mod worktrees;
 
 pub use engine::{Engine, EngineConfig, EngineError, ExecIdentity, ExecSink, GlobalEvent, RunPlan, StartRunRequest, ValidationResult};

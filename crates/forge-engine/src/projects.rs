@@ -131,6 +131,15 @@ impl Worker {
     }
 }
 
+/// One entry of `worktree_seed`: copy folder `from` into `to` when a worktree is created. `to` is a path
+/// template over `{{ worktree.id|name|worker|slug|path }}`; empty: the `CARGO_TARGET_DIR` template of `worktree_env`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WorktreeSeed {
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+}
+
 /// A git worktree owned by a worker: `<data>/projects/<project>/worktrees/<worker>/<name>`,
 /// on branch `<worker>/<name>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -231,6 +240,9 @@ pub struct Project {
     /// worktree is merged/removed. `None`: the `CARGO_TARGET_DIR` template of `worktree_env`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_cleanup: Option<Vec<String>>,
+    /// Build folders of NEW worktrees seeded from a template folder (see [crate::worktree_seed]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktree_seed: Vec<WorktreeSeed>,
     /// Root for NEW worktrees (`<worktrees_dir>/<project>/<worker>/<name>`); `None`: under the
     /// data dir. Existing worktrees keep the path recorded in `worktrees`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,6 +379,8 @@ pub struct ProjectPatch {
     pub worktree_env: Option<IndexMap<String, String>>,
     /// Replaces the list (`[]` turns the default off).
     pub worktree_cleanup: Option<Vec<String>>,
+    /// Replaces the list (`[]` turns seeding off).
+    pub worktree_seed: Option<Vec<WorktreeSeed>>,
     /// Absolute folder for new worktrees; empty clears it.
     pub worktrees_dir: Option<String>,
     /// `{name, email}`; `{}` clears it.
@@ -713,6 +727,7 @@ impl ProjectStore {
             created_branches: Vec::new(),
             worktree_env: IndexMap::new(),
             worktree_cleanup: None,
+            worktree_seed: Vec::new(),
             worktrees_dir: None,
             cleanup_pending: Vec::new(),
             git_identity: None,
@@ -828,6 +843,9 @@ impl ProjectStore {
             }
             if let Some(list) = patch.worktree_cleanup {
                 proj.worktree_cleanup = Some(list);
+            }
+            if let Some(list) = patch.worktree_seed {
+                proj.worktree_seed = list;
             }
             if let Some(d) = worktrees_dir {
                 proj.worktrees_dir = d;

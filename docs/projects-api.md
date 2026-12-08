@@ -78,6 +78,7 @@ interface Project {
   worktrees?: Record<string, Worktree>;
   worktree_env?: Record<string, string>;  // env for runs in a worktree; templates over {{ worktree.id|name|worker|slug|path }}
   worktree_cleanup?: string[];            // folders deleted with a worktree; default: the CARGO_TARGET_DIR template
+  worktree_seed?: {from: string, to?: string}[];  // build folders of NEW worktrees seeded from a template folder; see docs/worktrees.md
   worktrees_dir?: string;                 // absolute root for NEW worktrees (<dir>/<project>/<worker>/<name>); PATCH "" clears; see docs/worktrees.md
   worker_context?: string;                // rules added to EVERY worker's prompt (max 4000 chars). Readable by all signed-in users and in run logs: no secrets. PATCH "" clears; MCP update_project takes it too
   human_review?: "always" | "until_waived" | "never";  // the project's human review policy (unset = never); PATCH "" or "inherit" clears; MCP update_project / set_review_policy take it too
@@ -272,6 +273,9 @@ PATCH  /api/projects/{id}  also accepts `worktree_env: {KEY: template}` (replace
           the list, `[]` = off, unset = the CARGO_TARGET_DIR template of `worktree_env`; 400 for relative paths,
           paths without the slug, or paths that are/contain the worktree, data folder, workspace or profile).
           Removed/MergeReport.removed then have `cleaned`, `freed_bytes`, `cleanup_errors`.
+          Also `worktree_seed: [{from, to?}]` (replaces the list, `[]` = off; `from` an absolute folder, `to` a path
+          template with the worktree slug, empty = the CARGO_TARGET_DIR template of `worktree_env`; 400 otherwise).
+          Not an MCP `update_project` field.
           Also `git_identity: {name, email}` (`{}` clears; 400 unless both non-empty, no newlines or
           angle brackets, email containing `@`); the MCP `update_project` tool takes the same field.
 PATCH  /api/projects/{id}/roles/{name} {labels: string[], worktree?: string} -> Worker      (prime_role; 404 unknown

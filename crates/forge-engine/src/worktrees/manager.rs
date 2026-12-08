@@ -166,6 +166,8 @@ impl WorktreeManager {
             self.projects.set_instance_labels(project, worker, &wt.id(), &labels).map_err(internal)?;
         }
         let p = self.wt_project(project)?;
+        // Warm the build folder in the background; the first run in the worktree waits for it.
+        crate::worktree_seed::spawn(&wt.path, crate::worktree_seed::plan(&p, &wt, &self.cleanup_protected(&p)));
         Ok(self.wt_info(&p, &wt))
     }
 
@@ -391,6 +393,13 @@ impl WorktreeManager {
     /// Folders a cleanup must never touch (see [crate::worktree_cleanup::protected_paths]).
     pub fn cleanup_protected(&self, p: &Project) -> Vec<PathBuf> {
         crate::worktree_cleanup::protected_paths(&self.data_dir, Path::new(&p.workspace))
+    }
+
+    /// Check the `worktree_seed` entries of `project` (see [crate::worktree_seed::validate]).
+    pub fn validate_worktree_seed(&self, project: &str, seeds: &[crate::projects::WorktreeSeed], has_target_template: bool) -> std::result::Result<(), String> {
+        let p = self.projects.get(project).ok_or_else(|| format!("project `{project}` not found"))?;
+        let sample = self.projects.dir(project).join("worktrees").join("wk9").join("nm9");
+        crate::worktree_seed::validate(seeds, has_target_template, &self.cleanup_protected(&p), &sample)
     }
 
     /// Check `worktree_cleanup` templates of `project` against its data/workspace/profile folders.

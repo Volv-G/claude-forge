@@ -586,3 +586,42 @@ fn new_worktrees_go_to_the_configured_root_and_old_ones_stay_usable() {
     assert!(under(&keep.path, &root), "{}", keep.path);
     assert!(e.remove_worktree("demo", &keep.id, true, true).unwrap().directory);
 }
+
+#[tokio::test]
+async fn a_new_worktree_gets_its_build_folder_seeded_from_the_template() {
+    use forge_engine::projects::{ProjectPatch, WorktreeSeed};
+    let f = fixture("seed");
+    let e = &f.engine;
+    let template = f.root.join("template");
+    fill(&template, 3000);
+    let tdir = |slug: &str| f.root.join("targets").join(format!("t-{slug}"));
+    let to_tpl = format!("{}/targets/t-{{{{ worktree.slug }}}}", f.root.display());
+    let seed = |from: &Path, to: &str| WorktreeSeed { from: from.display().to_string(), to: to.to_string() };
+
+    // Validated at PATCH time: an empty `to` needs CARGO_TARGET_DIR; a destination without the slug is refused.
+    let bad = |s: WorktreeSeed| e.patch_project("demo", ProjectPatch { worktree_seed: Some(vec![s]), ..Default::default() }, false);
+    assert!(bad(seed(&template, "")).is_err());
+    assert!(bad(seed(&template, &format!("{}/shared", f.root.display()))).is_err());
+    assert!(bad(seed(Path::new("relative"), &to_tpl)).is_err());
+    let ok = ProjectPatch {
+        worktree_env: Some([("CARGO_TARGET_DIR".to_string(), to_tpl.clone())].into_iter().collect()),
+        worktree_seed: Some(vec![seed(&template, ""), seed(&f.root.join("missing"), &format!("{}/targets/m-{{{{ worktree.slug }}}}", f.root.display()))]),
+        ..Default::default()
+    };
+    e.patch_project("demo", ok, false).unwrap();
+
+    let wt = e.create_worktree("demo", "coder", "feat", None).unwrap();
+    forge_engine::worktree_seed::wait(Path::new(&wt.path)).await;
+    assert_eq!(std::fs::read(tdir("coder-feat").join("debug").join("big.bin")).unwrap().len(), 3000);
+    assert!(template.join("debug").join("big.bin").is_file(), "the template stays");
+    assert!(!f.root.join("targets").join("m-coder-feat").exists(), "a missing source is skipped");
+    // Removing the worktree deletes the seeded folder like any build folder.
+    let rem = e.remove_worktree("demo", &wt.id, true, true).unwrap();
+    assert_eq!(rem.freed_bytes, 3000, "{rem:?}");
+
+    // Seeding off: the next worktree starts cold.
+    e.patch_project("demo", ProjectPatch { worktree_seed: Some(vec![]), ..Default::default() }, false).unwrap();
+    let wt2 = e.create_worktree("demo", "coder", "two", None).unwrap();
+    forge_engine::worktree_seed::wait(Path::new(&wt2.path)).await;
+    assert!(!tdir("coder-two").exists());
+}

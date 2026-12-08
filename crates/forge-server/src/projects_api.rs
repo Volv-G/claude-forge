@@ -234,6 +234,10 @@ pub(crate) struct ProjectPatchBody {
     /// default off). Default (unset): the `CARGO_TARGET_DIR` template of `worktree_env`.
     #[serde(default)]
     worktree_cleanup: Option<Vec<String>>,
+    /// Build folders of new worktrees seeded from a template folder: `[{from, to}]` (replaces the list; `[]` turns
+    /// it off; an empty `to` means the `CARGO_TARGET_DIR` template of `worktree_env`).
+    #[serde(default)]
+    worktree_seed: Option<Vec<forge_engine::projects::WorktreeSeed>>,
     /// Absolute folder for NEW worktrees; empty string clears it (back to the data dir).
     #[serde(default)]
     worktrees_dir: Option<String>,
@@ -286,6 +290,7 @@ pub(crate) async fn update_project(
         archived: b.archived,
         worktree_env: b.worktree_env,
         worktree_cleanup: b.worktree_cleanup,
+        worktree_seed: b.worktree_seed,
         worktrees_dir: b.worktrees_dir,
         git_identity: b.git_identity,
         knowledge: b.knowledge,

@@ -91,6 +91,26 @@ removal) or removed/abandoned:
   worktrees whose directory vanished, and retries folders that could not be deleted
   completely (locked files). Only the folders of those known worktrees are touched.
 
+## Warm build folders
+
+A fresh worktree builds cold. The project setting `worktree_seed` copies a template folder (typically the build
+folder of the main checkout) into the new worktree's build folder when the worktree is created:
+
+```json
+{"worktree_env":  {"CARGO_TARGET_DIR": "C:\\ForgeCache\\target-{{ worktree.slug }}"},
+ "worktree_seed": [{"from": "C:\\ForgeCache\\target-main", "to": ""}]}
+```
+
+* `from` is an absolute folder; `to` is a path template (same variables and safety rules as `worktree_cleanup`: absolute,
+  contains the worktree slug, never the worktree, data folder, workspace or profile). An empty `to` means the
+  `CARGO_TARGET_DIR` template of `worktree_env`. At most 10 entries; validated on PATCH (400 otherwise).
+* The copy runs in the background (`robocopy /MIR` on Windows, `cp -a` elsewhere); `create_worktree` returns at once and
+  the first run in the worktree waits for the copy to finish.
+* It is skipped when the source is missing, when it is larger than 30 GB, or when the destination already has files, and
+  abandoned (partial copy deleted) after 15 minutes. A skipped or failed seed is logged and never fails the worktree.
+* Cargo reuses the dependencies from the copy; workspace crates may still rebuild because their paths differ. The seeded
+  folder is deleted with the worktree like any build folder (`worktree_cleanup`).
+
 ## Tools (MCP) and REST
 
 `create_worktree(role, name, base?)`, `list_worktrees(role?)`,

@@ -779,6 +779,10 @@ impl Engine {
         if let Some(v) = &patch.library {
             self.check_library_patch(&current, v)?;
         }
+        if let Some(list) = &patch.worktree_seed {
+            let has_target = patch.worktree_env.as_ref().unwrap_or(&current.worktree_env).contains_key("CARGO_TARGET_DIR");
+            self.inner.worktrees.validate_worktree_seed(project, list, has_target).map_err(ProjectError::Invalid)?;
+        }
         if let Some(list) = &patch.worktree_cleanup {
             self.validate_worktree_cleanup(project, list).map_err(ProjectError::Invalid)?;
         }
