@@ -128,6 +128,8 @@ A change is done when all of this is true, in the same change (commit or pull re
    in `crates/<crate>/tests/`, UI tests in `ui/tests/`). Fix what you broke.
 2. **Targeted tests pass.** Run the tests of what you touched (see [Testing](#testing)); run the full suites
    (`cargo test --workspace`, `npm test`, `npm run build`) before asking for review if your setup doesn't run them for you.
+   Inside a Forge pipeline that builds and tests for you (dev-loop), don't run builds or tests yourself: finish when the
+   code is written and let the pipeline report failures.
    Report failures honestly, with the relevant output.
 3. **Docs follow the code.** Update every document the change affects:
    - `README.md`: user-facing features, the feature list and its screenshots, Concepts, quick start / installation,

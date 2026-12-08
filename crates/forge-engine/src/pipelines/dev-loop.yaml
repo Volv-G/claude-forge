@@ -127,9 +127,10 @@ nodes:
         test run (`tests`, the tail of its output), the final full test suite (`full`, the tail of its
         output) or a person who reviewed the change (`human`):
         address it (feedback from a person: address every point, and reply to each in your summary).
-        Only write code. Do NOT run full builds or the test suite: the pipeline builds and runs the
-        tests right after you finish and sends you any failure. At most run a fast check when you
-        need one ({{ inputs.checks }}). {{ inputs.format }}
+        Only write code. Do NOT run builds or tests yourself, not even a single test (that compiles
+        whole test binaries and makes you wait): the pipeline builds and runs the tests right after you
+        finish and sends you any failure. Never wait for a long command and never leave one running in
+        the background. At most run a fast check when you need one ({{ inputs.checks }}). {{ inputs.format }}
         (For reference, the tests are run with: {{ inputs.test_command }})
     inputs:
       task: pipeline.task
