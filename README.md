@@ -332,6 +332,14 @@ title and state through `gh` when it is installed and logged in.
 
 ![The Pinned section of a project: a file, a page, a GitHub pull request, a chat message and the last green CI run with a note](docs/images/pins.png)
 
+A **file pin** points at a file or folder by path (`C:\Users\me\GitHub\site\cv\draft.pdf`, or `file:cv/draft.html`
+relative to the workspace or the project's attachments folder); only the path is stored, the file is never copied.
+Pins may point only into the workspace, the attachments folder, folders of active access grants and the project's
+`pin_roots` setting (`update_project {"pin_roots": ["C:\Users\me\GitHub\site"]}`); the path is checked again on every
+access. **Open** serves the file through Forge (login required): PDFs and images in a new tab, HTML sandboxed without scripts,
+everything else as a download that the browser hands to its default program. **Open in VS Code** and **Copy path** are
+secondary actions.
+
 Design: [docs/design/pins.md](docs/design/pins.md).
 
 ### Interactive pages

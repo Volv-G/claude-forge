@@ -50,7 +50,7 @@ The rank is value against cost. Rank 1-5 ship in the first steps; 6-9 follow; 10
 | 5 | `execution` / `log_entry` | `{run_id, exec_id}` / `{run_id, exec_id, seq, ts}` | A worker's transcript entry is where a root cause is found. This covers "run/worker transcripts". |
 | 6 | `page` | `{page_id}` | Pages are the project's dashboards. |
 | 7 | `note` | `{note_id, scope: project or global}` | A knowledge note is the durable form of a finding. |
-| 8 | `file` | `{path (workspace-relative), lines?: [a, b], rev?}` | The workspace file and range under discussion, when it isn't on GitHub. |
+| 8 | `file` | `{path (workspace-relative, or absolute), lines?: [a, b], rev?}` | A file or folder under discussion, when it isn't on GitHub: in the workspace, in the project's attachments folder or in an allowed root (see "File pins"). |
 | 9 | `question` | `{question_id}` | An open decision someone is waiting on. |
 | 10 | `pipeline` | `{name}` | It is already listed in the panel, so pinning adds little. |
 | 11 | `worktree` | `{id}` (`<worker>/<name>`) | Same: it is listed with its worker. |
@@ -97,6 +97,7 @@ Agents and the "add pin" box use one string, the **ref**. `pins::parse_ref` turn
 | `overseer-chat:42` | the overseer's chat (`prime_role`/overseer only) |
 | `run:<id>`, `exec:<run>/<exec>`, `log:<run>/<exec>#<seq>` | run kinds |
 | `page:<id>`, `note:<id>`, `file:<path>#L10-L20`, `question:<id>`, `pipeline:<name>`, `worktree:<id>` | later kinds |
+| `file:<path>`, or a bare absolute path (`C:\Users\me\cv.pdf`, `/home/me/cv.pdf`) | `file`, see "File pins" below |
 
 Parsing checks that the target exists in the pin's scope. A run must belong to the project, and a message seq must exist in that chat; its `ts` is stored. Pins in the overseer scope may point into any project, written as `run:<id>` or as a deep link carrying the project.
 
@@ -406,3 +407,16 @@ Nits:
 - **Secret query parameters** match names exactly or as a `_`-suffix (section 11), so `?keywords=` passes.
 - **One message menu:** `MessageActions` shares `SelectionMenu`'s `[data-msg]` lookup, and `SelectionMenu` gains "Pin message" (sections 10 and 12).
 - **The list resolves from memory:** run facts come from the run registry, excerpts only for a single pin (section 4).
+
+## File pins
+
+A `file` pin points at a file or folder by path. Forge stores **only the path and a label**; it never copies the file.
+
+- **What is accepted.** An absolute path (any form: `C:\x`, `C:/x`, `\srv\share\f`, `\?\C:\x`, 8.3 names), or `file:<path>` relative to the project's workspace or, failing that, its attachments folder. Files and folders. Only in a project scope. `lines` and `rev` still work for workspace files.
+- **Allowed roots.** The project workspace; the project's attachments folder; the folders (or files) of the project's **active access grants** (docs/design/access-grants.md; any mode); and the folders of the project setting `pin_roots` (below). Anything else is refused with a message that names the allowed roots.
+- **Canonicalising.** `pin_files::check_new` resolves the path with the file system (`..`, symlinks, junctions, 8.3, `\?\`, UNC) and compares the **canonical** path with the **canonical** roots (case-insensitive on Windows). A link inside a root that leads out of it does not count. What is stored: a workspace-relative `/` path for anything inside the workspace (as before), else the canonical absolute path.
+- **Re-checked on every access.** `pin_files::locate` canonicalises again and compares with the roots as they are *now* (the grants and `pin_roots` may have changed). The view carries `resolved.status`: `ok`, `missing` (allowed, but gone) or `not_allowed` (with `resolved.message` naming the roots); the UI shows a `not allowed` pin greyed out. `ok` adds `path`, `name`, `is_dir`, `size`, `mime` and `preview` (`inline` or `download`).
+- **`pin_roots`.** A project setting, a list of absolute folders (REST `PATCH /api/projects/{id}` needs the admin role like the rest of that route; the MCP `update_project` tool is Prime's). Each entry must exist and be a folder, must not be a drive/filesystem root, the user's profile folder (or a parent of it), nor be, contain or lie inside a system folder (`SystemRoot`, `ProgramFiles`, `ProgramData`, ...), Forge's data folder or Forge's program folder. Roots are validated again whenever they are used.
+- **Serving.** `GET /api/projects/{id}/pins/{pin}/file` (viewer) streams the file of a file pin, by pin id, never by path. It re-resolves the path (403 `not_allowed`, 404 missing, 400 for a folder). `Content-Type` comes from the extension. PDF and images (png, jpg, gif, webp, bmp, ico) open in the browser tab (`Content-Disposition: inline`, up to 25 MiB); HTML and SVG also open inline but with `Content-Security-Policy: sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'` (no scripts, no network, a unique origin) because they may be untrusted; every other type (docx, xlsx, zip, ...) is `attachment; filename="<ascii fallback>"; filename*=UTF-8''<percent-encoded original name>`, so the browser hands it to the default program. `?download=1` forces a download. Always `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`. The route is under `/api` (a session or token is required); page share links (`/p/...`) and public routes never reach it.
+- **Prompts and notes.** Prime's pinned block shows a file pin as `pin_x file "<title>"` plus a state (`missing`, `not allowed`): the title of an absolute pin defaults to the file name, `href` carries only that name, and no full path appears in prompts, events or knowledge notes. An agent that needs the path asks with `get_pin`, which returns `resolved.path` to the agents of that project (`list_pins` does not).
+- **UI.** The row shows the file name, a type icon (file, folder, PDF, image, HTML) and a "missing" or "not allowed" state. Actions: **Open** (primary; opens the file route in a new tab), **Open in VS Code** (`vscode://file/<path>`), **Copy path**.

@@ -331,7 +331,7 @@ See [docs/pages.md](docs/pages.md).
 
 ### Pins
 
-`pins.rs` (a store: `pins.json` per project and `overseer/pins.json`, limits, dedup, guards, `pin.added`/`pin.removed` events), `pins/parse.rs` (typed refs and the GitHub URL parser), `pins/github.rs` (optional `gh` enrichment). `pin_resolve.rs` is the upper layer that checks targets against chats, runs, pages, notes and questions and builds the `PinView`s and the pinned block of Prime's and the overseer's prompts. `forge-server/pins_api.rs` has the REST handlers and the `pin`/`unpin`/`list_pins`/`get_pin` MCP tools. See [docs/design/pins.md](docs/design/pins.md).
+`pin_files.rs` (file pins: allowed roots, `pin_roots`, re-checked resolution, content policy of the file route), `pins.rs` (a store: `pins.json` per project and `overseer/pins.json`, limits, dedup, guards, `pin.added`/`pin.removed` events), `pins/parse.rs` (typed refs and the GitHub URL parser), `pins/github.rs` (optional `gh` enrichment). `pin_resolve.rs` is the upper layer that checks targets against chats, runs, pages, notes and questions and builds the `PinView`s and the pinned block of Prime's and the overseer's prompts. `forge-server/pins_api.rs` has the REST handlers and the `pin`/`unpin`/`list_pins`/`get_pin` MCP tools. See [docs/design/pins.md](docs/design/pins.md).
 
 ### Backlogs
 

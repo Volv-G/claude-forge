@@ -79,6 +79,7 @@ interface Project {
   worktree_env?: Record<string, string>;  // env for runs in a worktree; templates over {{ worktree.id|name|worker|slug|path }}
   worktree_cleanup?: string[];            // folders deleted with a worktree; default: the CARGO_TARGET_DIR template
   worktree_seed?: {from: string, to?: string}[];  // build folders of NEW worktrees seeded from a template folder; see docs/worktrees.md
+  pin_roots?: string[];                   // absolute folders file pins may point into (besides workspace, attachments, active grants); PATCH replaces, [] clears; admin role over REST, Prime sets it through MCP update_project; see design/pins.md "File pins"
   worktrees_dir?: string;                 // absolute root for NEW worktrees (<dir>/<project>/<worker>/<name>); PATCH "" clears; see docs/worktrees.md
   worker_context?: string;                // rules added to EVERY worker's prompt (max 4000 chars). Readable by all signed-in users and in run logs: no secrets. PATCH "" clears; MCP update_project takes it too
   human_review?: "always" | "until_waived" | "never";  // the project's human review policy (unset = never); PATCH "" or "inherit" clears; MCP update_project / set_review_policy take it too
@@ -276,6 +277,7 @@ PATCH  /api/projects/{id}  also accepts `worktree_env: {KEY: template}` (replace
           Also `worktree_seed: [{from, to?}]` (replaces the list, `[]` = off; `from` an absolute folder, `to` a path
           template with the worktree slug, empty = the CARGO_TARGET_DIR template of `worktree_env`; 400 otherwise).
           Not an MCP `update_project` field.
+          Also `pin_roots: string[]` (admin role over REST, like the rest of this PATCH; Prime sets it through MCP `update_project`; replaces the list, `[]` clears; each an existing absolute folder, not a drive root, the profile folder or a parent of it, nor a system, Forge data or program folder, else 400; prime role; the MCP `update_project` tool takes it too).
           Also `git_identity: {name, email}` (`{}` clears; 400 unless both non-empty, no newlines or
           angle brackets, email containing `@`); the MCP `update_project` tool takes the same field.
 PATCH  /api/projects/{id}/roles/{name} {labels: string[], worktree?: string} -> Worker      (prime_role; 404 unknown
@@ -868,11 +870,14 @@ GET    /api/projects/{id}/pins/{pin}          -> PinView (with excerpts)
 POST   /api/projects/{id}/pins/{pin}/refresh  -> PinView   (operator; GitHub title/state through `gh`)
 PATCH  /api/projects/{id}/pins/{pin} {title?,note?,labels?,position?} -> PinView  (operator; note "" clears it)
 DELETE /api/projects/{id}/pins/{pin}          -> { ok: true }   (operator)
+GET    /api/projects/{id}/pins/{pin}/file     -> the file of a file pin (viewer; by pin id; re-checked against the allowed roots on every request:
+          403 not allowed, 404 missing, 400 folder or not a file pin). PDF/images inline, HTML/SVG inline under a sandbox CSP (no scripts),
+          all else `attachment; filename*=UTF-8''<name>`; `?download=1` forces a download; `nosniff`, `no-store`.
 GET|POST|PATCH|DELETE /api/overseer/pins[/{pin}][/refresh]   same shapes, prime role
 ```
 
 `ref` is a URL (GitHub URLs become `github` pins), a Forge deep link (`…#/projects/p?msg=42`, `…#/runs/r?exec=e&msg=7`),
-`run:<id>`, `exec:<run>/<exec>`, `log:<run>/<exec>#<seq>`, `page:<id>`, `note:<id>`, `question:<id>` (in the overseer's scope `page:<project>/<id>`, `note:<project>/<id>` or `note:global/<id>`, `question:<project>/<id>`), or `file:<workspace-relative path>[@rev][#L10-L20]` (project scope only: the path must be relative, without `..`, and name an existing file inside the workspace; there is no file viewer, so the UI offers to copy the path). Links to pages (`#/projects/<id>/pages/<page>`) and notes (`#/projects/<id>/knowledge?note=<id>`, `#/knowledge?note=<id>`) work too. A page pin stores only its internal route, never its share link. Only questions of the project itself can be pinned from a project scope: questions asked inside a run (`run:<id>` scope) and the overseer's own questions can't (`question:` names a project question like `Q3`). Short forms are for agents. Errors: 400 bad ref, validation
+`run:<id>`, `exec:<run>/<exec>`, `log:<run>/<exec>#<seq>`, `page:<id>`, `note:<id>`, `question:<id>` (in the overseer's scope `page:<project>/<id>`, `note:<project>/<id>` or `note:global/<id>`, `question:<project>/<id>`), or `file:<path>[@rev][#L10-L20]` or a bare absolute path (project scope only: a file or folder, absolute or relative to the workspace or the attachments folder, canonicalised and allowed only inside the workspace, the attachments folder, folders of active access grants and the project's `pin_roots`; otherwise 400 naming the allowed roots; only the path is stored; see design/pins.md "File pins"). Links to pages (`#/projects/<id>/pages/<page>`) and notes (`#/projects/<id>/knowledge?note=<id>`, `#/knowledge?note=<id>`) work too. A page pin stores only its internal route, never its share link. Only questions of the project itself can be pinned from a project scope: questions asked inside a run (`run:<id>` scope) and the overseer's own questions can't (`question:` names a project question like `Q3`). Short forms are for agents. Errors: 400 bad ref, validation
 or secret guard; 404 unknown pin or missing target (also a run of another project); 409 list full (200) or archived
 project. A change notifies the project's watchers with reason `pins`.
 
