@@ -306,7 +306,8 @@ async fn auto_models_ask_the_advisor_pinned_ones_never_and_shadow_mode_never_wai
     // shadow mode: the same kind of slow advisor, the turn starts at once with the `off` model; the decision arrives later
     mode(SelectionMode::Advise);
     let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    done.store(0, Ordering::SeqCst);
+    // (a fresh counter: the first advisor's thread may still be finishing and would count here)
+    let done = Arc::new(std::sync::atomic::AtomicU32::new(0));
     engine.set_advisor(Arc::new(Gated { release: release.clone(), done: done.clone() }), None);
     let run = go(worker_yaml);
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
