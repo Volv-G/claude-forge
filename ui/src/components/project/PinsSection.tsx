@@ -16,7 +16,8 @@ import {
   movedPosition,
   parseLabels,
   pinChip,
-  pinGlyph,
+  fileActions,
+  pinRowGlyph,
   pinKindText,
   safeHref,
 } from "../../util/pins";
@@ -90,7 +91,7 @@ function AddPin({ onAdd, onClose }: { onAdd: (v: { ref: string; title?: string; 
       <input
         autoFocus
         aria-label="What to pin"
-        placeholder="Paste a URL, a Forge link or run:<id>"
+        placeholder="Paste a URL, a Forge link, run:<id> or a file path"
         value={ref}
         onChange={(e) => setRef(e.target.value)}
         onKeyDown={(e) => e.key === "Enter" && ref.trim() && !busy && void submit()}
@@ -116,16 +117,27 @@ function AddPin({ onAdd, onClose }: { onAdd: (v: { ref: string; title?: string; 
   );
 }
 
+/** The secondary actions of a file pin: VS Code, download, copy path (Open is the row's primary action). */
+function fileMenuItems(p: PinView) {
+  const a = fileActions(p);
+  return [
+    ...(a.vscode ? [{ key: "vscode", text: "Open in VS Code", onSelect: () => void (window.location.href = a.vscode as string) }] : []),
+    ...(a.download && a.preview === "inline" ? [{ key: "download", text: "Download", onSelect: () => void window.open(a.download as string, "_blank", "noopener") }] : []),
+    { key: "copy", text: "Reveal: copy path", disabled: !a.path, onSelect: () => copyText(a.path) },
+  ];
+}
+
 function PinRow({ pin, canManage, menu }: { pin: PinView; canManage: boolean; menu: React.ReactNode }) {
-  const href = safeHref(pin.href);
+  const file = fileActions(pin);
+  const href = pin.target.kind === "file" ? file.open : safeHref(pin.href);
   const chip = pinChip(pin);
-  const external = href ? isExternal(href) || isShotHref(href) : false;
+  const external = pin.target.kind === "file" ? true : href ? isExternal(href) || isShotHref(href) : false;
   const tip = `pinned by ${pin.pinned_by.name}, ${fmtRelative(pin.pinned_at)}`;
   return (
     <div className={`pin-row${pin.missing ? " pin-missing" : ""}`} title={tip}>
       <div className="pin-top">
         <span className="pin-glyph" aria-hidden="true">
-          {pinGlyph(pin.target.kind)}
+          {pinRowGlyph(pin)}
         </span>
         {href && !pin.missing ? (
           <a className="pin-title strong" href={href} {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
@@ -135,6 +147,11 @@ function PinRow({ pin, canManage, menu }: { pin: PinView; canManage: boolean; me
           <span className="pin-title strong">{pin.title}</span>
         )}
         {chip && <span className={`tag st-${chip.tone}`}>{chip.text}</span>}
+        {file.open && (
+          <a className="btn small pin-open" href={file.open} target="_blank" rel="noopener noreferrer" title={file.preview === "inline" ? "Open in a new tab" : "Download; your browser opens it with its default program"}>
+            Open
+          </a>
+        )}
         {canManage && menu}
       </div>
       {pin.target.kind === "screenshot" && href && !pin.missing && (
@@ -252,10 +269,7 @@ export function PinsSection({ scope, canManage }: { scope: PinScope; canManage: 
                     { key: "up", text: "Move up", disabled: movedPosition(ids, p.id, -1) === null || label !== null, onSelect: () => move(p, -1) },
                     { key: "down", text: "Move down", disabled: movedPosition(ids, p.id, 1) === null || label !== null, onSelect: () => move(p, 1) },
                     ...(p.target.kind === "github" ? [{ key: "refresh", text: "Refresh from GitHub", onSelect: () => void refresh(p) }] : []),
-                    // There is no file viewer: a file pin is a path to copy, not a link.
-                    p.target.kind === "file"
-                      ? { key: "copy", text: "Copy path", onSelect: () => copyText(p.target.kind === "file" ? p.target.path : "") }
-                      : { key: "copy", text: "Copy link", onSelect: () => copyLink(p) },
+                    ...(p.target.kind === "file" ? fileMenuItems(p) : [{ key: "copy", text: "Copy link", onSelect: () => copyLink(p) }]),
                     { key: "unpin", text: "Unpin…", danger: true, onSelect: () => void unpin(p) },
                   ]}
                 />

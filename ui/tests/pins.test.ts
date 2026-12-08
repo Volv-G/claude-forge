@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { PinView } from "../src/api/types";
 import { pinGlyph } from "../src/util/pins.ts";
+import { fileActions, fileGlyph, fileKindText, fileOpenUrl, pinRowGlyph, vscodeUrl } from "../src/util/pins.ts";
 import { absoluteLink, detectPinRef, execPin, execRef, filterByLabel, labelCounts, logPins, logRef, movedPosition, parseLabels, pinChip, pinKindText, runPin, runRef, safeHref } from "../src/util/pins.ts";
 
 const pin = (over: Partial<PinView>): PinView => ({
@@ -128,4 +129,69 @@ test("screenshot pins link their image and describe their size", () => {
   const shot = pin({ target: { kind: "screenshot", scope: "run:r-1", shot_id: "123e4567-e89b-12d3-a456-426614174000" }, resolved: { width: 1280, height: 800, by: "agent:coder" } });
   assert.equal(pinKindText(shot), "screenshot · 1280×800 · agent:coder");
   assert.equal(pinGlyph("screenshot"), "📷");
+});
+
+const filePin = (path: string, resolved: PinView["resolved"], missing = false): PinView =>
+  pin({ id: "pin_f1", target: { kind: "file", project: "demo app", path }, title: "report-draft.html", href: "file:report-draft.html", missing, resolved });
+
+test("file pins: detection of absolute paths", () => {
+  const k = (t: string) => detectPinRef(t)?.kind ?? null;
+  assert.equal(k("C:\\Users\\me\\GitHub\\site\\cv\\draft.html"), "file");
+  assert.equal(k("c:/x/y.pdf"), "file");
+  assert.equal(k("\\\\srv\\share\\f.docx"), "file");
+  assert.equal(k("/home/me/cv.pdf"), "file");
+  assert.equal(k("file:cv/a.html"), "file");
+  assert.equal(detectPinRef("C:\\x\\y.pdf")?.label, "file or folder");
+  assert.equal(k("not a path"), null);
+});
+
+test("file pins: row facts (name, icon, state, kind text)", () => {
+  const ok = filePin("C:\\r\\a.html", { status: "ok", path: "C:\\r\\a.html", name: "a.html", preview: "inline", mime: "text/html; charset=utf-8", size: 10 });
+  assert.equal(pinRowGlyph(ok), "🌐");
+  assert.equal(pinChip(ok), null);
+  assert.equal(pinKindText(ok), "HTML file");
+  const glyph = (name: string, extra: PinView["resolved"] = {}) => fileGlyph(filePin(name, { status: "ok", name, ...extra }));
+  assert.equal(glyph("cv.pdf"), "📕");
+  assert.equal(glyph("shot.PNG"), "🖼");
+  assert.equal(glyph("cv.docx"), "🗎");
+  assert.equal(glyph("dir", { is_dir: true }), "📁");
+  assert.equal(pinKindText(filePin("C:\\r\\d", { status: "ok", name: "d", is_dir: true })), "folder");
+  // Missing, and no longer allowed: a chip each, and the row says why.
+  const gone = filePin("C:\\r\\a.pdf", { status: "missing" }, true);
+  assert.deepEqual(pinChip(gone), { text: "missing", tone: "muted" });
+  assert.equal(fileKindText(gone), "PDF file · not found");
+  const denied = filePin("C:\\other\\a.pdf", { status: "not_allowed", message: "outside" }, true);
+  assert.deepEqual(pinChip(denied), { text: "not allowed", tone: "failed" });
+  assert.equal(fileKindText(denied), "PDF file · outside the allowed folders");
+});
+
+test("file pins: Open goes through the authenticated route by pin id, never by path", () => {
+  assert.equal(fileOpenUrl("demo app", "pin_f1"), "api/projects/demo%20app/pins/pin_f1/file");
+  assert.equal(fileOpenUrl("demo", "pin_f1", true), "api/projects/demo/pins/pin_f1/file?download=1");
+  const pdf = fileActions(filePin("C:\\r\\a.pdf", { status: "ok", path: "C:\\r\\a.pdf", name: "a.pdf", preview: "inline" }));
+  assert.equal(pdf.open, "api/projects/demo%20app/pins/pin_f1/file");
+  assert.equal(pdf.download, "api/projects/demo%20app/pins/pin_f1/file?download=1");
+  assert.equal(pdf.preview, "inline");
+  assert.equal(pdf.vscode, "vscode://file/C:/r/a.pdf");
+  assert.equal(pdf.path, "C:\\r\\a.pdf");
+  assert.ok(!pdf.open?.includes("r/a.pdf") && !pdf.open?.includes("C:"));
+  // A download type says so.
+  assert.equal(fileActions(filePin("C:\\r\\a.docx", { status: "ok", path: "C:\\r\\a.docx", preview: "download" })).preview, "download");
+  // A folder offers VS Code and copy, but no Open.
+  const dir = fileActions(filePin("C:\\r\\d", { status: "ok", path: "C:\\r\\d", is_dir: true }));
+  assert.equal(dir.open, null);
+  assert.equal(dir.vscode, "vscode://file/C:/r/d");
+  // Missing or not allowed: nothing opens, not even VS Code; the path can still be copied.
+  for (const status of ["missing", "not_allowed"]) {
+    const a = fileActions(filePin("C:\\r\\a.pdf", { status, path: "C:\\r\\a.pdf" }, true));
+    assert.deepEqual([a.open, a.download, a.vscode, a.path], [null, null, null, "C:\\r\\a.pdf"]);
+  }
+  // Other kinds have no file actions.
+  assert.equal(fileActions(pin({})).open, null);
+});
+
+test("file pins: vscode:// links", () => {
+  assert.equal(vscodeUrl("C:\\Users\\me\\My Docs\\Lebenslauf äö.html"), "vscode://file/C:/Users/me/My%20Docs/Lebenslauf%20%C3%A4%C3%B6.html");
+  assert.equal(vscodeUrl("/home/me/a#b.txt"), "vscode://file/home/me/a%23b.txt");
+  assert.equal(vscodeUrl("\\\\srv\\share\\f.docx"), "vscode://file//srv/share/f.docx");
 });

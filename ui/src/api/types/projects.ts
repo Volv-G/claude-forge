@@ -29,6 +29,8 @@ export interface Project {
   worktree_cleanup?: string[];
   /** Build folders of new worktrees seeded from a template folder; absent = off. */
   worktree_seed?: { from: string; to?: string }[];
+  /** Absolute folders file pins may point into (besides the workspace, attachments and active grants). */
+  pin_roots?: string[];
   /** Archived projects are read-only (no chat, no new runs). */
   archived_at?: string;
   /** Paused: no new Prime turns and no new runs (messages queue). */

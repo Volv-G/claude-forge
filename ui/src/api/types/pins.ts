@@ -19,6 +19,7 @@ export type PinTarget =
   | { kind: "log_entry"; run_id: string; exec_id: string; seq: number; ts?: string }
   | { kind: "page"; project: string; page_id: string }
   | { kind: "note"; project?: string; note_id: string; scope: "project" | "global" }
+  /** A workspace-relative path, or an absolute one inside an allowed root. */
   | { kind: "file"; project: string; path: string; lines?: [number, number]; rev?: string }
   | { kind: "question"; scope: string; question_id: string }
   /** A stored screenshot; `scope`: `run:<id>`, a project id or `_overseer` (docs/screenshots.md). */
@@ -52,6 +53,15 @@ export interface PinResolved {
   width?: number;
   height?: number;
   by?: string;
+  /** File pins: `ok`, `missing` or `not_allowed`, checked on every read (docs/design/pins.md "File pins"). */
+  path?: string;
+  name?: string;
+  is_dir?: boolean;
+  size?: number;
+  mime?: string;
+  /** `inline` opens in the browser tab, `download` is sent as a file. */
+  preview?: "inline" | "download";
+  message?: string;
 }
 
 export interface PinView {

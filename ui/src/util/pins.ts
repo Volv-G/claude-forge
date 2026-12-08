@@ -45,7 +45,9 @@ export function detectPinRef(text: string): DetectedRef | null {
   if (/^page:\S+$/.test(t)) return { kind: "page", label: "page" };
   if (/^note:\S+$/.test(t)) return { kind: "note", label: "knowledge note" };
   if (/^question:\S+$/.test(t)) return { kind: "question", label: "question" };
-  if (/^file:\S+$/.test(t)) return { kind: "file", label: "file in the workspace" };
+  if (/^file:\S+$/.test(t)) return { kind: "file", label: "file or folder" };
+  // An absolute path: `C:\x\y.pdf`, `C:/x`, `\\srv\share\f`, `/home/x/y.pdf`.
+  if (/^(?:[A-Za-z]:[\\/]|\\\\|\/)\S/.test(t)) return { kind: "file", label: "file or folder" };
   if (/^exec:\S+\/\S+$/.test(t)) return { kind: "execution", label: "execution" };
   if (/^log:\S+\/\S+#\d+$/.test(t)) return { kind: "log_entry", label: "log entry" };
   return null;
@@ -98,6 +100,7 @@ export interface Chip {
 
 /** The state chip of a row: GitHub state, run/execution status, or "missing". */
 export function pinChip(p: PinView): Chip | null {
+  if (p.target.kind === "file" && p.resolved.status === "not_allowed") return { text: "not allowed", tone: "failed" };
   if (p.missing) return { text: "missing", tone: "muted" };
   const t = p.target;
   if (t.kind === "github") {
@@ -133,7 +136,7 @@ export function pinKindText(p: PinView): string {
     case "note":
       return t.scope === "global" ? "global note" : "note";
     case "file":
-      return "file · copy its path";
+      return fileKindText(p);
     case "question":
       return "question";
     case "screenshot":
@@ -200,3 +203,79 @@ export function logPins(pins: PinView[], runId: string, execId: string): Map<num
 export const runRef = (runId: string) => `run:${runId}`;
 export const execRef = (runId: string, execId: string) => `exec:${runId}/${execId}`;
 export const logRef = (runId: string, execId: string, seq: number) => `log:${runId}/${execId}#${seq}`;
+
+// ---------------------------------------------------------------------------
+// File pins (docs/design/pins.md, "File pins")
+// ---------------------------------------------------------------------------
+
+const extOf = (name: string) => (name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "");
+const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg"]);
+
+/** The file's name: what the server resolved, else the end of the stored path. */
+export function fileName(p: PinView): string {
+  if (p.resolved.name) return p.resolved.name;
+  return p.target.kind === "file" ? (p.target.path.split(/[\\/]/).filter(Boolean).pop() ?? p.title) : p.title;
+}
+
+/** A type icon of a file pin's row (a folder, PDF, image, HTML page or any other file). */
+export function fileGlyph(p: PinView): string {
+  if (p.resolved.is_dir) return "📁";
+  const e = extOf(fileName(p));
+  if (e === "pdf") return "📕";
+  if (IMAGE_EXT.has(e)) return "🖼";
+  if (e === "html" || e === "htm") return "🌐";
+  return "🗎";
+}
+
+/** The glyph of any pin's row (file pins by type, the rest by kind). */
+export function pinRowGlyph(p: PinView): string {
+  return p.target.kind === "file" ? fileGlyph(p) : pinGlyph(p.target.kind);
+}
+
+/** What a file pin is, in words. */
+export function fileKindText(p: PinView): string {
+  const what = p.resolved.is_dir ? "folder" : (extOf(fileName(p)) || "file").toUpperCase() === "FILE" ? "file" : `${extOf(fileName(p)).toUpperCase()} file`;
+  if (p.resolved.status === "not_allowed") return `${what} · outside the allowed folders`;
+  if (p.resolved.status === "missing") return `${what} · not found`;
+  return what;
+}
+
+/** The authenticated route that serves a file pin (by pin id); `download` forces a download. */
+export function fileOpenUrl(project: string, pinId: string, download = false): string {
+  return `api/projects/${encodeURIComponent(project)}/pins/${encodeURIComponent(pinId)}/file${download ? "?download=1" : ""}`;
+}
+
+/** `vscode://file/<path>` for an absolute path (backslashes become slashes, the rest is percent-encoded). */
+export function vscodeUrl(path: string): string {
+  let p = path.replace(/\\/g, "/");
+  p = p.startsWith("//") ? p.slice(1) : p.replace(/^\/+/, ""); // `/home/x` and `C:/x` follow `vscode://file/`; a UNC path keeps `//srv/share`
+  return `vscode://file/${encodeURI(p).replace(/#/g, "%23").replace(/\?/g, "%3F")}`;
+}
+
+export interface FileActions {
+  /** The authenticated route to open (new tab), or null when the file can't be opened (folder, missing, not allowed). */
+  open: string | null;
+  /** The same route as a forced download, or null. */
+  download: string | null;
+  /** `vscode://file/…`, or null without a resolved path. */
+  vscode: string | null;
+  /** The absolute path to copy, or "" when unknown. */
+  path: string;
+  /** What `open` does: show it in the tab or download it. */
+  preview: "inline" | "download" | null;
+}
+
+/** The actions of a file pin's row. Nothing is offered for a pin that is missing or not allowed (only its path to copy). */
+export function fileActions(p: PinView): FileActions {
+  if (p.target.kind !== "file") return { open: null, download: null, vscode: null, path: "", preview: null };
+  const path = p.resolved.path ?? "";
+  const ok = p.resolved.status === "ok";
+  const file = ok && !p.resolved.is_dir;
+  return {
+    open: file ? fileOpenUrl(p.target.project, p.id) : null,
+    download: file ? fileOpenUrl(p.target.project, p.id, true) : null,
+    vscode: ok && path ? vscodeUrl(path) : null,
+    path,
+    preview: file ? (p.resolved.preview ?? "download") : null,
+  };
+}
