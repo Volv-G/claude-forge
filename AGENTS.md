@@ -43,7 +43,7 @@ Never make a lower crate depend on a higher one.
   matching, schedule, firing, loops, webhook auth).
 - `types/`: shared leaf types (turn, events, cleanup, knowledge config, usage limits). `util/`: small helpers (paths, ids, fsx, rate, secrets, time zones in `time.rs`).
   `error.rs`: the error types. `knowledge/`: the knowledge base (store, files, search, recall, write, approval, consolidation).
-- Layering (guarded by `crates/forge-engine/tests/layering.rs`): `types`/`error`/`util`/`git`/`process`/`toolchain` are leaves; the stores
+- Layering (guarded by `crates/forge-engine/tests/it/layering.rs`): `types`/`error`/`util`/`git`/`process`/`toolchain` are leaves; the stores
   (`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`, `usage_hold`) don't import `engine`, `chat`, `overseer` or `triggers`;
   `knowledge` and `reviews` import only `types`, `util`, `git`, `projects`, `questions`; `usage_hold` only `types`, `util`, `runtime`; `attachments` (a store) only `types` and `util`;
   `advisor` only `types`, `util`, `runtime`, `projects`, `model`, `usage_hold` (it reads the hold, never waits); `engine` doesn't import `chat`, `overseer` or `triggers`.
@@ -71,7 +71,7 @@ Never make a lower crate depend on a higher one.
   (typed engine errors -> HTTP), `support.rs` (shared helpers, `ToolErr`).
 - Repo-root `docs/*.md` (outside that directory): design docs per subsystem (turns, events, worktrees, triggers, pages,
   knowledge, ...); `docs/design/` for larger designs. `ARCHITECTURE.md` at the root is the full overview.
-- `scripts/`: maintenance scripts; `test-changed.sh` (tests only for what changed; `crates/forge-engine/tests/test_changed_script.rs`); `screenshots.ps1` (with `screenshots/fake-claude.*`) regenerates `docs/images/`.
+- `scripts/`: maintenance scripts; `test-changed.sh` (tests only for what changed; `crates/forge-engine/tests/it/test_changed_script.rs`); `build-changed.sh` (cargo build of everything, the UI only when `ui/` changed or `ui/dist` is missing; same test file); `screenshots.ps1` (with `screenshots/fake-claude.*`) regenerates `docs/images/`.
 
 ## Testing
 
@@ -86,16 +86,24 @@ Never make a lower crate depend on a higher one.
   `ui/` changed; it falls back to the whole workspace when `Cargo.toml`/`Cargo.lock` changed or detection fails, and `--dry-run`
   prints the choice. It is the intended `test` toolchain command; set `test_full` to the complete suite (`cargo test --workspace`),
   which the dev-loop runs once at the end.
+- `bash scripts/build-changed.sh` builds the workspace (with its tests) and the UI only when `ui/` changed against the merge-base
+  (or `ui/dist` is missing); it is the intended `build` toolchain command.
+- Speed settings (rust-lld on Windows via `.cargo/config.toml`, line-tables-only debug info, seeding worktree build folders with
+  `worktree_seed`): `CONTRIBUTING.md`, "Faster builds".
 - Docs-only changes need no build.
 
 ### Tests (convention)
 
 - **Unit tests of private items:** `#[cfg(test)] mod tests;` with the tests in `<module>/tests.rs`, inside the module's
   directory once it has one, or an inline `mod tests { … }` for small modules.
-- **Integration tests through the public API:** `crates/<crate>/tests/*.rs`; shared helpers in `tests/common/mod.rs`.
+- **Integration tests through the public API:** one test binary per crate, `crates/<crate>/tests/it/main.rs`, with one
+  module per topic (`tests/it/<topic>.rs`, declared in `main.rs`; shared helpers in `tests/it/common/mod.rs`, used as
+  `crate::common`). A new topic is a new file plus a `mod` line; do not add `tests/<topic>.rs` (each such file is another
+  binary that links the whole tree). Run a topic with `cargo test -p <crate> --test it <topic>`. Only a test that changes
+  process-wide state (environment variables) gets its own file in `tests/` (`worktree_identity.rs`, `projects.rs`).
 - **No `include!`.** No `_v2` names: files are named by topic. No `#[path]` siblings in `src/` once the module has a directory.
-- Server safety nets: `forge-server/tests/route_policy.rs` (status of every `/api` route per role) and
-  `tests/mcp_surfaces.rs` (tool sets and response shapes of the three MCP endpoints). A new route or MCP tool needs a row there.
+- Server safety nets: `forge-server/tests/it/route_policy.rs` (status of every `/api` route per role) and
+  `tests/it/mcp_surfaces.rs` (tool sets and response shapes of the three MCP endpoints). A new route or MCP tool needs a row there.
 - No test needs the Claude Code CLI, a login or the network: use the fake runtimes and local git repositories.
 
 ## Conventions

@@ -97,7 +97,7 @@ spec and loops:
 
 Semantics: [docs/graph-model.md](docs/graph-model.md). The scheduler's unit
 tests are in `engine/tests.rs`; end-to-end ones in
-`forge-engine/tests/pipelines.rs`.
+`forge-engine/tests/it/pipelines.rs`.
 
 Built-in pipelines are embedded YAML (`forge-engine/src/pipelines/*.yaml` and the
 knowledge pipelines), listed in `engine::BUILTIN_PIPELINES`; a project, shared or library
@@ -127,7 +127,7 @@ overseer library tools); UI: `pages/LibraryPage.tsx`, `components/project/Toolch
 `dev-loop` as sub-pipelines (docs/design/subpipelines.md section 6) and wires only
 inputs every dev-loop version has (`task`, `test_command`), because it is validated
 against the project's copy when there is one. Its tests are in
-`forge-engine/tests/feature_pipeline.rs`.
+`forge-engine/tests/it/feature_pipeline.rs`.
 
 ### `exec_node`, `run_task`, `run_agent`
 
@@ -257,7 +257,7 @@ roles whose workers (one per place) have their own session memory, git identity,
 the project's own pipelines, change notifications. `worktrees.rs` creates git
 worktrees owned by roles (`<role>/<name>` on its own branch), merges them
 (rebase + fast-forward) and removes them; `worktree_cleanup.rs` deletes
-per-worktree build folders; `git.rs` wraps the git CLI with timeouts. Everything
+per-worktree build folders and `worktree_seed.rs` seeds new ones from a template; `git.rs` wraps the git CLI with timeouts. Everything
 there is blocking and called through `spawn_blocking`. See
 [docs/worktrees.md](docs/worktrees.md). `sessions.rs` / `sessions/discovery.rs`
 import existing Claude Code transcripts so a Prime can fork one.
@@ -296,7 +296,7 @@ See [docs/pages.md](docs/pages.md).
 
 ### Backlogs
 
-`backlog/` is a layer above the engine, `worker_runs` and `chat` (nothing below imports it; `tests/layering.rs`). `model.rs` and `store.rs` (a JSON snapshot and an audit log per backlog under `projects/<id>/backlogs/`), `sched.rs` (the pure planner: `plan(&Backlog, &Env) -> Vec<Effect>`, unit-tested as a table), `driver.rs` (one task per live backlog and its only writer: commands, run events, a 60 s reconciliation against the run registry, effects applied until the plan is empty, then persist and publish), `manager.rs` (`BacklogManager`: the drivers, mutations with `expected_rev`, notices to Prime coalesced per 30 s, the project-prompt lines) and `context.rs` (templates and the context block of an item). Items run as ordinary runs with origin `backlog`; failure and merge decisions are questions of asker kind `backlog`; progress goes on the event bus as `backlog.*`. `forge-server/backlog_api.rs` (REST, SSE, `backlog_note`) and `backlog_tools.rs` (Prime and overseer tools); UI in `pages/BacklogView.tsx` and `components/project/Backlog*`. See [docs/design/backlog.md](docs/design/backlog.md).
+`backlog/` is a layer above the engine, `worker_runs` and `chat` (nothing below imports it; `tests/it/layering.rs`). `model.rs` and `store.rs` (a JSON snapshot and an audit log per backlog under `projects/<id>/backlogs/`), `sched.rs` (the pure planner: `plan(&Backlog, &Env) -> Vec<Effect>`, unit-tested as a table), `driver.rs` (one task per live backlog and its only writer: commands, run events, a 60 s reconciliation against the run registry, effects applied until the plan is empty, then persist and publish), `manager.rs` (`BacklogManager`: the drivers, mutations with `expected_rev`, notices to Prime coalesced per 30 s, the project-prompt lines) and `context.rs` (templates and the context block of an item). Items run as ordinary runs with origin `backlog`; failure and merge decisions are questions of asker kind `backlog`; progress goes on the event bus as `backlog.*`. `forge-server/backlog_api.rs` (REST, SSE, `backlog_note`) and `backlog_tools.rs` (Prime and overseer tools); UI in `pages/BacklogView.tsx` and `components/project/Backlog*`. See [docs/design/backlog.md](docs/design/backlog.md).
 
 ### Knowledge base
 
@@ -334,7 +334,7 @@ See [docs/knowledge.md](docs/knowledge.md).
 Leaves: `types/`, `error.rs`, `util/`, `text.rs`, `toolchain.rs`, `git.rs`, `process.rs`. Then the stores
 (`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`, `usage_hold`), `knowledge/` and `reviews/` (import only types,
 util, git, projects, questions), the `engine/`, and on top `chat/`, `overseer`, `triggers/`, `worker_runs` and `backlog/`, which may import the engine
-and not the other way round. `crates/forge-engine/tests/layering.rs` guards this.
+and not the other way round. `crates/forge-engine/tests/it/layering.rs` guards this.
 
 ### The UI layout
 
@@ -344,7 +344,7 @@ the project panel parts, the chat panel: `ChatPanel`, `Transcript`, `Composer`),
 
 ### Self-improvement and model selection
 
-Two modules beside the stores (layering in `tests/layering.rs`): `insights/` reads run files and chat transcripts directly (aggregation, deterministic detectors, reports and proposals with claim-once apply/revert through the store writers, measurement, excerpts for the analysis agent) and `advisor/` decides the model of an `auto` turn (trait `ModelAdvisor`; rules, Claude and local-HTTP implementations; decision log `projects/<id>/model_decisions.jsonl` and an in-memory history ring). The engine part is `engine/improvements.rs` (reports, the batched question, events) and `engine/advice.rs` (the advisor call of an agent node); the built-in `self-improve` pipeline calls `forge insights aggregate|measure|findings`. See [docs/design/self-improvement.md](docs/design/self-improvement.md).
+Two modules beside the stores (layering in `tests/it/layering.rs`): `insights/` reads run files and chat transcripts directly (aggregation, deterministic detectors, reports and proposals with claim-once apply/revert through the store writers, measurement, excerpts for the analysis agent) and `advisor/` decides the model of an `auto` turn (trait `ModelAdvisor`; rules, Claude and local-HTTP implementations; decision log `projects/<id>/model_decisions.jsonl` and an in-memory history ring). The engine part is `engine/improvements.rs` (reports, the batched question, events) and `engine/advice.rs` (the advisor call of an agent node); the built-in `self-improve` pipeline calls `forge insights aggregate|measure|findings`. See [docs/design/self-improvement.md](docs/design/self-improvement.md).
 
 ## 3. Data on disk
 

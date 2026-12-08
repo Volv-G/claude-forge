@@ -45,12 +45,42 @@ Try it by hand: install the `.vsix` (Extensions → … → Install from VSIX…
 point it at a test Forge on its own port and data dir. A `forge serve` from the
 checkout also offers the built `.vsix` in the UI (user menu → VS Code extension).
 The extension's `version` must equal the workspace version in `Cargo.toml`
-(`crates/forge-server/tests/vscode_download.rs` checks it).
+(`crates/forge-server/tests/it/vscode_download.rs` checks it).
 
 `npm run dev` in `ui/` starts the Vite dev server (proxies `/api` to a running
 `forge serve`). See the [README](README.md) for running Forge itself; use your
 own `--data-dir` and a free `--port` for experiments so you don't touch a Forge
 you rely on.
+
+### Faster builds
+
+What the repository does to keep builds and test runs short (Windows is the primary platform):
+
+* **Linker.** `.cargo/config.toml` links with `rust-lld.exe` on `x86_64-pc-windows-msvc` (it ships with the Rust
+  toolchain; rustc finds it itself). Other targets keep their default linker. The self-deploy build and CI use the same
+  file. If rust-lld ever fails on your machine, fall back to the MSVC linker without editing the file:
+  `$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe"` (PowerShell) or
+  `set CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=link.exe` (cmd); an environment variable beats the config file.
+* **Debug info.** `[profile.dev]` and `[profile.test]` use `debug = "line-tables-only"` (backtraces and panics keep
+  file and line), dependencies carry no debug info (`[profile.*.package."*"] debug = false`). The release profile is
+  unchanged. For a debugger session with variables, build with `CARGO_PROFILE_DEV_DEBUG=true`.
+* **Fewer test binaries.** Each file in `crates/<crate>/tests/` used to be its own binary that linked the whole tree.
+  Integration tests now live in one binary per crate, `tests/it/main.rs` with one module per topic (`tests/it/<topic>.rs`;
+  forge-server also has `tests/it/common/`). Run one topic with `cargo test -p forge-server --test it route_policy`
+  (a name filter: test names are `<topic>::<test>`). Two files stay separate binaries because they change process-wide
+  state (`forge-engine/tests/worktree_identity.rs`: git identity variables; `forge-server/tests/projects.rs`:
+  `CLAUDE_CONFIG_DIR`). Before: 33 integration test binaries (12 + 21); after: 4.
+* **UI build only when needed.** `bash scripts/build-changed.sh` runs `cargo build --workspace --tests`, and
+  `npm install && npm run build` in `ui/` only when a file under `ui/` changed against the merge-base with `main`
+  (`$FORGE_BASE`), or `ui/dist/index.html` is missing. `--dry-run` shows the choice. It is meant as a project's `build`
+  toolchain command, next to `scripts/test-changed.sh` for `test`.
+* **Warm worktrees.** The project setting `worktree_seed` seeds the build folder of every new worktree from a template
+  folder, see [docs/worktrees.md](docs/worktrees.md) ("Warm build folders").
+
+Measure with `cargo build --workspace --tests --timings` (report in `target/cargo-timings/`) and
+`time cargo test --workspace`, once cold (empty `CARGO_TARGET_DIR` under your home folder or another fast drive) and
+once warm (second run after touching one source file). The numbers of this change were not measured when it was
+written; add yours here when you measure them.
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the same commands
 on every push and pull request.
@@ -112,8 +142,8 @@ In short:
 * Keep changes focused and follow the existing style; `cargo fmt` for Rust.
 * Add or update tests for behaviour you change: unit tests next to the module,
   integration tests in `crates/<crate>/tests/`, UI tests in `ui/tests/`. A new
-  `/api` route or MCP tool needs a row in `forge-server/tests/route_policy.rs` or
-  `tests/mcp_surfaces.rs`.
+  `/api` route or MCP tool needs a row in `forge-server/tests/it/route_policy.rs` or
+  `tests/it/mcp_surfaces.rs`.
 * Don't add dependencies lightly; prefer the standard library and what is
   already used.
 * Update the docs (README, `docs/`, ARCHITECTURE.md, this file) in the same
