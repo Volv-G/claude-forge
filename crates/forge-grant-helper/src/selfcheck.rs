@@ -161,8 +161,8 @@ pub fn run(src: &dyn SelfCheckSource, user: &str, grantee: &str, t: &Targets) ->
     }
     match src.run_entry() {
         Some(v) => {
-            let v = v.trim().trim_matches('"').to_string();
-            if !same(Path::new(&v), &t.binary) {
+            let v = v.trim().to_string();
+            if !run_entry_matches(&v, &t.binary) {
                 out.push(format!(
                     "the Run entry points at {v}, not at this binary ({})",
                     t.binary.display()
@@ -173,4 +173,16 @@ pub fn run(src: &dyn SelfCheckSource, user: &str, grantee: &str, t: &Targets) ->
         None => {}
     }
     out
+}
+
+/// Does the `Run` command line start the binary? `"C:\path\helper.exe" run`, `C:\path\helper.exe`, any case.
+pub fn run_entry_matches(command: &str, binary: &Path) -> bool {
+    let c = command.trim();
+    if let Some(rest) = c.strip_prefix('"') {
+        return same(Path::new(rest.split('"').next().unwrap_or("")), binary);
+    }
+    same(Path::new(c), binary)
+        || c.split_whitespace()
+            .next()
+            .is_some_and(|first| same(Path::new(first), binary))
 }

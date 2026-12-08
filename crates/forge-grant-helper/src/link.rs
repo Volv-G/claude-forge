@@ -340,3 +340,32 @@ impl ForgeLink for HttpLink {
         }
     }
 }
+
+/// A link whose key can be replaced while the helper runs (pairing again from the tray).
+pub struct SwitchLink {
+    inner: std::sync::RwLock<Arc<dyn ForgeLink>>,
+}
+
+impl SwitchLink {
+    pub fn new(first: Arc<dyn ForgeLink>) -> SwitchLink {
+        SwitchLink {
+            inner: std::sync::RwLock::new(first),
+        }
+    }
+
+    pub fn set(&self, next: Arc<dyn ForgeLink>) {
+        *self.inner.write().unwrap() = next;
+    }
+}
+
+impl ForgeLink for SwitchLink {
+    fn pending(&self) -> Result<Pending, LinkError> {
+        let l = self.inner.read().unwrap().clone();
+        l.pending()
+    }
+
+    fn report(&self, r: &Report) -> Result<(), LinkError> {
+        let l = self.inner.read().unwrap().clone();
+        l.report(r)
+    }
+}

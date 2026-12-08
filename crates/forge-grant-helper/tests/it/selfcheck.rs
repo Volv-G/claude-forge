@@ -250,3 +250,19 @@ fn the_walk_up_covers_every_parent_to_the_profile_root_and_stops_there() {
         .push(entry(GRANTEE, DELETE));
     assert!(!failures(&s).is_empty());
 }
+
+#[test]
+fn a_run_entry_with_arguments_still_matches_its_binary() {
+    let bin = targets().binary;
+    let quoted = format!("\"{}\" run", bin.display());
+    assert!(run_entry_matches(&quoted, &bin));
+    assert!(run_entry_matches(&bin.to_string_lossy(), &bin));
+    assert!(!run_entry_matches(
+        "\"C:\\Users\\forge\\evil.exe\" run",
+        &bin
+    ));
+    assert!(!run_entry_matches(
+        &format!("\"C:\\Users\\forge\\x.exe\" \"{}\"", bin.display()),
+        &bin
+    ));
+}

@@ -10,3 +10,5 @@ mod expiry;
 mod link;
 mod selfcheck;
 mod tree;
+#[cfg(windows)]
+mod win_acl;
