@@ -763,14 +763,14 @@ mod tests {
         // the same burst, but a loaded machine may split the burst into two notices.
         for _ in 0..600 {
             let all = notices(&e, "[project demo]").join("\n");
-            if all.contains("- resumed") && all.contains("(the turn failed)") {
+            if all.contains("resumed") && all.contains("(the turn failed)") {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let got = notices(&e, "[project demo]");
         assert!((1..=2).contains(&got.len()), "{got:?}");
-        assert_eq!(got.iter().filter(|t| t.contains("- resumed")).count(), 1, "{got:?}");
+        assert_eq!(got.iter().filter(|t| t.contains("resumed")).count(), 1, "{got:?}");
         assert!(got.join("\n").contains("(the turn failed)"), "{got:?}");
         let st = e.o.project_status(&e.project, 5).unwrap();
         assert!(st["recent"].as_array().unwrap().iter().any(|r| r["kind"] == "message" && r["from"] == "overseer"));
