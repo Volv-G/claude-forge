@@ -65,7 +65,7 @@ mod tests {
     use super::*;
 
     fn git_ok(dir: &Path, args: &[&str]) -> String {
-        let o = git::run(dir, args, git::QUICK).unwrap();
+        let o = git::run(dir, args, git::SLOW).unwrap();
         assert!(o.ok, "{args:?}: {}", o.message());
         o.stdout.trim().to_string()
     }

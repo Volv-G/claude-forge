@@ -141,7 +141,7 @@ fn lift(fx: &Fx) {
 }
 
 async fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
-    for _ in 0..400 {
+    for _ in 0..1800 {
         if let Some(v) = f() {
             return v;
         }

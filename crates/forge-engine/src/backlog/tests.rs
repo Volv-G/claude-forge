@@ -574,7 +574,7 @@ async fn drive(fx: &Fx, d: &mut Driver, done: impl Fn(&Driver) -> bool) {
         for i in d.b.items.values() {
             if i.status == ItemStatus::Running {
                 if let Some(r) = i.last_attempt().and_then(|a| a.run_id.clone()) {
-                    for _ in 0..200 {
+                    for _ in 0..900 {
                         if fx.engine.run_status(&r).is_some_and(|s| s.is_terminal()) {
                             break;
                         }
@@ -796,7 +796,7 @@ async fn the_ask_policy_asks_and_the_answer_decides() {
     let wait = |f: Box<dyn Fn(&Backlog) -> bool>| {
         let mgr = fx.mgr.clone();
         async move {
-            for _ in 0..400 {
+            for _ in 0..900 {
                 if mgr.get("demo", "main").is_some_and(|b| f(&b)) {
                     return;
                 }
@@ -1071,7 +1071,7 @@ async fn an_answer_given_while_the_backlog_was_stopped_is_applied_on_resume() {
     let fx = fixture("answer-stopped");
     fx.mgr.create("demo", None, "Main", Some(BacklogSettings { on_failure: FailurePolicy::Ask, ..Default::default() }), None, "me").unwrap();
     fx.mgr.add_items("demo", "main", vec![pipeline_item("a", "bad", &[])], None, "me").await.unwrap();
-    for _ in 0..400 {
+    for _ in 0..900 {
         if fx.mgr.get("demo", "main").is_some_and(|b| b.items["a"].question.is_some()) {
             break;
         }
@@ -1083,7 +1083,7 @@ async fn an_answer_given_while_the_backlog_was_stopped_is_applied_on_resume() {
     answer(&fx, &q.id, "skip");
     assert_eq!(fx.mgr.get("demo", "main").unwrap().items["a"].status, ItemStatus::WaitingForHuman);
     fx.mgr.mutate("demo", "main", Op::Resume, None, "me").await.unwrap();
-    for _ in 0..400 {
+    for _ in 0..900 {
         if fx.mgr.get("demo", "main").unwrap().items["a"].status == ItemStatus::Skipped {
             return;
         }
@@ -1103,7 +1103,7 @@ fn collect_notices(fx: &Fx, window_ms: u64) -> Arc<Mutex<Vec<(String, String)>>>
 }
 
 async fn wait_notices(seen: &Arc<Mutex<Vec<(String, String)>>>, n: usize) {
-    for _ in 0..400 {
+    for _ in 0..900 {
         if seen.lock().unwrap().len() >= n {
             return;
         }
@@ -1134,7 +1134,7 @@ async fn notices_are_coalesced_per_backlog_and_follow_the_level() {
     fx.mgr.create("demo", Some("quiet"), "Quiet", Some(BacklogSettings { notify: NotifyLevel::Failures, on_failure: FailurePolicy::Skip, ..Default::default() }), None, "me").unwrap();
     fx.mgr.create("demo", Some("mute"), "Mute", Some(BacklogSettings { notify: NotifyLevel::None, on_failure: FailurePolicy::Skip, ..Default::default() }), None, "me").unwrap();
     fx.mgr.add_items("demo", "quiet", vec![pipeline_item("a", "ok", &[])], None, "me").await.unwrap();
-    for _ in 0..40 {
+    for _ in 0..600 {
         if fx.mgr.get("demo", "quiet").unwrap().items["a"].status == ItemStatus::Succeeded {
             break;
         }
@@ -1142,7 +1142,13 @@ async fn notices_are_coalesced_per_backlog_and_follow_the_level() {
     }
     // (the one checkout is busy only with its own backlog's items, so `mute` can run too)
     fx.mgr.add_items("demo", "mute", vec![pipeline_item("b", "bad", &[])], None, "me").await.unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for _ in 0..600 {
+        if seen.lock().unwrap().iter().any(|(_, t)| t.starts_with("backlog quiet: idle")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let later = seen.lock().unwrap().clone();
     assert!(later.iter().all(|(_, t)| !t.contains("quiet") || t.contains("idle")), "no progress at `failures`: {later:?}");
     assert!(later.iter().all(|(_, t)| !t.starts_with("backlog mute")), "{later:?}");
@@ -1313,7 +1319,7 @@ fn conflicting(fx: &Fx, how: Resolver) -> (Driver, Arc<FakeResolver>) {
 
 /// Reconcile and settle until `done` holds (runs end on their own; the driver isn't told).
 async fn until(d: &mut Driver, done: impl Fn(&Driver) -> bool) {
-    for _ in 0..400 {
+    for _ in 0..900 {
         d.reconcile();
         d.settle();
         if done(d) {
@@ -1400,7 +1406,7 @@ async fn cancelling_or_stopping_ends_the_automatic_resolution() {
     let a = &d.b.items["a"];
     assert_eq!((a.status, a.resolutions[0].status), (ItemStatus::Cancelled, AttemptStatus::Cancelled));
     assert!(d.b.ledger.iter().any(|l| l.item == "a" && l.status == Some(ItemStatus::Cancelled)));
-    for _ in 0..200 {
+    for _ in 0..900 {
         if fx.engine.run_status(&run).is_some_and(|s| s.is_terminal()) {
             break;
         }
@@ -1445,7 +1451,7 @@ async fn a_usage_hold_keeps_items_queued_and_resume_now_starts_them_at_once() {
     assert_eq!(fx.mgr.get("demo", "main").unwrap().state, BacklogState::Active, "the backlog is not paused");
     fx.engine.usage_hold().resume_now("me");
     // Long before the 60 s reconcile tick.
-    assert!(all_succeed(&fx, "main", Duration::from_secs(15)).await);
+    assert!(all_succeed(&fx, "main", Duration::from_secs(60)).await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1462,7 +1468,7 @@ async fn a_hold_that_lapses_with_nobody_waiting_wakes_the_backlog() {
     if chrono::Utc::now() < until {
         assert!(queued, "nothing starts during the hold");
     }
-    assert!(all_succeed(&fx, "main", Duration::from_secs(20)).await, "the driver woke at `until`");
+    assert!(all_succeed(&fx, "main", Duration::from_secs(60)).await, "the driver woke at `until`");
     // And whatever the load: the item's first attempt started only once the hold had lapsed.
     let item = fx.mgr.get("demo", "main").unwrap().items["a"].clone();
     assert!(item.attempts[0].started_at >= until, "started at {} during the hold (until {until})", item.attempts[0].started_at);

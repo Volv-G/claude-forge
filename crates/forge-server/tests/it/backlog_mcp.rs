@@ -65,7 +65,7 @@ async fn prime_drives_a_backlog_and_the_overseer_watches_it() {
 
     // The compact view, once a has failed.
     let mut got = Value::Null;
-    for _ in 0..200 {
+    for _ in 0..900 {
         got = t("backlog_get", json!({})).await.unwrap();
         if got["counts"]["failed"].as_u64().unwrap_or(0) >= 1 && got["blocked"].as_array().is_some_and(|b| !b.is_empty()) {
             break;

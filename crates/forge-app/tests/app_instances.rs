@@ -141,7 +141,7 @@ async fn limits_owners_lifetime_and_seed() {
     short.max_lifetime_mins = 0;
     let info = e.apps.start("p", &short, rest(), &e.dir.join("ws"), true).unwrap();
     e.apps.wait(&info.id, Duration::from_secs(90)).await.unwrap();
-    for _ in 0..50 {
+    for _ in 0..450 {
         if !e.apps.get(&info.id).unwrap().status.is_live() {
             break;
         }

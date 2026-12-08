@@ -13,7 +13,7 @@ use std::time::Duration;
 use tower::ServiceExt;
 
 async fn wait_for(app: &axum::Router, auth: &str, path: &str, what: &str, f: impl Fn(&Value) -> bool) -> Value {
-    for _ in 0..400 {
+    for _ in 0..900 {
         let r = call(app, "GET", path, &[("authorization", auth)], None).await;
         if r.status == StatusCode::OK && f(&r.body) {
             return r.body;

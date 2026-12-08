@@ -369,7 +369,7 @@ nodes:
 async fn pause_holds_new_nodes() {
     let engine = engine("pause");
     let id = start(&engine, StartRunRequest { yaml: Some(PAUSABLE.into()), ..Default::default() });
-    for _ in 0..200 {
+    for _ in 0..1800 {
         if engine.get_run(&id).unwrap().executions.get("a#1").is_some_and(|e| e.status == ExecStatus::Running) {
             break;
         }
@@ -377,7 +377,7 @@ async fn pause_holds_new_nodes() {
     }
     engine.set_paused(&id, true, "test").unwrap();
     // `a` (already running) finishes; `b` must not start.
-    for _ in 0..200 {
+    for _ in 0..900 {
         if engine.get_run(&id).unwrap().executions["a#1"].status.is_terminal() {
             break;
         }
@@ -935,7 +935,7 @@ fn rand_suffix() -> u128 {
 
 /// Poll until `f` holds (up to ~20 s).
 async fn until(what: &str, mut f: impl FnMut() -> bool) {
-    for _ in 0..400 {
+    for _ in 0..900 {
         if f() {
             return;
         }

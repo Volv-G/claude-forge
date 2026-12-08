@@ -99,7 +99,7 @@ impl Env {
     }
 
     async fn wait_open(&self, n: usize) {
-        for _ in 0..200 {
+        for _ in 0..1800 {
             if self.qs().iter().filter(|q| q.question.status == QuestionStatus::Open).count() >= n {
                 return;
             }

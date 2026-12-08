@@ -112,7 +112,7 @@ fn env(tag: &str) -> Env {
 }
 
 async fn until(what: &str, f: impl Fn() -> bool) {
-    for _ in 0..200 {
+    for _ in 0..1800 {
         if f() {
             return;
         }

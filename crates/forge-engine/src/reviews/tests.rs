@@ -1,6 +1,6 @@
 use super::git as rgit;
 use super::*;
-use crate::git::{ok as git_ok, QUICK};
+use crate::git::{ok as git_ok, SLOW};
 use crate::types::review::{PolicySource, ResolvedPolicy, ReviewPolicy};
 
 fn temp(name: &str) -> PathBuf {
@@ -109,7 +109,7 @@ fn instance_id_is_stable() {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    git_ok(dir, args, QUICK).unwrap_or_else(|e| panic!("git {args:?}: {e:#}")).stdout.trim().to_string()
+    git_ok(dir, args, SLOW).unwrap_or_else(|e| panic!("git {args:?}: {e:#}")).stdout.trim().to_string()
 }
 
 fn repo(name: &str) -> PathBuf {

@@ -96,7 +96,7 @@ pub async fn finished_parent_with_sub_run(c: &Ctx) -> (String, String) {
     let outer = "name: outer\nnodes:\n  sub: { pipeline: inner }\n";
     let req = forge_engine::StartRunRequest { yaml: Some(outer.into()), project: Some("demo".into()), ..Default::default() };
     let run = c.engine.start_run(req).unwrap();
-    for _ in 0..400 {
+    for _ in 0..900 {
         let r = c.engine.get_run(&run.id).unwrap();
         if r.status != forge_engine::RunStatus::Running {
             assert_eq!(r.status, forge_engine::RunStatus::Succeeded, "{r:?}");

@@ -52,7 +52,7 @@ fn rand_id() -> u128 {
 async fn run_in(e: &Env, project: Option<&str>) -> String {
     let req = StartRunRequest { yaml: Some("nodes:\n  hello: { task: { script: echo hi } }\n".into()), project: project.map(String::from), label: Some("greeting".into()), ..Default::default() };
     let id = e.engine.start_run(req).unwrap_or_else(|_| panic!("start")).id;
-    for _ in 0..200 {
+    for _ in 0..900 {
         if e.engine.get_run(&id).unwrap().status != RunStatus::Running {
             return id;
         }

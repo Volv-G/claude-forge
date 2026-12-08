@@ -765,14 +765,14 @@ async fn project_runs_publish_finished_and_cancelled_events() {
     let r1 = engine.start_run(StartRunRequest { yaml: Some(quick.into()), project: Some(id.clone()), label: Some("L".into()), ..Default::default() }).unwrap();
     let r2 = engine.start_run(StartRunRequest { yaml: Some(slow.into()), project: Some(id.clone()), ..Default::default() }).unwrap();
     let f = EventFilter { type_prefix: Some("run.".into()), source: None };
-    for _ in 0..200 {
+    for _ in 0..900 {
         if engine.get_run(&r1.id).unwrap().status != RunStatus::Running {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     engine.cancel_run(&r2.id, "test").unwrap();
-    for _ in 0..200 {
+    for _ in 0..900 {
         if engine.events().recent(&id, 10, &f).len() >= 2 {
             break;
         }
@@ -982,7 +982,7 @@ fn limit_env(tag: &str) -> (Arc<ChatManager>, Engine, String, PathBuf, Arc<ChatF
 }
 
 async fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
-    for _ in 0..200 {
+    for _ in 0..1800 {
         if f() {
             return;
         }

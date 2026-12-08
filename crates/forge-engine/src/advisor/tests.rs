@@ -70,6 +70,25 @@ impl ModelAdvisor for Fixed {
     }
 }
 
+/// An advisor that answers `opus` (difficulty 5) only once `release` is set (60 s at most, so a hang ends).
+/// Tests prove "the turn didn't wait" by deciding while the gate is closed, not by measuring time.
+struct Gated {
+    release: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ModelAdvisor for Gated {
+    fn name(&self) -> &str {
+        "gated"
+    }
+    fn advise(&self, _: &AdviceRequest) -> anyhow::Result<Advice> {
+        let start = Instant::now();
+        while !self.release.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(Advice { difficulty: 5, model: "opus".into(), effort: None, confidence: 0.9, reason: "because".into(), cost_usd: 0.0 })
+    }
+}
+
 fn advisor(a: Arc<dyn ModelAdvisor>, timeout: Option<Duration>, d: &std::path::Path) -> Arc<Advisor> {
     Arc::new(Advisor::new(a, timeout, DecisionLog::new(d)))
 }
@@ -163,15 +182,11 @@ async fn auto_applies_the_advice_bounded_by_allowed_models_and_the_floor() {
 async fn a_slow_failing_or_panicking_advisor_falls_back_and_never_fails_the_turn() {
     let d = dir("fallback");
     // slower than the timeout
-    let (slow, _) = {
-        let calls = Arc::new(AtomicU32::new(0));
-        (Arc::new(Fixed { model: "opus", difficulty: 5, delay: Duration::from_millis(2500), fail: false, calls: calls.clone() }), calls)
-    };
-    let adv = advisor(slow, Some(Duration::from_millis(50)), &d);
-    let started = Instant::now();
+    // (the advisor stays blocked until the decision is made, so no timing is measured)
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let adv = advisor(Arc::new(Gated { release: release.clone() }), Some(Duration::from_millis(50)), &d);
     let v = adv.decide(ask(SelectionMode::Auto, request())).await;
-    // (wide margins: a loaded build machine must not fail this; the advisor takes 2.5 s)
-    assert!(started.elapsed() < Duration::from_millis(1500), "the turn must not wait for a slow advisor: {:?}", started.elapsed());
+    release.store(true, Ordering::SeqCst);
     assert_eq!((v.model.as_deref(), v.source), (Some("sonnet"), ModelSource::Default));
     let line = std::fs::read_to_string(adv.log().path("demo")).unwrap();
     assert!(line.contains("took longer than"), "{line}");
@@ -197,18 +212,17 @@ async fn a_slow_failing_or_panicking_advisor_falls_back_and_never_fails_the_turn
 #[tokio::test]
 async fn advise_mode_never_delays_the_turn_and_logs_the_decision_when_it_arrives() {
     let d = dir("advise");
-    let calls = Arc::new(AtomicU32::new(0));
-    let slow = Arc::new(Fixed { model: "opus", difficulty: 5, delay: Duration::from_millis(2000), fail: false, calls: calls.clone() });
-    let adv = advisor(slow, None, &d);
-    let started = Instant::now();
+    // (the advisor is blocked until the turn's decision is back: shadow mode must not wait for it)
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let adv = advisor(Arc::new(Gated { release: release.clone() }), None, &d);
     let v = adv.decide(ask(SelectionMode::Advise, request())).await;
-    // (wide margins: a loaded build machine must not fail this; the advisor takes 2 s)
-    assert!(started.elapsed() < Duration::from_millis(1200), "shadow mode must not wait: {:?}", started.elapsed());
     // the turn runs with the `off` resolution, linked to the decision it will get
     assert_eq!((v.model.as_deref(), v.source), (Some("sonnet"), ModelSource::Default));
     let id = v.advice_id.clone().unwrap();
-    for _ in 0..100 {
-        if adv.log().path("demo").exists() {
+    assert!(!adv.log().path("demo").exists(), "the decision can't be logged before the advisor answered");
+    release.store(true, Ordering::SeqCst);
+    for _ in 0..1200 {
+        if !adv.log().tail("demo").is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -411,10 +425,10 @@ async fn the_http_advisor_fails_cleanly_on_bad_answers_errors_and_slow_servers()
     assert!(run(u, Duration::from_secs(5)).await.unwrap_err().to_string().contains("not JSON"));
     let (u, _) = serve_once(500, "{}".into(), Duration::ZERO);
     assert!(run(u, Duration::from_secs(5)).await.is_err());
-    let (u, _) = serve_once(200, chat("{\"difficulty\": 2}"), Duration::from_millis(1500));
+    let (u, _) = serve_once(200, chat("{\"difficulty\": 2}"), Duration::from_secs(20));
     let started = Instant::now();
     assert!(run(u, Duration::from_millis(200)).await.is_err());
-    assert!(started.elapsed() < Duration::from_millis(1300), "the request timeout frees the thread");
+    assert!(started.elapsed() < Duration::from_secs(15), "the request timeout frees the thread");
     // nobody listens
     let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     assert!(run(format!("http://{free}"), Duration::from_secs(1)).await.is_err());

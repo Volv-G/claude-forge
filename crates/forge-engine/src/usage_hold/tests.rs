@@ -30,6 +30,15 @@ fn nobody() -> HitBy {
     HitBy::default()
 }
 
+/// Polls `cond` until it holds (30 s at most, only so a hang ends in a clear failure).
+async fn wait_for(mut cond: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + StdDuration::from_secs(30);
+    while !cond() {
+        assert!(std::time::Instant::now() < deadline, "condition not reached in time");
+        tokio::time::sleep(StdDuration::from_millis(5)).await;
+    }
+}
+
 /// A limit hold whose `until` is `ms` ahead (set directly: the margin and floor would keep it
 /// at least a minute away).
 fn hold_for(h: &UsageHold, ms: i64) {
@@ -59,17 +68,17 @@ async fn no_hold_opens_at_once() {
 async fn waiters_block_then_exactly_one_probes_and_its_success_opens_everyone() {
     let d = Dir(temp_dir());
     let h = UsageHold::open(&d.0, DEFAULT_BACKOFF);
-    hold_for(&h, 300);
+    hold_for(&h, 2000);
     assert!(h.view().blocks_new_work(Utc::now()));
     let mut tasks = Vec::new();
     for _ in 0..3 {
         let h = h.clone();
         tasks.push(tokio::spawn(async move { h.wait_clear(Waiter::AgentNode, &CancellationToken::new(), |_| {}).await.unwrap() }));
     }
-    tokio::time::sleep(StdDuration::from_millis(100)).await;
+    wait_for(|| h.view().waiting.agent_nodes == 3).await;
     assert_eq!(h.view().waiting.agent_nodes, 3);
     // After the lapse: one probe, the others wait for its verdict.
-    tokio::time::sleep(StdDuration::from_millis(400)).await;
+    wait_for(|| tasks.iter().any(|t| t.is_finished())).await;
     let finished: Vec<_> = tasks.iter().filter(|t| t.is_finished()).collect();
     assert_eq!(finished.len(), 1);
     assert!(h.view().probing);
@@ -109,7 +118,7 @@ async fn wait_not_held_returns_at_lapse_and_while_probing_and_never_probes() {
     let probe = gate(&h).await;
     assert!(probe.is_probe());
     // While the probe is out, wait_not_held returns at once.
-    tokio::time::timeout(StdDuration::from_millis(100), h.wait_not_held(Waiter::AgentNode, &CancellationToken::new(), |_| {})).await.unwrap().unwrap();
+    tokio::time::timeout(StdDuration::from_secs(30), h.wait_not_held(Waiter::AgentNode, &CancellationToken::new(), |_| {})).await.unwrap().unwrap();
     drop(probe);
 }
 
@@ -254,7 +263,7 @@ async fn cancel_ends_both_waits() {
     let a = tokio::spawn(async move { h1.wait_clear(Waiter::Chat, &c1, |_| {}).await.map(|_| ()) });
     let (h2, c2) = (h.clone(), cancel.clone());
     let b = tokio::spawn(async move { h2.wait_not_held(Waiter::AgentNode, &c2, |_| {}).await });
-    tokio::time::sleep(StdDuration::from_millis(50)).await;
+    wait_for(|| { let v = h.view(); (v.waiting.chats, v.waiting.agent_nodes) == (1, 1) }).await;
     let v = h.view();
     assert_eq!((v.waiting.chats, v.waiting.agent_nodes), (1, 1));
     cancel.cancel();

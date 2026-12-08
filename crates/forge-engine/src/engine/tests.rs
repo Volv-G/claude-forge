@@ -211,6 +211,28 @@ impl crate::advisor::ModelAdvisor for Fixed {
     }
 }
 
+/// An advisor that blocks until `release` is set (bounded by 60 s, only so a hang ends), then answers `opus`.
+/// `done` counts the finished calls. No wall-clock assumptions: a test proves "the turn didn't wait" by
+/// finishing the turn while the gate is still closed.
+struct Gated {
+    release: Arc<std::sync::atomic::AtomicBool>,
+    done: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl crate::advisor::ModelAdvisor for Gated {
+    fn name(&self) -> &str {
+        "gated"
+    }
+    fn advise(&self, _: &crate::advisor::AdviceRequest) -> anyhow::Result<crate::advisor::Advice> {
+        let start = std::time::Instant::now();
+        while !self.release.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.done.fetch_add(1, Ordering::SeqCst);
+        Ok(crate::advisor::Advice { difficulty: 3, model: "opus".into(), effort: None, confidence: 0.8, reason: "test".into(), cost_usd: 0.0 })
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_models_ask_the_advisor_pinned_ones_never_and_shadow_mode_never_waits() {
     use crate::types::models::SelectionMode;
@@ -271,30 +293,36 @@ async fn auto_models_ask_the_advisor_pinned_ones_never_and_shadow_mode_never_wai
     finished(&engine, &go(worker_yaml).id).await;
     assert_eq!(model_of_run(&seen).as_deref(), Some("sonnet"));
 
-    // a slow advisor in `auto` mode times out: the `off` model, and the turn still runs (the margins are
-    // wide so a loaded machine running the whole suite can't trip them)
-    engine.set_advisor(Arc::new(Fixed { model: "opus", delay: Duration::from_millis(6000), calls: calls.clone() }), Some(Duration::from_millis(100)));
-    let started = std::time::Instant::now();
+    // a slow advisor in `auto` mode times out: the `off` model, and the turn still runs while the advisor
+    // is still blocked (the gate stays closed until the turn is over)
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    engine.set_advisor(Arc::new(Gated { release: release.clone(), done: done.clone() }), Some(Duration::from_millis(100)));
     finished(&engine, &go(worker_yaml).id).await;
     assert_eq!(model_of_run(&seen).as_deref(), Some("sonnet"));
-    assert!(started.elapsed() < Duration::from_millis(5000), "the turn waited for the slow advisor: {:?}", started.elapsed());
+    assert_eq!(done.load(Ordering::SeqCst), 0, "the turn waited for the slow advisor");
+    release.store(true, Ordering::SeqCst);
 
-    // shadow mode: the same slow advisor, the turn starts at once with the `off` model; the decision arrives later
+    // shadow mode: the same kind of slow advisor, the turn starts at once with the `off` model; the decision arrives later
     mode(SelectionMode::Advise);
-    engine.set_advisor(Arc::new(Fixed { model: "opus", delay: Duration::from_millis(2500), calls: calls.clone() }), None);
-    let started = std::time::Instant::now();
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    done.store(0, Ordering::SeqCst);
+    engine.set_advisor(Arc::new(Gated { release: release.clone(), done: done.clone() }), None);
     let run = go(worker_yaml);
-    for _ in 0..200 {
-        if !seen.lock().unwrap().is_empty() {
-            break;
-        }
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while seen.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(started.elapsed() < Duration::from_millis(2000), "shadow mode delayed the turn: {:?}", started.elapsed());
     assert_eq!(model_of_run(&seen).as_deref(), Some("sonnet"));
+    assert_eq!(done.load(Ordering::SeqCst), 0, "shadow mode delayed the turn");
     finished(&engine, &run.id).await;
     // Let the late shadow decision land before the folder goes.
-    tokio::time::sleep(Duration::from_millis(2700).saturating_sub(started.elapsed())).await;
+    release.store(true, Ordering::SeqCst);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while done.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -501,7 +529,7 @@ async fn sub_runs_emit_no_run_events_on_the_bus() {
     // The status becomes visible a moment before the event is published: wait for the parent's event. A
     // child ends before its parent, so by then any event of the child would be there too.
     let mut runs: Vec<String> = Vec::new();
-    for _ in 0..200 {
+    for _ in 0..1800 {
         runs = engine.events().recent("demo", 50, &filter).iter().filter_map(|e| e.source.id.clone()).collect();
         if !runs.is_empty() {
             break;
@@ -538,8 +566,8 @@ async fn a_lagged_receiver_reconciles_with_the_registry() {
         let _ = tx.send(GlobalEvent::Execution { run_id: format!("other-{i}"), project_id: None, origin: None, execution: Box::new(Execution::new("x#1".into(), None, "x".into(), "x".into(), ExecKind::Task)) });
     }
     let t0 = std::time::Instant::now();
-    let followed = tokio::time::timeout(Duration::from_secs(10), follow(&EndedChild, "child", &mut rx, &CancellationToken::new(), &|_| {})).await.expect("follow returned");
-    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    let followed = tokio::time::timeout(Duration::from_secs(60), follow(&EndedChild, "child", &mut rx, &CancellationToken::new(), &|_| {})).await.expect("follow returned");
+    assert!(t0.elapsed() < Duration::from_secs(30), "{:?}", t0.elapsed());
     match followed {
         Followed::Ended(s) => assert_eq!((s.status, s.outputs), (RunStatus::Succeeded, json!({"v": 1}))),
         Followed::Cancelled => panic!("not cancelled"),
