@@ -122,6 +122,17 @@ export function UserMenu({ extra, onUsageChanged }: { extra?: React.ReactNode; o
           >
             Global knowledge
           </button>
+          {can("operator") && (
+            <button
+              className="menu-item"
+              onClick={() => {
+                setOpen(false);
+                navigate("#/grants");
+              }}
+            >
+              Access grants
+            </button>
+          )}
           {can("admin") && (
             <button
               className="menu-item"

@@ -1,10 +1,12 @@
 /** The hash routes of the app: parsing a location hash into a route, and building hrefs. */
 export { agentHref } from "./agents.ts";
 
-export type Section = "overseer" | "runs" | "users" | "knowledge" | "library" | "projects";
+export type Section = "overseer" | "runs" | "users" | "knowledge" | "library" | "projects" | "grants";
 
 export type Route =
   | { kind: "users" }
+  /** Settings → Access grants; `audit`: the audit tab. */
+  | { kind: "grants"; audit: boolean }
   | { kind: "knowledge"; projectId: string | null; note: string | null }
   | { kind: "newRun"; pipeline: string | null; projectId: string | null }
   /** `review`: `?review=R3` selects the review step that opened that review. */
@@ -95,7 +97,9 @@ export function parseRoute(hash: string): ParsedRoute {
         ? "runs"
         : path === "/users"
           ? "users"
-          : path === "/knowledge"
+          : path === "/grants"
+            ? "grants"
+            : path === "/knowledge"
             ? "knowledge"
             : path === "/library"
               ? "library"
@@ -106,6 +110,7 @@ export function parseRoute(hash: string): ParsedRoute {
   const done = (route: Route): ParsedRoute => ({ route, path, section });
 
   if (path === "/users") return done({ kind: "users" });
+  if (path === "/grants") return done({ kind: "grants", audit: params.get("tab") === "audit" });
   if (path === "/knowledge") return done({ kind: "knowledge", projectId: null, note: params.get("note") });
   const km = path.match(/^\/projects\/([^/]+)\/knowledge$/);
   if (km) return done({ kind: "knowledge", projectId: dec(km[1]), note: params.get("note") });

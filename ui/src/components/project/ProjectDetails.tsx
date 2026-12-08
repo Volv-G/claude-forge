@@ -21,6 +21,7 @@ import { WorktreeSection } from "./WorktreeSection";
 import { AppSection } from "./AppSection";
 import { ImprovementsSection } from "./ImprovementsSection";
 import { AttachmentsSection } from "./AttachmentsSection";
+import { GrantsSection } from "../grants/GrantsSection";
 import type { ChatStatus, ProjectDetail } from "../../api/types";
 
 export function ProjectDetails({
@@ -91,6 +92,8 @@ export function ProjectDetails({
           )}
         </div>
       </div>
+
+      <GrantsSection projectId={p.id} />
 
       <PinsSection scope={{ project: p.id }} canManage={can("operator") && !p.archived_at} />
 

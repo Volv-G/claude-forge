@@ -1,5 +1,7 @@
 import { SurfaceHeader } from "../components/ui/SurfaceHeader";
 import { PinsSection } from "../components/project/PinsSection";
+import { PendingGrants } from "../components/grants/PendingGrants";
+import { useGrants } from "../state/grants";
 import { AttachmentsSection } from "../components/project/AttachmentsSection";
 import { Icon } from "../components/Icon";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -157,7 +159,8 @@ function ProjectCard({ card, now, onError }: { card: OverseerCard; now: number; 
 
 /** Home page: the overseer chat (left) and one card per project (right). */
 export function OverseerPage({ msg = null }: { msg?: number | null }) {
-  const { canManagePrime: allowed, primeRole } = useAuth();
+  const { canManagePrime: allowed, primeRole, can } = useAuth();
+  const grants = useGrants(can("operator"));
   const state = useOverseerStream();
   const now = useNow(true, 30000);
   const [creating, setCreating] = useState(false);
@@ -218,6 +221,7 @@ export function OverseerPage({ msg = null }: { msg?: number | null }) {
           }
         />
         {error && <div className="callout error">{error}</div>}
+        <PendingGrants grants={grants.data?.grants ?? []} helper={grants.data?.helper ?? null} onChanged={grants.reload} />
         <PinsSection scope="overseer" canManage={allowed} />
         <AttachmentsSection chatId={OVERSEER_ID} canView={allowed} />
         <div className="ov-cards">

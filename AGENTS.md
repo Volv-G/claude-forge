@@ -32,7 +32,7 @@ don't rename them, and never write "instance" in user- or agent-facing text.
 - `crates/forge-engine`: runs, runtimes, worktrees, stores, questions, knowledge, triggers, overseer, Prime chat.
 - `crates/forge-server`: HTTP API, auth, MCP endpoints, pages, deploy; wraps the engine.
 - `crates/forge-app`: the `forge` binary (`main.rs`): wiring, CLI, serving.
-- `ui/`: React + Vite front end (`ui/src`, tests in `ui/tests`): `api/types/` (by domain), `components/{ui,project,chat}/`, `util/`,
+- `ui/`: React + Vite front end (`ui/src`, tests in `ui/tests`): `api/types/` (by domain), `components/{ui,project,chat,grants}/`, `util/`,
   `state/`, `pages/`.
 - `extensions/vscode/`: the VS Code extension (TypeScript, esbuild, vsce; tests in `test/`). Modules that need no VS Code
   (`api`, `sse`, `context`, `mapping`, `thread`, `refs`, `markdown`, `review`) must not import `vscode`, so `node:test` can test them;

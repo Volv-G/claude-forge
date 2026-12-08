@@ -9,6 +9,9 @@ import { PipelinePage } from "./pages/PipelinePage";
 import { RunView } from "./pages/RunView";
 import { Login } from "./pages/Login";
 import { Users } from "./pages/Users";
+import { GrantsPage } from "./pages/GrantsPage";
+import { GrantsIndicator } from "./components/grants/GrantsIndicator";
+import { useGrants } from "./state/grants";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { OverseerPage } from "./pages/OverseerPage";
 import { BacklogView } from "./pages/BacklogView";
@@ -78,7 +81,7 @@ export function App() {
 }
 
 function Shell() {
-  const { me, error } = useAuth();
+  const { me, error, can } = useAuth();
   const { route, path, section } = parseRoute(useHashRoute());
   let page;
   if (me === null) {
@@ -94,6 +97,9 @@ function Shell() {
     switch (route.kind) {
       case "users":
         page = <Users />;
+        break;
+      case "grants":
+        page = <GrantsPage key={path} initialTab={route.audit ? "audit" : "grants"} />;
         break;
       case "knowledge":
         page = <KnowledgePage key={path} projectId={route.projectId} initialNote={route.note} />;
@@ -138,6 +144,7 @@ function Shell() {
   const healthState = useHealth();
   const signedIn = !!me && (!me.auth_enabled || me.authenticated);
   const usage = useUsageHold(signedIn);
+  const grants = useGrants(signedIn && can("operator"));
   return (
     <div className="app">
       <header className="topbar">
@@ -166,6 +173,7 @@ function Shell() {
         )}
         {MOCK && <span className="mock-badge">mock data</span>}
         <div className="spacer" />
+        {me && (!me.auth_enabled || me.authenticated) && <GrantsIndicator grants={grants.data?.grants} />}
         {me && (!me.auth_enabled || me.authenticated) && <ActivityIndicator />}
         <HealthBadge state={healthState} />
         <UserMenu extra={<HealthBadge state={healthState} />} onUsageChanged={usage.reload} />

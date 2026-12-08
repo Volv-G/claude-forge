@@ -118,3 +118,9 @@ test("pipeline hrefs round-trip and grow the via trail", () => {
     assert.deepEqual(route(pipelineHref(pid, name, [...via])), { kind: "pipeline", projectId: pid, name, via: [...via] });
   }
 });
+
+test("access grants", () => {
+  assert.deepEqual(route("#/grants"), { kind: "grants", audit: false });
+  assert.deepEqual(route("#/grants?tab=audit"), { kind: "grants", audit: true });
+  assert.equal(section("#/grants"), "grants");
+});
