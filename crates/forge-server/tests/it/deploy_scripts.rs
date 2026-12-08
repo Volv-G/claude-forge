@@ -31,7 +31,7 @@ fn deploy_scripts_parse() {
         return;
     };
     let dir = deploy_dir();
-    let scripts = ["_common.ps1", "build.ps1", "install-service.ps1", "install-self-deploy.ps1", "grant-sessions.ps1", "uninstall.ps1", "self-deploy/apply-staged.ps1"];
+    let scripts = ["_common.ps1", "build.ps1", "install-service.ps1", "install-self-deploy.ps1", "grant-sessions.ps1", "install-grant-helper.ps1", "uninstall.ps1", "self-deploy/apply-staged.ps1"];
     let mut failures = Vec::new();
     for s in scripts {
         let path = dir.join(s);

@@ -442,7 +442,8 @@ fn legacy_scan(paths: &Paths, rest: &[String]) -> Result<(), String> {
 }
 
 const BOOT_TASK: &str = "ClaudeForge Grant Helper Boot Cleanup";
-const EVENT_SOURCE_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\ClaudeForge Grant Helper";
+const EVENT_SOURCE_KEY: &str =
+    r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\ClaudeForge Grant Helper";
 
 fn run_tool(program: &str, args: &[&str]) -> Result<(), String> {
     let out = std::process::Command::new(program)
@@ -480,8 +481,8 @@ fn admin_setup(paths: &Paths, rest: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = std::fs::canonicalize(&paths.dir)
-        .map_err(|e| format!("{}: {e}", paths.dir.display()))?;
+    let dir =
+        std::fs::canonicalize(&paths.dir).map_err(|e| format!("{}: {e}", paths.dir.display()))?;
     let action = format!(
         "\"{}\" boot-cleanup --dir \"{}\"",
         plain_path(&exe),

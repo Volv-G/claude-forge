@@ -11,6 +11,7 @@ mod backlogs;
 mod chat_context;
 mod deploy_scripts;
 mod grants;
+mod install_checks;
 mod library;
 mod mcp_surfaces;
 mod pins;
