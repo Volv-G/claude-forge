@@ -20,11 +20,15 @@ don't rename them, and never write "instance" in user- or agent-facing text.
 
 ## Crates (dependency direction: left is depended on by right)
 
-`forge-pipeline` <- `forge-engine` <- `forge-server` <- `forge-app`, plus `ui/` and `extensions/vscode/`. `forge-grants` (pure) <- `forge-engine`.
+`forge-pipeline` <- `forge-engine` <- `forge-server` <- `forge-app`, plus `ui/` and `extensions/vscode/`. `forge-grants` (pure) <- `forge-engine` and <- `forge-grant-helper` (the desktop helper: depends on `forge-grants` only, never on Forge).
 
 - `crates/forge-pipeline`: the pipeline language (spec, graph, expressions, templates, validation, wire/view types). Pure: no I/O.
 - `crates/forge-grants`: access grants (docs/design/access-grants.md): request types, digest, path policy and risk levels, limits, the
   helper channel MAC. Pure: no I/O, no clock reads; shared by Forge and the desktop grant helper, so it depends on nothing of Forge.
+- `crates/forge-grant-helper`: the desktop grant helper (a client that runs as the interactive user: polls Forge, shows the approval dialog,
+  applies and removes ACEs, cleans up what the forge account created). Library (`src/`: platform-independent logic behind traits `Security`,
+  `Ui`, `ForgeLink`, `Clock`, `Audit`, tested with the in-memory `fake`) plus the Windows layer `src/win/` and the `forge-grant-helper` binary
+  (`main.rs`, `app.rs`). Its dependencies are deliberately few (design 12): no `forge-engine`, `forge-server` or `forge-app`.
 - `crates/forge-engine`: runs, runtimes, worktrees, stores, questions, knowledge, triggers, overseer, Prime chat.
 - `crates/forge-server`: HTTP API, auth, MCP endpoints, pages, deploy; wraps the engine.
 - `crates/forge-app`: the `forge` binary (`main.rs`): wiring, CLI, serving.
@@ -110,6 +114,9 @@ Never make a lower crate depend on a higher one.
   binary that links the whole tree). Run a topic with `cargo test -p <crate> --test it <topic>`. Only a test that changes
   process-wide state (environment variables) gets its own file in `tests/` (`worktree_identity.rs`, `projects.rs`, forge-app's `app_instances.rs`).
 - **No `include!`.** No `_v2` names: files are named by topic. No `#[path]` siblings in `src/` once the module has a directory.
+- Opt-in suites that need a real Windows ACL (ignored by default): `FORGE_GRANT_WIN_TESTS=1 cargo test -p forge-grant-helper --test it win_acl -- --ignored`
+  (no admin rights; also the spike probes S1 and S7, run with `--nocapture`); the ownership cases need an elevated shell and
+  `FORGE_GRANT_ADMIN_TESTS=1` as well. Each works in its own temp folder and deletes only that.
 - Server safety nets: `forge-server/tests/it/route_policy.rs` (status of every `/api` route per role) and
   `tests/it/mcp_surfaces.rs` (tool sets and response shapes of the three MCP endpoints). A new route or MCP tool needs a row there.
 - No test needs the Claude Code CLI, a login or the network: use the fake runtimes and local git repositories.

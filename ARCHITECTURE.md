@@ -8,7 +8,8 @@ rather than repeated. File names are given instead of line numbers, which rot.
 
 ```
 forge-pipeline  <-  forge-engine  <-  forge-server  <-  forge-app  (the `forge` binary)
-forge-grants    <-  forge-engine   (pure; shared with the future desktop grant helper)
+forge-grants    <-  forge-engine   (pure; shared with the desktop grant helper)
+forge-grants    <-  forge-grant-helper   (the desktop helper binary; no dependency on Forge)
                                                           ui/      (separate; talks HTTP/SSE to forge-server)
                                                           extensions/vscode/  (separate; HTTP/SSE with an API token)
 ```
@@ -17,6 +18,7 @@ forge-grants    <-  forge-engine   (pure; shared with the future desktop grant h
 |---|---|---|
 | `forge-pipeline` | Pure data and logic: pipeline/component specs (`spec.rs`), wire syntax (`wire.rs`), node resolution (`graph.rs`), static validation (`validate.rs`), `{{ }}` templates and expressions (`template.rs`, `expr.rs`), a UI-friendly graph view (`view.rs`). No I/O, no async. | everything else |
 | `forge-grants` | Pure access-grant logic (docs/design/access-grants.md): the request object and its digest (`request.rs`), lexical Windows path parsing (`path.rs`), the path policy and risk levels with the reference folders as input (`policy.rs`), durations and caps (`limits.rs`), the HMAC of the helper channel (`channel.rs`), text sanitising (`text.rs`). No I/O, no clock reads. | everything else |
+| `forge-grant-helper` | The desktop grant helper (docs/design/access-grants.md, sections 5-9): `engine.rs` (the state machine: decisions bound to the digest, desired-state reconcile, TTL, run, boot-id and outage revocation, dialog caps, lockout watch), `security.rs` (the trait for ACLs and files; `fake.rs` is the in-memory backend of the tests), `tree.rs` (own subtree walker that never crosses reparse points), `cleanup.rs` (the ownership cleanup of 7.5), `inspect.rs`, `link.rs` (the MAC-checked channel with its caps), `dialog.rs` (plain-text dialog model), `selfcheck.rs`, `config.rs`, `store.rs`, `audit.rs`; `win/` is the Windows layer (Win32 ACL backend, DPAPI, TaskDialog, credential prompt, tray); `main.rs`/`app.rs` the CLI. Runs as the interactive user; a client only, nothing listens. | `forge-engine`, `forge-server`, `forge-app` |
 | `forge-engine` | The runtime: runs and the scheduler, task/agent execution, the Claude Code runtime, projects/roles/worktrees, Prime and overseer chats, questions, events, triggers, pages, knowledge base, file persistence. No HTTP. | axum, the server |
 | `forge-server` | HTTP API (axum) with SSE streams, auth, the MCP endpoints agents call back into, public page/webhook endpoints, self-deploy support. Thin: it validates, authorizes and calls into the engine. | the CLI |
 | `forge-app` | The `forge` CLI (clap): `serve`, `run`, `validate`, `user`, `deploy-stage`. Builds `EngineConfig` and `ServerOptions` from flags. `build.rs` embeds the git commit. | |
@@ -274,7 +276,9 @@ non-blocking agents; the chat manager delivers them to Prime and the overseer. `
 the REST routes (list, audit, deny, revoke, deny list, user requests), the pairing key and the helper's MAC-checked
 `pending`/`report` endpoints, and the MCP tools `request_access`, `access_status`, `release_access`, listed on the
 three surfaces only while a helper is paired. There is no approve route or tool: Forge never adds access itself; the
-desktop grant helper (a later step) decides and applies.
+desktop grant helper (`crates/forge-grant-helper`) decides and applies: it polls `pending`, re-derives what it approves from the raw
+request (canonical path, its own classification), shows its own dialog, reports back with the request digest, and applies the ACEs only after
+Forge accepted the decision.
 
 ### Projects, roles, workers and worktrees
 

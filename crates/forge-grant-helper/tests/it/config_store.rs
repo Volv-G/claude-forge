@@ -83,9 +83,10 @@ fn the_pairing_key_is_stored_protected_and_read_back() {
     assert!(c.pairing_key(&MarkerProtector).is_err(), "not paired yet");
     c.set_pairing_key(&key, &MarkerProtector).unwrap();
     let stored = c.key.clone().unwrap();
+    // What is stored is the protector's output (here: a marker byte in front), never the bare key.
     assert!(
-        !stored.contains(&forge_grants::request::hex(&key)),
-        "the key is not stored in clear"
+        stored.starts_with("d9") && stored != forge_grants::request::hex(&key),
+        "the key is stored through the protector"
     );
     assert_eq!(c.pairing_key(&MarkerProtector).unwrap(), key);
 

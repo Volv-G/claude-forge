@@ -52,6 +52,14 @@ checkout also offers the built `.vsix` in the UI (user menu → VS Code extensio
 The extension's `version` must equal the workspace version in `Cargo.toml`
 (`crates/forge-server/tests/it/vscode_download.rs` checks it).
 
+The grant helper (`crates/forge-grant-helper`) has two kinds of tests. The default suite needs no desktop, no
+administrator rights and no real ACL change: it runs the helper's logic against an in-memory backend, a scripted dialog
+and a scripted Forge. The tests that change real Windows ACLs on a temporary folder are ignored and opt-in:
+`FORGE_GRANT_WIN_TESTS=1 cargo test -p forge-grant-helper --test it win_acl -- --ignored --nocapture` (the spike probes
+S1 and S7 print their observation); the ownership cases also need an elevated shell and `FORGE_GRANT_ADMIN_TESTS=1`.
+Each works in its own folder under the temp directory and deletes only that folder. The dialog and the tray need a
+desktop session and are checked by hand (`docs/design/access-grants.md`, section 19).
+
 `npm run dev` in `ui/` starts the Vite dev server (proxies `/api` to a running
 `forge serve`). See the [README](README.md) for running Forge itself; use your
 own `--data-dir` and a free `--port` for experiments so you don't touch a Forge

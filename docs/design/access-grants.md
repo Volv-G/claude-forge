@@ -2,7 +2,8 @@
 
 Status: **approved** (round 3). Section 13 records the user's decision on each open choice; section 17 says which
 implementation steps are built. Section 18 maps every point of the round-1 and round-2 reviews to the place where it
-is addressed.
+is addressed. Section 19 ("As built") records what the helper's implementation settled: the outcome of each spike
+(section 14) and the places where the build is more precise than the design text.
 
 Scope:
 
@@ -738,6 +739,8 @@ The user decided every open choice. These decisions are binding, and the rest of
 
 ## 14. Open questions and spikes
 
+The outcome of each (as built, step 4) is in section 19.
+
 - **S1** Does `TreeSetNamedSecurityInfoW`/`SetNamedSecurityInfoW` propagation follow junctions, symlinks or mount points
   inside the tree? Decides between system propagation and our own walker.
 - **S2** OneDrive Files On-Demand: can the forge account hydrate a placeholder the user's sync client owns? If not, the
@@ -832,12 +835,12 @@ The user decided every open choice. These decisions are binding, and the rest of
 Each step is one commit with its tests and docs. Until step 5 is done no agent sees the tools (they appear only once a
 helper is paired, and pairing needs the UI of step 5).
 
-**Status:** steps 1–3 are built (`crates/forge-grants`, `crates/forge-engine/src/grants/` + `engine/grants.rs`,
-`crates/forge-server/src/grants_api.rs`; REST and MCP in `docs/projects-api.md`, events in `docs/events.md`). The
-helper (step 4), the UI (step 5) and the installation and migration (step 6) come in later rounds; their APIs (the
-helper endpoints, the report outcomes, the pairing route) are in place. Until a helper is paired, agents see no grant
-tools. With a key paired through the REST route but no helper polling, `request_access` answers "No grant helper is
-connected" and stores nothing.
+**Status:** steps 1–4 are built (`crates/forge-grants`, `crates/forge-engine/src/grants/` + `engine/grants.rs`,
+`crates/forge-server/src/grants_api.rs`, `crates/forge-grant-helper`; REST and MCP in `docs/projects-api.md`, events in
+`docs/events.md`; what step 4 settled is in section 19). The UI (step 5) and the installation and migration (step 6)
+come in later rounds; their APIs (the helper endpoints, the report outcomes, the pairing route, the helper's CLI) are in
+place. Until a helper is paired, agents see no grant tools. With a key paired through the REST route but no helper
+polling, `request_access` answers "No grant helper is connected" and stores nothing.
 
 0. **Spikes S1–S7** on a scratch branch (not merged), written up here as "As built" notes; choices 4 and 7 are confirmed
    with their results.
@@ -884,3 +887,98 @@ connected" and stores nothing.
 | 8 re-auth | Re-authentication recommended for Dangerous (S5 picks the API); typing the name only as a marked fallback | 7.2, 13 choice 4, 14 S5 |
 | 9 rollout, context flags | Tools listed only after pairing; "no grant helper connected" when stale; context flags moved to step 7, source named (`RunRegistry::read_log`, `LogBody::ToolUse`) | 9.1, 6.5, 17 |
 | 10 small gaps | Run grants revoked after 5 min without Forge; event-log source only with the admin step; choice 7 notes on `Authenticated Users` and `CREATOR OWNER` | 7.4, 7.6, 8, 13 choice 7 |
+
+## 19. As built: the helper (step 4)
+
+`crates/forge-grant-helper` follows sections 5–9 and the choices of section 13. This section records the outcome of each
+spike the helper depends on and the places where the build is more precise than the text above. **How the spikes were
+run:** the build pipeline runs no interactive desktop session and no ignored test, so none of the spikes below was *measured*
+on a real machine in this round. For each, the helper uses the documented fallback (or the conservative reading), and
+ships the probe that produces the real observation (`FORGE_GRANT_WIN_TESTS=1 cargo test -p forge-grant-helper --test it
+win_acl -- --ignored --nocapture`, section 15). A measured outcome that contradicts a note here replaces it.
+
+### Spikes
+
+- **S1 (propagation across junctions): own walker.** The helper never relies on system propagation to apply or remove
+  access. `tree::apply` sets the explicit ACE object by object (folders with `OBJECT_INHERIT | CONTAINER_INHERIT`, files
+  without), listing each folder after checking, on the handle opened with `FILE_FLAG_OPEN_REPARSE_POINT`, that it is
+  not a reparse point; a reparse point is counted and skipped; children with a protected DACL (and everything below
+  them) are skipped and counted ("N folders don't inherit permissions and stay closed"). `tree::remove` removes the
+  grantee's allow ACEs, explicit or inherited, from every object it can reach (also under folders that became protected
+  after the grant). The probe `spike_s1_does_system_propagation_cross_a_junction` prints whether `icacls /grant … /t`
+  crosses a junction on the machine. The one place that still uses system propagation is the cleanup's reset of a
+  forge-owned folder to "inherited only" (`SetNamedSecurityInfoW`, 7.5 step 2); the walker deletes forge-created reparse
+  points first, so a forge-owned folder has none left when that call runs.
+- **S2 (OneDrive Files On-Demand): not measured; generic warning only.** The dialog marks everything under a OneDrive
+  root Elevated ("inside OneDrive") and a whole OneDrive folder Dangerous; it does not count online-only files ("N files
+  are online-only") yet. To do when S2 is measured.
+- **S3 (propagation time, OneDrive re-sync): not measured.** The walker's cost is one handle open, one DACL read and
+  one DACL write per object; the lockout watch (6.4) and the 50 000-entry rule bound the large cases as designed.
+- **S4 (logoff budget): best effort, repaired at the next start.** The tray window handles `WM_QUERYENDSESSION`
+  (starts removing every ACE at once, with `ShutdownBlockReasonCreate` asking Windows to wait) and `WM_ENDSESSION`.
+  Whatever Windows doesn't let finish is repaired by `Helper::start` at the next logon (`reconcile` removes expired and
+  orphaned ACEs) and by the optional boot task (7.6). Cleanups that need a confirmation are never run at exit: they stay
+  pending (`cleanup_deferred` in the audit) and resume with a dialog at the next start.
+- **S5 (re-authentication): choice 4 holds for password accounts, with the documented fallback otherwise.**
+  `UserConsentVerifier` (Windows Hello) is a WinRT API that needs the `windows` crate, which the helper's dependency list
+  (section 12) excludes on purpose, so it is **not** used. The helper uses `CredUIPromptForWindowsCredentialsW` (limited to
+  the current user) and verifies the answer with `LogonUserW`, comparing the logon token's SID with the SID the helper
+  runs as. A PIN or biometric credential does not unpack to a password `LogonUserW` accepts, and an account without a
+  password can't be verified: both yield "unsupported" and the helper falls back to **type the folder name** (a small modal
+  dialog), marked in the dialog text as a departure from the brief. `reauth = "type_name"` in the config forces the
+  fallback. A wrong password or a cancel is "not verified": nothing is approved and the request stays pending.
+- **S6 (port owner check): not built.** It stays an optional step-7 item; nothing relies on it.
+- **S7 (`OWNER RIGHTS` with tools that copy ACLs): not measured; the design never depends on it.** The ACE is a backstop
+  (6.4) and the helper removes only the `OWNER RIGHTS` ACEs it added (allow, exactly the Modify mask). The probe
+  `spike_s7_owner_rights_with_robocopy_and_the_users_own_access` prints whether the user keeps access to their own files
+  while it is in place and whether `robocopy /COPYALL` carries it over.
+- **Q3 (a folder that does not exist yet): the current design stays.** The target must exist; the agent is told to ask the
+  user to create it.
+
+### Where the build is more precise than the text
+
+- **One ACL change per object, on a verified object.** The target is opened once for canonicalisation
+  (`READ_CONTROL | WRITE_DAC`, following links). Applying reopens the canonical path and compares the file identity
+  (volume serial and file index, recorded when the target was checked) before `SetSecurityInfo`; a different object is
+  refused. This replaces "through the same handle" with "through a handle to the same object", which survives the
+  separate reconcile calls of 7.3. Children are found by listing and opened without following; the reparse attribute is
+  read from the handle.
+- **The DACL is rebuilt, not edited.** Every other ACE is kept in order; the new explicit ACEs go right before the first
+  inherited one; protected stays protected. The grantee's *deny* ACEs are never touched.
+- **Desired state per path.** The union of the active grants on exactly that path (write wins over read, plus the
+  `OWNER RIGHTS` ACE while a write grant is in it) is applied tree-wide by one idempotent call; every decision,
+  revocation, expiry and start uses it. The "permanent ACE" refusal applies only to a path no grant of the helper
+  manages, so the helper's own ACEs are not mistaken for an old script's.
+- **Report order.** `approved` first; only after Forge accepted it the ACEs are applied, then `applied`. A decision Forge
+  could not hear is kept as `decided` and sent again at every poll; a crash after Forge accepted it is finished at the
+  next start. Reports that fail for a transient reason wait in the store's outbox, oldest first; a refusal from Forge
+  drops the report. A revocation never waits for Forge.
+- **Threads.** The poller (every 5 s), the timer (every 30 s and on resume from sleep; hourly self-check and incomplete-cleanup
+  re-check) and the dialog worker (the only caller that waits for the user) are separate, so an open dialog never
+  delays an expiry or makes Forge look unreachable. A failing hourly self-check removes everything and exits.
+- **Dialog.** Durations are radio buttons (a TaskDialog has no drop-down); the buttons are Approve, "Approve for this run
+  only" (execution requesters that asked for it), Deny and Later (the default). Approve is disabled for 1.5 s after the
+  dialog appears and after every focus change, and the dialog is topmost. Opening a request from the tray ("Review N
+  waiting requests") is not limited by the six-an-hour cap, never by the one-dialog rule. The comctl32 v6 manifest is
+  embedded by the crate's `build.rs` into the binary only; `TaskDialogIndirect` is looked up at run time so binaries
+  without the manifest (the test binaries) still load.
+- **A request that is refused before the dialog is reported `denied` with the reason** (bad path, missing target, wrong
+  volume, Forbidden, the user lacks the right to change the ACL, too many active grants, helper paused) and audited;
+  `failed` is for "Forge already has permanent access here" and for errors while applying.
+- **Channel bounds.** More than 50 pending items, a string over its cap, nesting over 8 or a body over 256 KiB makes the
+  *whole* response "no response" (as 9.3 says); an item of an unknown kind is dropped and audited, never shown. The
+  helper accepts only a loopback `http://` Forge URL.
+- **Objects the user can't read.** `inspect` can't read the owner of an object whose DACL excludes the user (it needs
+  `READ_CONTROL`). Inside a folder the user granted, such an object is taken to be the grantee's (nobody else locks the
+  user out there); the cleanup still asks before deleting anything and shows the paths. The elevated suite proves the
+  calls; this assumption is the one to revisit if it ever deletes something that was not Forge's.
+- **Unconfirmed cleanups at exit stay pending** (see S4); a finished cleanup is `cleaned`, one with folders left is
+  `cleanup_incomplete` and is re-checked hourly and at start (a folder that is gone completes the grant).
+- **The helper's command line.** `run` (default), `init` (writes the config), `pair` (stores the key with DPAPI), `selfcheck`,
+  `legacy-scan` (T24), `uninstall`; `--dir` overrides the helper's folder. The tray can pair again and swap the key without a
+  restart. `admin-setup` (the boot task and the event-log source) is step 7.
+- **For step 6 (install).** The repository has `.cargo/config.toml` (the `rust-lld` linker setting). Section 12 refuses any
+  `.cargo/config*` in the clone, so the install script must either run on a clone where that file is removed after the
+  diff is shown, or the repository must move that setting out of `.cargo/`; this has to be settled there. The build
+  also needs the helper's `build.rs` (it only writes the manifest and emits two link arguments) to be listed in what the
+  install diff shows.
