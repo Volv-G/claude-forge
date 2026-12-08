@@ -81,6 +81,8 @@ pub fn main() -> i32 {
         "selfcheck" => self_check(&paths),
         "legacy-scan" => legacy_scan(&paths, &a.rest),
         "uninstall" => uninstall(&paths),
+        "admin-setup" => admin_setup(&paths, &a.rest),
+        "boot-cleanup" => boot_cleanup(&paths),
         other => Err(format!(
             "unknown command `{other}` (see the header of main.rs)"
         )),
@@ -436,5 +438,104 @@ fn legacy_scan(paths: &Paths, rest: &[String]) -> Result<(), String> {
         }
     }
     println!("{found} folder(s) with permanent access found");
+    Ok(())
+}
+
+const BOOT_TASK: &str = "ClaudeForge Grant Helper Boot Cleanup";
+const EVENT_SOURCE_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\ClaudeForge Grant Helper";
+
+fn run_tool(program: &str, args: &[&str]) -> Result<(), String> {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{program} failed ({}): {}{}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// A path without the `\?\` prefix `canonicalize` adds (the task and its arguments need the plain form).
+fn plain_path(p: &std::path::Path) -> String {
+    p.to_string_lossy().trim_start_matches(r"\\?\").to_string()
+}
+
+/// The optional admin step (design 7.6, choice 8). Elevated: registers the at-startup SYSTEM task that removes
+/// every ACE listed in the helper's store (`boot-cleanup`), and the event-log source. `--remove` undoes both.
+fn admin_setup(paths: &Paths, rest: &[String]) -> Result<(), String> {
+    if rest.iter().any(|a| a == "--remove") {
+        let t = run_tool("schtasks", &["/Delete", "/TN", BOOT_TASK, "/F"]);
+        let e = run_tool("reg", &["delete", EVENT_SOURCE_KEY, "/f"]);
+        println!("boot task: {}", t.map_or_else(|e| e, |_| "removed".into()));
+        println!(
+            "event-log source: {}",
+            e.map_or_else(|e| e, |_| "removed".into())
+        );
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = std::fs::canonicalize(&paths.dir)
+        .map_err(|e| format!("{}: {e}", paths.dir.display()))?;
+    let action = format!(
+        "\"{}\" boot-cleanup --dir \"{}\"",
+        plain_path(&exe),
+        plain_path(&dir)
+    );
+    run_tool(
+        "schtasks",
+        &[
+            "/Create", "/TN", BOOT_TASK, "/SC", "ONSTART", "/RU", "SYSTEM", "/RL", "HIGHEST", "/F",
+            "/TR", &action,
+        ],
+    )
+    .map_err(|e| format!("registering the boot task (needs an elevated shell): {e}"))?;
+    println!("registered the boot task `{BOOT_TASK}` (SYSTEM, at startup)");
+    run_tool(
+        "reg",
+        &[
+            "add",
+            EVENT_SOURCE_KEY,
+            "/v",
+            "EventMessageFile",
+            "/t",
+            "REG_EXPAND_SZ",
+            "/d",
+            r"%SystemRoot%\System32\EventCreate.exe",
+            "/f",
+        ],
+    )
+    .map_err(|e| format!("registering the event-log source: {e}"))?;
+    println!("registered the event-log source `ClaudeForge Grant Helper`");
+    Ok(())
+}
+
+/// What the at-startup SYSTEM task runs: remove the forge account's ACEs of every grant that still holds access
+/// in the helper's store. Its only input is that store (the self-check keeps forge away from it); it changes
+/// nothing in the store, the helper reconciles at the next logon.
+fn boot_cleanup(paths: &Paths) -> Result<(), String> {
+    let cfg = Config::load(&paths.config()).map_err(|e| e.to_string())?;
+    let sec = WinSecurity::new(&cfg.grantee_sid).map_err(|e| e.to_string())?;
+    let store = Store::open(paths.store())?;
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let audit = FileAudit::new(paths.audit(), clock);
+    let mut n = 0;
+    for g in store.active() {
+        let result = match forge_grant_helper::tree::remove(&sec, &g.path, &cfg.grantee_sid) {
+            Ok(rep) => rep.summary(),
+            Err(e) => format!("failed: {e}"),
+        };
+        audit.record(
+            "boot_cleanup",
+            json!({"grant": g.id, "path": g.path, "result": result}),
+        );
+        n += 1;
+    }
+    println!("boot cleanup: {n} grant(s) processed");
     Ok(())
 }

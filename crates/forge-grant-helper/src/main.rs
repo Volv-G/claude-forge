@@ -8,6 +8,8 @@
 //! forge-grant-helper selfcheck             print what the integrity self-check finds
 //! forge-grant-helper legacy-scan [<path>...]  list (and offer to remove) old permanent ACEs of the forge account
 //! forge-grant-helper uninstall             revoke everything and remove the Run entry, the config and the store
+//! forge-grant-helper admin-setup [--remove]  elevated, optional: the at-startup SYSTEM cleanup task and the event-log source
+//! forge-grant-helper boot-cleanup          what that task runs: remove the ACEs of every grant still in the store
 //! --dir <folder>                           the helper's own folder (default %LOCALAPPDATA%\ClaudeForge\GrantHelper)
 //! ```
 
