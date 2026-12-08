@@ -93,6 +93,13 @@ impl Driver {
         let mut hold_open = true;
         let mut held = hold_rx.borrow_and_update().blocks_new_work(chrono::Utc::now());
         loop {
+            // A hold that lapsed (or began) since `held` was read, e.g. between the settle above and the view below on a
+            // loaded machine, would schedule no sleep and wake nobody until the reconcile tick: settle now.
+            let blocked = self.engine().usage_hold().blocks_new_work();
+            if blocked != held {
+                held = blocked;
+                self.settle();
+            }
             let lapse = {
                 let v = self.engine().usage_hold().view();
                 v.hold.filter(|h| !v.probing && h.until > chrono::Utc::now()).map(|h| h.until)
