@@ -4,6 +4,7 @@ mod common;
 mod access_control;
 mod activity;
 mod api_tokens;
+mod attachments;
 mod backlog_archive;
 mod backlog_mcp;
 mod backlogs;

@@ -1,11 +1,11 @@
 //! File attachment routes (docs/design/file-attachments.md): upload, list, download, delete,
 //! refusals, headers and access control (role, other project, share links, anonymous).
 
-mod common;
+
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Request, StatusCode};
-use common::*;
+use crate::common::*;
 use forge_server::auth::Role;
 use forge_server::ServerOptions;
 use serde_json::{json, Value};
