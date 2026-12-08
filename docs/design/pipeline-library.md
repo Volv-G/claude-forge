@@ -483,7 +483,10 @@ matching ecosystem wins**, in this order:
     is `true`. A clean tree (or a non-git folder) is a no-op; the `commit` output is then the current `HEAD`.
   - `git add -A` (so `.gitignore` applies), then it refuses (unstages, reports, `commit_red` loops it back into `work` as
     `commit`) when a file is over `commit_max_file_kb` KiB (default 5120) or looks like a build artefact (`target/`,
-    `node_modules/`, `dist/`, `build/`, `*.exe`, `*.dll`, `*.o`, `*.pyc`, ...).
+    `node_modules/`, `dist/`, `build/`, `*.exe`, `*.dll`, `*.o`, `*.pyc`, ...). Note that this also refuses legitimate
+    source directories named `build` or `dist`; the coder then has to commit those itself.
+  - "Worktree run" means `FORGE_WORKTREE_PATH` is the step's own folder, so an `FORGE_WORKTREE*` inherited from an outer
+    Forge run never makes the main workspace look like a worktree.
   - Message: the first line of the task, a blank line, the first line of the coder's summary. Identity: `FORGE_GIT_NAME` /
     `FORGE_GIT_EMAIL` (project setting, repository config, branch tip author, else `Claude Forge`; as `merge_worktree`).
   - Outputs `commit` (the hash) and `commit_report`.

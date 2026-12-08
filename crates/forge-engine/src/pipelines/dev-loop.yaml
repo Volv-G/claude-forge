@@ -333,7 +333,13 @@ nodes:
         first_line() { printf '%s\n' "$1" | sed -n '/[^[:space:]]/{s/^[[:space:]]*//;s/[[:space:]]*$//;p;q}'; }
         out HASH ""; out COMMITTED false
         finish_ok() { out PASSED true; out REPORT "$1"; echo "$1"; exit 0; }
-        if [ -z "${FORGE_WORKTREE:-}" ] && [ "$IN_WS" != "true" ]; then
+        # A worktree run: FORGE_WORKTREE_PATH is this folder (an inherited FORGE_WORKTREE_* of an outer run does not count).
+        is_wt=false
+        if [ -n "${FORGE_WORKTREE:-}" ] && [ -n "${FORGE_WORKTREE_PATH:-}" ]; then
+          wtp="$(cd "$FORGE_WORKTREE_PATH" 2> /dev/null && pwd -P)"
+          if [ -n "$wtp" ] && [ "$wtp" = "$(pwd -P)" ]; then is_wt=true; fi
+        fi
+        if [ "$is_wt" != "true" ] && [ "$IN_WS" != "true" ]; then
           finish_ok "not a worktree run (main workspace); nothing committed (input commit_in_workspace is false)"
         fi
         if ! git rev-parse --is-inside-work-tree > /dev/null 2>&1; then finish_ok "not a git repository; skipped"; fi
