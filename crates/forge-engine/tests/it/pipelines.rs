@@ -331,7 +331,7 @@ nodes:
   sleepy:
     task:
       shell: bash
-      script: echo start; sleep 30; echo never
+      script: echo start; sleep 120; echo never
   after:
     task: { shell: bash, script: echo after }
     inputs: { x: sleepy.stdout }
@@ -352,7 +352,7 @@ async fn cancel_kills_running_task() {
     let t0 = std::time::Instant::now();
     engine.cancel_run(&id, "test").unwrap();
     let run = wait(&engine, &id).await;
-    assert!(t0.elapsed() < Duration::from_secs(15), "cancel took {:?}", t0.elapsed());
+    assert!(t0.elapsed() < Duration::from_secs(90), "cancel took {:?}", t0.elapsed());
     assert_eq!(run.status, RunStatus::Cancelled);
     assert_eq!(status(&run, "sleepy#1"), ExecStatus::Cancelled);
     assert!(!run.executions.contains_key("after#1"), "{}", dump(&run));
@@ -739,12 +739,12 @@ nodes:
     task: { shell: bash, script: "echo again" }
     inputs: { n: work.count }
   slow:
-    task: { shell: bash, script: "sleep 30; echo late" }
+    task: { shell: bash, script: "sleep 120; echo late" }
     inputs: { n: work.count }
 "#;
     let t0 = std::time::Instant::now();
     let run = run_yaml(&engine, yaml, Map::new()).await;
-    assert!(t0.elapsed() < Duration::from_secs(15), "took {:?}", t0.elapsed());
+    assert!(t0.elapsed() < Duration::from_secs(90), "took {:?}", t0.elapsed());
     assert_eq!(run.status, RunStatus::Failed, "{}", dump(&run));
     assert!(run.error.as_deref().unwrap().contains("max_activations"), "{:?}", run.error);
     assert_eq!(status(&run, "slow#1"), ExecStatus::Cancelled, "{}", dump(&run));

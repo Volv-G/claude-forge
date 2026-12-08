@@ -36,8 +36,15 @@ pub fn run(dir: &Path, args: &[&str], timeout: Duration) -> Result<GitOut> {
     run_env(dir, args, timeout, &[])
 }
 
+/// A floor for every git timeout, from `FORGE_GIT_MIN_TIMEOUT_SECS` (unset: none). The repository's `.cargo/config.toml` sets it so
+/// tests on a loaded machine don't fail with `timed out`; a real deployment does not set it.
+fn min_timeout() -> Duration {
+    std::env::var("FORGE_GIT_MIN_TIMEOUT_SECS").ok().and_then(|v| v.trim().parse::<u64>().ok()).map(Duration::from_secs).unwrap_or(Duration::ZERO)
+}
+
 /// [`run`] with extra environment variables for the git process.
 pub fn run_env(dir: &Path, args: &[&str], timeout: Duration, envs: &[(String, String)]) -> Result<GitOut> {
+    let timeout = timeout.max(min_timeout());
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir).args(args);
     cmd.envs(envs.iter().map(|(k, v)| (k, v)));

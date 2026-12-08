@@ -6,3 +6,8 @@
 # See CONTRIBUTING.md, "Faster builds".
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
+
+# Tests on a loaded machine (parallel builds) must not fail with "git ... timed out": a floor for every git timeout
+# (crates/forge-engine/src/git.rs). Production services are not started through cargo and do not get it.
+[env]
+FORGE_GIT_MIN_TIMEOUT_SECS = "120"
