@@ -296,6 +296,10 @@ pub fn parse_ref(text: &str, scope: &Scope, caller: &Caller) -> Result<Parsed, P
     if text.starts_with("#/") {
         return parse_link(&text[1..], scope);
     }
+    // A bare absolute path is a file pin (`C:\Users\x\cv.pdf`, `/home/x/cv.pdf`).
+    if crate::util::paths::is_absolute_str(text) {
+        return parse_ref(&format!("file:{text}"), scope, caller);
+    }
     let Some((kind, arg)) = text.split_once(':') else { return bad(format!("unrecognised ref `{text}` (a URL, or `run:<id>`, `exec:<run>/<exec>`, `log:<run>/<exec>#<seq>`, `chat:<n>`)")) };
     let arg = arg.trim();
     match kind {
@@ -388,6 +392,14 @@ pub fn parse_ref(text: &str, scope: &Scope, caller: &Caller) -> Result<Parsed, P
                 Some((p, frag)) => (p, Some(lines_of(frag).ok_or_else(|| PinError::Invalid(format!("invalid line range `#{frag}` (like #L10-L20)")))?)),
                 None => (arg, None),
             };
+            if crate::util::paths::is_absolute_str(path_part) {
+                // An absolute path: checked against the project's allowed roots when it is pinned.
+                let p = path_part.trim();
+                if p.chars().any(char::is_control) || p.chars().count() > 1000 {
+                    return bad("the file path has control characters or is longer than 1000 characters");
+                }
+                return Ok(Parsed::Target(PinTarget::File { project: project.clone(), path: p.to_string(), lines, rev: None }));
+            }
             // `<path>@<rev>`: the last `@` starts a revision when what follows looks like one.
             let (path, rev) = match path_part.rsplit_once('@') {
                 Some((p, r)) if !p.is_empty() && rev_ok(r) => (p, Some(r.to_string())),

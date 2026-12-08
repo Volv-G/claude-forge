@@ -803,7 +803,7 @@ impl Engine {
     /// Change a project's settings (see [`ProjectPatch`]) after checking them: the archive guard,
     /// the worktree env, the cleanup templates and the worktrees folder, then what
     /// [`ProjectStore::apply_patch`] checks. One update changes it all.
-    pub fn patch_project(&self, project: &str, patch: ProjectPatch, prime_busy: bool) -> Result<Project, ProjectError> {
+    pub fn patch_project(&self, project: &str, mut patch: ProjectPatch, prime_busy: bool) -> Result<Project, ProjectError> {
         let current = self.inner.projects.get(project).ok_or_else(|| ProjectError::NotFound(format!("project `{project}` not found")))?;
         if patch.archived == Some(true) && current.archived_at.is_none() {
             self.check_can_archive(project, prime_busy)?;
@@ -817,6 +817,10 @@ impl Engine {
         if let Some(list) = &patch.worktree_seed {
             let has_target = patch.worktree_env.as_ref().unwrap_or(&current.worktree_env).contains_key("CARGO_TARGET_DIR");
             self.inner.worktrees.validate_worktree_seed(project, list, has_target).map_err(ProjectError::Invalid)?;
+        }
+        if let Some(list) = &patch.pin_roots {
+            let data_dir = self.cleanup_protected(&current).first().cloned();
+            patch.pin_roots = Some(crate::pin_roots::validate_pin_roots(data_dir.as_deref(), list).map_err(ProjectError::Invalid)?);
         }
         if let Some(list) = &patch.worktree_cleanup {
             self.validate_worktree_cleanup(project, list).map_err(ProjectError::Invalid)?;

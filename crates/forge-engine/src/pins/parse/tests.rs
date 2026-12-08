@@ -203,6 +203,17 @@ fn page_note_question_and_file_refs() {
     assert_eq!(target("file:./src//lib.rs", &p, &u), f("src/lib.rs"));
     assert_eq!(target("file:src/lib.rs#L10-L20", &p, &u), PinTarget::File { project: "demo".into(), path: "src/lib.rs".into(), lines: Some([10, 20]), rev: None });
     assert_eq!(target("file:a/b.rs@v1.2#L5", &p, &u), PinTarget::File { project: "demo".into(), path: "a/b.rs".into(), lines: Some([5, 5]), rev: Some("v1.2".into()) });
+    // Absolute paths (with or without `file:`) are kept as typed for the resolver to check against the allowed roots.
+    assert_eq!(target(r"file:C:\Users\x\cv\base.html", &p, &u), f(r"C:\Users\x\cv\base.html"));
+    assert_eq!(target(r"C:\Users\x\cv\base.pdf", &p, &u), f(r"C:\Users\x\cv\base.pdf"));
+    assert_eq!(target("/home/x/cv.pdf", &p, &Caller::Prime), f("/home/x/cv.pdf"));
+    assert_eq!(target(r"\\srv\share\a b.docx", &p, &u), f(r"\\srv\share\a b.docx"));
+    assert!(parse_ref("file:C:\\x\u{0}y", &p, &u).is_err());
+    assert!(parse_ref(r"C:\x\cv.pdf", &o, &Caller::Overseer).is_err());
+    assert_eq!(crate::pins::file_label(r"C:\Users\x\cv\base.pdf"), "base.pdf");
+    assert_eq!(crate::pins::file_label("src/lib.rs"), "src/lib.rs");
+    assert!(PinTarget::File { project: "demo".into(), path: r"C:\Users\x\cv\base.pdf".into(), lines: None, rev: None }.default_title() == "base.pdf");
+    assert!(!PinTarget::File { project: "demo".into(), path: r"C:\Users\x\cv\base.pdf".into(), lines: None, rev: None }.href().contains("Users"));
     assert!(parse_ref("file:src/lib.rs", &o, &Caller::Overseer).is_err());
     assert!(parse_ref("file:src/lib.rs#Lx", &p, &u).is_err());
 }

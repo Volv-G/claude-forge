@@ -137,10 +137,11 @@ pub enum PinTarget {
         /// `project` or `global`; the resolver sets it from where the note was found.
         scope: String,
     },
-    /// A file of the project's workspace, optionally a range of lines and a revision.
+    /// A file or folder: workspace-relative (`/`-separated, no `..`) or an absolute canonical path inside an allowed
+    /// root (see [crate::pin_files]); optionally a range of lines and (workspace files) a revision.
     File {
         project: String,
-        /// Workspace-relative, `/`-separated, no `..`.
+        /// Workspace-relative (`/`-separated, no `..`), or absolute.
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lines: Option<[u32; 2]>,
@@ -200,7 +201,8 @@ impl PinTarget {
             PinTarget::Note { project: Some(p), note_id, .. } => format!("#/projects/{p}/knowledge?note={}", enc(note_id)),
             PinTarget::Note { note_id, .. } => format!("#/knowledge?note={}", enc(note_id)),
             // Not a link: there is no file viewer, so the UI offers to copy the path.
-            PinTarget::File { path, .. } => format!("file:{path}"),
+            // An absolute path stays out of the link (the label of the file is enough here).
+            PinTarget::File { path, .. } => format!("file:{}", file_label(path)),
             PinTarget::Question { scope, .. } => match scope.strip_prefix("run:") {
                 Some(run) => format!("#/runs/{run}"),
                 None => format!("#/projects/{scope}"),
@@ -247,7 +249,7 @@ impl PinTarget {
             PinTarget::Page { page_id, .. } => format!("page {page_id}"),
             PinTarget::Note { note_id, .. } => format!("note {note_id}"),
             PinTarget::File { path, lines, rev, .. } => {
-                let mut t = path.clone();
+                let mut t = file_label(path);
                 if let Some([a, b]) = lines {
                     t.push_str(&if a == b { format!(":{a}") } else { format!(":{a}-{b}") });
                 }
@@ -268,6 +270,16 @@ impl PinTarget {
             PinTarget::Github { url, .. } | PinTarget::Url { url } => parse::check_url(url),
             _ => Ok(()),
         }
+    }
+}
+
+/// What names a file pin in text that reaches prompts and links: a workspace-relative path as it is,
+/// only the file name of an absolute path.
+pub fn file_label(path: &str) -> String {
+    if crate::util::paths::is_absolute_str(path) {
+        path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string()
+    } else {
+        path.to_string()
     }
 }
 

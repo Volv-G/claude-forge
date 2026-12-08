@@ -96,13 +96,42 @@ impl PinResolver {
         }
     }
 
-    /// The file is a regular file inside the project's workspace (a link out of it doesn't count).
-    fn file_exists(&self, project: &str, path: &str) -> bool {
-        let Some(p) = self.engine.projects().get(project) else { return false };
-        let root = std::path::Path::new(&p.workspace);
-        match (root.canonicalize(), root.join(path).canonicalize()) {
-            (Ok(root), Ok(full)) => full.starts_with(&root) && full.is_file(),
-            _ => false,
+    /// Resolve a file pin on every access (docs/design/pins.md, "File pins"): the path is
+    /// canonicalised again and checked against the roots as they are now. Fills `status`
+    /// (`ok`, `missing`, `not_allowed`), the full `path` (for agents and the UI's copy/reveal
+    /// actions, never for prompts), `name`, `is_dir`, `size`, `mime` and `preview`.
+    fn resolve_file(&self, project: &str, path: &str, out: &mut Map<String, Value>) -> bool {
+        use crate::pin_files::{content_policy, locate, FileState};
+        let full = match self.engine.projects().get(project) {
+            Some(p) if !crate::util::paths::is_absolute_str(path) => std::path::Path::new(&p.workspace).join(path).display().to_string(),
+            _ => path.to_string(),
+        };
+        out.insert("path".into(), json!(full));
+        out.insert("name".into(), json!(crate::pins::file_label(path).rsplit('/').next().unwrap_or("")));
+        match locate(&self.engine, project, path) {
+            FileState::Ok(f) => {
+                let name = f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                out.insert("status".into(), json!("ok"));
+                out.insert("path".into(), json!(f.path.display().to_string()));
+                out.insert("name".into(), json!(name));
+                out.insert("is_dir".into(), json!(f.is_dir));
+                if !f.is_dir {
+                    let c = content_policy(&name, f.size);
+                    out.insert("size".into(), json!(f.size));
+                    out.insert("mime".into(), json!(c.mime));
+                    out.insert("preview".into(), json!(if c.inline { "inline" } else { "download" }));
+                }
+                true
+            }
+            FileState::Missing => {
+                out.insert("status".into(), json!("missing"));
+                false
+            }
+            FileState::NotAllowed(m) => {
+                out.insert("status".into(), json!("not_allowed"));
+                out.insert("message".into(), json!(m));
+                false
+            }
         }
     }
 
@@ -195,10 +224,10 @@ impl PinResolver {
                     return Err(PinError::Invalid("file pins belong to a project's workspace".into()));
                 }
                 self.in_scope(scope, &project)?;
-                if !self.file_exists(&project, &path) {
-                    return Err(PinError::NotFound(format!("file `{path}` not found in the workspace of project `{project}`")));
-                }
-                Ok(Prepared { target: PinTarget::File { project, path, lines, rev }, title: None })
+                // Absolute, or relative to the workspace or the attachments folder; only inside the allowed roots.
+                let checked = crate::pin_files::check_new(&self.engine, &project, &path)?;
+                let rev = if crate::util::paths::is_absolute_str(&checked.stored) { None } else { rev };
+                Ok(Prepared { target: PinTarget::File { project, path: checked.stored, lines, rev }, title: checked.title })
             }
             PinTarget::Question { scope: qscope, question_id } => {
                 self.in_scope(scope, &qscope)?;
@@ -323,7 +352,7 @@ impl PinResolver {
                     None => false,
                 }
             }
-            PinTarget::File { project, path, .. } => self.file_exists(project, path),
+            PinTarget::File { project, path, .. } => self.resolve_file(project, path, &mut out),
             PinTarget::Screenshot { scope, shot_id } => match self.engine.shots().get(&crate::screenshot::store::ShotScope::parse(scope), shot_id) {
                 Some(shot) => {
                     out.insert("width".into(), json!(shot.width));
@@ -395,6 +424,11 @@ fn prompt_state(engine: &Engine, pin: &Pin, runs: &HashMap<String, RunSummary>) 
         PinTarget::Question { scope, question_id } => Some(match engine.questions().get(scope, question_id) {
             Some(q) => crate::questions::status_word(q.status),
             None => "missing",
+        }),
+        PinTarget::File { project, path, .. } => Some(match crate::pin_files::locate(engine, project, path) {
+            crate::pin_files::FileState::Ok(_) => return None,
+            crate::pin_files::FileState::Missing => "missing",
+            crate::pin_files::FileState::NotAllowed(_) => "not allowed",
         }),
         PinTarget::Github { .. } => match pin.meta.as_ref().and_then(|m| m.state.as_deref()).map(str::to_ascii_lowercase).as_deref() {
             Some("open") => Some("open"),

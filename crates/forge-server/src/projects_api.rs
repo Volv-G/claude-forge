@@ -238,6 +238,10 @@ pub(crate) struct ProjectPatchBody {
     /// it off; an empty `to` means the `CARGO_TARGET_DIR` template of `worktree_env`).
     #[serde(default)]
     worktree_seed: Option<Vec<forge_engine::projects::WorktreeSeed>>,
+    /// Absolute folders file pins may point into (replaces the list; `[]` clears it): existing folders, not a
+    /// drive root, the profile root or a system/Forge data/app folder.
+    #[serde(default)]
+    pin_roots: Option<Vec<String>>,
     /// Absolute folder for NEW worktrees; empty string clears it (back to the data dir).
     #[serde(default)]
     worktrees_dir: Option<String>,
@@ -294,6 +298,7 @@ pub(crate) async fn update_project(
         worktree_env: b.worktree_env,
         worktree_cleanup: b.worktree_cleanup,
         worktree_seed: b.worktree_seed,
+        pin_roots: b.pin_roots,
         worktrees_dir: b.worktrees_dir,
         git_identity: b.git_identity,
         knowledge: b.knowledge,

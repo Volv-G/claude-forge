@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The layers above the stores: nothing below may import them.
-const UPPER: &[&str] = &["chat", "overseer", "triggers", "worker_runs", "backlog", "pin_resolve"];
+const UPPER: &[&str] = &["chat", "overseer", "triggers", "worker_runs", "backlog", "pin_resolve", "pin_files"];
 
 /// Modules that depend on nothing (or only the listed modules) of this crate.
 fn only_allowed() -> Vec<(&'static str, &'static [&'static str])> {
@@ -33,6 +33,8 @@ fn only_allowed() -> Vec<(&'static str, &'static [&'static str])> {
         // The usage hold sits beside the stores (docs/design/usage-limits.md section 5.4).
         ("usage_hold", &["types", "util", "runtime"]),
         ("grants", &["types", "util"]),
+        // The path rules of file pins and the `pin_roots` validation (called by the engine).
+        ("pin_roots", &["util"]),
         ("text", &[]),
         // Toolchain settings and detection (docs/design/pipeline-library.md section 3).
         ("toolchain", &[]),

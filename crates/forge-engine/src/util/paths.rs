@@ -17,6 +17,12 @@ pub fn clean_verbatim(p: PathBuf) -> PathBuf {
     }
 }
 
+/// `true` for `C:\x`, `C:/x`, `\\srv\share`, `\\?\C:\x` and `/x` (whatever the platform we run on).
+pub fn is_absolute_str(s: &str) -> bool {
+    let b = s.as_bytes();
+    s.starts_with('/') || s.starts_with('\\') || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
 /// The home folder of the account: `USERPROFILE`, else `HOME`.
 pub fn home_dir() -> Option<OsString> {
     std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))

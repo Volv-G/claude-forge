@@ -21,6 +21,8 @@ pub mod library;
 pub mod model;
 pub mod overseer;
 pub mod pages;
+pub mod pin_files;
+pub mod pin_roots;
 pub mod pin_resolve;
 pub mod pins;
 pub mod process;

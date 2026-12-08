@@ -243,6 +243,10 @@ pub struct Project {
     /// Build folders of NEW worktrees seeded from a template folder (see [crate::worktree_seed]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worktree_seed: Vec<WorktreeSeed>,
+    /// Absolute folders file pins may point into besides the workspace, the attachments folder and
+    /// the folders of active access grants (see [crate::pin_files]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pin_roots: Vec<String>,
     /// Root for NEW worktrees (`<worktrees_dir>/<project>/<worker>/<name>`); `None`: under the
     /// data dir. Existing worktrees keep the path recorded in `worktrees`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -384,6 +388,8 @@ pub struct ProjectPatch {
     pub worktree_cleanup: Option<Vec<String>>,
     /// Replaces the list (`[]` turns seeding off).
     pub worktree_seed: Option<Vec<WorktreeSeed>>,
+    /// Replaces the list (`[]` clears it); validated by the engine.
+    pub pin_roots: Option<Vec<String>>,
     /// Absolute folder for new worktrees; empty clears it.
     pub worktrees_dir: Option<String>,
     /// `{name, email}`; `{}` clears it.
@@ -733,6 +739,7 @@ impl ProjectStore {
             worktree_env: IndexMap::new(),
             worktree_cleanup: None,
             worktree_seed: Vec::new(),
+            pin_roots: Vec::new(),
             worktrees_dir: None,
             cleanup_pending: Vec::new(),
             git_identity: None,
@@ -859,6 +866,9 @@ impl ProjectStore {
             }
             if let Some(list) = patch.worktree_seed {
                 proj.worktree_seed = list;
+            }
+            if let Some(list) = patch.pin_roots {
+                proj.pin_roots = list;
             }
             if let Some(d) = worktrees_dir {
                 proj.worktrees_dir = d;

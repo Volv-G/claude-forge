@@ -4,7 +4,7 @@ use forge_engine::chat::{ChatManager, OVERSEER_ID};
 use forge_engine::events::{Actor, ActorKind};
 use forge_engine::pin_resolve::PinResolver;
 use forge_engine::pins::parse::parse_ref;
-use forge_engine::pins::{Caller, NewPin, PinError, Scope};
+use forge_engine::pins::{Caller, NewPin, PinError, PinTarget, Scope};
 use forge_engine::{Engine, EngineConfig, LogBody, RunStatus, StartRunRequest};
 use serde_json::json;
 use std::path::PathBuf;
@@ -278,7 +278,10 @@ async fn pages_questions_files_and_notes() {
     assert_eq!(pin.title, "src/lib.rs:1-2");
     assert_eq!(e.resolver.view(&pin, false)["missing"], false);
     assert!(matches!(prep(&e, &s, "file:src/missing.rs", &Caller::User), Err(PinError::NotFound(_))));
-    assert!(matches!(prep(&e, &s, "file:src", &Caller::User), Err(PinError::NotFound(_))), "a folder is not a file");
+    // Folders can be pinned too (stored workspace-relative); an absolute path outside every allowed root is refused.
+    assert_eq!(prep(&e, &s, "file:src", &Caller::User).unwrap().target, PinTarget::File { project: e.project.clone(), path: "src".into(), lines: None, rev: None });
+    let outside = e.root.join("secret.txt").display().to_string();
+    assert!(matches!(prep(&e, &s, &outside, &Caller::User), Err(PinError::Invalid(_))));
     assert!(matches!(prep(&e, &s, "file:../secret.txt", &Caller::User), Err(PinError::Invalid(_))));
     std::fs::remove_file(ws.join("src/lib.rs")).unwrap();
     assert_eq!(e.resolver.view(&pin, false)["missing"], true);
