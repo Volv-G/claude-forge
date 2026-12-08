@@ -1,11 +1,11 @@
 //! The pipeline library over MCP (Prime and the overseer) and REST: owner and `shadow` rules,
 //! pins, scoped references, project copies (docs/design/pipeline-library.md).
 
-mod common;
+
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use common::*;
+use crate::common::*;
 use forge_server::auth::Role;
 use forge_server::ServerOptions;
 use serde_json::{json, Value};

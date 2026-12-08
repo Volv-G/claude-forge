@@ -198,3 +198,63 @@ fn forge_base_names_the_base_branch() {
     let (out, _) = dry_run(&repo, Some("release"));
     assert!(out.contains("would run: cargo test -p a -p b\n"), "{out}");
 }
+
+/// The dry-run output of `scripts/build-changed.sh` in `repo`.
+fn build_dry_run(repo: &Repo) -> (String, i32) {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/build-changed.sh");
+    let out = Command::new(bash())
+        .current_dir(&repo.0)
+        .arg(script.to_string_lossy().replace(char::from(92), "/"))
+        .arg("--dry-run")
+        .env_remove("FORGE_BASE")
+        .env_remove("FORGE_BUILD_CHANGED_DRY")
+        .output()
+        .expect("bash");
+    (
+        String::from_utf8_lossy(&out.stdout).replace('\r', ""),
+        out.status.code().unwrap_or(-1),
+    )
+}
+
+#[test]
+fn build_changed_builds_the_ui_only_when_it_has_to() {
+    let repo = fixture("build-ui");
+    // ui/dist is missing: build it.
+    let (out, code) = build_dry_run(&repo);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("would run: cargo build --workspace --tests"),
+        "{out}"
+    );
+    assert!(
+        out.contains("ui/dist is missing") && out.contains("npm install && npm run build"),
+        "{out}"
+    );
+
+    // Built (ignored output) and only Rust changed: skip the UI.
+    write(&repo.0, "ui/dist/index.html", "<html>");
+    write(&repo.0, "crates/a/src/lib.rs", "pub fn f() { /* edited */ }\n");
+    let (out, code) = build_dry_run(&repo);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("ui: skipped") && !out.contains("would run (in ui/)"),
+        "{out}"
+    );
+
+    // A file under ui/ changed (untracked counts): build it.
+    write(&repo.0, "ui/src/new.ts", "export {};\n");
+    let (out, _) = build_dry_run(&repo);
+    assert!(
+        out.contains("1 file(s) under ui/ changed") && out.contains("would run (in ui/)"),
+        "{out}"
+    );
+}
+
+#[test]
+fn build_changed_ignores_build_output_under_ui() {
+    let repo = fixture("build-ui-dist");
+    write(&repo.0, "ui/dist/index.html", "<html>");
+    write(&repo.0, "ui/dist/assets/a.js", "x");
+    let (out, _) = build_dry_run(&repo);
+    assert!(out.contains("ui: skipped"), "{out}");
+}

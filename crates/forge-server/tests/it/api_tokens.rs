@@ -1,10 +1,10 @@
 //! Personal API tokens over HTTP: create with a password or session, use as a bearer
 //! token (no CSRF header), revoke, and the rules around them.
 
-mod common;
+
 
 use axum::http::StatusCode;
-use common::*;
+use crate::common::*;
 use forge_server::auth::Role;
 use forge_server::ServerOptions;
 use serde_json::json;

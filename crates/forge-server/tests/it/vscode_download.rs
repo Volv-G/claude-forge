@@ -1,10 +1,10 @@
 //! The VS Code extension download: `GET /api/vscode` and `GET /api/vscode/forge-vscode.vsix`.
 
-mod common;
+
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use common::*;
+use crate::common::*;
 use forge_server::auth::Role;
 use forge_server::vscode_api::{release_vsix, VERSION};
 use forge_server::ServerOptions;

@@ -90,9 +90,10 @@ fn watch_usage_hold(s: &AppState) {
     let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
     let chat = s.chat.clone();
     let mut rx = s.engine.usage_hold().subscribe();
+    // A hold that exists at startup was announced before the restart (read now, not in the task: a hold
+    // recorded right after this returns must still be announced).
+    let mut last = rx.borrow_and_update().hold.clone();
     rt.spawn(async move {
-        // A hold that exists at startup was announced before the restart.
-        let mut last = rx.borrow_and_update().hold.clone();
         let mut waited = WaitCounts::default();
         while rx.changed().await.is_ok() {
             let v = rx.borrow_and_update().clone();

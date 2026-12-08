@@ -6,11 +6,11 @@
 //! rows that pass the role check end in 404 or 4xx validation errors: the
 //! point is which layer answers (401 / 403 from the guard, or the handler).
 
-mod common;
+
 
 use axum::body::Body;
 use axum::http::{header, Request};
-use common::*;
+use crate::common::*;
 use forge_server::auth::Role;
 use forge_server::ServerOptions;
 use std::time::Duration;

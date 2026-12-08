@@ -1,9 +1,9 @@
 //! HTTP-level tests of the pins API (docs/design/pins.md section 6).
 
-mod common;
+
 
 use axum::http::StatusCode;
-use common::*;
+use crate::common::*;
 use forge_engine::LogBody;
 use forge_server::auth::Role;
 use forge_server::ServerOptions;

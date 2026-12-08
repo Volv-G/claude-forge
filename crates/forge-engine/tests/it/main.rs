@@ -1,0 +1,13 @@
+//! The integration tests of forge-engine, one test binary (fewer links; see CONTRIBUTING.md). One module per topic.
+
+mod dev_loop_toolchain;
+mod feature_pipeline;
+mod human_review;
+mod layering;
+mod parked_runs;
+mod pin_resolve;
+mod pipelines;
+mod questions;
+mod test_changed_script;
+mod usage_limits;
+mod worktrees;

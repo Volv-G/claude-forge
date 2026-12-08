@@ -1,11 +1,11 @@
 //! The human review routes (docs/design/human-review.md section 9.1) against a real review: a run
 //! of a project pipeline whose task changes a git workspace and whose review step then waits.
 
-mod common;
+
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use common::*;
+use crate::common::*;
 use forge_server::auth::Role;
 use forge_server::ServerOptions;
 use serde_json::{json, Value};

@@ -1,9 +1,9 @@
 //! Prime chat messages with a code context (questions from the VS Code extension).
 
-mod common;
+
 
 use axum::http::StatusCode;
-use common::*;
+use crate::common::*;
 use forge_server::ServerOptions;
 use serde_json::json;
 

@@ -1,10 +1,10 @@
 //! HTTP-level access-control tests.
 
-mod common;
+
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use common::*;
+use crate::common::*;
 use forge_server::auth::Role;
 use forge_server::ServerOptions;
 use serde_json::{json, Value};
