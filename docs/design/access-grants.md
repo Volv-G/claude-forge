@@ -769,10 +769,10 @@ The user decided every open choice. These decisions are binding, and the rest of
   `.claude\projects\x` read Elevated / write Forbidden; git/script warning detection on a fake tree; TTL clamping; Run
   scope refused for Prime/overseer; digest stability; channel MAC (good, wrong key, replayed nonce, stale time, tampered
   body/status).
-- **Engine** (`crates/forge-engine/tests/grants.rs`): store folds back to the same state after reopen; lifecycle
+- **Engine** (`crates/forge-engine/tests/it/grants.rs`): store folds back to the same state after reopen; lifecycle
   transitions and invalid ones; dedupe; limits; auto-deny after two denials; pending expiry; execution end → withdraw
   pending / `revoke_requested` for Run grants; project archive; startup reconcile; requester taken from the execution.
-  Layering: `grants` is a store (imports only `types`, `util`) with a row in `tests/layering.rs`.
+  Layering: `grants` is a store (imports only `types`, `util`) with a row in `tests/it/layering.rs`.
 - **Server**: `route_policy.rs` rows for every new route (roles, anonymous; helper MAC accepted only on
   `/api/grant-helper/pending|report`; PATs and Basic refused there); pairing in **both modes**: with users only an admin
   browser session with `X-Forge-Request` (Basic, PAT, missing header refused), without users the open-mode admin with

@@ -127,7 +127,7 @@ impl ChatManager {
                 _ => None,
             };
             if let Some(chat) = id.and_then(|id| m.chat(&id).ok()) {
-                m.deliver_to_prime(&chat, crate::engine::grant_message(g));
+                m.deliver_to_prime(&chat, crate::engine::grant_message(g), vec![]);
             }
         }));
         // Every change of a review reaches the project's chat stream (the VS Code extension and the UI).

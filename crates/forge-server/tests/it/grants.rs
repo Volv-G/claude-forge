@@ -2,11 +2,11 @@
 //! appearing only once a helper is paired, "no grant helper connected", the MAC'd helper channel, decisions reaching a
 //! blocking agent, and that nothing can approve except a helper report.
 
-mod common;
+// (shared helpers: `crate::common`)
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use common::*;
+use crate::common::*;
 use forge_engine::{ExecKind, StartRunRequest};
 use forge_grants::channel;
 use forge_server::auth::Role;

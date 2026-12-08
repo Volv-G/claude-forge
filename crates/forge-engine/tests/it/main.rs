@@ -2,6 +2,7 @@
 
 mod dev_loop_toolchain;
 mod feature_pipeline;
+mod grants;
 mod human_review;
 mod layering;
 mod parked_runs;
