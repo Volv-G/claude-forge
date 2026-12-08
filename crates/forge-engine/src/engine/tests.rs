@@ -498,7 +498,16 @@ async fn sub_runs_emit_no_run_events_on_the_bus() {
     let child = r.executions["sub#1"].subrun.as_ref().unwrap().run_id.clone();
     assert_eq!(engine.get_run(&child).unwrap().status, RunStatus::Succeeded);
     let filter = crate::events::EventFilter { type_prefix: Some("run.".into()), source: None };
-    let runs: Vec<String> = engine.events().recent("demo", 50, &filter).iter().filter_map(|e| e.source.id.clone()).collect();
+    // The status becomes visible a moment before the event is published: wait for the parent's event. A
+    // child ends before its parent, so by then any event of the child would be there too.
+    let mut runs: Vec<String> = Vec::new();
+    for _ in 0..200 {
+        runs = engine.events().recent("demo", 50, &filter).iter().filter_map(|e| e.source.id.clone()).collect();
+        if !runs.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
     assert_eq!(runs, [run.id.clone()], "only the parent reports its end");
     let _ = std::fs::remove_dir_all(&root);
 }
