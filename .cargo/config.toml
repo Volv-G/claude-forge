@@ -1,0 +1,8 @@
+# Faster linking on Windows (MSVC): rust-lld ships with rustc (the `rust-lld.exe` of the toolchain's own bin folder,
+# which rustc finds itself). Other targets keep their default linker.
+#
+# Fallback to the MSVC linker (also for the self-deploy build and CI when rust-lld misbehaves), without editing this file:
+#   set CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=link.exe        (PowerShell: $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "link.exe")
+# See CONTRIBUTING.md, "Faster builds".
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
