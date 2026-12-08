@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/forge-pipeline", "crates/forge-grants", "crates/forge-engine", "crates/forge-server", "crates/forge-app"]
+members = ["crates/forge-pipeline", "crates/forge-grants", "crates/forge-grant-helper", "crates/forge-engine", "crates/forge-server", "crates/forge-app"]
 
 [workspace.package]
 version = "0.1.0"

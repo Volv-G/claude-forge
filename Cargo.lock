@@ -983,6 +983,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-grant-helper"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "forge-grants",
+ "hmac",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ureq",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "forge-grants"
 version = "0.1.0"
 dependencies = [

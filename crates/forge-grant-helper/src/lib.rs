@@ -1,0 +1,29 @@
+//! The Forge grant helper (docs/design/access-grants.md, sections 5-9): a client that runs as the interactive user,
+//! polls Forge for access requests, shows its own approval dialog and applies and removes ACL entries for the forge
+//! account. Nothing listens; Forge can make a request appear and ask for removal, never add access.
+//!
+//! Layers (everything above `win` is platform independent and tested against fakes):
+//!
+//! - [`config`], [`clock`], [`audit`], [`store`]: the helper's own, user-only state;
+//! - [`security`]: the trait for everything that touches ACLs and files, with [`fake`] as the in-memory backend;
+//! - [`tree`], [`cleanup`], [`inspect`]: the subtree walker, the ownership cleanup (7.5), target classification (6.2);
+//! - [`link`]: the MAC'd channel to Forge with its size caps (9.3); [`dialog`]: what the user is shown (6.5, 7.2);
+//! - [`selfcheck`]: helper integrity (7.6); [`engine`]: the state machine (7.1-7.4);
+//! - `win` (Windows only): the real backend, DPAPI, TaskDialog, re-authentication, tray, known folders.
+
+pub mod audit;
+pub mod cleanup;
+pub mod clock;
+pub mod config;
+pub mod dialog;
+pub mod engine;
+pub mod fake;
+pub mod inspect;
+pub mod link;
+pub mod security;
+pub mod selfcheck;
+pub mod store;
+pub mod tree;
+
+#[cfg(windows)]
+pub mod win;

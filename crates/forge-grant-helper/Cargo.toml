@@ -1,0 +1,48 @@
+[package]
+name = "forge-grant-helper"
+description = "Claude Forge grant helper: runs as the interactive user, shows the approval dialog and applies and removes the ACL entries of access grants (docs/design/access-grants.md)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+build = "build.rs"
+
+[lib]
+name = "forge_grant_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "forge-grant-helper"
+path = "src/main.rs"
+
+# Deliberately few dependencies (design 12): the helper is built from a clean clone by the user.
+[dependencies]
+forge-grants.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+rand.workspace = true
+sha2 = "0.10"
+hmac = "0.12"
+ureq = { version = "3", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+] }

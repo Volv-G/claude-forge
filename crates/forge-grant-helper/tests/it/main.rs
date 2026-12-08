@@ -1,0 +1,12 @@
+//! Integration tests of the grant helper through its public API, against the in-memory security backend. Nothing
+//! here needs an interactive desktop, administrator rights or real ACL changes: those are in `win_acl.rs` (ignored).
+
+mod cleanup;
+mod common;
+mod config_store;
+mod dialog;
+mod engine;
+mod expiry;
+mod link;
+mod selfcheck;
+mod tree;
