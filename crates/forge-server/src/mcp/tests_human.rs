@@ -136,7 +136,7 @@ async fn prime_ask_is_non_blocking_and_announced() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn exec_endpoint_exposes_only_ask_human_and_page_tools_and_rejects_other_tokens() {
+async fn exec_endpoint_exposes_only_the_agent_tools_and_rejects_other_tokens() {
     let e = env().await;
     let v = e.rpc("tools/list", json!({})).await;
     let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
@@ -144,6 +144,8 @@ async fn exec_endpoint_exposes_only_ask_human_and_page_tools_and_rejects_other_t
     expect.extend(["create_page", "update_page_source", "patch_page_state", "get_page", "list_pages", "page_events", "rollback_page", "delete_page", "share_page"]);
     expect.extend(["pin", "unpin", "list_pins", "get_pin"]);
     expect.extend(["recall", "get_note", "list_notes", "rate_note"]);
+    // Screenshots and throwaway app instances are for workers too (docs/screenshots.md); the other Forge tools are not.
+    expect.extend(["screenshot", "app_start", "app_wait", "app_stop", "app_list", "app_logs"]);
     assert_eq!(names, expect);
     assert_eq!(e.rpc("initialize", json!({})).await["result"]["serverInfo"]["name"], "forge-human");
     // other Forge tools are refused here

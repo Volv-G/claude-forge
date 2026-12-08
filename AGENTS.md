@@ -104,7 +104,7 @@ Never make a lower crate depend on a higher one.
   module per topic (`tests/it/<topic>.rs`, declared in `main.rs`; shared helpers in `tests/it/common/mod.rs`, used as
   `crate::common`). A new topic is a new file plus a `mod` line; do not add `tests/<topic>.rs` (each such file is another
   binary that links the whole tree). Run a topic with `cargo test -p <crate> --test it <topic>`. Only a test that changes
-  process-wide state (environment variables) gets its own file in `tests/` (`worktree_identity.rs`, `projects.rs`).
+  process-wide state (environment variables) gets its own file in `tests/` (`worktree_identity.rs`, `projects.rs`, forge-app's `app_instances.rs`).
 - **No `include!`.** No `_v2` names: files are named by topic. No `#[path]` siblings in `src/` once the module has a directory.
 - Server safety nets: `forge-server/tests/it/route_policy.rs` (status of every `/api` route per role) and
   `tests/it/mcp_surfaces.rs` (tool sets and response shapes of the three MCP endpoints). A new route or MCP tool needs a row there.

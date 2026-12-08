@@ -16,7 +16,7 @@ a public issue.
 * Optional: **Microsoft Edge or Google Chrome** for the screenshot tool and
   `scripts/screenshots.ps1`. The capture flow's unit tests use a fake DevTools
   endpoint; the one test with a real browser is ignored by default:
-  `FORGE_TEST_BROWSER=1 cargo test -p forge-engine --test screenshot_browser -- --ignored`
+  `FORGE_TEST_BROWSER=1 cargo test -p forge-engine --test it screenshot_browser -- --ignored`
   (its browser profile goes under `FORGE_TEST_BROWSER_DIR` or your home directory).
 
 Windows is the primary platform and the one the test suite runs on; several
@@ -72,9 +72,9 @@ What the repository does to keep builds and test runs short (Windows is the prim
 * **Fewer test binaries.** Each file in `crates/<crate>/tests/` used to be its own binary that linked the whole tree.
   Integration tests now live in one binary per crate, `tests/it/main.rs` with one module per topic (`tests/it/<topic>.rs`;
   forge-server also has `tests/it/common/`). Run one topic with `cargo test -p forge-server --test it route_policy`
-  (a name filter: test names are `<topic>::<test>`). Two files stay separate binaries because they change process-wide
+  (a name filter: test names are `<topic>::<test>`). Three files stay separate binaries because they change process-wide
   state (`forge-engine/tests/worktree_identity.rs`: git identity variables; `forge-server/tests/projects.rs`:
-  `CLAUDE_CONFIG_DIR`). Before: 33 integration test binaries (12 + 21); after: 4.
+  `CLAUDE_CONFIG_DIR`; `forge-app/tests/app_instances.rs`: a `FORGE_*` variable, to check that app instances don't inherit it). Before: 33 integration test binaries (12 + 21); after: 4, plus forge-app's.
 * **UI build only when needed.** `bash scripts/build-changed.sh` runs `cargo build --workspace --tests`, and
   `npm install && npm run build` in `ui/` only when a file under `ui/` changed against the merge-base with `main`
   (`$FORGE_BASE`), or `ui/dist/index.html` is missing. `--dry-run` shows the choice. It is meant as a project's `build`

@@ -1,5 +1,5 @@
 //! The capture flow against a real Edge/Chrome (docs/screenshots.md). Ignored by default and gated:
-//! run it with `FORGE_TEST_BROWSER=1 cargo test -p forge-engine --test screenshot_browser -- --ignored`.
+//! run it with `FORGE_TEST_BROWSER=1 cargo test -p forge-engine --test it screenshot_browser -- --ignored`.
 //! Needs no network: every external request of the page is meant to be blocked.
 
 use forge_engine::screenshot::browser;

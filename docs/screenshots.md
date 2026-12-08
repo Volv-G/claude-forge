@@ -210,11 +210,11 @@ Unit tests (`crates/forge-engine/src/screenshot/tests.rs`) cover the origin poli
 scale math, the store and the whole capture flow against a fake DevTools endpoint (`fake.rs`): blocked external
 requests, the token header, child iframe/worker targets set up before they run, service workers, unknown targets,
 popups, WebSockets, redirects, timeouts, downscaling and the agent copy. Server tests
-(`crates/forge-server/tests/screenshots.rs`) use a fake capturer for the token, the marker, the routes, quotas and the
+(`crates/forge-server/tests/it/screenshots.rs`) use a fake capturer for the token, the marker, the routes, quotas and the
 MCP result. App instances are tested with `forge serve` as the app (`crates/forge-app/tests/app_instances.rs`).
 
 The real-browser test is ignored by default:
 
 ```
-FORGE_TEST_BROWSER=1 cargo test -p forge-engine --test screenshot_browser -- --ignored
+FORGE_TEST_BROWSER=1 cargo test -p forge-engine --test it screenshot_browser -- --ignored
 ```

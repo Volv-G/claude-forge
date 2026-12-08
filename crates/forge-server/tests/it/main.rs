@@ -16,6 +16,7 @@ mod pins;
 mod pins_mcp;
 mod reviews;
 mod route_policy;
+mod screenshots;
 mod sub_runs;
 mod triggers;
 mod usage_hold;

@@ -2,9 +2,7 @@
 //! each capture request and returns a fixed PNG. Covers the capture token (role, read-only, expiry,
 //! revocation, the marker), the REST routes, quotas and the MCP result shape.
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use forge_engine::screenshot::{CaptureConfig, CaptureError, CaptureRequest, CaptureResult, Capturer, Partial, Phase};
 use forge_server::auth::{CaptureGrant, Role};
 use forge_server::ServerOptions;
