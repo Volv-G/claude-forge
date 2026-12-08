@@ -760,7 +760,8 @@ mod tests {
         assert!(notices(&e, "[project demo]").is_empty(), "{:?}", notices(&e, "[project demo]"));
         e.o.set_paused(&e.project, false, false, "ann").unwrap();
         // Resuming starts the queued overseer message; its failed turn is reported too, usually in
-        // the same burst, but a loaded machine may split the burst into two notices.
+        // the same burst ("- resumed" lines), but a loaded machine may split it into two notices, the first then a
+        // lone "[project demo] resumed".
         for _ in 0..600 {
             let all = notices(&e, "[project demo]").join("\n");
             if all.contains("resumed") && all.contains("(the turn failed)") {
