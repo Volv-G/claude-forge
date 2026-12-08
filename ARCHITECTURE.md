@@ -280,6 +280,12 @@ desktop grant helper (`crates/forge-grant-helper`) decides and applies: it polls
 request (canonical path, its own classification), shows its own dialog, reports back with the request digest, and applies the ACEs only after
 Forge accepted the decision.
 
+The UI (`ui/src/components/grants/`, `pages/GrantsPage.tsx`, helpers in `util/grants.ts`, polling in `state/grants.ts`) shows and
+denies but never approves: a request card in the project panel and the overseer panel (only Deny; "Approve on the desktop"),
+the Active grants page (`#/grants`, from the account menu) with the helper pairing, active grants with a live countdown and
+Revoke, incomplete cleanups, the auto-deny list and the audit tab, a grants section on each project page and the header
+indicator.
+
 ### Projects, roles, workers and worktrees
 
 Terminology: a **type** is a built-in template (`worker_types.rs`); a **role** is a
@@ -382,7 +388,7 @@ and not the other way round. `crates/forge-engine/tests/it/layering.rs` guards t
 
 ### The UI layout
 
-`ui/src/api/types/` (types by domain, `index.ts` re-exports), `ui/src/components/{ui,project,chat}/` (generic widgets,
+`ui/src/api/types/` (types by domain, `index.ts` re-exports), `ui/src/components/{ui,project,chat,grants}/` (generic widgets,
 the project panel parts, the chat panel: `ChatPanel`, `Transcript`, `Composer`), `ui/src/util/` (pure helpers such as
 `chatReducer.ts`), `ui/src/state/`, `ui/src/pages/`.
 

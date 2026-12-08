@@ -837,8 +837,8 @@ helper is paired, and pairing needs the UI of step 5).
 
 **Status:** steps 1–4 are built (`crates/forge-grants`, `crates/forge-engine/src/grants/` + `engine/grants.rs`,
 `crates/forge-server/src/grants_api.rs`, `crates/forge-grant-helper`; REST and MCP in `docs/projects-api.md`, events in
-`docs/events.md`; what step 4 settled is in section 19). The UI (step 5) and the installation and migration (step 6)
-come in later rounds; their APIs (the helper endpoints, the report outcomes, the pairing route, the helper's CLI) are in
+`docs/events.md`; what step 4 settled is in section 19). Step 5 (the UI) is built (section 20). The installation and migration (step 6)
+comes in a later round; their APIs (the helper endpoints, the report outcomes, the pairing route, the helper's CLI) are in
 place. Until a helper is paired, agents see no grant tools. With a key paired through the REST route but no helper
 polling, `request_access` answers "No grant helper is connected" and stores nothing.
 
@@ -982,3 +982,26 @@ win_acl -- --ignored --nocapture`, section 15). A measured outcome that contradi
   diff is shown, or the repository must move that setting out of `.cargo/`; this has to be settled there. The build
   also needs the helper's `build.rs` (it only writes the manifest and emits two link arguments) to be listed in what the
   install diff shows.
+
+## 20. As built: the UI (step 5)
+
+The UI follows section 10 and choice 1 of section 13: it shows requests and grants, denies and revokes, and has **no
+approve control anywhere**. Code: `ui/src/components/grants/`, `ui/src/pages/GrantsPage.tsx`, `ui/src/state/grants.ts` (a 10 s
+poll of `GET /api/grants`), the pure helpers in `ui/src/util/grants.ts` (tests: `ui/tests/grants.test.ts`).
+
+- **Request card** (`GrantRequestCard`): the fields of the helper's dialog (id, requested and resolved path, access with "includes
+  delete" for writes, requester, requested duration and scope, reason, Forge's risk reasons), orange border for Elevated, red for
+  Dangerous (the helper's risk once it reported one), a live "expires in", and **Deny** (admins). The line under it says "Approve on
+  the desktop of this computer (Forge grant helper)" while the helper polls; when it has been silent for 30 s the card says so and the
+  request can only be denied or left to expire. The cards appear at the top of the project panel and of the overseer's panel, outside
+  every chat and question list.
+- **Active grants page** (`#/grants`, "Access grants" in the account menu, operators and admins): the helper's state with
+  **Connect the grant helper / Pair again / Unpair** (admins), waiting requests, active grants (requested and resolved path, mode,
+  risk, scope, requester, approved, live countdown, **Revoke**; **Revoke all**), incomplete cleanups, the auto-deny list with
+  **Clear** (admins), recent grants, and the **Audit** tab (Forge's records filtered by project, path and outcome; it states that the
+  authoritative log is the helper's). The project page has a section with the project's active grants and its audit.
+- **Pairing**: the key is shown once in a dialog, in groups of eight, with Copy; the page never shows it again. Pairing calls go
+  through the same client as every request (which sends `X-Forge-Request`); the server decides who may pair.
+- **Header indicator**: "🛡 2 grants active" (plus "· 1 cleanup incomplete", orange) for operators, linking to the page.
+- Not in this step: the agent-side texts ("waiting for access approval (G17)" in a waiting node, Prime's `[forge] access …` message)
+  and screenshots for the README (step 6).
