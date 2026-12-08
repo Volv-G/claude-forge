@@ -116,12 +116,28 @@ fn a_run_grant_is_capped_at_two_hours_even_if_forge_never_reports_the_end() {
     pump(&r);
     // Whatever the dialog says, a run grant is clamped to the run cap.
     assert_eq!(r.helper.grant("G2").unwrap().duration_s, 2 * 3600);
-    r.clock.advance_s(2 * 3600 - 1);
-    r.helper.tick();
-    assert_eq!(r.sec.node(b).unwrap().aces.len(), 1);
-    r.clock.advance_s(2);
+    // Forge stays reachable (a verified poll before every tick), so only the cap can end the grant.
+    let mut elapsed = 0;
+    while elapsed < 2 * 3600 - 60 {
+        r.clock.advance_s(60);
+        elapsed += 60;
+        assert!(r.helper.poll_once());
+        r.helper.tick();
+    }
+    assert_eq!(
+        r.sec.node(b).unwrap().aces.len(),
+        1,
+        "still active just before the cap"
+    );
+    r.clock.advance_s(61);
+    assert!(r.helper.poll_once());
     r.helper.tick();
     assert!(r.sec.node(b).unwrap().aces.is_empty());
+    assert_eq!(
+        r.helper.grant("G2").unwrap().revoke_trigger.as_deref(),
+        Some("expired"),
+        "ended by the cap, not by the unreachable-Forge rule"
+    );
 }
 
 #[test]
