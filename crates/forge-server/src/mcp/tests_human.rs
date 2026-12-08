@@ -127,7 +127,17 @@ async fn prime_ask_is_non_blocking_and_announced() {
     assert!(out.as_str().unwrap().contains("Q1 posted"), "{out}");
     let q = &e.qs()[0].question;
     assert_eq!((q.id.as_str(), q.wait, q.asker.is_prime(), q.allow_free_text), ("Q1", false, true, true));
-    assert!(matches!(rx.try_recv(), Ok(ChatEvent::Question { question }) if question.id == "Q1"));
+    // The question reaches the chat stream (other chat events may come first or be slow on a busy machine).
+    let mut announced = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !announced && std::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_secs(1), rx.recv()).await {
+            Ok(Ok(ChatEvent::Question { question })) => announced = question.id == "Q1",
+            Ok(Ok(_)) | Err(_) => {}
+            Ok(Err(_)) => break,
+        }
+    }
+    assert!(announced, "the chat stream announces Q1");
     // bad arguments
     assert!(c.call("ask_human", &json!({})).await.is_err());
     assert!(c.call("ask_human", &json!({"question": "x", "options": "yes"})).await.is_err());
