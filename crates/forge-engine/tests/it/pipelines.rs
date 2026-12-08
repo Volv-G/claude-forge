@@ -1187,7 +1187,7 @@ output_values:
 const TRICKLE: &str = r#"
 name: trickle
 nodes:
-  slow: { task: { shell: bash, script: "echo first; sleep 4; echo second" } }
+  slow: { task: { shell: bash, script: "echo $((4000+2)); sleep 4; echo $((5000+5))" } }
 "#;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1198,14 +1198,14 @@ async fn task_output_reaches_the_log_while_the_task_runs() {
     for _ in 0..60 {
         let running = engine.get_run(&id).unwrap().executions.get("slow#1").is_some_and(|e| e.status == ExecStatus::Running);
         let text = engine.read_log(&id, "slow#1").map(|l| serde_json::to_string(&l).unwrap()).unwrap_or_default();
-        if text.contains("first") && !text.contains("second") {
+        if text.contains("\"text\":\"4002\"") && !text.contains("\"text\":\"5005\"") {
             seen_early = running;
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(seen_early, "the first line was not in the log while the task still ran");
+    assert!(seen_early, "the first output line was not in the log while the task still ran");
     let run = wait(&engine, &id).await;
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
-    assert!(serde_json::to_string(&engine.read_log(&id, "slow#1").unwrap()).unwrap().contains("second"));
+    assert!(serde_json::to_string(&engine.read_log(&id, "slow#1").unwrap()).unwrap().contains("\"text\":\"5005\""));
 }
