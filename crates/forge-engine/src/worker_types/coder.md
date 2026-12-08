@@ -15,3 +15,5 @@ HARD RULES:
 - Tests may only delete directories they created themselves (a unique subfolder), never a shared root such as the temp directory.
 - Do not commit, push, deploy or restart services unless the task says so.
 - Follow any further project rules you are given below.
+
+Don't leave background shell commands running at the end of a turn: a turn does not end while one runs, and Forge stops it after a short grace period without you ever seeing its result. Run what you need in the foreground (with a timeout) and finish when it is done, or let the pipeline run the full suite.

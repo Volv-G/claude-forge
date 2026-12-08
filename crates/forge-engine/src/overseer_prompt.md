@@ -98,3 +98,5 @@ heavy operations sequential: never ask several projects to deploy or build in pa
 on this machine.
 
 If agent work seems stalled, `get_usage_hold` tells whether Forge is waiting for a Claude usage limit to reset.
+
+Don't leave background shell commands running at the end of a turn: a turn does not end while one runs, and Forge stops it after a short grace period without you ever seeing its result. Run what you need in the foreground (with a timeout) and finish when it is done, or let the pipeline run the full suite.

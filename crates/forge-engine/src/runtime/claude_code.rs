@@ -27,7 +27,13 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 pub struct ClaudeCodeRuntime {
     bin: PathBuf,
     strip_api_key: bool,
+    /// How long the process may live on after the final `result` event before the turn is
+    /// ended and its process tree killed (a background shell keeps Claude Code alive).
+    exit_grace: std::time::Duration,
 }
+
+/// Default grace period after the final `result` event; `FORGE_RESULT_EXIT_GRACE_SECS` overrides it.
+const DEFAULT_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Environment variables set by a parent Claude Code session that must not
 /// leak into child sessions (they would make the child think it is nested).
@@ -43,7 +49,19 @@ fn is_parent_session_var(key: &str) -> bool {
 
 impl ClaudeCodeRuntime {
     pub fn new(bin: PathBuf, strip_api_key: bool) -> Self {
-        ClaudeCodeRuntime { bin, strip_api_key }
+        let exit_grace = std::env::var("FORGE_RESULT_EXIT_GRACE_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|s| s.is_finite() && *s >= 0.0)
+            .map(std::time::Duration::from_secs_f64)
+            .unwrap_or(DEFAULT_EXIT_GRACE);
+        ClaudeCodeRuntime { bin, strip_api_key, exit_grace }
+    }
+
+    /// Set the grace period after the final `result` event (see `exit_grace`).
+    pub fn with_exit_grace(mut self, grace: std::time::Duration) -> Self {
+        self.exit_grace = grace;
+        self
     }
 
     pub fn bin(&self) -> &Path {
@@ -344,6 +362,9 @@ impl AgentRuntime for ClaudeCodeRuntime {
             // The usage limit the last result amounts to, if any.
             let mut limit: Option<UsageLimit> = None;
             let local = crate::util::time::local_tz();
+            // Background shell commands the stream reported, and when the process must have exited by.
+            let mut background: Vec<String> = Vec::new();
+            let mut exit_deadline: Option<tokio::time::Instant> = None;
 
             loop {
                 // NB: `buf` is only cleared after a complete line was consumed:
@@ -356,6 +377,23 @@ impl AgentRuntime for ClaudeCodeRuntime {
                         let _ = child.wait().await;
                         sink.update_agent(|a| a.accepts_input = false);
                         return Err(AgentError::Cancelled);
+                    }
+                    _ = tokio::time::sleep_until(exit_deadline.unwrap_or_else(tokio::time::Instant::now)), if exit_deadline.is_some() => {
+                        // The turn is over but the process lives on: a background command it started keeps it
+                        // alive. Stop the tree and finish the turn with its result.
+                        let named = if background.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", background.join("; "))
+                        };
+                        sink.log(LogBody::System {
+                            text: format!(
+                                "the agent process was still running {}s after its final result, probably because of background commands{named}; they were stopped and the turn ends with its result",
+                                self.exit_grace.as_secs_f64()
+                            ),
+                        });
+                        group.kill().await;
+                        break;
                     }
                     msg = input.recv(), if input_open && stdin.is_some() => {
                         match msg {
@@ -444,6 +482,14 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                             }
                                         }
                                         Some("tool_use") | Some("server_tool_use") => {
+                                            if b.pointer("/input/run_in_background").and_then(Value::as_bool) == Some(true) {
+                                                let what = b
+                                                    .pointer("/input/description")
+                                                    .or_else(|| b.pointer("/input/command"))
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or("background command");
+                                                background.push(truncate(what, 120));
+                                            }
                                             sink.log(LogBody::ToolUse {
                                                 id: b.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
                                                 name: b.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
@@ -510,6 +556,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     a.num_turns = turns;
                                 });
                                 last_result = Some(r);
+                                exit_deadline = Some(tokio::time::Instant::now() + self.exit_grace);
                                 // The turn is over. Close stdin so the session ends.
                                 // Claude Code folds follow-ups sent mid-turn into the
                                 // running turn (so results != messages), and still

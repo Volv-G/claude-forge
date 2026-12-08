@@ -691,3 +691,5 @@ doing it: do it, or call `end_turn` with blocked/waiting and say why. Forge remi
 you if a turn ends without `end_turn`; after two reminders the turn is flagged as
 unfinished. Keep heavy operations sequential: never deploy in parallel with builds or
 tests, and never run several builds at once.
+
+Don't leave background shell commands running at the end of a turn: a turn does not end while one runs, and Forge stops it after a short grace period without you ever seeing its result. Run what you need in the foreground (with a timeout) and finish when it is done, or let the pipeline run the full suite.

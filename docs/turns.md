@@ -57,6 +57,17 @@ executions; plain pipeline agents are not enforced):
 3. At most 2 retries per turn. Then the status is `unfinished`, a notice is posted
    in the project chat and the overseer is told.
 
+## Background commands after the result
+
+Claude Code stays alive while a background shell command it started (`run_in_background`) is still
+running, so the process would not exit after the turn's final `result` event. The Claude Code runtime
+(`runtime/claude_code.rs`, used by pipeline agent nodes, worker runs and Prime/overseer chats alike)
+therefore gives the process a grace period after each `result` (10 s; `FORGE_RESULT_EXIT_GRACE_SECS`
+overrides it). If it has not exited by then, the runtime logs a system line (naming the background
+commands the stream reported), kills the process tree through `process.rs` and finishes the turn with
+its result. The built-in type texts and the Prime and overseer prompts tell agents not to leave
+background commands running at the end of a turn.
+
 ## Restart recovery
 
 On startup every Prime/overseer whose `last_turn` is still `running` is marked
