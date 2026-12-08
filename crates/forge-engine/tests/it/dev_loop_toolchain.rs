@@ -36,32 +36,17 @@ impl AgentRuntime for FakeAgents {
     fn describe(&self) -> String {
         "fake-agents".into()
     }
-    fn run<'a>(
-        &'a self,
-        req: AgentRequest,
-        _io: AgentIo,
-    ) -> BoxFuture<'a, Result<AgentResult, AgentError>> {
+    fn run<'a>(&'a self, req: AgentRequest, _io: AgentIo) -> BoxFuture<'a, Result<AgentResult, AgentError>> {
         Box::pin(async move {
             self.prompts.lock().unwrap().push(req.prompt.clone());
-            let structured = if req
-                .prompt
-                .contains("Review the current uncommitted changes")
-                || req.prompt.contains("Review the designer's latest design")
-            {
+            let structured = if req.prompt.contains("Review the current uncommitted changes") || req.prompt.contains("Review the designer's latest design") {
                 Some(json!({ "approved": true, "comments": "fine" }))
             } else if req.prompt.contains(PICKER) {
                 Some(json!({ "command": "exit 0" }))
             } else {
                 None
             };
-            Ok(AgentResult {
-                session_id: Some("s".into()),
-                subtype: "success".into(),
-                result: Some("done".into()),
-                structured_output: structured,
-                num_turns: 1,
-                ..Default::default()
-            })
+            Ok(AgentResult { session_id: Some("s".into()), subtype: "success".into(), result: Some("done".into()), structured_output: structured, num_turns: 1, ..Default::default() })
         })
     }
 }
@@ -74,14 +59,8 @@ struct Fx {
 }
 
 fn fixture(tag: &str, toolchain: Value) -> Fx {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = Root(std::env::temp_dir().join(format!(
-        "forge-test-devtc-{tag}-{}-{nanos}",
-        std::process::id()
-    )));
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = Root(std::env::temp_dir().join(format!("forge-test-devtc-{tag}-{}-{nanos}", std::process::id())));
     let ws = root.0.join("ws");
     std::fs::create_dir_all(&ws).unwrap();
     let engine = Engine::new(EngineConfig {
@@ -99,37 +78,15 @@ fn fixture(tag: &str, toolchain: Value) -> Fx {
     let fake = Arc::new(FakeAgents::default());
     engine.register_runtime("claude-code", fake.clone());
     engine.projects().create("Demo", None, &ws, None).unwrap();
-    engine
-        .patch_project(
-            "demo",
-            ProjectPatch {
-                toolchain: Some(toolchain),
-                ..Default::default()
-            },
-            false,
-        )
-        .unwrap();
-    Fx {
-        engine,
-        fake,
-        ws,
-        _root: root,
-    }
+    engine.patch_project("demo", ProjectPatch { toolchain: Some(toolchain), ..Default::default() }, false).unwrap();
+    Fx { engine, fake, ws, _root: root }
 }
 
 async fn run(fx: &Fx, pipeline: &str, arguments: Value) -> Run {
-    let req = StartRunRequest {
-        pipeline: Some(pipeline.into()),
-        project: Some("demo".into()),
-        arguments: arguments.as_object().cloned().unwrap_or_default(),
-        ..Default::default()
-    };
+    let req = StartRunRequest { pipeline: Some(pipeline.into()), project: Some("demo".into()), arguments: arguments.as_object().cloned().unwrap_or_default(), ..Default::default() };
     let id = match fx.engine.start_run(req) {
         Ok(r) => r.id,
-        Err(EngineError::Invalid {
-            message,
-            diagnostics,
-        }) => panic!("start failed: {message}: {diagnostics:?}"),
+        Err(EngineError::Invalid { message, diagnostics }) => panic!("start failed: {message}: {diagnostics:?}"),
         Err(e) => panic!("start failed: {e}"),
     };
     for _ in 0..1200 {
@@ -139,10 +96,7 @@ async fn run(fx: &Fx, pipeline: &str, arguments: Value) -> Run {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!(
-        "run timed out: {}",
-        serde_json::to_string_pretty(&fx.engine.get_run(&id).unwrap().executions).unwrap()
-    );
+    panic!("run timed out: {}", serde_json::to_string_pretty(&fx.engine.get_run(&id).unwrap().executions).unwrap());
 }
 
 fn dump(run: &Run) -> String {
@@ -150,76 +104,30 @@ fn dump(run: &Run) -> String {
 }
 
 fn statuses(run: &Run, node: &str) -> Vec<ExecStatus> {
-    run.executions
-        .values()
-        .filter(|e| e.node_id == node)
-        .map(|e| e.status)
-        .collect()
+    run.executions.values().filter(|e| e.node_id == node).map(|e| e.status).collect()
 }
 
 fn coder_prompts(fx: &Fx) -> Vec<String> {
-    fx.fake
-        .prompts
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|p| p.starts_with("Task:"))
-        .cloned()
-        .collect()
+    fx.fake.prompts.lock().unwrap().iter().filter(|p| p.starts_with("Task:")).cloned().collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_test_command_comes_from_settings_without_the_picker() {
-    let fx = fixture(
-        "settings",
-        json!({"commands": {"test": "exit 0", "typecheck": "make quick", "format": "make fmt"}}),
-    );
+    let fx = fixture("settings", json!({"commands": {"test": "exit 0", "typecheck": "make quick", "format": "make fmt"}}));
     let r = run(&fx, "dev-loop", json!({"task": "fix it"})).await;
     assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
     assert_eq!(r.outputs["rounds"], json!(1));
     // The picker never ran; no build or lint: the build step is skipped.
-    assert!(
-        statuses(&r, "find_cmd")
-            .iter()
-            .all(|s| *s == ExecStatus::Skipped),
-        "{}",
-        dump(&r)
-    );
-    assert!(!fx
-        .fake
-        .prompts
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|p| p.contains(PICKER)));
-    assert!(
-        r.outputs["build"]
-            .as_str()
-            .unwrap()
-            .starts_with("no build or lint command; skipped"),
-        "{}",
-        dump(&r)
-    );
+    assert!(statuses(&r, "find_cmd").iter().all(|s| *s == ExecStatus::Skipped), "{}", dump(&r));
+    assert!(!fx.fake.prompts.lock().unwrap().iter().any(|p| p.contains(PICKER)));
+    assert!(r.outputs["build"].as_str().unwrap().starts_with("no build or lint command; skipped"), "{}", dump(&r));
     // The coder is told the test command, the fast check and the formatter.
     let p = coder_prompts(&fx).remove(0);
-    assert!(
-        p.contains("tests are run with: exit 0")
-            && p.contains("need one (`make quick`)")
-            && p.contains("run the formatter: `make fmt`"),
-        "{p}"
-    );
+    assert!(p.contains("tests are run with: exit 0") && p.contains("need one (`make quick`)") && p.contains("run the formatter: `make fmt`"), "{p}");
     // An explicit input still wins over the settings.
-    let r = run(
-        &fx,
-        "dev-loop",
-        json!({"task": "fix it", "test_command": "true"}),
-    )
-    .await;
+    let r = run(&fx, "dev-loop", json!({"task": "fix it", "test_command": "true"})).await;
     assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
-    assert!(coder_prompts(&fx)
-        .last()
-        .unwrap()
-        .contains("tests are run with: true"));
+    assert!(coder_prompts(&fx).last().unwrap().contains("tests are run with: true"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -227,11 +135,7 @@ async fn without_any_command_the_picker_runs_as_before() {
     let fx = fixture("picker", json!({}));
     let r = run(&fx, "dev-loop", json!({"task": "fix it"})).await;
     assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
-    assert!(
-        statuses(&r, "find_cmd").contains(&ExecStatus::Succeeded),
-        "{}",
-        dump(&r)
-    );
+    assert!(statuses(&r, "find_cmd").contains(&ExecStatus::Succeeded), "{}", dump(&r));
     // Nothing detected in an empty workspace: today's fallback wording.
     assert!(coder_prompts(&fx)[0].contains("for example `cargo check -p <crate>`"));
 }
@@ -239,70 +143,27 @@ async fn without_any_command_the_picker_runs_as_before() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_lint_without_a_build_loops_back_as_a_build_failure() {
     // Lint fails the first time and passes afterwards; no build command at all.
-    let fx = fixture(
-        "lint",
-        json!({"commands": {"test": "exit 0", "build": "", "lint": "if [ -f lint-ok ]; then exit 0; fi; touch lint-ok; echo bad style; exit 3"}}),
-    );
+    let fx = fixture("lint", json!({"commands": {"test": "exit 0", "build": "", "lint": "if [ -f lint-ok ]; then exit 0; fi; touch lint-ok; echo bad style; exit 3"}}));
     let r = run(&fx, "dev-loop", json!({"task": "fix it"})).await;
     assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
     assert_eq!(r.outputs["rounds"], json!(2), "{}", dump(&r));
-    assert_eq!(
-        r.executions["work#2"].outputs["source"],
-        json!("build"),
-        "{}",
-        dump(&r)
-    );
+    assert_eq!(r.executions["work#2"].outputs["source"], json!("build"), "{}", dump(&r));
     let second = coder_prompts(&fx).remove(1);
-    assert!(
-        second.contains("lint exit code 3") && second.contains("bad style"),
-        "{second}"
-    );
-    assert!(
-        r.outputs["build"]
-            .as_str()
-            .unwrap()
-            .starts_with("lint passed"),
-        "{}",
-        dump(&r)
-    );
+    assert!(second.contains("lint exit code 3") && second.contains("bad style"), "{second}");
+    assert!(r.outputs["build"].as_str().unwrap().starts_with("lint passed"), "{}", dump(&r));
     assert!(fx.ws.join("lint-ok").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn build_then_lint_and_the_detected_build() {
     // A cargo workspace: the build is detected and wrapped; the wrapper `true` stands in for building.
-    let fx = fixture(
-        "detect",
-        json!({"commands": {"test": "exit 0", "lint": "echo linted"}, "test_wrapper": "true {{ command }}"}),
-    );
+    let fx = fixture("detect", json!({"commands": {"test": "exit 0", "lint": "echo linted"}, "test_wrapper": "true {{ command }}"}));
     std::fs::write(fx.ws.join("Cargo.toml"), "[workspace]\n").unwrap();
     let r = run(&fx, "dev-loop", json!({"task": "fix it"})).await;
     assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
-    assert!(
-        r.outputs["build"]
-            .as_str()
-            .unwrap()
-            .starts_with("build and lint passed"),
-        "{}",
-        dump(&r)
-    );
-    let log: Vec<String> = fx
-        .engine
-        .read_log(&r.id, "root")
-        .unwrap()
-        .into_iter()
-        .filter_map(|e| {
-            serde_json::to_value(&e.body).ok()?["text"]
-                .as_str()
-                .map(String::from)
-        })
-        .collect();
-    assert!(
-        log.iter().any(|l| l.contains(
-            "build = `true 'cargo build --workspace --tests'` (detected: cargo, wrapped)"
-        )),
-        "{log:?}"
-    );
+    assert!(r.outputs["build"].as_str().unwrap().starts_with("build and lint passed"), "{}", dump(&r));
+    let log: Vec<String> = fx.engine.read_log(&r.id, "root").unwrap().into_iter().filter_map(|e| serde_json::to_value(&e.body).ok()?["text"].as_str().map(String::from)).collect();
+    assert!(log.iter().any(|l| l.contains("build = `true 'cargo build --workspace --tests'` (detected: cargo, wrapped)")), "{log:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -313,40 +174,13 @@ async fn feature_passes_the_toolchain_to_its_dev_loop_child() {
     a.insert("doc_path".into(), json!("docs/dark-mode.md"));
     let r = run(&fx, "feature", Value::Object(a)).await;
     assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
-    let dev = r
-        .executions
-        .values()
-        .find(|e| e.node_id == "dev")
-        .and_then(|e| e.subrun.clone())
-        .expect("dev sub-run");
+    let dev = r.executions.values().find(|e| e.node_id == "dev").and_then(|e| e.subrun.clone()).expect("dev sub-run");
     let child = fx.engine.get_run(&dev.run_id).unwrap();
     assert_eq!(child.pipeline_source.as_deref(), Some("builtin/dev-loop"));
-    assert!(
-        statuses(&child, "find_cmd")
-            .iter()
-            .all(|s| *s == ExecStatus::Skipped),
-        "{}",
-        dump(&child)
-    );
-    assert!(coder_prompts(&fx)
-        .iter()
-        .any(|p| p.contains("tests are run with: exit 0")));
-    let log: Vec<String> = fx
-        .engine
-        .read_log(&child.id, "root")
-        .unwrap()
-        .into_iter()
-        .filter_map(|e| {
-            serde_json::to_value(&e.body).ok()?["text"]
-                .as_str()
-                .map(String::from)
-        })
-        .collect();
-    assert!(
-        log.iter()
-            .any(|l| l.starts_with("toolchain: ") && l.contains("test = `exit 0` (setting)")),
-        "{log:?}"
-    );
+    assert!(statuses(&child, "find_cmd").iter().all(|s| *s == ExecStatus::Skipped), "{}", dump(&child));
+    assert!(coder_prompts(&fx).iter().any(|p| p.contains("tests are run with: exit 0")));
+    let log: Vec<String> = fx.engine.read_log(&child.id, "root").unwrap().into_iter().filter_map(|e| serde_json::to_value(&e.body).ok()?["text"].as_str().map(String::from)).collect();
+    assert!(log.iter().any(|l| l.starts_with("toolchain: ") && l.contains("test = `exit 0` (setting)")), "{log:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -430,68 +264,34 @@ async fn the_full_test_command_input_wins_over_the_setting() {
 }
 
 fn tests_exec(r: &Run) -> forge_engine::Execution {
-    let mut all: Vec<_> = r
-        .executions
-        .values()
-        .filter(|e| e.node_id == "tests" && e.status != ExecStatus::Skipped)
-        .cloned()
-        .collect();
+    let mut all: Vec<_> = r.executions.values().filter(|e| e.node_id == "tests" && e.status != ExecStatus::Skipped).cloned().collect();
     all.sort_by_key(|e| e.activation);
     all.remove(0)
 }
 
-fn log_text(fx: &Fx, r: &Run, exec: &str) -> String {
-    fx.engine
-        .read_log(&r.id, exec)
-        .unwrap()
-        .iter()
-        .map(|e| serde_json::to_string(e).unwrap())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tests_step_streams_its_output_and_reports_the_tail_with_tee() {
-    let fx = fixture(
-        "tee-pass",
-        json!({"commands": {"test": "echo first-line; echo to-stderr >&2; echo last-line"}}),
-    );
+    let fx = fixture("tee-pass", json!({"commands": {"test": "echo first-line; echo to-stderr >&2; echo last-line"}}));
     let r = run(&fx, "dev-loop", json!({"task": "fix it"})).await;
     assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
     let t = tests_exec(&r);
     assert_eq!(t.outputs["passed"], json!(true));
     let report = t.outputs["report"].as_str().unwrap();
-    assert!(
-        report.starts_with("exit code 0; last lines of output:"),
-        "{report}"
-    );
-    assert!(
-        report.contains("first-line")
-            && report.contains("to-stderr")
-            && report.contains("last-line"),
-        "{report}"
-    );
-    // The output is in the step's log itself (live), once.
-    let log = log_text(&fx, &r, &t.id);
+    assert!(report.starts_with("exit code 0; last lines of output:"), "{report}");
+    assert!(report.contains("first-line") && report.contains("to-stderr") && report.contains("last-line"), "{report}");
+    // The output is in the step's own log (live), once.
+    let log: String = fx.engine.read_log(&r.id, &t.id).unwrap().iter().map(|e| serde_json::to_string(e).unwrap()).collect();
     assert_eq!(log.matches("first-line").count(), 1, "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_tests_command_keeps_its_exit_code_through_tee() {
-    let fx = fixture(
-        "tee-fail",
-        json!({"commands": {"test": "echo before; echo boom >&2; exit 3"}}),
-    );
+    let fx = fixture("tee-fail", json!({"commands": {"test": "echo before; echo boom >&2; exit 3"}}));
     let r = run(&fx, "dev-loop", json!({"task": "fix it"})).await;
     assert_ne!(r.outputs.get("done"), Some(&json!(true)), "{}", dump(&r));
     let t = tests_exec(&r);
     assert_eq!(t.outputs["passed"], json!(false), "{}", dump(&r));
     assert_eq!(t.outputs["exit_code"], json!(3));
     let report = t.outputs["report"].as_str().unwrap();
-    assert!(
-        report.starts_with("exit code 3; last lines of output:")
-            && report.contains("before")
-            && report.contains("boom"),
-        "{report}"
-    );
+    assert!(report.starts_with("exit code 3; last lines of output:") && report.contains("before") && report.contains("boom"), "{report}");
 }

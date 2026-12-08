@@ -1,17 +1,13 @@
 //! End-to-end engine tests with deterministic nodes only (they need `bash`,
 //! which on Windows means Git Bash). Graph model v2: see docs/graph-model.md.
 
-use forge_engine::{
-    Engine, EngineConfig, EngineError, ExecStatus, Run, RunEvent, RunStatus, StartRunRequest,
-};
+use forge_engine::{Engine, EngineConfig, EngineError, ExecStatus, Run, RunEvent, RunStatus, StartRunRequest};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::time::Duration;
 
 fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
 fn engine(tag: &str) -> Engine {
@@ -58,43 +54,22 @@ async fn wait(engine: &Engine, id: &str) -> Run {
 fn start(engine: &Engine, req: StartRunRequest) -> String {
     match engine.start_run(req) {
         Ok(r) => r.id,
-        Err(EngineError::Invalid {
-            message,
-            diagnostics,
-        }) => panic!("start failed: {message}: {diagnostics:?}"),
+        Err(EngineError::Invalid { message, diagnostics }) => panic!("start failed: {message}: {diagnostics:?}"),
         Err(e) => panic!("start failed: {e}"),
     }
 }
 
 fn args(pairs: &[(&str, Value)]) -> Map<String, Value> {
-    pairs
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.clone()))
-        .collect()
+    pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
 }
 
 async fn run_yaml(engine: &Engine, yaml: &str, arguments: Map<String, Value>) -> Run {
-    let id = start(
-        engine,
-        StartRunRequest {
-            yaml: Some(yaml.into()),
-            arguments,
-            ..Default::default()
-        },
-    );
+    let id = start(engine, StartRunRequest { yaml: Some(yaml.into()), arguments, ..Default::default() });
     wait(engine, &id).await
 }
 
 fn status(run: &Run, id: &str) -> ExecStatus {
-    run.executions
-        .get(id)
-        .unwrap_or_else(|| {
-            panic!(
-                "no execution {id}: {:?}",
-                run.executions.keys().collect::<Vec<_>>()
-            )
-        })
-        .status
+    run.executions.get(id).unwrap_or_else(|| panic!("no execution {id}: {:?}", run.executions.keys().collect::<Vec<_>>())).status
 }
 
 fn dump(run: &Run) -> String {
@@ -104,33 +79,13 @@ fn dump(run: &Run) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn hello_tasks_converges() {
     let engine = engine("hello");
-    let id = start(
-        &engine,
-        StartRunRequest {
-            pipeline: Some("hello-tasks".into()),
-            ..Default::default()
-        },
-    );
+    let id = start(&engine, StartRunRequest { pipeline: Some("hello-tasks".into()), ..Default::default() });
     let run = wait(&engine, &id).await;
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
     // The cycle converged on iteration `target` (3).
     assert_eq!(run.outputs["iterations"], json!(3));
-    assert!(
-        run.outputs["message"]
-            .as_str()
-            .unwrap()
-            .contains("HELLO WORLD"),
-        "{}",
-        run.outputs
-    );
-    assert!(
-        run.outputs["message"]
-            .as_str()
-            .unwrap()
-            .contains("3 iterations"),
-        "{}",
-        run.outputs
-    );
+    assert!(run.outputs["message"].as_str().unwrap().contains("HELLO WORLD"), "{}", run.outputs);
+    assert!(run.outputs["message"].as_str().unwrap().contains("3 iterations"), "{}", run.outputs);
     assert_eq!(status(&run, "work#3"), ExecStatus::Succeeded);
     assert!(!run.executions.contains_key("work#4"), "{}", dump(&run));
     // if: false -> negative carries true (retry runs), true -> negative skipped (retry skipped).
@@ -151,18 +106,10 @@ async fn hello_tasks_converges() {
     // Component, JSON path wiring, ordering edge.
     assert_eq!(run.executions["lint#1"].outputs["passed"], json!(true));
     assert_eq!(run.executions["greet#1"].outputs["info"]["words"], json!(2));
-    assert_eq!(
-        run.executions["celebrate#3"].inputs["shout"],
-        json!("HELLO WORLD")
-    );
+    assert_eq!(run.executions["celebrate#3"].inputs["shout"], json!("HELLO WORLD"));
     // The previous round's value is visible to the next one.
     let log = engine.read_log(&id, "step#2").unwrap();
-    assert!(
-        log.iter().any(|e| serde_json::to_string(e)
-            .unwrap()
-            .contains("iteration 1: not yet")),
-        "{log:?}"
-    );
+    assert!(log.iter().any(|e| serde_json::to_string(e).unwrap().contains("iteration 1: not yet")), "{log:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -170,40 +117,16 @@ async fn any_guard_fails_the_run() {
     let engine = engine("guard");
     let id = start(
         &engine,
-        StartRunRequest {
-            pipeline: Some("hello-tasks".into()),
-            arguments: args(&[("target", json!(99))]),
-            ..Default::default()
-        },
+        StartRunRequest { pipeline: Some("hello-tasks".into()), arguments: args(&[("target", json!(99))]), ..Default::default() },
     );
     let run = wait(&engine, &id).await;
     assert_eq!(run.status, RunStatus::Failed, "{}", dump(&run));
     assert_eq!(status(&run, "work#6"), ExecStatus::Failed);
-    assert!(run.executions["work#6"]
-        .error
-        .as_deref()
-        .unwrap()
-        .contains("max_activations"));
-    assert!(
-        run.error.as_deref().unwrap().contains("work#6"),
-        "{:?}",
-        run.error
-    );
-    assert!(
-        !run.executions
-            .values()
-            .any(|e| e.node_id == "celebrate" && e.status == ExecStatus::Succeeded),
-        "{}",
-        dump(&run)
-    );
+    assert!(run.executions["work#6"].error.as_deref().unwrap().contains("max_activations"));
+    assert!(run.error.as_deref().unwrap().contains("work#6"), "{:?}", run.error);
+    assert!(!run.executions.values().any(|e| e.node_id == "celebrate" && e.status == ExecStatus::Succeeded), "{}", dump(&run));
     // The failed activation's outputs are skipped, so nothing downstream runs for it.
-    assert!(
-        run.executions
-            .get("step#6")
-            .is_none_or(|e| e.status == ExecStatus::Skipped),
-        "{}",
-        dump(&run)
-    );
+    assert!(run.executions.get("step#6").is_none_or(|e| e.status == ExecStatus::Skipped), "{}", dump(&run));
 }
 
 const EXHAUSTED: &str = r#"
@@ -273,11 +196,7 @@ async fn if_primary_negative_skip_propagation_and_defaults() {
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
     assert_eq!(status(&run, "yes#1"), ExecStatus::Succeeded);
     assert_eq!(status(&run, "no#1"), ExecStatus::Skipped);
-    assert!(run.executions["no#1"]
-        .skip_reason
-        .as_deref()
-        .unwrap()
-        .contains("enabled"));
+    assert!(run.executions["no#1"].skip_reason.as_deref().unwrap().contains("enabled"));
     assert_eq!(run.executions["no#1"].outputs, json!({"enabled": false}));
     // Required input wired to a skipped output: skipped (propagation).
     assert_eq!(status(&run, "after_no#1"), ExecStatus::Skipped);
@@ -337,18 +256,8 @@ async fn join_never_mixes_iterations() {
     assert_eq!(run.outputs["rounds"], json!(3));
     for k in 1..=3 {
         let e = &run.executions[&format!("join#{k}")];
-        assert_eq!(
-            e.inputs["a"],
-            json!(format!("n={k}")),
-            "join#{k}: {}",
-            dump(&run)
-        );
-        assert_eq!(
-            e.inputs["b"],
-            json!(format!("n={k}")),
-            "join#{k}: {}",
-            dump(&run)
-        );
+        assert_eq!(e.inputs["a"], json!(format!("n={k}")), "join#{k}: {}", dump(&run));
+        assert_eq!(e.inputs["b"], json!(format!("n={k}")), "join#{k}: {}", dump(&run));
     }
     assert!(!run.executions.contains_key("join#4"), "{}", dump(&run));
 }
@@ -395,31 +304,16 @@ async fn examples_validate() {
 async fn validation_errors_are_precise() {
     let engine = engine("invalid");
     let msgs = |yaml: &str| -> Vec<String> {
-        match engine.start_run(StartRunRequest {
-            yaml: Some(yaml.into()),
-            ..Default::default()
-        }) {
-            Err(EngineError::Invalid { diagnostics, .. }) if !diagnostics.is_empty() => {
-                diagnostics.into_iter().map(|d| d.message).collect()
-            }
+        match engine.start_run(StartRunRequest { yaml: Some(yaml.into()), ..Default::default() }) {
+            Err(EngineError::Invalid { diagnostics, .. }) if !diagnostics.is_empty() => diagnostics.into_iter().map(|d| d.message).collect(),
             Err(EngineError::Invalid { message, .. }) => vec![message],
-            other => panic!(
-                "expected an invalid pipeline, got {:?}",
-                other.map(|r| r.id)
-            ),
+            other => panic!("expected an invalid pipeline, got {:?}", other.map(|r| r.id)),
         }
     };
     let m = msgs("nodes:\n  a: { task: { script: x }, inputs: { v: b.stdout } }\n  b: { task: { script: x }, inputs: { v: a.stdout } }\n");
-    assert!(
-        m.iter().any(|m| m.contains("cycle without an `any` node")),
-        "{m:?}"
-    );
+    assert!(m.iter().any(|m| m.contains("cycle without an `any` node")), "{m:?}");
     let m = msgs("nodes:\n  a: { task: { script: x } }\n  b: { task: { script: x }, inputs: { v: a.nothing } }\n");
-    assert!(
-        m.iter()
-            .any(|m| m.contains("node `a` has no output `nothing`")),
-        "{m:?}"
-    );
+    assert!(m.iter().any(|m| m.contains("node `a` has no output `nothing`")), "{m:?}");
     let m = msgs("nodes:\n  a: { task: { script: x } }\n  b: { task: { script: \"echo {{ nodes.a.outputs.stdout }}\" } }\n");
     assert!(m.iter().any(|m| m.contains("`nodes.*` is gone")), "{m:?}");
     let m = msgs("nodes:\n  a: { task: { script: x }, inputs: { v: zzz.out } }\n");
@@ -446,22 +340,10 @@ nodes:
 #[tokio::test(flavor = "multi_thread")]
 async fn cancel_kills_running_task() {
     let engine = engine("cancel");
-    let id = start(
-        &engine,
-        StartRunRequest {
-            yaml: Some(SLOW.into()),
-            ..Default::default()
-        },
-    );
+    let id = start(&engine, StartRunRequest { yaml: Some(SLOW.into()), ..Default::default() });
     // Wait until the task is running.
     for _ in 0..100 {
-        if engine
-            .get_run(&id)
-            .unwrap()
-            .executions
-            .get("sleepy#1")
-            .is_some_and(|e| e.status == ExecStatus::Running)
-        {
+        if engine.get_run(&id).unwrap().executions.get("sleepy#1").is_some_and(|e| e.status == ExecStatus::Running) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -470,11 +352,7 @@ async fn cancel_kills_running_task() {
     let t0 = std::time::Instant::now();
     engine.cancel_run(&id, "test").unwrap();
     let run = wait(&engine, &id).await;
-    assert!(
-        t0.elapsed() < Duration::from_secs(15),
-        "cancel took {:?}",
-        t0.elapsed()
-    );
+    assert!(t0.elapsed() < Duration::from_secs(15), "cancel took {:?}", t0.elapsed());
     assert_eq!(run.status, RunStatus::Cancelled);
     assert_eq!(status(&run, "sleepy#1"), ExecStatus::Cancelled);
     assert!(!run.executions.contains_key("after#1"), "{}", dump(&run));
@@ -490,21 +368,9 @@ nodes:
 #[tokio::test(flavor = "multi_thread")]
 async fn pause_holds_new_nodes() {
     let engine = engine("pause");
-    let id = start(
-        &engine,
-        StartRunRequest {
-            yaml: Some(PAUSABLE.into()),
-            ..Default::default()
-        },
-    );
+    let id = start(&engine, StartRunRequest { yaml: Some(PAUSABLE.into()), ..Default::default() });
     for _ in 0..200 {
-        if engine
-            .get_run(&id)
-            .unwrap()
-            .executions
-            .get("a#1")
-            .is_some_and(|e| e.status == ExecStatus::Running)
-        {
+        if engine.get_run(&id).unwrap().executions.get("a#1").is_some_and(|e| e.status == ExecStatus::Running) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -512,10 +378,7 @@ async fn pause_holds_new_nodes() {
     engine.set_paused(&id, true, "test").unwrap();
     // `a` (already running) finishes; `b` must not start.
     for _ in 0..200 {
-        if engine.get_run(&id).unwrap().executions["a#1"]
-            .status
-            .is_terminal()
-        {
+        if engine.get_run(&id).unwrap().executions["a#1"].status.is_terminal() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -523,10 +386,7 @@ async fn pause_holds_new_nodes() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let run = engine.get_run(&id).unwrap();
     assert_eq!(status(&run, "a#1"), ExecStatus::Succeeded);
-    assert!(
-        !run.executions.contains_key("b#1"),
-        "b must not start while paused"
-    );
+    assert!(!run.executions.contains_key("b#1"), "b must not start while paused");
     assert_eq!(run.status, RunStatus::Running);
     engine.set_paused(&id, false, "test").unwrap();
     let run = wait(&engine, &id).await;
@@ -552,12 +412,7 @@ output_values:
 async fn retries_until_success() {
     let engine = engine("retry");
     let run = run_yaml(&engine, RETRY, Map::new()).await;
-    assert_eq!(
-        run.status,
-        RunStatus::Succeeded,
-        "{:?}",
-        run.executions["flaky#1"]
-    );
+    assert_eq!(run.status, RunStatus::Succeeded, "{:?}", run.executions["flaky#1"]);
     assert_eq!(run.executions["flaky#1"].attempt, 3);
     assert_eq!(run.outputs["out"], Value::String("ok".into()));
 }
@@ -584,29 +439,17 @@ async fn failed_node_skips_downstream_and_fails_the_run() {
 async fn documented_examples_validate() {
     let engine = engine("docs");
     let mut checked = 0;
-    for file in [
-        "crates/forge-engine/src/prime_prompt.md",
-        "README.md",
-        "docs/graph-model.md",
-    ] {
-        let text = std::fs::read_to_string(repo().join(file))
-            .unwrap()
-            .replace("\r\n", "\n");
+    for file in ["crates/forge-engine/src/prime_prompt.md", "README.md", "docs/graph-model.md"] {
+        let text = std::fs::read_to_string(repo().join(file)).unwrap().replace("\r\n", "\n");
         for block in text.split("```yaml\n").skip(1) {
             let yaml = block.split("```").next().unwrap();
             // Only whole pipelines/components (the README also shows a node snippet).
-            if !(yaml.starts_with("name:")
-                && (yaml.contains("\nnodes:") || yaml.contains("\ntask:")))
-            {
+            if !(yaml.starts_with("name:") && (yaml.contains("\nnodes:") || yaml.contains("\ntask:"))) {
                 continue;
             }
             let r = engine.validate_text(yaml);
             assert!(r.error.is_none(), "{file}: {:?}\n{yaml}", r.error);
-            let msgs: Vec<String> = r
-                .diagnostics
-                .iter()
-                .map(|d| format!("{}: {}", d.path, d.message))
-                .collect();
+            let msgs: Vec<String> = r.diagnostics.iter().map(|d| format!("{}: {}", d.path, d.message)).collect();
             // `component: run-command`-style references resolve through the example library.
             assert!(msgs.is_empty(), "{file}: {msgs:?}\n{yaml}");
             checked += 1;
@@ -624,38 +467,17 @@ async fn graph_view_is_served() {
     let g = detail.graph.expect("pipeline detail has a graph");
     let work = g.nodes.iter().find(|n| n.id == "work").unwrap();
     assert_eq!(work.max_activations, Some(5));
-    assert!(g.wires.iter().any(|w| w.from_node == "retry"
-        && w.from_output == "stdout"
-        && w.to_node == "work"
-        && w.to_input == "again"));
-    assert!(g.wires.iter().any(|w| w.from_node == "greet"
-        && w.from_output == "info"
-        && w.path == ".shout"
-        && w.to_node == "celebrate"));
-    assert!(g
-        .wires
-        .iter()
-        .any(|w| w.from_node == "pipeline" && w.from_output == "target"));
+    assert!(g.wires.iter().any(|w| w.from_node == "retry" && w.from_output == "stdout" && w.to_node == "work" && w.to_input == "again"));
+    assert!(g.wires.iter().any(|w| w.from_node == "greet" && w.from_output == "info" && w.path == ".shout" && w.to_node == "celebrate"));
+    assert!(g.wires.iter().any(|w| w.from_node == "pipeline" && w.from_output == "target"));
     // Component nodes get the component's ports.
     let lint = g.nodes.iter().find(|n| n.id == "lint").unwrap();
     assert!(lint.outputs.iter().any(|o| o.name == "passed"));
-    assert!(lint
-        .inputs
-        .iter()
-        .any(|i| i.name == "command" && i.literal.is_some()));
+    assert!(lint.inputs.iter().any(|i| i.name == "command" && i.literal.is_some()));
     // The run carries the same graph.
-    let id = start(
-        &engine,
-        StartRunRequest {
-            pipeline: Some("hello-tasks".into()),
-            ..Default::default()
-        },
-    );
+    let id = start(&engine, StartRunRequest { pipeline: Some("hello-tasks".into()), ..Default::default() });
     let run = wait(&engine, &id).await;
-    assert_eq!(
-        run.graph.as_ref().map(|g| g.wires.len()),
-        Some(g.wires.len())
-    );
+    assert_eq!(run.graph.as_ref().map(|g| g.wires.len()), Some(g.wires.len()));
     // And validation results.
     let v = engine.validate_text("nodes:\n  a: { task: { script: x } }\n");
     assert_eq!(v.graph.unwrap().nodes.len(), 1);
@@ -812,43 +634,17 @@ async fn dev_scenario(engine: &Engine, review: &str, tests: &str) -> Run {
 }
 
 async fn dev_scenario_with_build(engine: &Engine, review: &str, tests: &str, build: &str) -> Run {
-    let orders: [Vec<usize>; 3] = [
-        (0..10).collect(),
-        (0..10).rev().collect(),
-        vec![3, 8, 0, 5, 2, 9, 4, 7, 6, 1],
-    ];
+    let orders: [Vec<usize>; 3] = [(0..10).collect(), (0..10).rev().collect(), vec![3, 8, 0, 5, 2, 9, 4, 7, 6, 1]];
     let mut first: Option<(Run, Vec<(String, ExecStatus)>)> = None;
     for order in orders {
-        let run = run_yaml(
-            engine,
-            &dev_loop(&order),
-            args(&[
-                ("review_verdicts", json!(review)),
-                ("test_verdicts", json!(tests)),
-                ("build_verdicts", json!(build)),
-            ]),
-        )
-        .await;
-        let mut statuses: Vec<(String, ExecStatus)> = run
-            .executions
-            .iter()
-            .filter(|(k, _)| *k != "root")
-            .map(|(k, e)| (k.clone(), e.status))
-            .collect();
+        let run = run_yaml(engine, &dev_loop(&order), args(&[("review_verdicts", json!(review)), ("test_verdicts", json!(tests)), ("build_verdicts", json!(build))])).await;
+        let mut statuses: Vec<(String, ExecStatus)> = run.executions.iter().filter(|(k, _)| *k != "root").map(|(k, e)| (k.clone(), e.status)).collect();
         statuses.sort_by(|a, b| a.0.cmp(&b.0));
         match &first {
             None => first = Some((run, statuses)),
             Some((r0, s0)) => {
-                assert_eq!(
-                    &statuses,
-                    s0,
-                    "declaration order {order:?} changed the outcome for {review}/{tests}\n{}",
-                    dump(&run)
-                );
-                assert_eq!(
-                    run.outputs, r0.outputs,
-                    "declaration order {order:?} changed the outputs"
-                );
+                assert_eq!(&statuses, s0, "declaration order {order:?} changed the outcome for {review}/{tests}\n{}", dump(&run));
+                assert_eq!(run.outputs, r0.outputs, "declaration order {order:?} changed the outputs");
                 assert_eq!(run.status, r0.status);
             }
         }
@@ -857,10 +653,7 @@ async fn dev_scenario_with_build(engine: &Engine, review: &str, tests: &str, bui
 }
 
 fn count(run: &Run, node: &str, st: ExecStatus) -> usize {
-    run.executions
-        .values()
-        .filter(|e| e.node_id == node && e.status == st)
-        .count()
+    run.executions.values().filter(|e| e.node_id == node && e.status == st).count()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -883,18 +676,8 @@ async fn dev_loop_review_fails_then_everything_passes() {
     assert_eq!(run.outputs["rounds"], json!(2), "{}", dump(&run));
     assert_eq!(run.outputs["done"], json!(true));
     // The in-flight build of the old version was superseded (its result discarded) and the tests never ran on it.
-    assert_eq!(
-        status(&run, "build#1"),
-        ExecStatus::Superseded,
-        "{}",
-        dump(&run)
-    );
-    assert_eq!(
-        count(&run, "tests_red", ExecStatus::Succeeded),
-        1,
-        "only the second round's test result is judged\n{}",
-        dump(&run)
-    );
+    assert_eq!(status(&run, "build#1"), ExecStatus::Superseded, "{}", dump(&run));
+    assert_eq!(count(&run, "tests_red", ExecStatus::Succeeded), 1, "only the second round's test result is judged\n{}", dump(&run));
     // Both arms checked the coder's second version; the coder ran exactly twice.
     assert_eq!(count(&run, "code", ExecStatus::Succeeded), 2);
     assert_eq!(count(&run, "review", ExecStatus::Succeeded), 2);
@@ -935,18 +718,10 @@ async fn dev_loop_always_failing_trips_the_guard() {
     let engine = engine("dev5");
     let run = dev_scenario(&engine, "fail", "fail").await;
     assert_eq!(run.status, RunStatus::Failed, "{}", dump(&run));
-    assert!(
-        run.error.as_deref().unwrap().contains("max_activations"),
-        "{:?}",
-        run.error
-    );
+    assert!(run.error.as_deref().unwrap().contains("max_activations"), "{:?}", run.error);
     assert_eq!(run.outputs["done"], Value::Null);
     // Nothing is left running.
-    assert!(
-        run.executions.values().all(|e| e.status.is_terminal()),
-        "{}",
-        dump(&run)
-    );
+    assert!(run.executions.values().all(|e| e.status.is_terminal()), "{}", dump(&run));
     assert_eq!(count(&run, "code", ExecStatus::Succeeded), 4);
 }
 
@@ -969,23 +744,10 @@ nodes:
 "#;
     let t0 = std::time::Instant::now();
     let run = run_yaml(&engine, yaml, Map::new()).await;
-    assert!(
-        t0.elapsed() < Duration::from_secs(15),
-        "took {:?}",
-        t0.elapsed()
-    );
+    assert!(t0.elapsed() < Duration::from_secs(15), "took {:?}", t0.elapsed());
     assert_eq!(run.status, RunStatus::Failed, "{}", dump(&run));
-    assert!(
-        run.error.as_deref().unwrap().contains("max_activations"),
-        "{:?}",
-        run.error
-    );
-    assert_eq!(
-        status(&run, "slow#1"),
-        ExecStatus::Cancelled,
-        "{}",
-        dump(&run)
-    );
+    assert!(run.error.as_deref().unwrap().contains("max_activations"), "{:?}", run.error);
+    assert_eq!(status(&run, "slow#1"), ExecStatus::Cancelled, "{}", dump(&run));
     assert!(run.executions.values().all(|e| e.status.is_terminal()));
 }
 
@@ -1008,10 +770,7 @@ nodes:
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
     let join = &run.executions["join#1"];
     assert_eq!(join.status, ExecStatus::Skipped);
-    assert!(
-        join.ended_at.unwrap() < run.executions["slow#1"].ended_at.unwrap(),
-        "join was skipped while slow was still running"
-    );
+    assert!(join.ended_at.unwrap() < run.executions["slow#1"].ended_at.unwrap(), "join was skipped while slow was still running");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1036,12 +795,7 @@ output_values: { out: after.stdout }
 "#;
     let run = run_yaml(&engine, yaml, Map::new()).await;
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
-    assert_eq!(
-        status(&run, "m#1"),
-        ExecStatus::Succeeded,
-        "m must wait for the running producer\n{}",
-        dump(&run)
-    );
+    assert_eq!(status(&run, "m#1"), ExecStatus::Succeeded, "m must wait for the running producer\n{}", dump(&run));
     assert_eq!(run.outputs["out"], json!("got=late"));
 
     // When nothing can arrive any more, it is skipped (and so is everything after it).
@@ -1087,11 +841,7 @@ output_values: { o: ok.stdout, e: e.stdout }
     let run = run_yaml(&engine, yaml, Map::new()).await;
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
     assert_eq!(status(&run, "c#1"), ExecStatus::Skipped, "{}", dump(&run));
-    assert!(run.executions["c#1"]
-        .skip_reason
-        .as_deref()
-        .unwrap()
-        .contains("never arrived"));
+    assert!(run.executions["c#1"].skip_reason.as_deref().unwrap().contains("never arrived"));
     // Normal skip semantics resolve everything downstream.
     assert_eq!(status(&run, "d#1"), ExecStatus::Skipped);
     assert_eq!(status(&run, "e#1"), ExecStatus::Skipped);
@@ -1099,11 +849,7 @@ output_values: { o: ok.stdout, e: e.stdout }
     // Pipeline outputs of never-produced wires are null.
     assert_eq!(run.outputs["e"], Value::Null);
     assert_eq!(run.outputs["o"], json!("fine"));
-    assert!(
-        run.executions.values().all(|e| e.status.is_terminal()),
-        "{}",
-        dump(&run)
-    );
+    assert!(run.executions.values().all(|e| e.status.is_terminal()), "{}", dump(&run));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1119,12 +865,7 @@ async fn tasks_can_call_back_into_forge() {
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
     let out = run.outputs["out"].as_str().unwrap().to_string();
     assert!(out.contains("exe-ok"), "{out}");
-    let dir = out
-        .lines()
-        .next()
-        .unwrap()
-        .replace(char::from(92), "/")
-        .to_lowercase();
+    let dir = out.lines().next().unwrap().replace(char::from(92), "/").to_lowercase();
     assert!(dir.contains("selfenv"), "{out}");
 }
 
@@ -1136,18 +877,8 @@ async fn dev_loop_build_fails_then_everything_passes() {
     assert_eq!(run.outputs["rounds"], json!(2), "{}", dump(&run));
     assert_eq!(run.outputs["done"], json!(true));
     // A red build loops back to the coder with its report; the tests never ran on the broken version.
-    assert_eq!(
-        run.executions["work#2"].outputs["source"],
-        json!("build"),
-        "{}",
-        dump(&run)
-    );
-    assert_eq!(
-        count(&run, "test", ExecStatus::Succeeded),
-        1,
-        "{}",
-        dump(&run)
-    );
+    assert_eq!(run.executions["work#2"].outputs["source"], json!("build"), "{}", dump(&run));
+    assert_eq!(count(&run, "test", ExecStatus::Succeeded), 1, "{}", dump(&run));
     assert_eq!(count(&run, "code", ExecStatus::Succeeded), 2);
     assert_eq!(count(&run, "build", ExecStatus::Succeeded), 2);
 }
@@ -1157,12 +888,7 @@ async fn dev_loop_build_always_failing_never_runs_tests() {
     let engine = engine("dev7");
     let run = dev_scenario_with_build(&engine, "pass", "pass", "fail").await;
     assert_eq!(run.status, RunStatus::Failed, "{}", dump(&run));
-    assert_eq!(
-        count(&run, "test", ExecStatus::Succeeded),
-        0,
-        "{}",
-        dump(&run)
-    );
+    assert_eq!(count(&run, "test", ExecStatus::Succeeded), 0, "{}", dump(&run));
     assert_eq!(count(&run, "done", ExecStatus::Succeeded), 0);
 }
 
@@ -1183,11 +909,7 @@ impl Drop for SubEngine {
 }
 
 fn sub_engine(tag: &str, pipelines: &[(&str, &str)], max_tasks: usize) -> SubEngine {
-    let root = std::env::temp_dir().join(format!(
-        "forge-test-sub-{tag}-{}-{}",
-        std::process::id(),
-        rand_suffix()
-    ));
+    let root = std::env::temp_dir().join(format!("forge-test-sub-{tag}-{}-{}", std::process::id(), rand_suffix()));
     let pipes = root.join("pipelines");
     std::fs::create_dir_all(&pipes).unwrap();
     for (name, yaml) in pipelines {
@@ -1208,10 +930,7 @@ fn sub_engine(tag: &str, pipelines: &[(&str, &str)], max_tasks: usize) -> SubEng
 }
 
 fn rand_suffix() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
 }
 
 /// Poll until `f` holds (up to ~20 s).
@@ -1227,24 +946,11 @@ async fn until(what: &str, mut f: impl FnMut() -> bool) {
 
 /// The child run id of a sub-pipeline execution, once it has one.
 fn subrun_id(engine: &Engine, run: &str, exec: &str) -> Option<String> {
-    engine
-        .get_run(run)
-        .ok()?
-        .executions
-        .get(exec)?
-        .subrun
-        .as_ref()
-        .map(|s| s.run_id.clone())
+    engine.get_run(run).ok()?.executions.get(exec)?.subrun.as_ref().map(|s| s.run_id.clone())
 }
 
 fn root_log(engine: &Engine, run: &str) -> String {
-    engine
-        .read_log(run, "root")
-        .unwrap()
-        .iter()
-        .map(|e| serde_json::to_string(&e.body).unwrap())
-        .collect::<Vec<_>>()
-        .join("\n")
+    engine.read_log(run, "root").unwrap().iter().map(|e| serde_json::to_string(&e.body).unwrap()).collect::<Vec<_>>().join("\n")
 }
 
 const INNER_ECHO: &str = r#"
@@ -1280,53 +986,28 @@ output_values:
     assert_eq!(run.outputs["status"], json!("succeeded"));
     let exec = &run.executions["sub#1"];
     assert_eq!(exec.kind, forge_engine::model::ExecKind::Subpipeline);
-    assert!(
-        exec.outputs.get("cost_usd").is_some_and(Value::is_number),
-        "{}",
-        dump(&run)
-    );
+    assert!(exec.outputs.get("cost_usd").is_some_and(Value::is_number), "{}", dump(&run));
     let sub = exec.subrun.as_ref().expect("subrun");
-    assert_eq!(
-        (sub.pipeline.as_str(), sub.status),
-        ("inner", RunStatus::Succeeded)
-    );
+    assert_eq!((sub.pipeline.as_str(), sub.status), ("inner", RunStatus::Succeeded));
     assert!(sub.attempts.is_empty());
     assert_eq!(run.outputs["child"], json!(sub.run_id));
     // The child is an ordinary run, linked to its parent.
     let child = f.engine.get_run(&sub.run_id).unwrap();
     assert_eq!(child.status, RunStatus::Succeeded);
-    assert_eq!(
-        child.origin,
-        Some(forge_engine::model::RunOrigin::Subpipeline)
-    );
+    assert_eq!(child.origin, Some(forge_engine::model::RunOrigin::Subpipeline));
     assert_eq!(child.label.as_deref(), Some("outer › step"));
     let parent = child.parent.as_ref().expect("parent");
-    assert_eq!(
-        (
-            parent.run_id.as_str(),
-            parent.exec_id.as_str(),
-            parent.depth
-        ),
-        (run.id.as_str(), "sub#1", 1)
-    );
+    assert_eq!((parent.run_id.as_str(), parent.exec_id.as_str(), parent.depth), (run.id.as_str(), "sub#1", 1));
     // An inline pipeline has no canonical id: the chain holds its name.
     assert_eq!(parent.chain, ["outer"]);
     assert_eq!(child.pipeline_source.as_deref(), Some("library/inner"));
     assert_eq!(run.pipeline_source, None);
-    assert_eq!(
-        f.engine
-            .child_runs(&run.id)
-            .iter()
-            .map(|s| s.id.clone())
-            .collect::<Vec<_>>(),
-        [sub.run_id.clone()]
-    );
+    assert_eq!(f.engine.child_runs(&run.id).iter().map(|s| s.id.clone()).collect::<Vec<_>>(), [sub.run_id.clone()]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn subpipeline_failure_is_retried_with_a_new_child_run() {
-    let failing =
-        "name: broken\nnodes:\n  t: { task: { shell: bash, script: 'echo boom >&2; exit 3' } }\n";
+    let failing = "name: broken\nnodes:\n  t: { task: { shell: bash, script: 'echo boom >&2; exit 3' } }\n";
     let f = sub_engine("fail", &[("broken", failing)], 4);
     let outer = "name: outer\nnodes:\n  sub: { pipeline: broken, retries: 1 }\n";
     let run = run_yaml(&f.engine, outer, Map::new()).await;
@@ -1337,18 +1018,11 @@ async fn subpipeline_failure_is_retried_with_a_new_child_run() {
     let err = exec.error.clone().unwrap_or_default();
     assert!(err.starts_with("sub-pipeline `broken` failed:"), "{err}");
     let sub = exec.subrun.as_ref().expect("subrun");
-    assert_eq!(
-        sub.attempts.len(),
-        1,
-        "the first attempt's child is kept: {sub:?}"
-    );
+    assert_eq!(sub.attempts.len(), 1, "the first attempt's child is kept: {sub:?}");
     assert_ne!(sub.attempts[0], sub.run_id);
     let first = f.engine.get_run(&sub.attempts[0]).unwrap();
     let second = f.engine.get_run(&sub.run_id).unwrap();
-    assert_eq!(
-        (first.status, second.status),
-        (RunStatus::Failed, RunStatus::Failed)
-    );
+    assert_eq!((first.status, second.status), (RunStatus::Failed, RunStatus::Failed));
     assert_eq!(second.label.as_deref(), Some("outer › sub (attempt 2)"));
     assert_eq!(f.engine.child_runs(&run.id).len(), 2);
 }
@@ -1366,21 +1040,9 @@ output_values:
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelling_the_parent_cancels_the_child() {
     let f = sub_engine("cancel", &[("slow", INNER_SLOW)], 4);
-    let id = start(
-        &f.engine,
-        StartRunRequest {
-            yaml: Some("name: outer\nnodes:\n  sub: { pipeline: slow }\n".into()),
-            ..Default::default()
-        },
-    );
+    let id = start(&f.engine, StartRunRequest { yaml: Some("name: outer\nnodes:\n  sub: { pipeline: slow }\n".into()), ..Default::default() });
     until("the child's task to run", || {
-        subrun_id(&f.engine, &id, "sub#1")
-            .and_then(|c| f.engine.get_run(&c).ok())
-            .is_some_and(|c| {
-                c.executions
-                    .get("wait#1")
-                    .is_some_and(|e| e.status == ExecStatus::Running)
-            })
+        subrun_id(&f.engine, &id, "sub#1").and_then(|c| f.engine.get_run(&c).ok()).is_some_and(|c| c.executions.get("wait#1").is_some_and(|e| e.status == ExecStatus::Running))
     })
     .await;
     let child = subrun_id(&f.engine, &id, "sub#1").unwrap();
@@ -1391,12 +1053,7 @@ async fn cancelling_the_parent_cancels_the_child() {
     let c = wait(&f.engine, &child).await;
     assert_eq!(c.status, RunStatus::Cancelled);
     let log = root_log(&f.engine, &child);
-    assert!(
-        log.contains(
-            "cancelled: parent `outer` node `sub` was cancelled with its run (cancelled by tester)"
-        ),
-        "{log}"
-    );
+    assert!(log.contains("cancelled: parent `outer` node `sub` was cancelled with its run (cancelled by tester)"), "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1424,76 +1081,37 @@ output_values:
 "#;
     let run = run_yaml(&f.engine, outer, Map::new()).await;
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
-    assert_eq!(
-        status(&run, "sub#1"),
-        ExecStatus::Superseded,
-        "{}",
-        dump(&run)
-    );
+    assert_eq!(status(&run, "sub#1"), ExecStatus::Superseded, "{}", dump(&run));
     assert_eq!(status(&run, "sub#2"), ExecStatus::Succeeded);
-    let first = run.executions["sub#1"]
-        .subrun
-        .as_ref()
-        .expect("subrun")
-        .run_id
-        .clone();
+    let first = run.executions["sub#1"].subrun.as_ref().expect("subrun").run_id.clone();
     let c = wait(&f.engine, &first).await;
     assert_eq!(c.status, RunStatus::Cancelled);
     let log = root_log(&f.engine, &first);
-    assert!(
-        log.contains("cancelled: parent `outer` node `sub` was superseded by round 2"),
-        "{log}"
-    );
+    assert!(log.contains("cancelled: parent `outer` node `sub` was superseded by round 2"), "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pausing_the_parent_pauses_the_child() {
     let inner = "name: steps\nnodes:\n  a: { task: { shell: bash, script: 'sleep 1; echo a' } }\n  b: { task: { shell: bash, script: echo b }, inputs: { x: a.stdout } }\n";
     let f = sub_engine("pause", &[("steps", inner)], 4);
-    let id = start(
-        &f.engine,
-        StartRunRequest {
-            yaml: Some("name: outer\nnodes:\n  sub: { pipeline: steps }\n".into()),
-            ..Default::default()
-        },
-    );
+    let id = start(&f.engine, StartRunRequest { yaml: Some("name: outer\nnodes:\n  sub: { pipeline: steps }\n".into()), ..Default::default() });
     until("the child's first task to run", || {
-        subrun_id(&f.engine, &id, "sub#1")
-            .and_then(|c| f.engine.get_run(&c).ok())
-            .is_some_and(|c| {
-                c.executions
-                    .get("a#1")
-                    .is_some_and(|e| e.status == ExecStatus::Running)
-            })
+        subrun_id(&f.engine, &id, "sub#1").and_then(|c| f.engine.get_run(&c).ok()).is_some_and(|c| c.executions.get("a#1").is_some_and(|e| e.status == ExecStatus::Running))
     })
     .await;
     let child = subrun_id(&f.engine, &id, "sub#1").unwrap();
     f.engine.set_paused(&id, true, "tester").unwrap();
-    assert!(
-        f.engine.get_run(&child).unwrap().paused,
-        "the pause reaches the child"
-    );
-    until("the child's first task to end", || {
-        f.engine.get_run(&child).unwrap().executions["a#1"]
-            .status
-            .is_terminal()
-    })
-    .await;
+    assert!(f.engine.get_run(&child).unwrap().paused, "the pause reaches the child");
+    until("the child's first task to end", || f.engine.get_run(&child).unwrap().executions["a#1"].status.is_terminal()).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let c = f.engine.get_run(&child).unwrap();
-    assert!(
-        !c.executions.contains_key("b#1"),
-        "the paused child starts nothing new"
-    );
+    assert!(!c.executions.contains_key("b#1"), "the paused child starts nothing new");
     assert_eq!(c.status, RunStatus::Running);
     f.engine.set_paused(&id, false, "tester").unwrap();
     assert!(!f.engine.get_run(&child).unwrap().paused);
     let run = wait(&f.engine, &id).await;
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
-    assert_eq!(
-        f.engine.get_run(&child).unwrap().status,
-        RunStatus::Succeeded
-    );
+    assert_eq!(f.engine.get_run(&child).unwrap().status, RunStatus::Succeeded);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1510,17 +1128,9 @@ output_values:
   a: first.v
   b: second.v
 "#;
-    let run = tokio::time::timeout(
-        Duration::from_secs(60),
-        run_yaml(&f.engine, outer, Map::new()),
-    )
-    .await
-    .expect("no deadlock");
+    let run = tokio::time::timeout(Duration::from_secs(60), run_yaml(&f.engine, outer, Map::new())).await.expect("no deadlock");
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
-    assert_eq!(
-        (run.outputs["a"].clone(), run.outputs["b"].clone()),
-        (json!("inner:1"), json!("inner:2"))
-    );
+    assert_eq!((run.outputs["a"].clone(), run.outputs["b"].clone()), (json!("inner:1"), json!("inner:2")));
 }
 
 const INNER_DEFAULTS: &str = r#"
@@ -1567,15 +1177,8 @@ output_values:
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
     // `d` shows the null was left out: passed on, it would replace the inner default ("").
     assert_eq!(run.outputs["v"], json!("A||C|D|E"), "{}", dump(&run));
-    let child = f
-        .engine
-        .get_run(&run.executions["sub#1"].subrun.as_ref().unwrap().run_id)
-        .unwrap();
-    assert_eq!(
-        child.arguments["b"],
-        json!(""),
-        "an explicit \"\" is passed on"
-    );
+    let child = f.engine.get_run(&run.executions["sub#1"].subrun.as_ref().unwrap().run_id).unwrap();
+    assert_eq!(child.arguments["b"], json!(""), "an explicit \"\" is passed on");
     // An explicit outer value wins over the inner default.
     let run = run_yaml(&f.engine, outer, args(&[("a", json!("mine"))])).await;
     assert_eq!(run.outputs["v"], json!("mine||C|D|E"), "{}", dump(&run));
@@ -1590,40 +1193,19 @@ nodes:
 #[tokio::test(flavor = "multi_thread")]
 async fn task_output_reaches_the_log_while_the_task_runs() {
     let engine = engine("trickle");
-    let id = start(
-        &engine,
-        StartRunRequest {
-            yaml: Some(TRICKLE.into()),
-            ..Default::default()
-        },
-    );
+    let id = start(&engine, StartRunRequest { yaml: Some(TRICKLE.into()), ..Default::default() });
     let mut seen_early = false;
     for _ in 0..60 {
-        let running = engine
-            .get_run(&id)
-            .unwrap()
-            .executions
-            .get("slow#1")
-            .is_some_and(|e| e.status == ExecStatus::Running);
-        let text = engine
-            .read_log(&id, "slow#1")
-            .map(|l| serde_json::to_string(&l).unwrap())
-            .unwrap_or_default();
+        let running = engine.get_run(&id).unwrap().executions.get("slow#1").is_some_and(|e| e.status == ExecStatus::Running);
+        let text = engine.read_log(&id, "slow#1").map(|l| serde_json::to_string(&l).unwrap()).unwrap_or_default();
         if text.contains("first") && !text.contains("second") {
             seen_early = running;
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(
-        seen_early,
-        "the first line was not in the log while the task still ran"
-    );
+    assert!(seen_early, "the first line was not in the log while the task still ran");
     let run = wait(&engine, &id).await;
     assert_eq!(run.status, RunStatus::Succeeded, "{}", dump(&run));
-    assert!(
-        serde_json::to_string(&engine.read_log(&id, "slow#1").unwrap())
-            .unwrap()
-            .contains("second")
-    );
+    assert!(serde_json::to_string(&engine.read_log(&id, "slow#1").unwrap()).unwrap().contains("second"));
 }
