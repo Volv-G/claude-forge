@@ -24,7 +24,8 @@ fn env(tag: &str) -> Env {
     let dir = std::env::temp_dir().join(format!("forge-app-inst-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(dir.join("ws")).unwrap();
     let apps = AppInstances::new(dir.join("data"));
-    let lo = 21000 + ((nanos / 1000) % 450) as u16 * 20;
+    // The process id is mixed in so concurrent test runs on one machine pick different ranges.
+    let lo = 21000 + ((nanos / 1000 + std::process::id().wrapping_mul(37)) % 450) as u16 * 20;
     apps.set_ports(PortRange { lo, hi: lo + 19 });
     Env { dir, apps }
 }
