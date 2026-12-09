@@ -47,6 +47,12 @@
   font-weight: normal;
   font-family: var(--mono, monospace);
 }
+/* Question chip (project list, overseer cards): a tag that is a button. */
+.q-chip {
+  cursor: pointer;
+  font: inherit;
+}
+
 .tag-warn {
   border-color: var(--c-failed, #c33);
   color: var(--c-failed, #c33);

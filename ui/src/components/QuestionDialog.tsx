@@ -14,6 +14,7 @@ import { dragHasFiles } from "../util/imagePaste";
 import { droppedFiles, pastedFiles } from "../util/attachments";
 import { AttachButton, ImageThumbs } from "./ImageThumbs";
 import { AttachmentChips } from "./AttachmentChips";
+import { SHOW_QUESTIONS_EVENT, takeShowQuestions } from "../util/questionCounts";
 import "./question.css";
 
 /** Who asked, for people: `Prime`, `worker coder (<node>)` / `worker coder@coder/x (<node>)` (a role's worker in the main workspace / a worktree), `agent <node>`, `backlog:<backlog>/<item>`. */
@@ -52,6 +53,20 @@ export function QuestionDialog({
   const minimized = open.length > 0 && open.every((q) => mins.isMinimized(q));
   const [index, setIndex] = useState(0);
   const count = open.length;
+
+  // A click on a project's question chip (project list, overseer cards) shows its questions again, even if minimized.
+  const [showTick, setShowTick] = useState(0);
+  useEffect(() => {
+    const on = () => setShowTick((t) => t + 1);
+    window.addEventListener(SHOW_QUESTIONS_EVENT, on);
+    return () => window.removeEventListener(SHOW_QUESTIONS_EVENT, on);
+  }, []);
+  useEffect(() => {
+    // Not the overseer page dialog (showProject): its chips navigate to the project, whose own dialog honours the request.
+    const project = showProject ? null : takeShowQuestions((p) => open.some((q) => q.project === p));
+    if (project !== null) mins.restore(open.filter((q) => q.project === project));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showTick, count]);
 
   // The index stays in range.
   useEffect(() => {

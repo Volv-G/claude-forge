@@ -66,6 +66,8 @@ pub(crate) async fn list_projects(State(s): State<AppState>) -> Json<Value> {
             let status = s.chat.status(&p.id);
             let last_chat = s.chat.entries(&p.id).ok().and_then(|(_, e)| e.last().map(|e| e.ts));
             let last_run = mine.iter().map(|r| r.created_at).max();
+            // Open questions the user should answer (not those the overseer still triages).
+            let open_questions = s.engine.questions().list(&p.id).iter().filter(|q| q.status == forge_engine::questions::QuestionStatus::Open && !q.with_overseer()).count();
             json!({
                 "id": p.id,
                 "name": p.name,
@@ -77,6 +79,7 @@ pub(crate) async fn list_projects(State(s): State<AppState>) -> Json<Value> {
                 "run_count": mine.len(),
                 "active_runs": mine.iter().filter(|r| r.status == RunStatus::Running).count(),
                 "prime_busy": status.busy,
+                "open_questions": open_questions,
                 "archived_at": p.archived_at,
                 "paused_at": p.paused_at,
                 "status": p.status,

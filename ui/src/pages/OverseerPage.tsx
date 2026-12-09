@@ -27,6 +27,7 @@ import { useOutsideClick } from "../state/useOutsideClick";
 import { ModelDialog } from "../components/ui/ModelDialog";
 import { modelLabel } from "../util/models";
 import { usePersistedPanel } from "../state/usePersistedPanel";
+import { QuestionChip } from "../components/ui/QuestionChip";
 
 const PANEL_KEYS = { view: "forge.overseerMobileView", width: "forge.overseerPanelWidth" };
 
@@ -144,8 +145,9 @@ function ProjectCard({ card, now, onError }: { card: OverseerCard; now: number; 
         )}
         {!card.archived && card.prime.state === "idle" && <TurnChip turn={card.prime.last_turn} projectId={card.id} />}
         {card.active_runs > 0 && <span className="tag st-running">{card.active_runs} running</span>}
-        {q && (
-          <span className={`tag ${card.open_questions > 0 ? "tag-warn" : ""}`} title="Questions from this project">
+        <QuestionChip project={card.id} count={card.open_questions} onOpen={() => navigate(`#/projects/${encodeURIComponent(card.id)}`)} />
+        {q && card.open_questions === 0 && (
+          <span className="tag" title="Questions from this project">
             ? {q}
           </span>
         )}

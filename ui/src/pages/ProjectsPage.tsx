@@ -8,6 +8,7 @@ import { ProjectPanel } from "../components/project/ProjectPanel";
 import { useAuth } from "../state/auth";
 import { useChatStream } from "../state/chatState";
 import { navigate } from "../util/nav";
+import { withLiveQuestionCount } from "../util/questionCounts";
 import { announcePinsChanged } from "../util/pins";
 import { PanelResizer } from "../components/ui/PanelResizer";
 import { ViewSwitch } from "../components/ui/ViewSwitch";
@@ -132,7 +133,7 @@ export function ProjectsPage({ projectId, focusPages = false, msg = null }: { pr
       </div>
       <PanelResizer page={page} width={panelWidth} onCommit={commitWidth} />
       <ProjectPanel
-        projects={projects}
+        projects={withLiveQuestionCount(projects, projectId, chat.questions)}
         selectedId={projectId}
         detail={detail}
         detailError={detailError}

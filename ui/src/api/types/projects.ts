@@ -63,6 +63,8 @@ export interface ProjectSummary {
   pipeline_count: number;
   run_count: number;
   active_runs: number;
+  /** Open questions the user should answer (not those the overseer still triages). Absent from older servers. */
+  open_questions?: number;
   prime_busy: boolean;
   last_activity?: string;
   archived_at?: string;

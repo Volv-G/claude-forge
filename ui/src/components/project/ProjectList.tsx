@@ -4,6 +4,7 @@ import { Icon } from "../Icon";
 import { useState } from "react";
 import { fmtRelative } from "../../util/format";
 import { projectListSections } from "../../util/projectList";
+import { QuestionChip } from "../ui/QuestionChip";
 import type { ProjectSummary } from "../../api/types";
 
 /**
@@ -41,6 +42,7 @@ export function ProjectList({
           </span>
         )}
         <div className="spacer" />
+        <QuestionChip project={p.id} count={p.open_questions ?? 0} onOpen={() => onSelect(p.id)} />
         {p.active_runs > 0 && <span className="tag st-running">{p.active_runs} running</span>}
       </div>
       <div className="muted tiny">
