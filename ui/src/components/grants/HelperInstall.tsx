@@ -1,16 +1,20 @@
+import { useEffect, useState } from "react";
 import pkg from "../../../package.json";
+import { api } from "../../api/client";
 import { copyText } from "../../util/format";
-import { groupKey, helperInstallInfo } from "../../util/grants";
+import { groupKey, helperInstallInfo, type HelperRelease } from "../../util/grants";
 
 const env = import.meta.env as Record<string, string | undefined>;
 
 /** The install info of this build: the repository from package.json, overridable at build time (docs/access-grants.md). */
-const INFO = helperInstallInfo({
-  repositoryUrl: pkg.repository.url,
-  releasesUrl: env.VITE_GRANT_HELPER_RELEASES_URL,
-  version: env.VITE_GRANT_HELPER_VERSION,
-  sha256: env.VITE_GRANT_HELPER_SHA256,
-});
+const infoFor = (release: HelperRelease | null) =>
+  helperInstallInfo({
+    repositoryUrl: pkg.repository.url,
+    releasesUrl: env.VITE_GRANT_HELPER_RELEASES_URL,
+    version: env.VITE_GRANT_HELPER_VERSION,
+    sha256: env.VITE_GRANT_HELPER_SHA256,
+    release,
+  });
 
 const Command = ({ label, text }: { label: string; text: string }) => (
   <div className="grant-cmd">
@@ -30,7 +34,16 @@ const Command = ({ label, text }: { label: string; text: string }) => (
  * and, when given, the pairing key. The trust root of the download is GitHub's CI, not the forge account.
  */
 export function HelperInstall({ pairingKey }: { pairingKey?: string | null }) {
-  const i = INFO;
+  // The newest release is resolved by the server (GitHub API, cached); until then, or if that fails, the build's own info.
+  const [release, setRelease] = useState<HelperRelease | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.grantHelperRelease().then((r) => live && setRelease(r), () => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  const i = infoFor(release);
   return (
     <div className="grant-install">
       <p>

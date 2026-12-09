@@ -1,4 +1,5 @@
 import type { Activity } from "../util/activity";
+import type { HelperRelease } from "../util/grants";
 import type {
   AppInstance,
   ShotMeta,
@@ -197,6 +198,7 @@ export const api = {
   revokeGrant: (id: string) => request<Grant>("POST", `api/grants/${enc(id)}/revoke`, {}),
   clearGrantDenylist: (project?: string) => request<{ cleared: boolean; denylist: DenyEntry[] }>("POST", "api/grants/denylist/clear", project ? { project } : {}),
   grantHelper: () => request<HelperStatus>("GET", "api/grant-helper"),
+  grantHelperRelease: () => request<HelperRelease>("GET", "api/grant-helper/release"),
   pairGrantHelper: () => request<PairingKey>("POST", "api/grant-helper/pairing", {}),
   unpairGrantHelper: () => request<{ unpaired: boolean; revoking: number }>("DELETE", "api/grant-helper/pairing"),
   pipelines: () => request<PipelineListItem[]>("GET", "api/pipelines"),

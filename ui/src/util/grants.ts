@@ -275,6 +275,16 @@ export const HELPER_ASSET_GLOB = "forge-grant-helper-*.exe";
 export const helperAssetName = (version: string): string => `forge-grant-helper-${version}.exe`;
 const TAG_PREFIX = "grant-helper-v";
 
+/** `GET /api/grant-helper/release`: the newest grant-helper release as the server resolved it (or the stable-name fallback). */
+export interface HelperRelease {
+  repo: string;
+  resolved: boolean;
+  version: string | null;
+  download_url: string;
+  sums_url: string;
+  release_page: string;
+}
+
 export interface HelperInstallInfo {
   /** `owner/repo` on GitHub, when the repository is there (the attestation check needs it). */
   repo: string | null;
@@ -308,19 +318,24 @@ const psQuote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
  * derived from `repositoryUrl`; `version` and `sha256` pin the release the checksum belongs to (otherwise: the latest).
  * Nothing here is served by Forge.
  */
-export function helperInstallInfo(opts: { repositoryUrl: string; releasesUrl?: string; version?: string; sha256?: string }): HelperInstallInfo {
+export function helperInstallInfo(opts: { repositoryUrl: string; releasesUrl?: string; version?: string; sha256?: string; release?: HelperRelease | null }): HelperInstallInfo {
   const slug = repoSlug(opts.repositoryUrl);
   const custom = opts.releasesUrl?.trim().replace(/\/+$/, "");
   const base = custom && /^https:\/\//.test(custom) ? custom : slug ? `https://github.com/${slug}/releases` : `${opts.repositoryUrl.replace(/^git\+/, "").replace(/\.git$/, "").replace(/\/+$/, "")}/releases`;
-  const version = opts.version?.trim() && /^[0-9][0-9A-Za-z.+-]*$/.test(opts.version.trim()) ? opts.version.trim() : null;
-  const sha256 = opts.sha256?.trim() && /^[0-9a-f]{64}$/i.test(opts.sha256.trim()) ? opts.sha256.trim().toLowerCase() : null;
+  const pinned = opts.version?.trim() && /^[0-9][0-9A-Za-z.+-]*$/.test(opts.version.trim()) ? opts.version.trim() : null;
+  // The newest release as Forge's server resolved it from the GitHub API (only when this build pins no version).
+  const known = !pinned && opts.release?.resolved && opts.release.version && /^[0-9][0-9A-Za-z.+-]*$/.test(opts.release.version) ? opts.release.version : null;
+  const version = pinned ?? known;
+  const sha256 = pinned && opts.sha256?.trim() && /^[0-9a-f]{64}$/i.test(opts.sha256.trim()) ? opts.sha256.trim().toLowerCase() : null;
   const tag = version ? `${TAG_PREFIX}${version}` : null;
   const releasePage = tag ? `${base}/tag/${tag}` : `${base}/latest`;
   const dir = tag ? `${base}/download/${tag}` : `${base}/latest/download`;
   const sumsUrl = `${dir}/SHA256SUMS`;
   // The release asset carries its version (forge-grant-helper-<version>.exe), so a direct link needs a known version;
-  // the installed copy keeps the fixed name HELPER_EXE.
-  const assetName = version ? helperAssetName(version) : null;
+  // the installed copy keeps the fixed name HELPER_EXE. Without a known version the stable asset name of the latest
+  // release is the fallback (the workflow uploads the same binary under both names).
+  const stable = !version && opts.release && !opts.release.resolved;
+  const assetName = version ? helperAssetName(version) : stable ? HELPER_EXE : null;
   const downloadUrl = assetName ? `${dir}/${assetName}` : releasePage;
   const folder = `$d = "$env:LOCALAPPDATA\\ClaudeForgeGrantHelper\\download"`;
   const mkdir = `New-Item -ItemType Directory -Force $d | Out-Null`;
@@ -328,7 +343,15 @@ export function helperInstallInfo(opts: { repositoryUrl: string; releasesUrl?: s
   let verifyCommand: string | null;
   if (assetName) {
     const file = `"$d\\${assetName}"`;
-    parts = [folder, mkdir, `Invoke-WebRequest -Uri ${psQuote(downloadUrl)} -OutFile ${file}`];
+    // Fail clearly: stop on HTTP errors, and never run a file that is not a Windows executable (GitHub answers a missing
+    // file with an HTML page that Invoke-WebRequest would happily save).
+    parts = [
+      `$ErrorActionPreference = 'Stop'`,
+      folder,
+      mkdir,
+      `Invoke-WebRequest -Uri ${psQuote(downloadUrl)} -OutFile ${file} -ErrorAction Stop`,
+      `$b = [IO.File]::ReadAllBytes(${file}); if ($b.Length -lt 4096 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { throw 'The download is not a Windows executable' }`,
+    ];
     if (sha256) parts.push(`if ((Get-FileHash -Algorithm SHA256 ${file}).Hash -ne ${psQuote(sha256.toUpperCase())}) { throw 'SHA256 does not match' }`);
     parts.push(`& ${file} install`);
     verifyCommand = slug ? `gh attestation verify "$env:LOCALAPPDATA\\ClaudeForgeGrantHelper\\download\\${assetName}" -R ${slug}` : null;

@@ -85,7 +85,19 @@ fn publishes_with_attestation_and_least_privilege() {
     );
     let text = steps_text(publish);
     assert!(text.contains("actions/attest-build-provenance@"));
-    assert!(text.contains("subject-path: dist/forge-grant-helper-*.exe"));
+    // Both the versioned and the stable asset name are attested subjects.
+    let subject = text
+        .split("subject-path:")
+        .nth(1)
+        .expect("subject-path")
+        .split("- ")
+        .next()
+        .unwrap();
+    assert!(
+        subject.contains("dist/forge-grant-helper-*.exe"),
+        "{subject}"
+    );
+    assert!(subject.contains("dist/forge-grant-helper.exe"), "{subject}");
     assert!(text.contains("gh release create"));
     assert!(text.contains("dist/SHA256SUMS"));
     // Attest before the release is created.
@@ -108,4 +120,22 @@ fn untrusted_values_reach_scripts_through_env_not_expressions() {
             }
         }
     }
+}
+
+#[test]
+fn publishes_the_versioned_and_the_stable_asset_name_as_latest() {
+    let w = workflow();
+    let build = steps_text(get(&w, &["jobs", "build"]));
+    // The same binary under both names; SHA256SUMS lists both.
+    assert!(build.contains(r"dist\forge-grant-helper.exe"));
+    assert!(build.contains("$hash  forge-grant-helper.exe"));
+    assert!(build.contains("$hash  $asset"));
+    let publish = steps_text(get(&w, &["jobs", "publish"]));
+    assert!(publish.contains("dist/forge-grant-helper.exe"));
+    let create = publish
+        .lines()
+        .find(|l| l.contains("gh release create"))
+        .expect("gh release create");
+    assert!(create.contains("dist/forge-grant-helper.exe"), "{create}");
+    assert!(create.contains("--latest"), "{create}");
 }

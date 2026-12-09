@@ -27,6 +27,7 @@ pbkdf2 = "0.12"
 sha2 = "0.10"
 base64 = "0.22"
 subtle = "2"
+ureq = "3"
 
 [dev-dependencies]
 hmac = "0.12"

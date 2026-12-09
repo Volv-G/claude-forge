@@ -207,3 +207,33 @@ test("helperInstallInfo: a configured releases URL wins; bad hashes, versions an
   assert.equal(k.downloadUrl, "https://git.example.com/o/r/releases/latest");
   assert.equal(k.verifyCommand, null);
 });
+
+test("helperInstallInfo: the server-resolved newest release gives a versioned direct link", () => {
+  const release = { repo: "o/r", resolved: true, version: "0.1.2", download_url: "", sums_url: "", release_page: "" };
+  const i = helperInstallInfo({ repositoryUrl: "https://github.com/o/r", release });
+  assert.equal(i.version, "0.1.2");
+  assert.equal(i.downloadUrl, "https://github.com/o/r/releases/download/grant-helper-v0.1.2/forge-grant-helper-0.1.2.exe");
+  assert.equal(i.sumsUrl, "https://github.com/o/r/releases/download/grant-helper-v0.1.2/SHA256SUMS");
+  assert.equal(i.sha256, null);
+  // A version pinned at build time wins over the resolved one.
+  const p = helperInstallInfo({ repositoryUrl: "https://github.com/o/r", version: "0.1.0", release });
+  assert.equal(p.version, "0.1.0");
+});
+
+test("helperInstallInfo: when the server could not resolve a release the stable asset name is used", () => {
+  const release = { repo: "o/r", resolved: false, version: null, download_url: "", sums_url: "", release_page: "" };
+  const i = helperInstallInfo({ repositoryUrl: "https://github.com/o/r", release });
+  assert.equal(i.assetName, "forge-grant-helper.exe");
+  assert.equal(i.downloadUrl, "https://github.com/o/r/releases/latest/download/forge-grant-helper.exe");
+  assert.ok(i.installCommand.includes("Invoke-WebRequest -Uri 'https://github.com/o/r/releases/latest/download/forge-grant-helper.exe'"));
+});
+
+test("helperInstallInfo: the PowerShell command stops on errors and refuses a download that is not an executable", () => {
+  const i = helperInstallInfo({ repositoryUrl: "https://github.com/o/r", version: "0.2.1" });
+  const c = i.installCommand;
+  assert.ok(c.startsWith("$ErrorActionPreference = 'Stop'"));
+  assert.ok(c.includes("-ErrorAction Stop"));
+  assert.ok(c.includes("0x4D") && c.includes("0x5A") && c.includes("not a Windows executable"));
+  assert.ok(c.indexOf("not a Windows executable") < c.lastIndexOf("install"));
+  assert.ok(!c.includes("\n"));
+});

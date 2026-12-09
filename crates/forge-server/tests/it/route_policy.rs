@@ -202,6 +202,7 @@ const ROUTES: &[Row] = &[
     ("POST", "/grants/{id}/revoke", [401, 403, 404, 404]),
     ("POST", "/projects/{id}/grants", [401, 403, 403, 404]),
     ("GET", "/grant-helper", [401, 403, 200, 200]),
+    ("GET", "/grant-helper/release", [401, 200, 200, 200]),
     // Pairing needs an admin's browser session (or the open-mode admin): Basic is refused.
     ("POST", "/grant-helper/pairing", [401, 403, 403, 403]),
     ("DELETE", "/grant-helper/pairing", [401, 403, 403, 200]),
@@ -245,6 +246,8 @@ async fn status_of(c: &Ctx, method: &str, path: &str, auth: Option<String>) -> u
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_api_route_answers_per_role() {
+    // /grant-helper/release would ask the GitHub API: answer with the stable-name fallback instead.
+    std::env::set_var("FORGE_GRANT_HELPER_OFFLINE", "1");
     let c = setup(
         "routepolicy",
         &[("vera", Role::Viewer), ("opie", Role::Operator), ("alice", Role::Admin)],
@@ -300,7 +303,7 @@ fn table_covers_every_api_route() {
             }
         }
     }
-    assert_eq!(paths.len(), 152, "number of /api routes changed: update route_policy.rs");
+    assert_eq!(paths.len(), 153, "number of /api routes changed: update route_policy.rs");
     for p in &paths {
         assert!(ROUTES.iter().any(|(_, rp, _)| rp == p), "route {p} has no row in ROUTES");
     }

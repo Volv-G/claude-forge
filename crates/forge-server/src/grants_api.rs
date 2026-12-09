@@ -257,6 +257,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/grants/{id}/revoke", post(revoke))
         .route("/projects/{id}/grants", post(user_request))
         .route("/grant-helper", get(helper_status))
+        .route("/grant-helper/release", get(helper_release))
         .route("/grant-helper/pairing", post(pair).delete(unpair))
         .route("/grant-helper/pending", get(helper_pending))
         .route("/grant-helper/report", post(helper_report))
@@ -417,6 +418,21 @@ async fn user_request(
 /// `GET /api/grant-helper` (operator): paired, connected, last verified poll.
 async fn helper_status(State(s): State<AppState>) -> Json<Value> {
     Json(s.grant_helper.status())
+}
+
+/// `GET /api/grant-helper/release`: where to download the newest grant-helper release (resolved from the GitHub API,
+/// cached; falls back to the stable asset name). Forge serves no binary.
+async fn helper_release() -> ApiResult<Json<Value>> {
+    let repo = crate::helper_release::configured_repo().ok_or_else(|| {
+        err(
+            StatusCode::NOT_FOUND,
+            "this build's repository is not on GitHub; set FORGE_GRANT_HELPER_REPO=owner/repo",
+        )
+    })?;
+    let v = tokio::task::spawn_blocking(move || crate::helper_release::resolve(&repo))
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(v))
 }
 
 /// `POST /api/grant-helper/pairing`: a new pairing key, shown once. Only an admin's browser session, or the open-mode

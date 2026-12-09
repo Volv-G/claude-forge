@@ -12,22 +12,26 @@ end in the same state because both run the same code (`forge-grant-helper.exe in
 
 ### Download install (no build)
 
-Forge's UI (Access grants, "Connect the grant helper") shows the link to the GitHub release of this repository (the latest, or the pinned version),
+Forge's UI (Access grants, "Connect the grant helper") shows the link to the newest `grant-helper-v*` GitHub release of this repository (Forge resolves it server-side from the GitHub API, cached for 10 minutes, `GET /api/grant-helper/release`; or the version pinned at build time),
 the expected SHA256 when this build of the UI knows it, the one-line install command and your pairing key. Forge itself
 serves no binary. The line it shows is, in essence:
 
 ```powershell
+$ErrorActionPreference = 'Stop'
 $d = "$env:LOCALAPPDATA\ClaudeForgeGrantHelper\download"; New-Item -ItemType Directory -Force $d | Out-Null
-Invoke-WebRequest -Uri 'https://github.com/<owner>/<repo>/releases/download/grant-helper-v<version>/forge-grant-helper-<version>.exe' -OutFile "$d\forge-grant-helper-<version>.exe"
+Invoke-WebRequest -Uri 'https://github.com/<owner>/<repo>/releases/download/grant-helper-v<version>/forge-grant-helper-<version>.exe' -OutFile "$d\forge-grant-helper-<version>.exe" -ErrorAction Stop
+# (the real command also stops when the file is not a Windows executable: an MZ header check)
 # optional, recommended: prove the file was built by this repository's release workflow (needs the GitHub CLI)
 gh attestation verify "$d\forge-grant-helper-<version>.exe" -R <owner>/<repo>
 & "$d\forge-grant-helper-<version>.exe" install
 ```
 
-The release file carries its version in its name (`forge-grant-helper-<version>.exe`, and `SHA256SUMS` lists that name); the
-installed copy always has the fixed name `forge-grant-helper.exe` in `%LOCALAPPDATA%\Programs\ClaudeForgeGrantHelper`. When the UI
-does not know a version it cannot link the file directly: it links the release page and its command uses the GitHub CLI
-(`gh release download --pattern 'forge-grant-helper-*.exe'`).
+The release carries the same binary twice: as `forge-grant-helper-<version>.exe` and under the stable name
+`forge-grant-helper.exe` (`SHA256SUMS` lists both). The release is marked as the repository's latest, so
+`https://github.com/<owner>/<repo>/releases/latest/download/forge-grant-helper.exe` keeps working; the UI falls back to it
+when the GitHub API can't be reached or lists no grant-helper release. The installed copy always has the fixed name
+`forge-grant-helper.exe` in `%LOCALAPPDATA%\Programs\ClaudeForgeGrantHelper`. `FORGE_GRANT_HELPER_REPO=owner/repo` in the
+server's environment overrides the repository the release is looked up in.
 
 Compare the file's SHA256 with the release's `SHA256SUMS` as well (the UI's command does it when the hash is known).
 The download folder is under your `%LOCALAPPDATA%`, which the `forge` account cannot write; do not download into a folder

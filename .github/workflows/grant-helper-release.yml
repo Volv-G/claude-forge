@@ -104,9 +104,11 @@ jobs:
           $number = $version -replace '^forge-grant-helper ', ''
           $asset = "forge-grant-helper-$number.exe"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          # The same binary is also published under the stable name, so that releases/latest/download/forge-grant-helper.exe works.
           Copy-Item -LiteralPath $exe -Destination "dist\$asset"
+          Copy-Item -LiteralPath $exe -Destination 'dist\forge-grant-helper.exe'
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "dist\$asset").Hash.ToLowerInvariant()
-          [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\SHA256SUMS'), "$hash  $asset`n")
+          [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\SHA256SUMS'), "$hash  $asset`n$hash  forge-grant-helper.exe`n")
           Write-Host "sha256 $hash"
 
       - uses: actions/upload-artifact@v4
@@ -114,6 +116,7 @@ jobs:
           name: forge-grant-helper
           path: |
             dist/forge-grant-helper-*.exe
+            dist/forge-grant-helper.exe
             dist/SHA256SUMS
           if-no-files-found: error
 
@@ -135,7 +138,9 @@ jobs:
       - name: Attest the build provenance
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: dist/forge-grant-helper-*.exe
+          subject-path: |
+            dist/forge-grant-helper-*.exe
+            dist/forge-grant-helper.exe
 
       - name: Create the GitHub Release
         shell: pwsh
@@ -157,5 +162,7 @@ jobs:
           and compare ``SHA256SUMS``. Install as your normal user (not elevated): ``.\$asset install``, or double-click it (it offers to install or upgrade).
           See docs/access-grants.md.
           "@
-          gh release create $env:TAG "dist/$asset" dist/SHA256SUMS --target $env:SHA --title $env:TAG --notes $notes
+          # --latest: releases/latest/download/forge-grant-helper.exe keeps working. Forge resolves the newest grant-helper-v* release
+          # through the GitHub API and does not rely on it, but a person's old command may.
+          gh release create $env:TAG "dist/$asset" dist/forge-grant-helper.exe dist/SHA256SUMS --target $env:SHA --title $env:TAG --notes $notes --latest
           if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }

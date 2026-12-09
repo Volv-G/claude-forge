@@ -29,6 +29,7 @@ mod backlog_api;
 mod backlog_tools;
 mod error;
 mod grants_api;
+mod helper_release;
 mod improvements_api;
 mod insights_api;
 mod knowledge_api;
