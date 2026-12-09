@@ -191,3 +191,64 @@ async fn workers_pin_their_own_things_and_cannot_touch_others() {
     let _ = c.engine.cancel_run(&run.id, "test");
     let _ = std::fs::remove_dir_all(&c.data);
 }
+
+/// The path spellings a user or Prime may give for `abs` (an existing file inside the workspace
+/// `ws`): absolute with backslashes and with slashes (drive-letter case flipped), `file:` URLs and
+/// relative paths. Every one of them must pin the same workspace-relative path `rel`.
+pub fn path_spellings(abs: &str, rel: &str) -> Vec<String> {
+    let slashes = abs.replace('\\', "/");
+    let mut flipped = slashes.clone();
+    if cfg!(windows) {
+        let first = flipped.remove(0);
+        flipped.insert(0, if first.is_ascii_uppercase() { first.to_ascii_lowercase() } else { first.to_ascii_uppercase() });
+    }
+    let url = if cfg!(windows) { format!("file:///{slashes}") } else { format!("file://{slashes}") };
+    vec![abs.to_string(), flipped, format!("file:{abs}"), url, rel.to_string(), rel.replace('/', "\\"), format!("file:{rel}")]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prime_pins_files_of_a_nested_repo_folder_in_every_path_spelling() {
+    let c = setup("pins-prime-files", &[], ServerOptions::default());
+    // A workspace that is the parent of a nested repository folder (like a private repo inside a GitHub folder).
+    let ws = c.data.join("ws");
+    let draft = ws.join("private-repo").join("cv").join("draft");
+    std::fs::create_dir_all(&draft).unwrap();
+    std::fs::create_dir_all(ws.join("private-repo").join(".git")).unwrap();
+    std::fs::create_dir_all(c.data.join("elsewhere")).unwrap();
+    for n in ["report-draft.html", "report-draft.pdf"] {
+        std::fs::write(draft.join(n), "placeholder").unwrap();
+    }
+    std::fs::write(c.data.join("elsewhere").join("other.pdf"), "placeholder").unwrap();
+    c.engine.projects().create("Demo", None, &ws, None).unwrap();
+    let token = c.chat.token("demo");
+
+    // The tool's schema and description offer file refs.
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}});
+    let req = Request::builder()
+        .method("POST")
+        .uri("/mcp/demo")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let res = c.app.clone().oneshot(req).await.unwrap();
+    let v: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
+    let v = if v.is_array() { v[0].clone() } else { v };
+    let pin_tool = v["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "pin").unwrap().clone();
+    let d = pin_tool["inputSchema"]["properties"]["ref"]["description"].as_str().unwrap();
+    assert!(d.contains("file:///") && d.contains("relative to the workspace"), "{d}");
+
+    for name in ["report-draft.html", "report-draft.pdf"] {
+        let rel = format!("private-repo/cv/draft/{name}");
+        let abs = draft.join(name).display().to_string();
+        for spelling in path_spellings(&abs, &rel) {
+            let p = tool(&c, "/mcp/demo", &token, "pin", json!({"ref": spelling})).await.unwrap_or_else(|e| panic!("`{spelling}`: {e}"));
+            assert_eq!(p["target"]["path"], rel, "`{spelling}`");
+        }
+    }
+    // Outside the workspace (and every other allowed root) is still refused, in every spelling.
+    let out = c.data.join("elsewhere").join("other.pdf").display().to_string();
+    for spelling in path_spellings(&out, "../elsewhere/other.pdf") {
+        assert!(tool(&c, "/mcp/demo", &token, "pin", json!({"ref": spelling})).await.is_err(), "`{spelling}`");
+    }
+}

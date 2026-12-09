@@ -319,3 +319,38 @@ async fn file_pins_roots_validation_serving_and_access_control() {
     let _ = std::fs::remove_dir_all(&outside);
     let _ = std::fs::remove_dir_all(&c.data);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn file_pins_in_a_nested_repo_folder_accept_every_path_spelling() {
+    let c = setup("pins-rest-nested", &[("op", Role::Operator)], ServerOptions { require_auth: true, ..Default::default() });
+    let ws = c.data.join("ws");
+    let draft = ws.join("private-repo").join("cv").join("draft");
+    std::fs::create_dir_all(&draft).unwrap();
+    std::fs::create_dir_all(ws.join("private-repo").join(".git")).unwrap();
+    std::fs::create_dir_all(c.data.join("elsewhere")).unwrap();
+    for n in ["report-draft.html", "report-draft.pdf"] {
+        std::fs::write(draft.join(n), "placeholder").unwrap();
+    }
+    std::fs::write(c.data.join("elsewhere").join("other.pdf"), "placeholder").unwrap();
+    let id = c.engine.projects().create("Demo", None, &ws, None).unwrap().id;
+    let op = basic("op", "op-password");
+    let base = format!("/api/projects/{id}/pins");
+    let post = |reference: String| {
+        let (app, op, base) = (c.app.clone(), op.clone(), base.clone());
+        async move { call(&app, "POST", &base, &[("authorization", op.as_str())], Some(json!({"ref": reference}))).await }
+    };
+    for name in ["report-draft.html", "report-draft.pdf"] {
+        let rel = format!("private-repo/cv/draft/{name}");
+        let abs = draft.join(name).display().to_string();
+        for spelling in crate::pins_mcp::path_spellings(&abs, &rel) {
+            let r = post(spelling.clone()).await;
+            assert!(r.status == StatusCode::CREATED || r.status == StatusCode::OK, "`{spelling}`: {:?}", r.body);
+            assert_eq!(r.body["target"]["path"], rel, "`{spelling}`");
+            assert_eq!(r.body["resolved"]["status"], "ok", "`{spelling}`");
+        }
+    }
+    let out = c.data.join("elsewhere").join("other.pdf").display().to_string();
+    for spelling in crate::pins_mcp::path_spellings(&out, "../elsewhere/other.pdf") {
+        assert_eq!(post(spelling.clone()).await.status, StatusCode::BAD_REQUEST, "`{spelling}`");
+    }
+}

@@ -208,6 +208,16 @@ fn page_note_question_and_file_refs() {
     assert_eq!(target(r"C:\Users\x\cv\base.pdf", &p, &u), f(r"C:\Users\x\cv\base.pdf"));
     assert_eq!(target("/home/x/cv.pdf", &p, &Caller::Prime), f("/home/x/cv.pdf"));
     assert_eq!(target(r"\\srv\share\a b.docx", &p, &u), f(r"\\srv\share\a b.docx"));
+    // file: URLs, lower-case drive letters, forward slashes and bare relative paths (the demo-app report).
+    let cv = r"C:\Users\x\GitHub\private-repo\cv\draft\report-draft.html";
+    assert_eq!(target("file:///C:/Users/x/GitHub/private-repo/cv/draft/report-draft.html", &p, &u), f("C:/Users/x/GitHub/private-repo/cv/draft/report-draft.html"));
+    assert_eq!(target("file:///c:/Users/x/My%20CV.pdf#L3", &p, &u), PinTarget::File { project: "demo".into(), path: "c:/Users/x/My CV.pdf".into(), lines: Some([3, 3]), rev: None });
+    assert_eq!(target("file://localhost/C:/Users/x/a.pdf", &p, &u), f("C:/Users/x/a.pdf"));
+    assert_eq!(target("file:/C:/Users/x/a.pdf", &p, &u), f("C:/Users/x/a.pdf"));
+    assert_eq!(target(&format!("file:{cv}"), &p, &u), f(cv));
+    assert_eq!(target("private-repo/cv/draft/report-draft.pdf", &p, &u), f("private-repo/cv/draft/report-draft.pdf"));
+    assert_eq!(target(r"private-repo\cv\Notes 2.1.doc", &p, &u), f("private-repo/cv/Notes 2.1.doc"));
+    assert!(parse_ref("nonsense", &p, &u).is_err());
     assert!(parse_ref("file:C:\\x\u{0}y", &p, &u).is_err());
     assert!(parse_ref(r"C:\x\cv.pdf", &o, &Caller::Overseer).is_err());
     assert_eq!(crate::pins::file_label(r"C:\Users\x\cv\base.pdf"), "base.pdf");

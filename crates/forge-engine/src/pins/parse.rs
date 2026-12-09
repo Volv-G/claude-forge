@@ -300,6 +300,10 @@ pub fn parse_ref(text: &str, scope: &Scope, caller: &Caller) -> Result<Parsed, P
     if crate::util::paths::is_absolute_str(text) {
         return parse_ref(&format!("file:{text}"), scope, caller);
     }
+    // A bare relative path (`cv/draft/a.pdf`, `notes\a.md`) is a file pin inside the workspace.
+    if !text.contains(':') && text.contains(['/', '\\', '.']) {
+        return parse_ref(&format!("file:{text}"), scope, caller);
+    }
     let Some((kind, arg)) = text.split_once(':') else { return bad(format!("unrecognised ref `{text}` (a URL, or `run:<id>`, `exec:<run>/<exec>`, `log:<run>/<exec>#<seq>`, `chat:<n>`)")) };
     let arg = arg.trim();
     match kind {
@@ -388,6 +392,8 @@ pub fn parse_ref(text: &str, scope: &Scope, caller: &Caller) -> Result<Parsed, P
         }
         "file" => {
             let Scope::Project(project) = scope else { return bad("file pins belong to a project's workspace: pin them in a project") };
+            let url_form = file_url_path(arg);
+            let arg = url_form.as_deref().unwrap_or(arg);
             let (path_part, lines) = match arg.split_once('#') {
                 Some((p, frag)) => (p, Some(lines_of(frag).ok_or_else(|| PinError::Invalid(format!("invalid line range `#{frag}` (like #L10-L20)")))?)),
                 None => (arg, None),
@@ -410,6 +416,39 @@ pub fn parse_ref(text: &str, scope: &Scope, caller: &Caller) -> Result<Parsed, P
         "pipeline" | "worktree" => bad(format!("`{kind}:` pins are not supported yet")),
         _ => bad(format!("unrecognised ref `{text}`")),
     }
+}
+
+/// The path of a `file:` URL body (`///C:/x/a.pdf`, `//localhost/C:/x`, `/C:/x`, with `%20` escapes):
+/// `None` when `arg` is not in URL form (a plain path, absolute or relative).
+fn file_url_path(arg: &str) -> Option<String> {
+    let rest = if let Some(r) = arg.strip_prefix("//") {
+        // `//host/path`: an empty host or `localhost` means this machine.
+        let r = r.strip_prefix("localhost").unwrap_or(r);
+        if !r.starts_with('/') {
+            return None;
+        }
+        r
+    } else if arg.starts_with('/') && arg.as_bytes().get(2) == Some(&b':') && arg.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic) {
+        arg
+    } else {
+        return None;
+    };
+    // Keep a `#L10` fragment out of the decoding.
+    let (path, frag) = match rest.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (rest, None),
+    };
+    let mut path = percent_decode(path);
+    let b = path.as_bytes();
+    // `/C:/x` -> `C:/x`; a Unix path `/home/x` stays.
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        path.remove(0);
+    }
+    if let Some(f) = frag {
+        path.push('#');
+        path.push_str(f);
+    }
+    Some(path)
 }
 
 fn rev_ok(s: &str) -> bool {

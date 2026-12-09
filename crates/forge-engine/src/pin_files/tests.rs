@@ -190,3 +190,29 @@ fn the_sandbox_policy_forbids_scripts_and_network() {
     assert!(SANDBOX_CSP.starts_with("sandbox;") && !SANDBOX_CSP.contains("allow-scripts"));
     assert!(SANDBOX_CSP.contains("default-src 'none'") && SANDBOX_CSP.contains("img-src data:"));
 }
+
+#[test]
+fn files_in_a_nested_repo_folder_of_the_workspace_pin_in_every_path_spelling() {
+    let d = dirs("nested");
+    let draft = d.ws.join("private-repo").join("cv").join("draft");
+    std::fs::create_dir_all(&draft).unwrap();
+    std::fs::create_dir_all(d.ws.join("private-repo").join(".git")).unwrap();
+    for n in ["report-draft.html", "report-draft.pdf"] {
+        std::fs::write(draft.join(n), "placeholder").unwrap();
+    }
+    let r = roots(&d);
+    let abs = draft.join("report-draft.pdf").to_string_lossy().into_owned();
+    let want = Checked { stored: "private-repo/cv/draft/report-draft.pdf".into(), title: None };
+    assert_eq!(check(&d, &r, &abs).unwrap(), want);
+    assert_eq!(check(&d, &r, &abs.replace('\\', "/")).unwrap(), want);
+    assert_eq!(check(&d, &r, "private-repo/cv/draft/report-draft.pdf").unwrap(), want);
+    assert_eq!(check(&d, &r, r"private-repo\cv\draft\report-draft.pdf").unwrap(), want);
+    // The drive letter's case does not matter on Windows.
+    if cfg!(windows) {
+        let mut flipped = abs.clone();
+        let first = flipped.remove(0);
+        flipped.insert(0, if first.is_ascii_uppercase() { first.to_ascii_lowercase() } else { first.to_ascii_uppercase() });
+        assert_eq!(check(&d, &r, &flipped).unwrap(), want);
+    }
+    assert_eq!(check(&d, &r, &draft.join("report-draft.html").to_string_lossy()).unwrap().stored, "private-repo/cv/draft/report-draft.html");
+}
