@@ -239,11 +239,12 @@ const EDIT_TOOLS: &[&str] = &["Edit", "MultiEdit", "Write", "NotebookEdit"];
 /// permissions to write to X, but you haven't granted it yet", "Permission to use Bash has been denied", ...).
 pub fn is_permission_denial(text: &str) -> bool {
     let t = text.to_lowercase();
+    // Claude Code's own phrases; a shell's `Permission denied` or a network "was denied" is no denial.
     t.contains("requested permissions")
         || t.contains("haven't granted")
         || t.contains("hasn't been granted")
-        || t.contains("was denied")
-        || (t.contains("permission") && (t.contains("denied") || t.contains("not allowed")))
+        || t.contains("doesn't want to proceed")
+        || (t.contains("permission to use") && t.contains("has been denied"))
 }
 
 /// What the denial guard sees of one agent turn: denied tool calls and successful file edits
@@ -333,6 +334,8 @@ mod denial_tests {
             "Permission to use Bash has been denied."
         ));
         assert!(!is_permission_denial("error: file not found"));
+        assert!(!is_permission_denial("bash: ./x: Permission denied"));
+        assert!(!is_permission_denial("connection was denied by the proxy"));
         assert!(!is_permission_denial(
             "Exit code 1\nerror[E0308]: mismatched types"
         ));

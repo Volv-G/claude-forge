@@ -18,6 +18,10 @@ type Call = Arc<dyn Fn() + Send + Sync>;
 enum Act {
     Text(&'static str),
     Tool(&'static str),
+    /// A tool call with an id.
+    ToolId(&'static str, &'static str),
+    /// The result of the tool call `id`: text and is_error.
+    ToolRes(&'static str, &'static str, bool),
     Call(Call),
     /// The session is stopped (the runtime returns Cancelled).
     Cancel,
@@ -62,6 +66,8 @@ impl AgentRuntime for Fake {
                         last = Some(t.to_string());
                     }
                     Act::Tool(n) => io.sink.log(LogBody::ToolUse { id: "t".into(), name: n.into(), input: json!({}) }),
+                    Act::ToolId(id, n) => io.sink.log(LogBody::ToolUse { id: id.into(), name: n.into(), input: json!({}) }),
+                    Act::ToolRes(id, t, err) => io.sink.log(LogBody::ToolResult { tool_use_id: id.into(), content: t.into(), is_error: err }),
                     Act::Call(f) => f(),
                     Act::Compacted => io.sink.log(LogBody::System { text: "context compacted".into() }),
                     Act::Cancel => return Err(AgentError::Cancelled),
@@ -553,4 +559,79 @@ async fn code_context_is_stored_on_the_entry_and_rendered_for_prime() {
     assert!(e.mgr.send_user_with(&e.project, msg).is_err());
     let msg = SendUser { text: String::new(), author: "ann".into(), context: Some(context), ..Default::default() };
     assert!(e.mgr.send_user_with(&e.project, msg).is_ok());
+}
+
+const DENIED_TEXT: &str = "Claude requested permissions to use Bash, but you haven't granted it yet.";
+
+/// A worker (`worker_type` `coder`) of the project, in a workspace that is a git repository.
+fn guard_env(tag: &str) -> Env {
+    use crate::projects::WorkerDefaults;
+    let e = env(tag);
+    let ws = e.root.join("ws");
+    for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]] {
+        crate::git::ok(&ws, args, Duration::from_secs(20)).unwrap();
+    }
+    e.engine.projects().define_worker(&e.project, WorkerDefaults { role: "r".into(), worker_type: Some("coder".into()), ..Default::default() }, "coder").unwrap();
+    e
+}
+
+fn end_done(e: &Env) -> Act {
+    let engine = e.engine.clone();
+    Act::Call(Arc::new(move || {
+        let run = engine.list_runs().into_iter().find(|r| r.status == RunStatus::Running).unwrap();
+        let exec = engine.get_run(&run.id).unwrap().executions.iter().find(|(_, x)| x.kind == crate::model::ExecKind::Agent).unwrap().0.clone();
+        engine.end_turn_exec(&run.id, &exec, &json!({"status": "done", "summary": "ok"})).unwrap();
+    }))
+}
+
+async fn run_worker(e: &Env, task: &str) -> crate::model::Run {
+    let run = e.mgr.start_worker_run(&e.project, "coder", None, task.into(), None, None, None).unwrap();
+    until("run end", || e.engine.get_run(&run.id).unwrap().status != RunStatus::Running).await;
+    e.engine.get_run(&run.id).unwrap()
+}
+
+fn agent_exec(r: &crate::model::Run) -> &crate::model::Execution {
+    r.executions.values().find(|x| x.kind == crate::model::ExecKind::Agent).unwrap()
+}
+
+#[tokio::test]
+async fn denied_tool_calls_without_a_change_fail_the_worker_run() {
+    let e = guard_env("denied-fail");
+    e.fake.script(vec![Act::ToolId("t1", "Bash"), Act::ToolRes("t1", DENIED_TEXT, true), Act::ToolId("t2", "Write"), Act::ToolRes("t2", "Permission to use Write has been denied.", true), Act::Text("Sorry, I could not do it."), end_done(&e)]);
+    let r = run_worker(&e, "implement x").await;
+    assert_eq!(r.status, RunStatus::Failed);
+    let x = agent_exec(&r);
+    let err = x.error.clone().unwrap();
+    assert!(err.contains("denied by permissions") && err.contains("Bash:") && err.contains("Write:"), "{err}");
+    assert_eq!(x.agent.as_ref().unwrap().denied_tools.len(), 2);
+}
+
+#[tokio::test]
+async fn denials_with_a_successful_edit_succeed_with_a_warning() {
+    let e = guard_env("denied-edit");
+    e.fake.script(vec![Act::ToolId("t1", "Bash"), Act::ToolRes("t1", DENIED_TEXT, true), Act::ToolId("t2", "Edit"), Act::ToolRes("t2", "ok", false), end_done(&e)]);
+    let r = run_worker(&e, "implement x").await;
+    assert_eq!(r.status, RunStatus::Succeeded);
+    let a = agent_exec(&r).agent.clone().unwrap();
+    assert_eq!(a.denied_tools.len(), 1);
+    assert!(a.warnings.iter().any(|w| w.contains("denied by permissions")), "{:?}", a.warnings);
+    assert_eq!(agent_exec(&r).outputs["warnings"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_coder_that_changed_nothing_gets_a_warning_unless_the_task_is_read_only() {
+    let e = guard_env("nochange");
+    e.fake.script(vec![Act::ToolId("t1", "Read"), Act::ToolRes("t1", "text", false), end_done(&e)]);
+    let r = run_worker(&e, "implement x").await;
+    assert_eq!(r.status, RunStatus::Succeeded);
+    let x = agent_exec(&r);
+    assert_eq!(x.agent.as_ref().unwrap().warnings, vec!["no files changed".to_string()]);
+    assert_eq!(x.outputs["warnings"][0], "no files changed");
+
+    e.fake.script(vec![Act::ToolId("t1", "Read"), Act::ToolRes("t1", "text", false), end_done(&e)]);
+    let run = e.mgr.start_worker_run(&e.project, "coder", None, "Investigate this, read-only".into(), None, None, None).unwrap();
+    until("second run end", || e.engine.get_run(&run.id).unwrap().status != RunStatus::Running).await;
+    let r2 = e.engine.get_run(&run.id).unwrap();
+    assert_eq!(r2.status, RunStatus::Succeeded);
+    assert!(agent_exec(&r2).agent.as_ref().unwrap().warnings.is_empty());
 }

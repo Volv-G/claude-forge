@@ -723,7 +723,7 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
     let task_prompt = task_prompt.unwrap_or_else(|| req.prompt.clone());
     let (guard_cwd, guard_prompt) = (req.cwd.clone(), task_prompt.clone());
     let guard_kind = guard_kind_of(ctx, worker.as_deref());
-    let git_before = if guard_kind == GuardKind::Other { None } else { git_snapshot(&guard_cwd) };
+    let git_before = if guard_kind == GuardKind::Other { None } else { git_snapshot(&guard_cwd).await };
     let Attempts { result, final_turn, cost, limited_session, mut tracker } = run_with_turn_enforcement(ctx, exec_id, &sink, &runtime, req, &cancel, enforce, has_schema, resumed, gated, task_prompt, interrupted).await;
     if let Some((id, key)) = &advice {
         let retries = final_turn.as_ref().map(|t| t.retries).unwrap_or(0);
@@ -743,7 +743,7 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
     };
     session.record_result(sid, total);
     drop(session);
-    let after = if guard_kind == GuardKind::Other { None } else { git_snapshot(&guard_cwd) };
+    let after = if guard_kind == GuardKind::Other { None } else { git_snapshot(&guard_cwd).await };
     if let Ok(r) = &result {
         tracker.add_reported(&r.permission_denials);
     }
@@ -791,14 +791,23 @@ pub(super) struct Guard {
     pub warning: Option<String>,
 }
 
-/// The state of a git folder (HEAD, status, diff): two equal snapshots mean nothing changed. `None`
-/// when `dir` is no git folder or git fails.
-pub(super) fn git_snapshot(dir: &std::path::Path) -> Option<String> {
-    let t = std::time::Duration::from_secs(20);
-    let head = crate::git::run(dir, &["rev-parse", "HEAD"], t).ok().map(|o| o.stdout).unwrap_or_default();
-    let status = crate::git::ok(dir, &["status", "--porcelain", "-z", "--untracked-files=all"], t).ok()?.stdout;
-    let diff = crate::git::run(dir, &["diff", "HEAD"], t).ok().map(|o| o.stdout).unwrap_or_default();
-    Some(format!("{head}\u{0}{status}\u{0}{diff}"))
+/// A hash of the state of a git folder (HEAD, status, diff): two equal snapshots mean nothing changed.
+/// `None` when `dir` is no git folder or git fails. Runs git on a blocking thread.
+pub(super) async fn git_snapshot(dir: &std::path::Path) -> Option<u64> {
+    let dir = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        use std::hash::{Hash, Hasher};
+        let t = std::time::Duration::from_secs(20);
+        let head = crate::git::run(&dir, &["rev-parse", "HEAD"], t).ok().map(|o| o.stdout).unwrap_or_default();
+        let status = crate::git::ok(&dir, &["status", "--porcelain", "-z", "--untracked-files=all"], t).ok()?.stdout;
+        let diff = crate::git::run(&dir, &["diff", "HEAD"], t).ok().map(|o| o.stdout).unwrap_or_default();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (head, status, diff).hash(&mut h);
+        Some(h.finish())
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn read_only_task(prompt: &str) -> bool {
@@ -808,7 +817,7 @@ fn read_only_task(prompt: &str) -> bool {
 
 /// The denial guard (docs/turns.md): a turn with denied tool calls that changed nothing fails; a coder
 /// that changed nothing gets the warning `no files changed`.
-pub(super) fn guard_verdict(tracker: &crate::runtime::DenialTracker, kind: GuardKind, before: &Option<String>, after: &Option<String>, prompt: &str) -> Guard {
+pub(super) fn guard_verdict(tracker: &crate::runtime::DenialTracker, kind: GuardKind, before: &Option<u64>, after: &Option<u64>, prompt: &str) -> Guard {
     if kind == GuardKind::Other || read_only_task(prompt) {
         return Guard::default();
     }
@@ -843,8 +852,8 @@ mod guard_tests {
         t
     }
     const DENIED: &str = "Permission to use Bash has been denied.";
-    fn same() -> (Option<String>, Option<String>) {
-        (Some("a".into()), Some("a".into()))
+    fn same() -> (Option<u64>, Option<u64>) {
+        (Some(1), Some(1))
     }
 
     #[test]
@@ -872,7 +881,7 @@ mod guard_tests {
         let g = guard_verdict(&t, GuardKind::Coder, &b, &a, "implement x");
         assert_eq!(g, Guard { failure: None, warning: Some("no files changed".into()) });
         // a git change counts as a change
-        let g = guard_verdict(&t, GuardKind::Coder, &Some("a".into()), &Some("b".into()), "implement x");
+        let g = guard_verdict(&t, GuardKind::Coder, &Some(1), &Some(2), "implement x");
         assert_eq!(g, Guard::default());
     }
 

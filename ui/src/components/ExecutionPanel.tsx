@@ -147,7 +147,7 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
             [
               "denied tools",
               exec.agent?.denied_tools?.length ? (
-                <span className="tag st-failed" title={exec.agent.denied_tools.join("\n")}>
+                <span className="tag tag-warn" title={exec.agent.denied_tools.join("\n")}>
                   {exec.agent.denied_tools.length} denied by permissions
                 </span>
               ) : undefined,
@@ -155,7 +155,7 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
             [
               "warnings",
               exec.agent?.warnings?.length ? (
-                <span className="tag st-warning" title={exec.agent.warnings.join("\n")}>
+                <span className="tag tag-warn" title={exec.agent.warnings.join("\n")}>
                   {exec.agent.warnings.join("; ")}
                 </span>
               ) : undefined,
