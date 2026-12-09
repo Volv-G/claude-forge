@@ -4,7 +4,7 @@ import { useOutsideClick } from "../../state/useOutsideClick";
 export type MenuItem = { key: string; text: string; onSelect: () => void; danger?: boolean; disabled?: boolean };
 
 /** Compact "⋯" button with a dropdown of actions; closes on outside click, Esc and after choosing. */
-export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) {
+export function RowMenu({ label, items, glyph = "⋯" }: { label: string; items: MenuItem[]; glyph?: string }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const enabledItems = () => Array.from(box.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
@@ -28,7 +28,7 @@ export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) 
   return (
     <div className="row-menu" ref={box} onKeyDown={onKey}>
       <button className="row-menu-btn" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        ⋯
+        {glyph}
       </button>
       {open && (
         <div className="row-menu-pop" role="menu" aria-label={label}>

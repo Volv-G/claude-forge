@@ -29,6 +29,7 @@ import { useUsageHold } from "./state/usageHold";
 import { AuthProvider, useAuth } from "./state/auth";
 import { navigate, useHashRoute } from "./util/nav";
 import { parseRoute } from "./util/routes";
+import { ToastHost } from "./components/ui/ToastHost";
 import { useVisualViewportVar } from "./util/mobile";
 
 function useHealth() {
@@ -180,6 +181,7 @@ function Shell() {
       </header>
       {signedIn && <UsageHoldBanner view={usage.view} reload={usage.reload} />}
       <main className="main">{page}</main>
+      <ToastHost />
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { SurfaceHeader } from "../components/ui/SurfaceHeader";
+import { ProjectRefMenu } from "../components/ui/ProjectRefMenu";
 import { PinsSection } from "../components/project/PinsSection";
 import { PendingGrants } from "../components/grants/PendingGrants";
 import { useGrants } from "../state/grants";
@@ -126,6 +127,7 @@ function ProjectCard({ card, now, onError }: { card: OverseerCard; now: number; 
         <a className="ov-name strong" href={`#/projects/${encodeURIComponent(card.id)}`} title={card.workspace}>
           {card.name}
         </a>
+        <ProjectRefMenu name={card.name} id={card.id} />
         {card.paused && <span className="tag st-paused">paused</span>}
         {card.archived && <span className="tag">archived</span>}
         <div className="spacer" />

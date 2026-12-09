@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../../api/client";
 import type { ChatStatus } from "../../api/types";
 import { useAction } from "../../state/useAction";
@@ -8,6 +8,7 @@ import { useIsMobile } from "../../util/mobile";
 import { dragHasFiles } from "../../util/imagePaste";
 import { droppedFiles, pastedFiles } from "../../util/attachments";
 import type { ChatTarget } from "../../util/chatTarget";
+import { registerChatInput } from "../../util/projectRef";
 import { AttachButton, ImageThumbs } from "../ImageThumbs";
 import { AttachmentChips } from "../AttachmentChips";
 
@@ -41,6 +42,15 @@ export function Composer({
 
   quoteRef.current = canChat && !archived ? draft.quote : null;
   useEffect(() => () => void (quoteRef.current = null), [quoteRef]);
+
+  // The project menu's "Quote in chat" inserts through the latest draft of this composer, while it is shown.
+  const insertRef = useRef(draft.insert);
+  insertRef.current = draft.insert;
+  const usable = canChat && !archived;
+  useEffect(() => {
+    if (!usable) return;
+    return registerChatInput({ visible: () => !!ref.current && ref.current.offsetParent !== null, insert: (t) => insertRef.current(t) });
+  }, [usable, ref]);
 
   const onPaste = (e: React.ClipboardEvent) => {
     const picked = pastedFiles(e.clipboardData);

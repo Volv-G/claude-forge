@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { insertAtCursor } from "../util/projectRef";
 import { insertQuote, removeImageMarker } from "../util/selection";
 
 /**
@@ -82,6 +83,21 @@ export function useDraft(resetKey: string) {
     ta.focus();
   };
 
+  /** Insert inline text (a project reference) at the caret, replacing the selection; an untouched draft gets it at the end. */
+  const insert = (t: string) => {
+    const ta = ref.current;
+    if (!ta) return;
+    const cur = textRef.current;
+    const at = caretKnown.current ? sel.current : { start: cur.length, end: cur.length };
+    const r = insertAtCursor(cur, at.start, at.end, t);
+    textRef.current = r.value;
+    sel.current = { start: r.caret, end: r.caret };
+    restoreCaret.current = true;
+    caretKnown.current = true;
+    setText(r.value);
+    ta.focus();
+  };
+
   /** Drop the image's marker from the text (the text no longer refers to an image that is not sent). */
   const removeMarker = (label: string) => {
     labelsRef.current = labelsRef.current.filter((l) => l !== label);
@@ -106,5 +122,5 @@ export function useDraft(resetKey: string) {
     }
   };
 
-  return { text, ref, labelsRef, clear, readSelection, onChange, insertMarker, quote, removeMarker, prepareAttach };
+  return { text, ref, labelsRef, clear, readSelection, onChange, insertMarker, quote, insert, removeMarker, prepareAttach };
 }

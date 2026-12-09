@@ -1686,3 +1686,40 @@ a.file-chip-name,
   object-fit: cover;
   object-position: top;
 }
+.project-ref {
+  display: inline-flex;
+  flex: none;
+}
+.project-ref .row-menu {
+  margin-top: 0;
+}
+.project-ref .row-menu-btn {
+  font-size: 12px;
+  opacity: 0.6;
+}
+.project-ref .row-menu-btn:hover,
+.project-ref .row-menu-btn:focus-visible,
+.project-ref .row-menu-btn[aria-expanded="true"] {
+  opacity: 1;
+}
+.project-ref .row-menu-pop {
+  right: auto;
+  left: 0;
+}
+.toast-host {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 100;
+  pointer-events: none;
+}
+.toast {
+  background: var(--bg-2);
+  color: var(--text, inherit);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  padding: 8px 14px;
+  font-size: 12px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}

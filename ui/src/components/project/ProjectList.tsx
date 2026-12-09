@@ -1,4 +1,5 @@
 import { SurfaceHeader } from "../ui/SurfaceHeader";
+import { ProjectRefMenu } from "../ui/ProjectRefMenu";
 import { Icon } from "../Icon";
 import { useState } from "react";
 import { fmtRelative } from "../../util/format";
@@ -32,6 +33,7 @@ export function ProjectList({
     <div key={p.id} className={`pp-item ${p.id === selectedId ? "active" : ""} ${p.archived_at ? "archived" : ""}`} onClick={() => onSelect(p.id)}>
       <div className="pp-item-top">
         <span className="strong pp-item-name">{p.name}</span>
+        <ProjectRefMenu name={p.name} id={p.id} />
         {p.paused_at && <span className="tag st-paused">paused</span>}
         {p.prime_busy && (
           <span className="st-running small" title="Prime is working">

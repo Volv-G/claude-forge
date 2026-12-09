@@ -1,4 +1,5 @@
 import { SurfaceHeader } from "../ui/SurfaceHeader";
+import { ProjectRefMenu } from "../ui/ProjectRefMenu";
 import { Icon } from "../Icon";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { OVERSEER_ID, api } from "../../api/client";
@@ -117,6 +118,7 @@ export function ChatPanel({ target, chat, switcher, focusMsg = null }: { target:
         }
         badges={
           <>
+            {!isOverseer && <ProjectRefMenu name={target.name} id={target.id} />}
             {archived && <span className="tag">archived</span>}
             {!status?.busy && <TurnChip turn={status?.last_turn} projectId={isOverseer ? undefined : target.id} />}
             {target.paused && <span className="tag st-paused" title="Paused: no new Prime turns or runs; messages queue">paused</span>}
