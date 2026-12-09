@@ -8,6 +8,7 @@ use forge_grant_helper::dialog::{Decision, Notice, Prompt, TrayStatus, Ui};
 use forge_grant_helper::engine::{Deps, Helper};
 use forge_grant_helper::fake::FakeSecurity;
 use forge_grant_helper::link::{ForgeLink, LinkError, Pending, Report, RevokeAsk};
+use forge_grant_helper::reauth::Reauth;
 use forge_grant_helper::store::Store;
 use forge_grants::GrantRequest;
 use serde_json::json;
@@ -27,6 +28,7 @@ pub struct FakeUi {
     pub decisions: Mutex<VecDeque<Decision>>,
     pub prompts: Mutex<Vec<Prompt>>,
     pub reauth_ok: Mutex<bool>,
+    pub reauth_cancel: Mutex<bool>,
     pub reauth_calls: Mutex<usize>,
     pub confirm_delete_ok: Mutex<bool>,
     pub confirm_calls: Mutex<Vec<Vec<String>>>,
@@ -55,9 +57,20 @@ impl Ui for FakeUi {
             .unwrap_or(Decision::Later)
     }
 
-    fn reauth(&self, _p: &Prompt) -> bool {
+    fn reauth(&self, _p: &Prompt) -> Reauth {
+        use forge_grant_helper::reauth::{Failure, Method};
         *self.reauth_calls.lock().unwrap() += 1;
-        *self.reauth_ok.lock().unwrap()
+        if *self.reauth_cancel.lock().unwrap() {
+            Reauth::Cancelled(Method::Consent)
+        } else if *self.reauth_ok.lock().unwrap() {
+            Reauth::Verified(Method::Consent)
+        } else {
+            Reauth::Failed(Failure {
+                method: Method::Credentials,
+                code: 1326,
+                reason: "the user name or password is wrong".into(),
+            })
+        }
     }
 
     fn confirm_delete(&self, _id: &str, items: &[String]) -> bool {

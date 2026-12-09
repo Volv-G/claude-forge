@@ -8,9 +8,10 @@
 //! signal) and is repeated at `WM_ENDSESSION`; `ShutdownBlockReasonCreate` asks Windows to wait. What can't be
 //! finished in the time Windows gives is repaired by `Helper::start` at the next logon and by the optional boot task.
 
-use super::{dialog, reauth, wide};
+use super::{consent, dialog, reauth, wide};
 use crate::dialog::{Decision, Notice, Prompt, TrayStatus, Ui};
 use crate::engine::Helper;
+use crate::reauth::Reauth;
 use chrono::Utc;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -25,11 +26,12 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetMessageW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetForegroundWindow, TrackPopupMenu, TranslateMessage, IDI_SHIELD, MF_CHECKED, MF_DISABLED,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
-    WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_POWERBROADCAST,
-    WM_QUERYENDSESSION, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPED,
+    GetCursorPos, GetForegroundWindow, GetMessageW, LoadIconW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SetForegroundWindow, TrackPopupMenu, TranslateMessage, IDI_SHIELD,
+    MF_CHECKED, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SW_SHOWNORMAL, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION,
+    WM_LBUTTONDBLCLK, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WNDCLASSEXW,
+    WS_OVERLAPPED,
 };
 
 const TRAY_MSG: u32 = WM_APP + 1;
@@ -80,23 +82,43 @@ impl Ui for WinUi {
         dialog::decide(p)
     }
 
-    fn reauth(&self, p: &Prompt) -> bool {
-        use reauth::Outcome;
+    fn reauth(&self, p: &Prompt) -> Reauth {
+        use crate::reauth::{plan, run_plan, Method};
         let folder_prompt = format!(
             "Type the name of the folder to approve (this check replaces the Windows sign-in, which can't verify this account):\n\n{}",
             p.path
         );
-        let name = p.path.rsplit('\\').next().unwrap_or(&p.path).to_string();
-        match self.reauth_mode {
-            crate::config::ReauthMode::TypeName => reauth::type_name(&folder_prompt, &name),
-            crate::config::ReauthMode::Credentials => match reauth::credentials(
-                "Claude Forge grant helper",
-                &format!("Confirm it is you to approve access to {}", p.path),
-            ) {
-                Outcome::Verified => true,
-                Outcome::Failed => false,
-                Outcome::Unsupported => reauth::type_name(&folder_prompt, &name),
-            },
+        let message = format!("Confirm it is you to approve access to {}", p.path);
+        let consent_ok = self.reauth_mode == crate::config::ReauthMode::Credentials
+            && consent::availability().is_ok();
+        let methods = plan(self.reauth_mode, consent_ok);
+        loop {
+            let r = run_plan(&methods, &mut |m| match m {
+                Method::Consent => {
+                    // The tray window is hidden, so the prompt is owned by whatever is in front (the dialog that was
+                    // just closed hands the foreground to the user's window), else by the tray window.
+                    let fg = unsafe { GetForegroundWindow() } as isize;
+                    let owner = if fg != 0 {
+                        fg
+                    } else {
+                        self.hwnd.load(Ordering::SeqCst)
+                    };
+                    consent::verify(owner, &message)
+                }
+                Method::Credentials => reauth::credentials("Claude Forge grant helper", &message),
+                Method::TypeName => reauth::type_name(&folder_prompt, &p.path),
+            });
+            match &r {
+                Reauth::Failed(f)
+                    if dialog::retry_cancel(
+                        "Claude Forge grant helper",
+                        &format!("{}\n\nNothing was approved. Retry?", f.user_text()),
+                    ) =>
+                {
+                    continue
+                }
+                _ => return r,
+            }
         }
     }
 

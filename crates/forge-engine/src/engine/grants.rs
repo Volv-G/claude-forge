@@ -363,6 +363,7 @@ fn emit_grant_event(events: &crate::events::Events, g: &Grant, r: &Record) {
         Change::Cleaned { .. } | Change::CleanupIncomplete { .. } => "grant.cleaned",
         Change::Failed { .. } => "grant.failed",
         Change::RevokeRequested { .. }
+        | Change::ReauthFailed { .. }
         | Change::StillAccessible
         | Change::DenylistCleared { .. } => return,
     };

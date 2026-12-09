@@ -333,8 +333,13 @@ fn uninstall(paths: &Paths) -> Result<(), String> {
         ) -> forge_grant_helper::dialog::Decision {
             forge_grant_helper::dialog::Decision::Later
         }
-        fn reauth(&self, _: &forge_grant_helper::dialog::Prompt) -> bool {
-            false
+        fn reauth(
+            &self,
+            _: &forge_grant_helper::dialog::Prompt,
+        ) -> forge_grant_helper::reauth::Reauth {
+            forge_grant_helper::reauth::Reauth::Cancelled(
+                forge_grant_helper::reauth::Method::TypeName,
+            )
         }
         fn confirm_delete(&self, _: &str, _: &[String]) -> bool {
             false

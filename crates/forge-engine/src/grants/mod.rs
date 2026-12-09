@@ -210,6 +210,10 @@ pub enum Change {
     Failed {
         detail: String,
     },
+    /// The desktop approval failed at the re-authentication; the request stays pending.
+    ReauthFailed {
+        detail: String,
+    },
     RevokeRequested {
         trigger: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,6 +249,7 @@ impl Change {
             Change::Approved { .. } => "approved",
             Change::Applied { .. } => "applied",
             Change::Failed { .. } => "failed",
+            Change::ReauthFailed { .. } => "reauth_failed",
             Change::RevokeRequested { .. } => "revoke_requested",
             Change::Revoked { .. } => "revoked",
             Change::Cleaned { .. } => "cleaned",
@@ -387,6 +392,8 @@ pub enum ReportOutcome {
     Applied,
     Denied,
     Failed,
+    /// The user approved but the re-authentication failed: only a note, the request stays pending.
+    ReauthFailed,
     Revoked,
     Cleaned,
     CleanupIncomplete,
@@ -1178,6 +1185,16 @@ impl GrantStore {
                             .unwrap_or_else(|| "could not be applied".into()),
                     }]
                 }
+                ReportOutcome::ReauthFailed => {
+                    if state != GrantStatus::Requested || g.request.pending_until <= now {
+                        return Err(conflict());
+                    }
+                    vec![Change::ReauthFailed {
+                        detail: detail
+                            .clone()
+                            .unwrap_or_else(|| "re-authentication failed".into()),
+                    }]
+                }
                 ReportOutcome::Revoked => {
                     if !state.is_active() {
                         return Err(conflict());
@@ -1404,6 +1421,7 @@ fn apply(st: &mut State, r: &Record) {
             g.detail = Some(detail.clone());
             g.ended_at = Some(r.at);
         }
+        Change::ReauthFailed { detail } => g.detail = Some(detail.clone()),
         Change::RevokeRequested { trigger, .. } => {
             g.revoke_requested = Some(trigger.clone());
         }

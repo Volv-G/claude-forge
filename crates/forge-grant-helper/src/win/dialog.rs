@@ -244,3 +244,18 @@ pub fn info(title: &str, text: &str) {
         );
     }
 }
+
+/// A failure box with Retry and Cancel; `true` for Retry.
+pub fn retry_cancel(title: &str, text: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDRETRY, MB_ICONERROR, MB_RETRYCANCEL};
+    let (t, x) = (wide(title), wide(text));
+    let r = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            x.as_ptr(),
+            t.as_ptr(),
+            MB_RETRYCANCEL | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND,
+        )
+    };
+    r == IDRETRY
+}

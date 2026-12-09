@@ -63,6 +63,7 @@ export function GrantRequestCard({ grant: g, helper, canDeny, onChanged }: { gra
         </ul>
       )}
       <div className={`small ${hint.canWait ? "muted" : "warn"}`}>{hint.text}</div>
+      {g.detail && <div className="callout error small">{g.detail}</div>}
       {err && <div className="callout error small">{err}</div>}
       <div className="grant-actions">
         {canDeny && (

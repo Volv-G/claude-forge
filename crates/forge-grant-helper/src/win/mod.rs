@@ -11,6 +11,7 @@ pub mod dialog;
 pub mod dpapi;
 pub mod install;
 pub mod known;
+pub mod consent;
 pub mod reauth;
 pub mod registry;
 pub mod security;

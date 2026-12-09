@@ -354,11 +354,49 @@ fn a_dangerous_request_needs_reauthentication_and_is_capped_at_an_hour() {
     r.ui.push(approve(24 * 3600));
     pump(&r);
     assert_eq!(*r.ui.reauth_calls.lock().unwrap(), 1);
-    assert!(
-        r.forge.outcomes().is_empty(),
-        "nothing approved when the user isn't verified"
+    // Not silent: one note for Forge (the request stays pending), the reason in the audit and the tray.
+    assert_eq!(
+        r.forge.outcomes(),
+        vec![("G1".to_string(), "reauth_failed".to_string())]
     );
+    let note = r.forge.reports.lock().unwrap()[0].detail.clone().unwrap();
+    assert!(
+        note.starts_with("approval failed on the desktop: "),
+        "{note}"
+    );
+    assert!(
+        note.contains("windows_credentials")
+            && note.contains("1326")
+            && note.ends_with("try again")
+    );
+    let rec = r
+        .audit
+        .records()
+        .into_iter()
+        .find(|v| v["decision"] == "reauth_failed")
+        .expect("audited");
+    assert_eq!(rec["method"], "windows_credentials");
+    assert_eq!(rec["code"], 1326);
+    assert!(r
+        .ui
+        .notices
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|n| n.text.contains("1326")));
     assert!(r.sec.with_ace(GRANTEE).is_empty());
+
+    // Cancelling is audited, nothing is reported, and the request stays waiting.
+    *r.ui.reauth_cancel.lock().unwrap() = true;
+    r.ui.push(approve(24 * 3600));
+    assert!(matches!(r.helper.open_waiting(), Some(Considered::Later)));
+    assert_eq!(r.forge.outcomes().len(), 1);
+    assert!(r
+        .audit
+        .records()
+        .iter()
+        .any(|v| v["decision"] == "reauth_cancelled"));
+    *r.ui.reauth_cancel.lock().unwrap() = false;
 
     *r.ui.reauth_ok.lock().unwrap() = true;
     r.ui.push(approve(24 * 3600));

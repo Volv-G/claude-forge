@@ -1,6 +1,6 @@
 # Release of the grant helper (docs/access-grants.md, "Download install").
 #
-# Pushing a tag `grant-helper-v<version>` (version = the workspace version in Cargo.toml) builds
+# Pushing a tag `grant-helper-v<version>` (version = the version of crates/forge-grant-helper/Cargo.toml) builds
 # forge-grant-helper.exe on a GitHub-hosted runner and publishes a GitHub Release with the .exe, a SHA256SUMS file and a
 # build provenance attestation, so that
 #
@@ -98,7 +98,7 @@ jobs:
           Write-Host $version
           if ($env:TAG) {
             $expected = 'forge-grant-helper ' + ($env:TAG -replace '^grant-helper-v', '')
-            if ($version -ne $expected) { throw "The binary says '$version' but the tag expects '$expected': bump the workspace version first." }
+            if ($version -ne $expected) { throw "The binary says '$version' but the tag expects '$expected': bump the helper crate version first." }
           }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item -LiteralPath $exe -Destination dist\forge-grant-helper.exe

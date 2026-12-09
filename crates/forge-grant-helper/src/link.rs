@@ -29,6 +29,8 @@ pub enum Outcome {
     Applied,
     Denied,
     Failed,
+    /// The desktop approval failed at the re-authentication: a note on the request, which stays pending.
+    ReauthFailed,
     Revoked,
     Cleaned,
     CleanupIncomplete,

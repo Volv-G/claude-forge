@@ -1116,3 +1116,28 @@ async fn a_non_blocking_agent_gets_the_result_in_its_session_and_shared_waits_ke
     .await;
     held.release.notify_waiters();
 }
+
+#[test]
+fn a_reauth_failure_is_a_note_and_the_request_stays_pending() {
+    let fx = Fx::new("reauth-failed");
+    let g = created(ask(&fx.store, prime(), Mode::Read, r"D:\music"));
+    let digest = g.request.digest();
+    let note = fx
+        .store
+        .report(&HelperReport {
+            id: g.id().into(),
+            digest,
+            outcome: ReportOutcome::ReauthFailed,
+            resolved_path: None,
+            duration_s: None,
+            risk: None,
+            detail: Some("approval failed on the desktop: x; try again".into()),
+            trigger: None,
+        })
+        .unwrap();
+    assert_eq!(note.status, forge_engine::grants::GrantStatus::Requested);
+    assert!(note.detail.unwrap().contains("try again"));
+    // Still decidable afterwards, and a note on a decided request is refused.
+    report(&fx.store, g.id(), ReportOutcome::Approved).unwrap();
+    assert!(report(&fx.store, g.id(), ReportOutcome::ReauthFailed).is_err());
+}

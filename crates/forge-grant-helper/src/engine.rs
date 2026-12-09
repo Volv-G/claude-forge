@@ -12,6 +12,7 @@ use crate::config::Config;
 use crate::dialog::{build_prompt, ActiveView, Decision, Notice, TrayStatus, Ui, UiCleanup};
 use crate::inspect::{inspect_request, reference};
 use crate::link::{ForgeLink, LinkError, Outcome, Pending, Report};
+use crate::reauth::Reauth;
 use crate::security::{Desired, Kind, SecError, Security};
 use crate::store::{Cleanup, State, Store, StoredGrant};
 use crate::tree::{self, PassReport};
@@ -555,22 +556,46 @@ impl Helper {
                 };
                 let mut reauth = false;
                 if prompt.needs_reauth {
-                    if !self.ui.reauth(&prompt) {
-                        self.audit.record(
-                            "decision",
-                            json!({"id": req.id, "digest": digest, "decision": "reauth_failed"}),
-                        );
-                        self.ui.notify(&Notice {
-                            text: format!(
-                                "{}: you were not verified; nothing was approved.",
-                                req.id
-                            ),
-                            grant: None,
-                        });
-                        self.rt(|r| r.later.push(req.clone()));
-                        return Considered::Later;
+                    match self.ui.reauth(&prompt) {
+                        Reauth::Verified(_) => reauth = true,
+                        Reauth::Cancelled(m) => {
+                            self.audit.record(
+                                "decision",
+                                json!({"id": req.id, "digest": digest, "decision": "reauth_cancelled", "method": m.name()}),
+                            );
+                            self.ui.notify(&Notice {
+                                text: format!(
+                                    "{}: verification cancelled; nothing was approved.",
+                                    req.id
+                                ),
+                                grant: None,
+                            });
+                            self.rt(|r| r.later.push(req.clone()));
+                            return Considered::Later;
+                        }
+                        Reauth::Failed(f) => {
+                            let mut rec = f.audit();
+                            rec["id"] = json!(req.id);
+                            rec["digest"] = json!(digest);
+                            rec["decision"] = json!("reauth_failed");
+                            self.audit.record("decision", rec);
+                            self.ui.notify(&Notice {
+                                text: format!(
+                                    "{}: {} Nothing was approved; the request is still waiting.",
+                                    req.id,
+                                    f.user_text()
+                                ),
+                                grant: None,
+                            });
+                            // Forge keeps the request pending and shows why on its card.
+                            self.send(
+                                Report::new(&req.id, &digest, Outcome::ReauthFailed)
+                                    .detail(f.forge_note()),
+                            );
+                            self.rt(|r| r.later.push(req.clone()));
+                            return Considered::Later;
+                        }
                     }
-                    reauth = true;
                 }
                 let duration_s = self
                     .cfg

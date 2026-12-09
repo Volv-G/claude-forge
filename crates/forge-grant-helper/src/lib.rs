@@ -22,6 +22,7 @@ pub mod fake;
 pub mod inspect;
 pub mod install;
 pub mod link;
+pub mod reauth;
 pub mod security;
 pub mod selfcheck;
 pub mod store;

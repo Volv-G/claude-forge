@@ -87,8 +87,8 @@ pub struct TrayStatus {
 pub trait Ui: Send + Sync {
     /// Show the approval dialog and wait. Blocking; at most one at a time.
     fn decide(&self, p: &Prompt) -> Decision;
-    /// Re-authenticate the user (Dangerous only). `true` when the user proved who they are.
-    fn reauth(&self, p: &Prompt) -> bool;
+    /// Re-authenticate the user (Dangerous only), offering Retry / Cancel itself when a method fails.
+    fn reauth(&self, p: &Prompt) -> crate::reauth::Reauth;
     fn confirm_delete(&self, grant_id: &str, items: &[String]) -> bool;
     fn offer_quarantine(&self, grant_id: &str, path: &str) -> bool;
     /// A notice in the tray. Never blocks.

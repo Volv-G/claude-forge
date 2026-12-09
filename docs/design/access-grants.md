@@ -699,7 +699,7 @@ malicious Windows.
      installed commit), asks for the pairing key, registers the `HKCU\…\Run` entry, runs the self-check and starts the
      helper. `deploy/uninstall.ps1` and `forge-grant-helper uninstall` reverse it (revoking everything first).
   The helper crate depends only on `forge-grants`, `windows-sys`, `ureq`, `serde`, `serde_json`, `chrono`, `sha2`,
-  `hmac`, `rand`; `cargo build -p forge-grant-helper` does not build or run anything from `forge-engine`, `forge-server`
+  `hmac`, `rand`, and, since helper 0.1.1 and for Windows Hello only (`UserConsentVerifier`, `cfg(windows)`, minimal features), `windows` and `windows-future`; `cargo build -p forge-grant-helper` does not build or run anything from `forge-engine`, `forge-server`
   or `forge-app` (no other `build.rs`).
 - **`deploy/grant-sessions.ps1`** stays for a *permanent* read-only session folder (an admin decision) but the README
   recommends the temporary path: the session import in the UI, when the folder is not readable, offers "Request read
@@ -919,14 +919,21 @@ win_acl -- --ignored --nocapture`, section 15). A measured outcome that contradi
   Whatever Windows doesn't let finish is repaired by `Helper::start` at the next logon (`reconcile` removes expired and
   orphaned ACEs) and by the optional boot task (7.6). Cleanups that need a confirmation are never run at exit: they stay
   pending (`cleanup_deferred` in the audit) and resume with a dialog at the next start.
-- **S5 (re-authentication): choice 4 holds for password accounts, with the documented fallback otherwise.**
-  `UserConsentVerifier` (Windows Hello) is a WinRT API that needs the `windows` crate, which the helper's dependency list
-  (section 12) excludes on purpose, so it is **not** used. The helper uses `CredUIPromptForWindowsCredentialsW` (limited to
-  the current user) and verifies the answer with `LogonUserW`, comparing the logon token's SID with the SID the helper
-  runs as. A PIN or biometric credential does not unpack to a password `LogonUserW` accepts, and an account without a
-  password can't be verified: both yield "unsupported" and the helper falls back to **type the folder name** (a small modal
-  dialog), marked in the dialog text as a departure from the brief. `reauth = "type_name"` in the config forces the
-  fallback. A wrong password or a cancel is "not verified": nothing is approved and the request stays pending.
+- **S5 (re-authentication), revised in helper 0.1.1: Windows Hello / PIN first.** The first release (0.1.0) used only the
+  credential prompt plus `LogonUserW`, which cannot verify a PIN or a Microsoft-account logon; on a normal Windows 11
+  machine the user fell through to "type the folder name" and ended with a silent `reauth_failed`. The order is now:
+  (1) `UserConsentVerifier` through `IUserConsentVerifierInterop::RequestVerificationForWindowAsync` (owner window = the
+  foreground window, else the tray window; accepts PIN, fingerprint, face; needs the `windows` and `windows-future`
+  crates, added for this one use), skipped when `CheckAvailabilityAsync` says it is not usable; (2)
+  `CredUIPromptForWindowsCredentialsW` + `LogonUserW` (password accounts); (3) **type the folder name** (leaf name or full
+  path, case-insensitive, trimmed, quotes and a trailing separator ignored), marked as a departure from the brief. A
+  method that cannot work on this machine ("unsupported") falls through; a method that ran and said no (wrong password,
+  retries exhausted) or a cancel stops the chain. A failure is never silent: the dialog says what failed and offers
+  Retry / Cancel, the audit records `decision: reauth_failed` with `method`, `code` and `reason` (a cancel is
+  `reauth_cancelled`), the tray shows a notice, and the helper reports `reauth_failed` to Forge, which stores it as the
+  request's note (`detail`) and shows "approval failed on the desktop: <reason>; try again" on the card; the request stays
+  pending until it expires or is decided. `reauth = "type_name"` in the config forces the last method. The exact failing
+  step of the 0.1.0 report cannot be reconstructed from its audit (it recorded no method or code); 0.1.1 records both.
 - **S6 (port owner check): not built.** It stays an optional step-7 item; nothing relies on it.
 - **S7 (`OWNER RIGHTS` with tools that copy ACLs): not measured; the design never depends on it.** The ACE is a backstop
   (6.4) and the helper removes only the `OWNER RIGHTS` ACEs it added (allow, exactly the Modify mask). The probe

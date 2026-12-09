@@ -53,7 +53,7 @@ account and not a binary built on the machine the agents run on. The `forge` acc
 to a folder only you can write and the self-check keeps it that way. Without the attestation or hash check you trust
 whatever your network and GitHub serve you at that moment; do the check. If you do not want to trust GitHub's runner, use
 the clone install below, where you (and your toolchain) are the root. Releases are made by pushing a tag
-`grant-helper-v<version>` (the version of the workspace in `Cargo.toml`); the workflow refuses a tag whose version the
+`grant-helper-v<version>` (the version of `crates/forge-grant-helper/Cargo.toml`, independent of the workspace version); the workflow refuses a tag whose version the
 binary does not report.
 
 ### Build from a clone (the auditable alternative)
@@ -97,6 +97,24 @@ clone at the new commit and run its script again.
 
 `install-grant-helper.ps1 -CheckOnly -Clone <folder> -MetadataFile <file>` runs only the folder and metadata checks of
 step 3 (no git, no network, no build, no change); the tests use it (`crates/forge-server/tests/it/install_checks.rs`).
+
+## Manual test: re-authentication (env-gated, needs a person at the desktop)
+
+Run after installing a helper build (0.1.1 or later) on a real Windows 11 session. Request a **Dangerous** read (for
+example `C:\Users\<you>\Music`, 15 minutes) from the Forge UI or an agent, then:
+
+1. Click **Approve** in the TaskDialog. Expect the Windows "Verify it's you" prompt (Hello / PIN / fingerprint / face),
+   owned by a visible window. Sign in: the grant must be applied (`decision: approve`, `reauthenticated: true` in the audit).
+2. Repeat with a wrong PIN until Windows gives up: expect a box naming the method and code with **Retry / Cancel**, an
+   audit record `decision: reauth_failed` with `method`, `code`, `reason`, a tray notice, and on the request card in Forge
+   "approval failed on the desktop: ...; try again". The request must still be pending. **Retry** must show the prompt again.
+3. Close the prompt (Esc): expect `decision: reauth_cancelled`, nothing reported, the request still waiting.
+4. On a machine without Hello or a PIN (or set `"reauth": "type_name"` in the helper config): expect the credential prompt
+   or, last, the "type the folder name" dialog; `music`, ` Music `, `"Music"` and the full path all verify, `Musi` does not.
+5. Check the audit (the tray's audit link) for each step and that no record contains a secret.
+
+The logic (method order, fall-through, folder-name comparison, the audit and Forge report) is covered by unit tests in
+`crates/forge-grant-helper/src/reauth.rs` and `tests/it/engine.rs`; only the Windows prompts need the person.
 
 ## Optional admin step
 

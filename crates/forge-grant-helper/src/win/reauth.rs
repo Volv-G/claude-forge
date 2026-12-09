@@ -1,15 +1,17 @@
 //! Re-authentication for Dangerous requests (7.2, choice 4, spike S5).
 //!
-//! Result of S5 (see the design's "As built" notes): `UserConsentVerifier` (Windows Hello) is a WinRT API that needs the
-//! `windows` crate, which the helper's dependency list (design 12) deliberately doesn't include, so it is not used.
-//! The chosen API is the credential prompt (`CredUIPromptForWindowsCredentialsW`, limited to the current user) with the
-//! answer verified by `LogonUserW` and compared with the SID of the user the helper runs as. That works for
-//! password accounts. A PIN or biometric credential does not unpack to a password `LogonUserW` accepts, and an account
-//! without a password can't be verified at all: both end in [`Outcome::Unsupported`] and the caller falls back to
-//! "type the folder name" (a departure from the brief, marked as such in the dialog and the audit).
+//! Second and third method (the first, Windows Hello / PIN through `UserConsentVerifier`, is in `consent.rs`; the
+//! order and the fall-through rules are in `crate::reauth`).
+//!
+//! The credential prompt (`CredUIPromptForWindowsCredentialsW`, limited to the current user) with the answer verified
+//! by `LogonUserW` and compared with the SID of the user the helper runs as. That works for password accounts. A PIN
+//! or biometric credential does not unpack to a password `LogonUserW` accepts, and an account without a password can't
+//! be verified at all: those end in [`Attempt::Unsupported`] and the next method is tried. A wrong password is a
+//! [`Attempt::Failed`] with the Win32 code.
 
 use super::acl::{current_user, sid_eq, Sid};
 use super::{wide, Handle};
+use crate::reauth::Attempt;
 use windows_sys::Win32::Foundation::{GetLastError, HANDLE, HWND, LPARAM, WPARAM};
 use windows_sys::Win32::Security::Credentials::{
     CredUIPromptForWindowsCredentialsW, CredUnPackAuthenticationBufferW,
@@ -21,20 +23,11 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DialogBoxIndirectParamW, EndDialog, GetDlgItemTextW, SetDlgItemTextW, SetForegroundWindow,
-    BS_DEFPUSHBUTTON, DLGTEMPLATE, DS_CENTER, DS_MODALFRAME, DS_SETFONT, ES_AUTOHSCROLL, IDCANCEL,
-    IDOK, WM_COMMAND, WM_INITDIALOG, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE,
+    DialogBoxIndirectParamW, EndDialog, GetDlgItemTextW, GetForegroundWindow, SetDlgItemTextW,
+    SetForegroundWindow, BS_DEFPUSHBUTTON, DLGTEMPLATE, DS_CENTER, DS_MODALFRAME, DS_SETFONT,
+    ES_AUTOHSCROLL, IDCANCEL, IDOK, WM_COMMAND, WM_INITDIALOG, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Verified,
-    /// The user cancelled or gave the wrong credentials.
-    Failed,
-    /// The prompt can't verify this account (PIN, biometrics, no password).
-    Unsupported,
-}
 
 fn token_sid(token: HANDLE) -> Option<Sid> {
     let mut len = 0u32;
@@ -52,11 +45,15 @@ fn token_sid(token: HANDLE) -> Option<Sid> {
 }
 
 /// The Windows credential prompt, verified with `LogonUserW`.
-pub fn credentials(caption: &str, message: &str) -> Outcome {
+pub fn credentials(caption: &str, message: &str) -> Attempt {
+    let unsupported = |code: u32, why: &str| Attempt::Unsupported {
+        code: code as i64,
+        reason: why.to_string(),
+    };
     let (cap, msg) = (wide(caption), wide(message));
     let info = CREDUI_INFOW {
         cbSize: std::mem::size_of::<CREDUI_INFOW>() as u32,
-        hwndParent: std::ptr::null_mut(),
+        hwndParent: unsafe { GetForegroundWindow() },
         pszMessageText: msg.as_ptr(),
         pszCaptionText: cap.as_ptr(),
         hbmBanner: std::ptr::null_mut(),
@@ -80,9 +77,9 @@ pub fn credentials(caption: &str, message: &str) -> Outcome {
     if rc != 0 {
         // ERROR_CANCELLED (1223) is the user saying no; anything else is the prompt not working.
         return if rc == 1223 {
-            Outcome::Failed
+            Attempt::Cancelled
         } else {
-            Outcome::Unsupported
+            unsupported(rc, "the Windows credential prompt could not be shown")
         };
     }
     let mut user = vec![0u16; 513];
@@ -104,7 +101,12 @@ pub fn credentials(caption: &str, message: &str) -> Outcome {
     };
     unsafe { CoTaskMemFree(out) };
     if ok == 0 {
-        return Outcome::Unsupported;
+        let e = unsafe { GetLastError() };
+        pass.iter_mut().for_each(|c| *c = 0);
+        return unsupported(
+            e,
+            "the credential could not be read (PIN or biometric sign-in)",
+        );
     }
     let mut token: HANDLE = std::ptr::null_mut();
     let logon = unsafe {
@@ -124,11 +126,15 @@ pub fn credentials(caption: &str, message: &str) -> Outcome {
     let err = unsafe { GetLastError() };
     pass.iter_mut().for_each(|c| *c = 0);
     if logon == 0 {
-        // 1327: blank password not allowed (an account without a password can't be verified).
-        return if err == 1327 {
-            Outcome::Unsupported
+        // 1326: wrong user name or password (the user can retry). 1327 (blank password), 1385 and 1909 (logon type
+        // not allowed, account locked), and anything else: this account can't be verified with a password here.
+        return if err == 1326 {
+            Attempt::Failed {
+                code: err as i64,
+                reason: "the user name or password is wrong (a PIN does not work here)".into(),
+            }
         } else {
-            Outcome::Failed
+            unsupported(err, "Windows could not verify this account's password")
         };
     }
     let token = Handle(token);
@@ -137,9 +143,12 @@ pub fn credentials(caption: &str, message: &str) -> Outcome {
         _ => false,
     };
     if same {
-        Outcome::Verified
+        Attempt::Verified
     } else {
-        Outcome::Failed
+        Attempt::Failed {
+            code: 0,
+            reason: "the credentials belong to another user".into(),
+        }
     }
 }
 
@@ -282,8 +291,14 @@ pub fn ask_text(caption: &str, prompt: &str) -> Option<String> {
     }
 }
 
-/// Ask the user to type `expected` (case-insensitive): the marked fallback for re-authentication.
-pub fn type_name(prompt: &str, expected: &str) -> bool {
-    ask_text("Confirm access: type the folder name", prompt)
-        .is_some_and(|s| s.trim().eq_ignore_ascii_case(expected.trim()))
+/// Ask the user to type the folder's name (see [`crate::reauth::name_matches`]): the marked last-resort method.
+pub fn type_name(prompt: &str, path: &str) -> Attempt {
+    match ask_text("Confirm access: type the folder name", prompt) {
+        None => Attempt::Cancelled,
+        Some(s) if crate::reauth::name_matches(&s, path) => Attempt::Verified,
+        Some(_) => Attempt::Failed {
+            code: 0,
+            reason: "the typed text is not the folder's name".into(),
+        },
+    }
 }
