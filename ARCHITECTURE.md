@@ -289,7 +289,11 @@ indicator.
 The helper is installed by `deploy/install-grant-helper.ps1`, run as the approving user from that user's own clone (never the
 Forge-writable checkout): diff of the build inputs, build-input checks (`-CheckOnly`: no cargo config in or above the clone, no
 toolchain file, no `[patch]`/`[replace]`, every package from crates.io or the two helper crates), a scrubbed-environment build, binary
-under `%LOCALAPPDATA%\Programs`, config, pairing, `HKCU\...\Run`, self-check. The optional admin step (`admin-setup`, elevated)
+under `%LOCALAPPDATA%\Programs`, config, pairing, `HKCU\...\Run`, self-check. The last four steps are the helper's own `install` command (`install.rs`, behind the
+`InstallPlatform` and `RunEntry` traits, tested with a temporary `LOCALAPPDATA` and a fake registry); a downloaded release runs the
+same `install`, so a GitHub-built binary and a clone build end in the same state. The release binary is built by
+`.github/workflows/grant-helper-release.yml` (tag `grant-helper-v*`, scrubbed environment, SHA256SUMS, build provenance attestation),
+which makes GitHub CI the trust root of the download install (docs/access-grants.md). The optional admin step (`admin-setup`, elevated)
 registers an at-startup SYSTEM task running `boot-cleanup` (removes the ACEs of every grant still in the helper's store) and the
 event-log source. See docs/access-grants.md.
 

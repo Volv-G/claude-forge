@@ -7,6 +7,7 @@ mod config_store;
 mod dialog;
 mod engine;
 mod expiry;
+mod install;
 mod link;
 mod selfcheck;
 mod tree;

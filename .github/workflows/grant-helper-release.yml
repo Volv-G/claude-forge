@@ -1,0 +1,157 @@
+# Release of the grant helper (docs/access-grants.md, "Download install").
+#
+# Pushing a tag `grant-helper-v<version>` (version = the workspace version in Cargo.toml) builds
+# forge-grant-helper.exe on a GitHub-hosted runner and publishes a GitHub Release with the .exe, a SHA256SUMS file and a
+# build provenance attestation, so that
+#
+#     gh attestation verify forge-grant-helper.exe -R <owner>/<repo>
+#
+# proves the file was built by this workflow from the tagged commit. The trust root of a downloaded helper is this CI
+# run, not the forge account's machine. The build uses a scrubbed environment and none of the repository's cargo
+# configuration (the same checks as deploy/install-grant-helper.ps1 -CheckOnly), exactly like the clone installer.
+#
+# A manual run (workflow_dispatch) with a tag name does the same for a commit you pick; without publishing it still
+# builds and keeps the .exe as a workflow artifact.
+
+name: Grant helper release
+
+on:
+  push:
+    tags: ["grant-helper-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create, e.g. grant-helper-v0.1.0 (empty: build only, no release)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: grant-helper-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build forge-grant-helper.exe
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve the release tag
+        id: tag
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tag = ''
+          if ($env:REF_TYPE -eq 'tag') { $tag = $env:REF_NAME }
+          elseif ($env:INPUT_TAG) { $tag = $env:INPUT_TAG }
+          if ($tag -and $tag -notmatch '^grant-helper-v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$') {
+            throw "The tag '$tag' is not grant-helper-v<semver>."
+          }
+          "tag=$tag" | Out-File -Append -Encoding utf8 -FilePath $env:GITHUB_OUTPUT
+
+      - name: Check the build inputs and build
+        shell: pwsh
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Scrubbed environment, as the installer does.
+          foreach ($name in @([Environment]::GetEnvironmentVariables('Process').Keys)) {
+            if ($name -match '^(CARGO_.*|SCCACHE_.*|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTFLAGS|RUSTDOCFLAGS|RUSTUP_TOOLCHAIN)$') {
+              Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+            }
+          }
+          $env:CARGO_HOME = Join-Path $env:USERPROFILE '.cargo'
+          $target = Join-Path $env:RUNNER_TEMP 'grant-helper-target'
+          $env:CARGO_TARGET_DIR = $target
+          New-Item -ItemType Directory -Force -Path $target | Out-Null
+
+          # The repository's own .cargo\config.toml (the rust-lld linker setting) must not apply to this build.
+          if (Test-Path -LiteralPath .cargo\config.toml) { Remove-Item -LiteralPath .cargo\config.toml -Force }
+          if ((Test-Path -LiteralPath .cargo) -and -not (Get-ChildItem -LiteralPath .cargo -Force)) { Remove-Item -LiteralPath .cargo -Force }
+
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          cargo +stable metadata --locked --format-version 1 | Out-File -Encoding utf8 -LiteralPath (Join-Path $target 'metadata.json')
+          if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
+          # Same checks as the clone installer: no cargo config or toolchain file, no [patch]/[replace], only the two
+          # helper crates and crates.io packages. The walk up from the workspace stops at the runner's own folder.
+          $limit = Split-Path -Parent $env:GITHUB_WORKSPACE
+          & .\deploy\install-grant-helper.ps1 -CheckOnly -Clone $env:GITHUB_WORKSPACE -MetadataFile (Join-Path $target 'metadata.json') -AncestorLimit $limit
+          if ($LASTEXITCODE -ne 0) { throw 'the build-input checks failed' }
+
+          cargo +stable build --release --locked -p forge-grant-helper
+          if ($LASTEXITCODE -ne 0) { throw 'the build failed' }
+
+          $exe = Join-Path $target 'release\forge-grant-helper.exe'
+          $version = (& $exe --version).Trim()
+          Write-Host $version
+          if ($env:TAG) {
+            $expected = 'forge-grant-helper ' + ($env:TAG -replace '^grant-helper-v', '')
+            if ($version -ne $expected) { throw "The binary says '$version' but the tag expects '$expected': bump the workspace version first." }
+          }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath $exe -Destination dist\forge-grant-helper.exe
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath dist\forge-grant-helper.exe).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\SHA256SUMS'), "$hash  forge-grant-helper.exe`n")
+          Write-Host "sha256 $hash"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge-grant-helper
+          path: |
+            dist/forge-grant-helper.exe
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: build
+    if: needs.build.outputs.tag != ''
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: forge-grant-helper
+          path: dist
+
+      - name: Attest the build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/forge-grant-helper.exe
+
+      - name: Create the GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $notes = @"
+          Claude Forge grant helper ($env:TAG). Windows x64, built by this repository's release workflow.
+
+          Verify the download before running it:
+
+          ``gh attestation verify forge-grant-helper.exe -R $env:GH_REPO``
+
+          and compare ``SHA256SUMS``. Install as your normal user (not elevated): ``.\forge-grant-helper.exe install``.
+          See docs/access-grants.md.
+          "@
+          gh release create $env:TAG dist/forge-grant-helper.exe dist/SHA256SUMS --target $env:SHA --title $env:TAG --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }

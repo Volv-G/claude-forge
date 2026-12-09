@@ -7,7 +7,58 @@ this page is the operator's view.
 
 ## Install the helper (no administrator rights)
 
-Do this as the user who approves requests (not elevated, not the service account), in a normal PowerShell:
+Two ways, both as the user who approves requests (not elevated, not the service account), in a normal PowerShell. Both
+end in the same state because both run the same code (`forge-grant-helper.exe install`).
+
+### Download install (no build)
+
+Forge's UI (Access grants, "Connect the grant helper") shows the link to the latest GitHub release of this repository,
+the expected SHA256 when this build of the UI knows it, the one-line install command and your pairing key. Forge itself
+serves no binary. The line it shows is, in essence:
+
+```powershell
+$d = "$env:LOCALAPPDATA\ClaudeForgeGrantHelper\download"; New-Item -ItemType Directory -Force $d | Out-Null
+Invoke-WebRequest -Uri 'https://github.com/<owner>/<repo>/releases/latest/download/forge-grant-helper.exe' -OutFile "$d\forge-grant-helper.exe"
+# optional, recommended: prove the file was built by this repository's release workflow (needs the GitHub CLI)
+gh attestation verify "$d\forge-grant-helper.exe" -R <owner>/<repo>
+& "$d\forge-grant-helper.exe" install
+```
+
+Compare the file's SHA256 with the release's `SHA256SUMS` as well (the UI's command does it when the hash is known).
+The download folder is under your `%LOCALAPPDATA%`, which the `forge` account cannot write; do not download into a folder
+it can write.
+
+`forge-grant-helper.exe install [--forge-url URL] [--service-account NAME] [--forge-data-dir D] [--forge-app-dir D]
+[--forge-profile P] [--pairing-key-stdin]`:
+
+1. refuses when elevated and when run as the service account (by name or by SID) and checks every input before it
+   changes anything;
+2. copies itself to `%LOCALAPPDATA%\Programs\ClaudeForgeGrantHelper` (a running helper must be quit first);
+3. writes the config (`%LOCALAPPDATA%\ClaudeForge\GrantHelper`): the service account's SID (`forge` by default), the Forge
+   URL (loopback only, default `http://127.0.0.1:7300`), the never-grantable Forge data and app folders (defaults under
+   `%ProgramData%\ClaudeForge`) and the service account's profile; an existing config keeps its limits and pairing key;
+4. takes the pairing key from a hidden prompt (or from stdin with `--pairing-key-stdin`; the grouping with spaces that the
+   UI shows is fine) and stores it encrypted with DPAPI; an empty answer pairs later;
+5. registers the `HKCU\...\Run` entry, runs the self-check and starts the helper.
+
+`forge-grant-helper.exe --version` prints the version, `forge-grant-helper.exe uninstall` is described below. To upgrade,
+quit the helper from its tray icon and run `install` from the newer download.
+
+**Why this is as safe as the clone install, and what it trusts.** What runs as you must not be something the `forge`
+account chose. The downloaded file comes from GitHub's release of the repository, built by GitHub's CI from the tagged
+commit with a scrubbed environment and none of the repository's cargo configuration (`.github/workflows/
+grant-helper-release.yml`); the build provenance attestation lets you verify that with `gh attestation verify`. So the
+trust root is GitHub CI (and the repository's maintainers and your check of the hash or attestation), not the forge
+account and not a binary built on the machine the agents run on. The `forge` account is never in the path: the file goes
+to a folder only you can write and the self-check keeps it that way. Without the attestation or hash check you trust
+whatever your network and GitHub serve you at that moment; do the check. If you do not want to trust GitHub's runner, use
+the clone install below, where you (and your toolchain) are the root. Releases are made by pushing a tag
+`grant-helper-v<version>` (the version of the workspace in `Cargo.toml`); the workflow refuses a tag whose version the
+binary does not report.
+
+### Build from a clone (the auditable alternative)
+
+Keep this one if you want to read what you run: you review the diff of every build input and build it yourself.
 
 ```powershell
 $src = "$env:LOCALAPPDATA\ClaudeForgeGrantHelper\src"
@@ -34,10 +85,11 @@ What `install-grant-helper.ps1` does, in order:
    `%USERPROFILE%\.cargo\config.toml` of your own also stops it: move it away for the install.
 4. Builds with a scrubbed environment (no `RUSTC_WRAPPER`, `RUSTFLAGS`, `CARGO_*`, `SCCACHE_*`; `CARGO_HOME` is yours;
    a fresh target folder) with `cargo +stable build --release --locked -p forge-grant-helper`.
-5. Installs the binary to `%LOCALAPPDATA%\Programs\ClaudeForgeGrantHelper`, writes the config
-   (`%LOCALAPPDATA%\ClaudeForge\GrantHelper`: the service account's SID, the Forge URL, the Forge folders that are
-   never grantable, the installed commit), asks for the pairing key (Forge: Access grants, "Connect the grant helper"),
-   registers the `HKCU\...\Run` entry, runs the self-check and starts the helper.
+5. Runs the freshly built binary's `install` (the same code as the download install above, with `--commit` set to
+   the commit you reviewed): it copies itself to `%LOCALAPPDATA%\Programs\ClaudeForgeGrantHelper`, writes the config
+   (the service account's SID, the Forge URL, the never-grantable Forge folders, the installed commit), asks for the
+   pairing key (Forge: Access grants, "Connect the grant helper"), registers the `HKCU\...\Run` entry, runs the
+   self-check and starts the helper. The script keeps only what needs git, cargo and the clone.
 
 Parameters: `-ServiceAccount` (default `forge`), `-ForgeUrl` (default `http://127.0.0.1:7300`), `-ForgeDataDir` and
 `-ForgeAppDir` (defaults under `%ProgramData%\ClaudeForge`). To upgrade, quit the helper from its tray icon, make a new
@@ -75,6 +127,14 @@ At the end of the install you are offered (it is never required) one elevated st
 
 ## Uninstall
 
-`install-grant-helper.ps1 -Uninstall` (as the same user): the helper revokes every grant, removes the Run entry, its
-config and store (the audit stays), and offers to remove the admin step. Quit the helper's tray icon and delete the
-install folder afterwards.
+`forge-grant-helper.exe uninstall` (or `install-grant-helper.ps1 -Uninstall`, which also offers to remove the admin step),
+as the same user: the helper revokes every grant, removes the Run entry, its config and store and its installed binary
+(the audit stays). If a cleanup is still incomplete it keeps the config, store and binary and says so. The binary of a
+running helper is renamed and deleted once the process exits; quit the tray icon too.
+
+## Settings of the UI's install panel
+
+The link and commands in Access grants come from the repository metadata of the UI build (`ui/package.json`,
+`repository.url`) and can be changed when the UI is built: `VITE_GRANT_HELPER_RELEASES_URL` (an https `.../releases` URL,
+e.g. of a fork), `VITE_GRANT_HELPER_VERSION` (pins `grant-helper-v<version>` instead of "latest") and
+`VITE_GRANT_HELPER_SHA256` (the expected hash of that version, which adds a hash check to the install command).

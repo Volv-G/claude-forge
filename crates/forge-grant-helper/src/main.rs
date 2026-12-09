@@ -7,7 +7,12 @@
 //! forge-grant-helper pair [--key <64 hex digits>]   store the pairing key (DPAPI); reads stdin without --key
 //! forge-grant-helper selfcheck             print what the integrity self-check finds
 //! forge-grant-helper legacy-scan [<path>...]  list (and offer to remove) old permanent ACEs of the forge account
-//! forge-grant-helper uninstall             revoke everything and remove the Run entry, the config and the store
+//! forge-grant-helper install [--forge-url URL] [--service-account NAME] [--forge-data-dir D] [--forge-app-dir D]
+//!                         [--forge-profile P] [--pairing-key-stdin]   self-install: copy this binary to
+//!                         %LOCALAPPDATA%\Programs\ClaudeForgeGrantHelper, write the config, pair, register the Run
+//!                         entry, self-check and start; refuses when elevated or as the service account
+//! forge-grant-helper uninstall             revoke everything; remove the Run entry, the config, the store and the binary
+//! forge-grant-helper --version             print the version
 //! forge-grant-helper admin-setup [--remove]  elevated, optional: the at-startup SYSTEM cleanup task and the event-log source
 //! forge-grant-helper boot-cleanup          what that task runs: remove the ACEs of every grant still in the store
 //! --dir <folder>                           the helper's own folder (default %LOCALAPPDATA%\ClaudeForge\GrantHelper)
@@ -17,6 +22,13 @@
 mod app;
 
 fn main() {
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|a| a == "--version" || a == "-V")
+    {
+        println!("{}", forge_grant_helper::install::version_text());
+        return;
+    }
     #[cfg(windows)]
     std::process::exit(app::main());
     #[cfg(not(windows))]

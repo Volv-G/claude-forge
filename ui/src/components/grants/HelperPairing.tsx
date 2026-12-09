@@ -3,7 +3,8 @@ import { api } from "../../api/client";
 import type { HelperStatus } from "../../api/types";
 import { useAction } from "../../state/useAction";
 import { copyText, fmtRelative } from "../../util/format";
-import { groupKey, helperView } from "../../util/grants";
+import { helperView } from "../../util/grants";
+import { HelperInstall } from "./HelperInstall";
 import { Modal } from "../ui/Modal";
 
 /**
@@ -51,19 +52,20 @@ export function HelperPairing({ helper, canManage, activeCount, onChanged }: { h
           </>
         )}
       </div>
+      {canManage && !paired && !key && (
+        <details className="grant-install-details">
+          <summary className="muted small">How to install the helper</summary>
+          <HelperInstall />
+        </details>
+      )}
       {!canManage && <div className="muted small">Only admins can pair or unpair the helper.</div>}
       {err && <div className="callout error small">{err}</div>}
       {key && (
-        <Modal title="Pairing key for the grant helper" onClose={() => setKey(null)}>
-          <p>
-            Paste this key into the helper's setup on the desktop (<code>forge-grant-helper pair</code>, or "Pair again" in its tray menu). <strong>It is shown once</strong> and Forge does not keep a copy you can read here.
-          </p>
-          <pre className="grant-key" aria-label="Pairing key">
-            {groupKey(key)}
-          </pre>
+        <Modal title="Install and pair the grant helper" onClose={() => setKey(null)}>
+          <HelperInstall pairingKey={key} />
           <div className="pv-row">
             <button className="btn small" onClick={() => copyText(key)}>
-              Copy
+              Copy key
             </button>
             <button className="btn small primary" onClick={() => setKey(null)}>
               I pasted it

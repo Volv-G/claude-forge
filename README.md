@@ -576,8 +576,9 @@ never in the browser:** a small helper (`forge-grant-helper`, running as you) sh
 path, the access (read, or modify including delete), the duration (15 min to 24 h) and the risk. Forge's UI only shows
 requests and active grants (Access grants in the account menu), denies and revokes. Access is removed when the time is
 up, when you revoke it, when the run ends, or when the helper stops; after a write grant the helper cleans up what the
-forge account created. Everything is audited. Install the helper once, as your normal user, from a clone you made
-yourself: [docs/access-grants.md](docs/access-grants.md) (install, optional admin step, uninstall) and the full design
+forge account created. Everything is audited. Install the helper once, as your normal user: either without building it (download the release of this repository, check
+its hash or build attestation, run `forge-grant-helper.exe install`; the UI shows the link and the commands) or from a clone
+you made yourself, the auditable alternative: [docs/access-grants.md](docs/access-grants.md) (install, optional admin step, uninstall) and the full design
 [docs/design/access-grants.md](docs/design/access-grants.md). The older `deploy\grant-sessions.ps1` remains only for a
 *permanent* read-only session folder; prefer a grant.
 

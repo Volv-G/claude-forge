@@ -291,41 +291,25 @@ try {
     if ($LASTEXITCODE -ne 0) { Write-Error "The build failed (exit $LASTEXITCODE)."; exit 1 }
 } finally { Pop-Location }
 
-# 4. Install. A running helper is asked to quit; nothing is killed by name.
+# 4. Install. The freshly built binary does the rest itself: `install` is the same code a downloaded release runs
+# (docs/access-grants.md). It copies itself to the program folder, writes the config (service account SID, the
+# never-grantable Forge folders, this commit), asks for the pairing key, registers the HKCU Run entry, runs the
+# self-check and starts the helper, and it refuses when elevated or run as the service account. A running helper makes
+# the copy fail with a hint to quit it from its tray icon; nothing is killed by name.
 $built = Join-Path $buildDir "release\forge-grant-helper.exe"
 if (-not (Test-Path -LiteralPath $built)) { Write-Error "The build did not produce $built."; exit 1 }
-$running = @(Get-Process -Name "forge-grant-helper" -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $exe })
-if ($running.Count -gt 0) { Write-Error "The installed helper is running. Quit it from its tray icon and run this again."; exit 1 }
-New-Item -ItemType Directory -Force -Path $programDir | Out-Null
-Copy-Item -LiteralPath $built -Destination $exe -Force
 
-if (-not $ForgeDataDir) { $ForgeDataDir = Join-Path $env:ProgramData "ClaudeForge\data" }
-if (-not $ForgeAppDir) { $ForgeAppDir = Join-Path $env:ProgramData "ClaudeForge\app" }
 $account = if ($ServiceAccount.Contains("\")) { $ServiceAccount } else { "$env:COMPUTERNAME\$ServiceAccount" }
 $serviceSid = (New-Object Security.Principal.NTAccount($account)).Translate([Security.Principal.SecurityIdentifier]).Value
 $serviceProfile = $null
 try { $serviceProfile = (Get-CimInstance Win32_UserProfile -Filter "SID='$serviceSid'" -ErrorAction Stop).LocalPath } catch { $serviceProfile = $null }
 if (-not $serviceProfile) { $serviceProfile = Join-Path (Split-Path -Parent $env:USERPROFILE) $ServiceAccount }
 
-$initArgs = @("init", "--dir", $helperDir, "--forge-url", $ForgeUrl, "--grantee-sid", $serviceSid, "--forge-dir", $ForgeDataDir, "--forge-dir", $ForgeAppDir, "--forge-profile", $serviceProfile, "--commit", $commit)
-& $exe @initArgs
-if ($LASTEXITCODE -ne 0) { Write-Error "Writing the config failed (exit $LASTEXITCODE)."; exit 1 }
-
-$paired = $false
-try { $paired = [bool](Get-Content -Raw -Encoding UTF8 -LiteralPath $configFile | ConvertFrom-Json).key } catch { $paired = $false }
-if (-not $paired) {
-    $secure = Read-Host "Pairing key (Forge: Access grants > Connect the grant helper; empty to pair later)" -AsSecureString
-    $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
-    if ($plain) {
-        $plain | & $exe pair --dir $helperDir
-        if ($LASTEXITCODE -ne 0) { Write-Warning "Pairing failed; pair again from the tray menu." }
-    }
-}
-
-Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "ClaudeForgeGrantHelper" -Value "`"$exe`" run"
-& $exe selfcheck --dir $helperDir
-if ($LASTEXITCODE -ne 0) { Write-Error "The helper's self-check failed (see above). It will refuse to run until this is fixed."; exit 1 }
-Start-Process -FilePath $exe -ArgumentList @("run", "--dir", "`"$helperDir`"")
+$installArgs = @("install", "--dir", $helperDir, "--forge-url", $ForgeUrl, "--service-account", $ServiceAccount, "--forge-profile", $serviceProfile, "--commit", $commit)
+if ($ForgeDataDir) { $installArgs += @("--forge-data-dir", $ForgeDataDir) }
+if ($ForgeAppDir) { $installArgs += @("--forge-app-dir", $ForgeAppDir) }
+& $built @installArgs
+if ($LASTEXITCODE -ne 0) { Write-Error "The helper's install failed (exit $LASTEXITCODE; see above)."; exit 1 }
 Write-Host "Installed commit $commit; the helper is running (tray icon)." -ForegroundColor Green
 
 # 5. Optional steps.

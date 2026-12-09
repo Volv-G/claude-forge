@@ -68,7 +68,11 @@ run a recent `main` build.
   create objects whose owner keeps control; the helper takes ownership and cleans up afterwards, and a folder that locks
   you out is contained by a rename but needs an administrator to remove (T14). Recommendation (R0): build and run what you
   use from a clone the forge account cannot write; the helper installer insists on this for itself
-  ([docs/access-grants.md](docs/access-grants.md)).
+  ([docs/access-grants.md](docs/access-grants.md)). The helper can also be installed from a GitHub release (built by the
+  repository's release workflow, with SHA256SUMS and a build provenance attestation: verify with
+  `gh attestation verify forge-grant-helper.exe -R <owner>/<repo>`). The trust root of that download is GitHub CI and
+  the repository's maintainers, not the forge account; Forge itself serves no binary. Verify the hash or attestation
+  before running it; the clone install remains the way to trust only your own review and toolchain.
 
 Out of scope: anything that requires an already authorised `admin` (they can run
 arbitrary commands by design), and the behaviour of Claude Code itself (report

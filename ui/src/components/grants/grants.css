@@ -121,3 +121,15 @@
   border-color: #e0902b;
   color: #e0902b;
 }
+
+.grant-cmd {
+  margin: 8px 0;
+}
+.grant-cmd .grant-key {
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 12px;
+}
+.grant-install-details {
+  margin: 6px 0;
+}

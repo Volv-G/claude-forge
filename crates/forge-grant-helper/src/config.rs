@@ -74,6 +74,27 @@ impl Config {
         }
     }
 
+    /// The config an `init` or `install` writes: the existing one (limits, pairing key) with the connection, the
+    /// grantee and the never-grantable Forge folders replaced. Empty `forge_dirs` and `None` keep what was there.
+    pub fn configured(
+        existing: Option<Config>,
+        forge_url: &str,
+        grantee_sid: &str,
+        forge_dirs: Vec<String>,
+        forge_profile: Option<String>,
+    ) -> Result<Config, ConfigError> {
+        let mut cfg = existing.unwrap_or_else(|| Config::new(forge_url, grantee_sid));
+        cfg.forge_url = forge_url.to_string();
+        cfg.grantee_sid = grantee_sid.to_string();
+        if !forge_dirs.is_empty() {
+            cfg.forge_dirs = forge_dirs;
+        }
+        if forge_profile.is_some() {
+            cfg.forge_profile = forge_profile;
+        }
+        cfg.normalized()
+    }
+
     /// Check the values and pull the limits inside the design's hard bounds (the user may lower them, never raise
     /// them: 24 h, 1 h for Dangerous, 2 h for Run, 20 active grants, 6 dialogs an hour).
     pub fn normalized(mut self) -> Result<Config, ConfigError> {

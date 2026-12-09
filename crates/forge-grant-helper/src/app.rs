@@ -4,15 +4,17 @@ use forge_grant_helper::audit::{Audit, FileAudit};
 use forge_grant_helper::clock::{Clock, SystemClock};
 use forge_grant_helper::config::{Config, Paths};
 use forge_grant_helper::engine::{Deps, Helper};
+use forge_grant_helper::install::{self, parse_install_args, uninstall_files, Layout};
 use forge_grant_helper::link::{ForgeLink, HttpLink, SwitchLink};
 use forge_grant_helper::security::Security;
 use forge_grant_helper::selfcheck::{self, Targets};
 use forge_grant_helper::store::Store;
 use forge_grant_helper::win::dpapi::Dpapi;
+use forge_grant_helper::win::install::{read_secret_line, WinPlatform, WinRunEntry};
 use forge_grant_helper::win::security::WinSecurity;
 use forge_grant_helper::win::selfcheck::WinSelfCheck;
 use forge_grant_helper::win::tray::{self, WinUi};
-use forge_grant_helper::win::{dialog, known, registry, wide};
+use forge_grant_helper::win::{dialog, known, wide};
 use serde_json::json;
 use std::io::Read;
 use std::path::PathBuf;
@@ -80,6 +82,7 @@ pub fn main() -> i32 {
         "pair" => pair(&paths, &a.rest),
         "selfcheck" => self_check(&paths),
         "legacy-scan" => legacy_scan(&paths, &a.rest),
+        "install" => install_cmd(&paths, &a.rest),
         "uninstall" => uninstall(&paths),
         "admin-setup" => admin_setup(&paths, &a.rest),
         "boot-cleanup" => boot_cleanup(&paths),
@@ -99,23 +102,17 @@ pub fn main() -> i32 {
 fn init(paths: &Paths, rest: &[String]) -> Result<(), String> {
     let url = flag(rest, "--forge-url").ok_or("--forge-url is required")?;
     let sid = flag(rest, "--grantee-sid").ok_or("--grantee-sid is required")?;
-    let mut cfg = match Config::load(&paths.config()) {
-        Ok(c) => c,
-        Err(_) => Config::new(&url, &sid),
-    };
-    cfg.forge_url = url;
-    cfg.grantee_sid = sid;
-    let dirs = flags(rest, "--forge-dir");
-    if !dirs.is_empty() {
-        cfg.forge_dirs = dirs;
-    }
-    if let Some(p) = flag(rest, "--forge-profile") {
-        cfg.forge_profile = Some(p);
-    }
+    let mut cfg = Config::configured(
+        Config::load(&paths.config()).ok(),
+        &url,
+        &sid,
+        flags(rest, "--forge-dir"),
+        flag(rest, "--forge-profile"),
+    )
+    .map_err(|e| e.to_string())?;
     if let Some(c) = flag(rest, "--commit") {
         cfg.installed_commit = Some(c);
     }
-    let cfg = cfg.normalized().map_err(|e| e.to_string())?;
     cfg.save(&paths.config()).map_err(|e| e.to_string())?;
     println!("config written to {}", paths.config().display());
     Ok(())
@@ -365,18 +362,114 @@ fn uninstall(paths: &Paths) -> Result<(), String> {
         .iter()
         .filter(|g| g.state != forge_grant_helper::store::State::Done)
         .count();
-    registry::delete_value(registry::RUN_KEY, registry::RUN_VALUE);
+    let out = uninstall_files(&layout()?, paths, &WinRunEntry, left == 0);
     if left == 0 {
-        let _ = std::fs::remove_file(paths.config());
-        let _ = std::fs::remove_file(paths.store());
         println!(
-            "revoked everything; removed the Run entry, the config and the store (the audit stays)"
+            "revoked everything; removed {} (the audit stays)",
+            out.removed.join(", ")
         );
     } else {
         println!(
-            "revoked all access; {left} cleanup(s) still need you (admin commands are in the audit); config and store kept"
+            "revoked all access; {left} cleanup(s) still need you (admin commands are in the audit); removed {}",
+            out.removed.join(", ")
         );
     }
+    for n in &out.notes {
+        println!("{n}");
+    }
+    if let Some(old) = out.leftover {
+        // Delete the parked binary (and its folder) after this process has exited.
+        let dir = old.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let script = format!(
+            "ping -n 4 127.0.0.1 >nul & del /f /q \"{}\" & rmdir \"{}\"",
+            plain_path(&old),
+            plain_path(&dir)
+        );
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("cmd")
+            .args(["/c", &script])
+            .creation_flags(0x0800_0008) // CREATE_NO_WINDOW | DETACHED_PROCESS
+            .spawn();
+    }
+    Ok(())
+}
+
+fn layout() -> Result<Layout, String> {
+    let env = |n: &str| {
+        std::env::var(n)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| format!("%{n}% is not set"))
+    };
+    Ok(Layout {
+        local_app_data: env("LOCALAPPDATA")?,
+        program_data: env("ProgramData")?,
+        user_profile: env("USERPROFILE")?,
+    })
+}
+
+/// `install`: what the clone installer does after the build, from any copy of the binary (a download from a release,
+/// or the freshly built one). Refuses when elevated or as the service account.
+fn install_cmd(paths: &Paths, rest: &[String]) -> Result<(), String> {
+    let args = parse_install_args(rest)?;
+    let layout = layout()?;
+    let stdin_key = if args.pairing_key_stdin {
+        let mut s = String::new();
+        std::io::stdin()
+            .read_to_string(&mut s)
+            .map_err(|e| e.to_string())?;
+        Some(s)
+    } else {
+        None
+    };
+    let src = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut prompt = || {
+        eprint!(
+            "Pairing key (Forge: Access grants > Connect the grant helper; Enter to pair later): "
+        );
+        let _ = std::io::Write::flush(&mut std::io::stderr());
+        Some(read_secret_line())
+    };
+    let out = install::install(
+        &args,
+        &layout,
+        &paths.dir,
+        &WinPlatform,
+        &WinRunEntry,
+        &Dpapi,
+        &src,
+        stdin_key.as_deref(),
+        &mut prompt,
+    )?;
+    println!("installed {}", out.exe.display());
+    println!("config written to {}", out.config.display());
+    for w in &out.warnings {
+        eprintln!("warning: {w}");
+    }
+    if !out.paired {
+        println!("not paired yet: run `forge-grant-helper pair` or use the tray menu");
+    }
+    // The installed binary checks itself (its own location, ACLs and Run entry).
+    let status = std::process::Command::new(&out.exe)
+        .args(["selfcheck", "--dir"])
+        .arg(&paths.dir)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(
+            "the self-check failed (see above); the helper will refuse to run until that is fixed"
+                .into(),
+        );
+    }
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new(&out.exe)
+        .args(["run", "--dir"])
+        .arg(&paths.dir)
+        .creation_flags(0x0000_0008) // DETACHED_PROCESS
+        .spawn()
+        .map_err(|e| format!("starting the helper: {e}"))?;
+    println!("the helper is running (tray icon)");
     Ok(())
 }
 

@@ -266,3 +266,60 @@ export const AUDIT_EVENTS = [
 export function groupKey(key: string): string {
   return key.replace(/\s+/g, "").replace(/(.{8})(?=.)/g, "$1 ");
 }
+
+export const HELPER_EXE = "forge-grant-helper.exe";
+const TAG_PREFIX = "grant-helper-v";
+
+export interface HelperInstallInfo {
+  /** `owner/repo` on GitHub, when the repository is there (the attestation check needs it). */
+  repo: string | null;
+  /** The release page a person opens. */
+  releasePage: string;
+  /** The direct link to the .exe: Forge serves no binary, the download comes from GitHub. */
+  downloadUrl: string;
+  /** The release's SHA256SUMS file. */
+  sumsUrl: string;
+  /** The expected SHA256 of that version, when it is known to this build of the UI. */
+  sha256: string | null;
+  version: string | null;
+  /** One PowerShell line, run as the normal user (not elevated): download, check the hash if known, install. */
+  installCommand: string;
+  /** The optional check of the build provenance (GitHub CLI); null when the repository is not on GitHub. */
+  verifyCommand: string | null;
+}
+
+/** `owner/repo` of a github.com repository URL (`git+https://github.com/o/r.git`, `https://github.com/o/r/`...). */
+export function repoSlug(url: string): string | null {
+  const m = /^(?:git\+)?https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:\/.*)?$/.exec(url.trim());
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+const psQuote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
+
+/**
+ * Where to download the grant helper and what to type. `releasesUrl` (an https `.../releases` URL) overrides what is
+ * derived from `repositoryUrl`; `version` and `sha256` pin the release the checksum belongs to (otherwise: the latest).
+ * Nothing here is served by Forge.
+ */
+export function helperInstallInfo(opts: { repositoryUrl: string; releasesUrl?: string; version?: string; sha256?: string }): HelperInstallInfo {
+  const slug = repoSlug(opts.repositoryUrl);
+  const custom = opts.releasesUrl?.trim().replace(/\/+$/, "");
+  const base = custom && /^https:\/\//.test(custom) ? custom : slug ? `https://github.com/${slug}/releases` : `${opts.repositoryUrl.replace(/^git\+/, "").replace(/\.git$/, "").replace(/\/+$/, "")}/releases`;
+  const version = opts.version?.trim() && /^[0-9][0-9A-Za-z.+-]*$/.test(opts.version.trim()) ? opts.version.trim() : null;
+  const sha256 = opts.sha256?.trim() && /^[0-9a-f]{64}$/i.test(opts.sha256.trim()) ? opts.sha256.trim().toLowerCase() : null;
+  const tag = version ? `${TAG_PREFIX}${version}` : null;
+  const releasePage = tag ? `${base}/tag/${tag}` : `${base}/latest`;
+  const dir = tag ? `${base}/download/${tag}` : `${base}/latest/download`;
+  const downloadUrl = `${dir}/${HELPER_EXE}`;
+  const sumsUrl = `${dir}/SHA256SUMS`;
+  const file = `"$d\\${HELPER_EXE}"`;
+  const parts = [
+    `$d = "$env:LOCALAPPDATA\\ClaudeForgeGrantHelper\\download"`,
+    `New-Item -ItemType Directory -Force $d | Out-Null`,
+    `Invoke-WebRequest -Uri ${psQuote(downloadUrl)} -OutFile ${file}`,
+  ];
+  if (sha256) parts.push(`if ((Get-FileHash -Algorithm SHA256 ${file}).Hash -ne ${psQuote(sha256.toUpperCase())}) { throw 'SHA256 does not match' }`);
+  parts.push(`& ${file} install`);
+  const verifyCommand = slug ? `gh attestation verify "$env:LOCALAPPDATA\\ClaudeForgeGrantHelper\\download\\${HELPER_EXE}" -R ${slug}` : null;
+  return { repo: slug, releasePage, downloadUrl, sumsUrl, sha256, version, installCommand: parts.join("; "), verifyCommand };
+}

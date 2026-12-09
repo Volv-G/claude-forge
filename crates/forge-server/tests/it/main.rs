@@ -16,6 +16,7 @@ mod library;
 mod mcp_surfaces;
 mod pins;
 mod pins_mcp;
+mod release_workflow;
 mod reviews;
 mod route_policy;
 mod screenshots;

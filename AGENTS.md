@@ -28,7 +28,9 @@ don't rename them, and never write "instance" in user- or agent-facing text.
 - `crates/forge-grant-helper`: the desktop grant helper (a client that runs as the interactive user: polls Forge, shows the approval dialog,
   applies and removes ACEs, cleans up what the forge account created). Library (`src/`: platform-independent logic behind traits `Security`,
   `Ui`, `ForgeLink`, `Clock`, `Audit`, tested with the in-memory `fake`) plus the Windows layer `src/win/` and the `forge-grant-helper` binary
-  (`main.rs`, `app.rs`). Its dependencies are deliberately few (design 12): no `forge-engine`, `forge-server` or `forge-app`.
+  (`main.rs`, `app.rs`). `install.rs` is the self-install/uninstall logic (the `install` and `uninstall` commands, shared by the clone
+  installer and a downloaded release) behind traits, tested in `tests/it/install.rs`; the release workflow
+  `.github/workflows/grant-helper-release.yml` is checked by `forge-server/tests/it/release_workflow.rs`. Its dependencies are deliberately few (design 12): no `forge-engine`, `forge-server` or `forge-app`.
 - `crates/forge-engine`: runs, runtimes, worktrees, stores, questions, knowledge, triggers, overseer, Prime chat.
 - `crates/forge-server`: HTTP API, auth, MCP endpoints, pages, deploy; wraps the engine.
 - `crates/forge-app`: the `forge` binary (`main.rs`): wiring, CLI, serving.
