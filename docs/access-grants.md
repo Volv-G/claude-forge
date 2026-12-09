@@ -147,6 +147,26 @@ example `C:\Users\<you>\Music`, 15 minutes) from the Forge UI or an agent, then:
    or, last, the "type the folder name" dialog; `music`, ` Music `, `"Music"` and the full path all verify, `Musi` does not.
 5. Check the audit (the tray's audit link) for each step and that no record contains a secret.
 
+### Diagnosing a failed approval (0.1.3 and later)
+
+The audit log answers "why" without guessing:
+
+- `helper_start` records `version`, `session` (`console` or `remote`) and `reauth_mode`.
+- Every Dangerous approval writes a `reauth` record with `attempts`: the availability check of Windows Hello
+  (`Available`, `DeviceNotPresent`, `NotConfiguredForUser`, `DisabledByPolicy`, `DeviceBusy`) and then one entry per method
+  tried (`windows_hello`, `windows_credentials`, `type_name`) with `outcome` (`verified`, `cancelled`, `failed`,
+  `unsupported`), `code` (the `UserConsentVerificationResult` value, or the Win32 error of CredUI / `LogonUser`) and
+  `reason`. The folder-name step only records match / no match, never what was typed. A `decision: reauth_failed` record
+  always carries `method`, `code` and `reason`.
+- Method order: in a **remote session** (Remote Desktop) Windows Hello is skipped, because it can't verify there, and the
+  Windows password prompt comes first. On the console Hello is asked first when it reports itself available; if it ends
+  in anything but Verified or Canceled (for example `RetriesExhausted`), the password prompt is offered next, naming the
+  Hello result. The typed folder name stays the last resort. Every failure shows a box with **Retry**.
+- `channel_unverified` ("can't verify Forge, pairing changed?") is written only when answers keep failing the MAC check
+  for a minute. A Forge restart or deploy answers without a MAC for a few seconds (the reverse proxy or the router before
+  the grant routes are mounted answers 404/5xx with a plain error page, since only the grant routes sign their answers);
+  the helper treats such an answer as "Forge not reachable" and retries quietly.
+
 The logic (method order, fall-through, folder-name comparison, the audit and Forge report) is covered by unit tests in
 `crates/forge-grant-helper/src/reauth.rs` and `tests/it/engine.rs`; only the Windows prompts need the person.
 

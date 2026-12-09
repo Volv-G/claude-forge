@@ -360,3 +360,14 @@ fn the_request_mac_helper_agrees_with_what_forge_checks() {
     let m = request_mac(&KEY, "GET", PENDING_PATH, &"a".repeat(32), 100, b"");
     assert_eq!(m.len(), 64);
 }
+
+#[test]
+fn a_response_without_a_mac_during_a_restart_is_unreachable_not_a_pairing_problem() {
+    use forge_grant_helper::link::unmaced;
+    for s in [404u16, 500, 502, 503, 504] {
+        assert!(matches!(unmaced(s), LinkError::Unreachable(_)), "{s}");
+    }
+    for s in [200u16, 400, 401, 403] {
+        assert!(matches!(unmaced(s), LinkError::BadMac(_)), "{s}");
+    }
+}

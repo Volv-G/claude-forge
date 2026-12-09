@@ -324,3 +324,54 @@ fn the_lockout_watch_notices_a_folder_forge_locked_once() {
     );
     assert_eq!(r.audit.count("lockout"), 1);
 }
+
+#[test]
+fn a_bad_mac_is_a_pairing_problem_only_when_it_persists() {
+    let r = rig();
+    assert!(r.helper.poll_once());
+    *r.forge.bad_mac.lock().unwrap() = true;
+    // A restart: unsigned answers for a while, interleaved with refused connections.
+    for i in 0..5 {
+        r.clock.advance_s(10);
+        *r.forge.down.lock().unwrap() = i % 2 == 1;
+        assert!(!r.helper.poll_once());
+    }
+    assert_eq!(
+        r.audit.count("channel_unverified"),
+        0,
+        "quiet during the first minute"
+    );
+    *r.forge.down.lock().unwrap() = false;
+    r.clock.advance_s(20);
+    assert!(!r.helper.poll_once());
+    assert_eq!(
+        r.audit.count("channel_unverified"),
+        1,
+        "persisting: reported"
+    );
+    r.clock.advance_s(30);
+    assert!(!r.helper.poll_once());
+    assert_eq!(r.audit.count("channel_unverified"), 1, "reported once");
+
+    // Recovery resets the streak: a later short blip is quiet again.
+    *r.forge.bad_mac.lock().unwrap() = false;
+    assert!(r.helper.poll_once());
+    *r.forge.bad_mac.lock().unwrap() = true;
+    r.clock.advance_s(10);
+    assert!(!r.helper.poll_once());
+    assert_eq!(r.audit.count("channel_unverified"), 1);
+}
+
+#[test]
+fn helper_start_logs_the_version_and_the_session_kind() {
+    let r = rig();
+    r.helper.start();
+    let rec = r
+        .audit
+        .records()
+        .into_iter()
+        .find(|v| v["event"] == "helper_start")
+        .expect("helper_start");
+    assert_eq!(rec["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(rec["session"], "console");
+}

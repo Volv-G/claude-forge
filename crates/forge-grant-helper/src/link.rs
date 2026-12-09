@@ -232,6 +232,20 @@ pub fn parse_pending(body: &[u8]) -> Result<Pending, LinkError> {
     })
 }
 
+/// A response without a MAC. Forge MACs every answer of the grant routes, so an answer without one did not come from
+/// them: while Forge restarts, the reverse proxy (IIS) or the router before the grant routes are mounted answer 404 or
+/// 5xx with an HTML or empty body. That is "Forge is not there yet", not a pairing problem; any other status without a
+/// MAC stays a bad MAC.
+pub fn unmaced(status: u16) -> LinkError {
+    if status == 404 || (500..=599).contains(&status) {
+        LinkError::Unreachable(format!(
+            "HTTP {status} without a MAC (Forge or its proxy is restarting?)"
+        ))
+    } else {
+        LinkError::BadMac(format!("no MAC on the response (HTTP {status})"))
+    }
+}
+
 /// The real channel over loopback HTTP.
 pub struct HttpLink {
     base: String,
@@ -304,7 +318,7 @@ impl HttpLink {
             Err(e) => return Err(unreachable(e)),
         };
         let Some(their_mac) = their_mac else {
-            return Err(LinkError::BadMac("no MAC on the response".into()));
+            return Err(unmaced(status));
         };
         verify_response(&self.key, &nonce, status, &bytes, &their_mac)
             .map_err(|e| LinkError::BadMac(e.to_string()))?;

@@ -40,7 +40,13 @@ pub fn availability() -> Result<(), (i64, String)> {
         UserConsentVerifierAvailability::DeviceBusy => "the Windows Hello device is busy",
         _ => "Windows Hello is not available",
     };
-    Err((a.0 as i64, reason.to_string()))
+    Err((
+        a.0 as i64,
+        format!(
+            "{}: {reason}",
+            crate::reauth::consent_availability_name(a.0)
+        ),
+    ))
 }
 
 fn werr(e: windows::core::Error) -> (i64, String) {

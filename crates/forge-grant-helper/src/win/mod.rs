@@ -7,12 +7,12 @@
 //! interactive checks in the design's "As built" notes.
 
 pub mod acl;
+pub mod consent;
 pub mod dialog;
 pub mod dpapi;
 pub mod install;
 pub mod known;
 pub mod process;
-pub mod consent;
 pub mod reauth;
 pub mod registry;
 pub mod security;
@@ -66,5 +66,20 @@ impl Drop for Handle {
                 CloseHandle(self.0);
             }
         }
+    }
+}
+
+/// Is this a Remote Desktop session? Windows Hello can't verify there, so the password prompt is used first.
+pub fn is_remote_session() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}
+
+/// The session kind the re-authentication plans for.
+pub fn session() -> crate::reauth::Session {
+    if is_remote_session() {
+        crate::reauth::Session::Remote
+    } else {
+        crate::reauth::Session::Console
     }
 }

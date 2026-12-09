@@ -89,6 +89,14 @@ pub trait Ui: Send + Sync {
     fn decide(&self, p: &Prompt) -> Decision;
     /// Re-authenticate the user (Dangerous only), offering Retry / Cancel itself when a method fails.
     fn reauth(&self, p: &Prompt) -> crate::reauth::Reauth;
+    /// Console or remote session (logged at start; decides whether Windows Hello is tried).
+    fn session(&self) -> crate::reauth::Session {
+        crate::reauth::Session::Console
+    }
+    /// The outcome of every method tried by the last `reauth` (availability checks included), for the audit.
+    fn take_reauth_trace(&self) -> Vec<serde_json::Value> {
+        vec![]
+    }
     fn confirm_delete(&self, grant_id: &str, items: &[String]) -> bool;
     fn offer_quarantine(&self, grant_id: &str, path: &str) -> bool;
     /// A notice in the tray. Never blocks.

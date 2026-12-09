@@ -97,6 +97,8 @@ pub struct FakeForge {
     pub requests: Mutex<Vec<GrantRequest>>,
     pub revoke: Mutex<Vec<RevokeAsk>>,
     pub down: Mutex<bool>,
+    /// While set, `pending` fails the MAC check (an unsigned or wrongly signed answer).
+    pub bad_mac: Mutex<bool>,
     pub reports: Mutex<Vec<Report>>,
     /// Outcomes whose reports Forge refuses (409).
     pub reject: Mutex<Vec<forge_grant_helper::link::Outcome>>,
@@ -111,6 +113,7 @@ impl Default for FakeForge {
             requests: Mutex::default(),
             revoke: Mutex::default(),
             down: Mutex::default(),
+            bad_mac: Mutex::default(),
             reports: Mutex::default(),
             reject: Mutex::default(),
             report_down: Mutex::default(),
@@ -151,6 +154,9 @@ impl FakeForge {
 
 impl ForgeLink for FakeForge {
     fn pending(&self) -> Result<Pending, LinkError> {
+        if *self.bad_mac.lock().unwrap() {
+            return Err(LinkError::BadMac("no MAC on the response".into()));
+        }
         if *self.down.lock().unwrap() {
             return Err(LinkError::Unreachable("down".into()));
         }

@@ -24,6 +24,8 @@ use std::sync::{Arc, Condvar, Mutex};
 
 /// Without a verified poll for this long, run-scoped grants are removed (7.4).
 pub const UNREACHABLE_S: i64 = 300;
+/// A failing MAC check is reported as a pairing problem only when it has lasted this long (not during a restart).
+pub const BAD_MAC_GRACE_S: i64 = 60;
 /// How often the lockout watch scans a write target (6.4).
 pub const LOCKOUT_SCAN_S: i64 = 60;
 /// Targets above this many entries are scanned only at revoke (6.4).
@@ -47,6 +49,8 @@ struct Runtime {
     last_ok: Option<DateTime<Utc>>,
     outage_handled: bool,
     bad_mac_noted: bool,
+    /// Since when every verified answer failed the MAC check (a restart answers without one for a while).
+    bad_mac_since: Option<DateTime<Utc>>,
     paused: bool,
     queue: VecDeque<GrantRequest>,
     /// Shown and deferred, or held back by the hourly cap: opened from the tray.
@@ -220,8 +224,15 @@ impl Helper {
                 let bad_mac = matches!(e, LinkError::BadMac(_));
                 let first = self.rt(|r| {
                     r.connected = false;
-                    let first = bad_mac && !r.bad_mac_noted;
-                    if bad_mac {
+                    if !bad_mac {
+                        // Unreachable says nothing about the pairing and doesn't break a streak of bad MACs
+                        // (a restart alternates refused connections and unsigned error pages).
+                        return false;
+                    }
+                    let since = *r.bad_mac_since.get_or_insert(now);
+                    let persistent = (now - since).num_seconds() >= BAD_MAC_GRACE_S;
+                    let first = persistent && !r.bad_mac_noted;
+                    if first {
                         r.bad_mac_noted = true;
                     }
                     first
@@ -244,6 +255,7 @@ impl Helper {
                     r.last_ok = Some(now);
                     r.outage_handled = false;
                     r.bad_mac_noted = false;
+                    r.bad_mac_since = None;
                     r.connected = true;
                 });
                 self.flush_outbox();
@@ -556,7 +568,16 @@ impl Helper {
                 };
                 let mut reauth = false;
                 if prompt.needs_reauth {
-                    match self.ui.reauth(&prompt) {
+                    let outcome = self.ui.reauth(&prompt);
+                    self.audit.record(
+                        "reauth",
+                        json!({
+                            "id": req.id,
+                            "session": self.ui.session().name(),
+                            "attempts": self.ui.take_reauth_trace(),
+                        }),
+                    );
+                    match outcome {
                         Reauth::Verified(_) => reauth = true,
                         Reauth::Cancelled(m) => {
                             self.audit.record(
@@ -797,8 +818,15 @@ impl Helper {
 
     /// At start: bring every managed path to its desired state; finish interrupted applications; drop what expired.
     pub fn start(&self) {
-        self.audit
-            .record("helper_start", json!({"grantee": self.cfg.grantee_sid}));
+        self.audit.record(
+            "helper_start",
+            json!({
+                "grantee": self.cfg.grantee_sid,
+                "version": env!("CARGO_PKG_VERSION"),
+                "session": self.ui.session().name(),
+                "reauth_mode": format!("{:?}", self.cfg.reauth),
+            }),
+        );
         let now = self.now();
         self.with_store(|s| s.prune(now));
         // A crash between the decision and the application.

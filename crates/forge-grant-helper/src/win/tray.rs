@@ -56,6 +56,7 @@ pub struct WinUi {
     status: Mutex<TrayStatus>,
     notices: Mutex<VecDeque<Notice>>,
     recent: Mutex<Vec<Notice>>,
+    trace: Mutex<Vec<serde_json::Value>>,
     reauth_mode: crate::config::ReauthMode,
 }
 
@@ -66,6 +67,7 @@ impl WinUi {
             status: Mutex::default(),
             notices: Mutex::default(),
             recent: Mutex::default(),
+            trace: Mutex::default(),
             reauth_mode,
         }
     }
@@ -83,32 +85,83 @@ impl Ui for WinUi {
         dialog::decide(p)
     }
 
+    fn session(&self) -> crate::reauth::Session {
+        super::session()
+    }
+
+    fn take_reauth_trace(&self) -> Vec<serde_json::Value> {
+        std::mem::take(&mut *self.trace.lock().unwrap())
+    }
+
     fn reauth(&self, p: &Prompt) -> Reauth {
-        use crate::reauth::{plan, run_plan, Method};
+        use crate::reauth::{plan, run_plan, Method, Session};
         let folder_prompt = format!(
             "Type the name of the folder to approve (this check replaces the Windows sign-in, which can't verify this account):\n\n{}",
             p.path
         );
         let message = format!("Confirm it is you to approve access to {}", p.path);
-        let consent_ok = self.reauth_mode == crate::config::ReauthMode::Credentials
-            && consent::availability().is_ok();
-        let methods = plan(self.reauth_mode, consent_ok);
-        loop {
-            let r = run_plan(&methods, &mut |m| match m {
-                Method::Consent => {
-                    // The tray window is hidden, so the prompt is owned by whatever is in front (the dialog that was
-                    // just closed hands the foreground to the user's window), else by the tray window.
-                    let fg = unsafe { GetForegroundWindow() } as isize;
-                    let owner = if fg != 0 {
-                        fg
-                    } else {
-                        self.hwnd.load(Ordering::SeqCst)
-                    };
-                    consent::verify(owner, &message)
+        let session = super::session();
+        let mut trace: Vec<serde_json::Value> = vec![];
+        // Availability first; a remote session skips Hello without asking it.
+        let consent_ok = if self.reauth_mode != crate::config::ReauthMode::Credentials {
+            false
+        } else if session == Session::Remote {
+            trace.push(serde_json::json!({
+                "method": Method::Consent.name(), "step": "availability", "available": false,
+                "reason": "remote session: Windows Hello can't verify here, using the Windows password prompt"
+            }));
+            false
+        } else {
+            match consent::availability() {
+                Ok(()) => {
+                    trace.push(serde_json::json!({
+                        "method": Method::Consent.name(), "step": "availability", "available": true,
+                        "result": "Available"
+                    }));
+                    true
                 }
-                Method::Credentials => reauth::credentials("Claude Forge grant helper", &message),
-                Method::TypeName => reauth::type_name(&folder_prompt, &p.path),
-            });
+                Err((code, reason)) => {
+                    trace.push(serde_json::json!({
+                        "method": Method::Consent.name(), "step": "availability", "available": false,
+                        "code": code, "reason": reason
+                    }));
+                    false
+                }
+            }
+        };
+        let methods = plan(self.reauth_mode, consent_ok, session);
+        let result = loop {
+            let mut hello_note = String::new();
+            let r = run_plan(
+                &methods,
+                &mut |m| match m {
+                    Method::Consent => {
+                        // The tray window is hidden, so the prompt is owned by whatever is in front (the dialog that
+                        // was just closed hands the foreground to the user's window), else by the tray window.
+                        let fg = unsafe { GetForegroundWindow() } as isize;
+                        let owner = if fg != 0 {
+                            fg
+                        } else {
+                            self.hwnd.load(Ordering::SeqCst)
+                        };
+                        let a = consent::verify(owner, &message);
+                        if let crate::reauth::Attempt::Failed { reason, .. }
+                        | crate::reauth::Attempt::Unsupported { reason, .. } = &a
+                        {
+                            hello_note = format!(
+                                "Windows Hello did not verify you ({reason}). Enter your Windows password instead.\n\n"
+                            );
+                        }
+                        a
+                    }
+                    Method::Credentials => reauth::credentials(
+                        "Claude Forge grant helper",
+                        &format!("{hello_note}{message}"),
+                    ),
+                    Method::TypeName => reauth::type_name(&folder_prompt, &p.path),
+                },
+                &mut trace,
+            );
             match &r {
                 Reauth::Failed(f)
                     if dialog::retry_cancel(
@@ -118,9 +171,11 @@ impl Ui for WinUi {
                 {
                     continue
                 }
-                _ => return r,
+                _ => break r,
             }
-        }
+        };
+        *self.trace.lock().unwrap() = trace;
+        result
     }
 
     fn confirm_delete(&self, grant_id: &str, items: &[String]) -> bool {
@@ -308,7 +363,10 @@ fn show_menu(hwnd: HWND, ctx: &Ctx) {
     add(
         MF_STRING,
         ID_UPDATES,
-        &format!("Version {} - Check for updates...", env!("CARGO_PKG_VERSION")),
+        &format!(
+            "Version {} - Check for updates...",
+            env!("CARGO_PKG_VERSION")
+        ),
     );
     add(MF_STRING, ID_QUIT, "Quit (revokes everything)");
 

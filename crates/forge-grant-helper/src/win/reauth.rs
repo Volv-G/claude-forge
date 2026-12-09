@@ -79,7 +79,10 @@ pub fn credentials(caption: &str, message: &str) -> Attempt {
         return if rc == 1223 {
             Attempt::Cancelled
         } else {
-            unsupported(rc, "the Windows credential prompt could not be shown")
+            unsupported(
+                rc,
+                &format!("the Windows credential prompt could not be shown (Win32 error {rc})"),
+            )
         };
     }
     let mut user = vec![0u16; 513];
@@ -105,7 +108,9 @@ pub fn credentials(caption: &str, message: &str) -> Attempt {
         pass.iter_mut().for_each(|c| *c = 0);
         return unsupported(
             e,
-            "the credential could not be read (PIN or biometric sign-in)",
+            &format!(
+                "the credential could not be read (PIN or biometric sign-in; Win32 error {e})"
+            ),
         );
     }
     let mut token: HANDLE = std::ptr::null_mut();
@@ -131,10 +136,10 @@ pub fn credentials(caption: &str, message: &str) -> Attempt {
         return if err == 1326 {
             Attempt::Failed {
                 code: err as i64,
-                reason: "the user name or password is wrong (a PIN does not work here)".into(),
+                reason: "the user name or password is wrong (LogonUser Win32 error 1326; a PIN does not work here)".into(),
             }
         } else {
-            unsupported(err, "Windows could not verify this account's password")
+            unsupported(err, &format!("Windows could not verify this account's password (LogonUser Win32 error {err})"))
         };
     }
     let token = Handle(token);
