@@ -211,7 +211,7 @@ async fn prime_pins_files_of_a_nested_repo_folder_in_every_path_spelling() {
     let c = setup("pins-prime-files", &[], ServerOptions::default());
     // A workspace that is the parent of a nested repository folder (like a private repo inside a GitHub folder).
     let ws = c.data.join("ws");
-    let draft = ws.join("private-repo").join("cv").join("draft");
+    let draft = ws.join("private-repo").join("docs").join("draft");
     std::fs::create_dir_all(&draft).unwrap();
     std::fs::create_dir_all(ws.join("private-repo").join(".git")).unwrap();
     std::fs::create_dir_all(c.data.join("elsewhere")).unwrap();
@@ -239,7 +239,7 @@ async fn prime_pins_files_of_a_nested_repo_folder_in_every_path_spelling() {
     assert!(d.contains("file:///") && d.contains("relative to the workspace"), "{d}");
 
     for name in ["report-draft.html", "report-draft.pdf"] {
-        let rel = format!("private-repo/cv/draft/{name}");
+        let rel = format!("private-repo/docs/draft/{name}");
         let abs = draft.join(name).display().to_string();
         for spelling in path_spellings(&abs, &rel) {
             let p = tool(&c, "/mcp/demo", &token, "pin", json!({"ref": spelling})).await.unwrap_or_else(|e| panic!("`{spelling}`: {e}"));

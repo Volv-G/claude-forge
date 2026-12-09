@@ -136,11 +136,11 @@ const filePin = (path: string, resolved: PinView["resolved"], missing = false): 
 
 test("file pins: detection of absolute paths", () => {
   const k = (t: string) => detectPinRef(t)?.kind ?? null;
-  assert.equal(k("C:\\Users\\me\\GitHub\\site\\cv\\draft.html"), "file");
+  assert.equal(k("C:\\Users\\me\\GitHub\\site\\docs\\draft.html"), "file");
   assert.equal(k("c:/x/y.pdf"), "file");
   assert.equal(k("\\\\srv\\share\\f.docx"), "file");
-  assert.equal(k("/home/me/cv.pdf"), "file");
-  assert.equal(k("file:cv/a.html"), "file");
+  assert.equal(k("/home/me/report.pdf"), "file");
+  assert.equal(k("file:report/a.html"), "file");
   assert.equal(detectPinRef("C:\\x\\y.pdf")?.label, "file or folder");
   assert.equal(k("not a path"), null);
 });

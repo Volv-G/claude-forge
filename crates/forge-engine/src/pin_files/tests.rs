@@ -194,7 +194,7 @@ fn the_sandbox_policy_forbids_scripts_and_network() {
 #[test]
 fn files_in_a_nested_repo_folder_of_the_workspace_pin_in_every_path_spelling() {
     let d = dirs("nested");
-    let draft = d.ws.join("private-repo").join("cv").join("draft");
+    let draft = d.ws.join("private-repo").join("docs").join("draft");
     std::fs::create_dir_all(&draft).unwrap();
     std::fs::create_dir_all(d.ws.join("private-repo").join(".git")).unwrap();
     for n in ["report-draft.html", "report-draft.pdf"] {
@@ -202,11 +202,11 @@ fn files_in_a_nested_repo_folder_of_the_workspace_pin_in_every_path_spelling() {
     }
     let r = roots(&d);
     let abs = draft.join("report-draft.pdf").to_string_lossy().into_owned();
-    let want = Checked { stored: "private-repo/cv/draft/report-draft.pdf".into(), title: None };
+    let want = Checked { stored: "private-repo/docs/draft/report-draft.pdf".into(), title: None };
     assert_eq!(check(&d, &r, &abs).unwrap(), want);
     assert_eq!(check(&d, &r, &abs.replace('\\', "/")).unwrap(), want);
-    assert_eq!(check(&d, &r, "private-repo/cv/draft/report-draft.pdf").unwrap(), want);
-    assert_eq!(check(&d, &r, r"private-repo\cv\draft\report-draft.pdf").unwrap(), want);
+    assert_eq!(check(&d, &r, "private-repo/docs/draft/report-draft.pdf").unwrap(), want);
+    assert_eq!(check(&d, &r, r"private-repo\docs\draft\report-draft.pdf").unwrap(), want);
     // The drive letter's case does not matter on Windows.
     if cfg!(windows) {
         let mut flipped = abs.clone();
@@ -214,5 +214,5 @@ fn files_in_a_nested_repo_folder_of_the_workspace_pin_in_every_path_spelling() {
         flipped.insert(0, if first.is_ascii_uppercase() { first.to_ascii_lowercase() } else { first.to_ascii_uppercase() });
         assert_eq!(check(&d, &r, &flipped).unwrap(), want);
     }
-    assert_eq!(check(&d, &r, &draft.join("report-draft.html").to_string_lossy()).unwrap().stored, "private-repo/cv/draft/report-draft.html");
+    assert_eq!(check(&d, &r, &draft.join("report-draft.html").to_string_lossy()).unwrap().stored, "private-repo/docs/draft/report-draft.html");
 }

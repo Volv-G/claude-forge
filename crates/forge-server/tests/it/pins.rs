@@ -324,7 +324,7 @@ async fn file_pins_roots_validation_serving_and_access_control() {
 async fn file_pins_in_a_nested_repo_folder_accept_every_path_spelling() {
     let c = setup("pins-rest-nested", &[("op", Role::Operator)], ServerOptions { require_auth: true, ..Default::default() });
     let ws = c.data.join("ws");
-    let draft = ws.join("private-repo").join("cv").join("draft");
+    let draft = ws.join("private-repo").join("docs").join("draft");
     std::fs::create_dir_all(&draft).unwrap();
     std::fs::create_dir_all(ws.join("private-repo").join(".git")).unwrap();
     std::fs::create_dir_all(c.data.join("elsewhere")).unwrap();
@@ -340,7 +340,7 @@ async fn file_pins_in_a_nested_repo_folder_accept_every_path_spelling() {
         async move { call(&app, "POST", &base, &[("authorization", op.as_str())], Some(json!({"ref": reference}))).await }
     };
     for name in ["report-draft.html", "report-draft.pdf"] {
-        let rel = format!("private-repo/cv/draft/{name}");
+        let rel = format!("private-repo/docs/draft/{name}");
         let abs = draft.join(name).display().to_string();
         for spelling in crate::pins_mcp::path_spellings(&abs, &rel) {
             let r = post(spelling.clone()).await;
