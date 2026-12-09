@@ -26,6 +26,8 @@ pub(super) struct TurnSink {
     pub(super) inner: ExecSink,
     pub(super) calls: AtomicU64,
     pub(super) text: Mutex<String>,
+    /// Denied tool calls and successful edits (the denial guard).
+    pub(super) tracker: Mutex<crate::runtime::DenialTracker>,
 }
 
 /// A permanent worker held by one agent node: its lock, its busy flag and the place where its
@@ -382,6 +384,8 @@ async fn wait_not_held(ctx: &RunCtx, sink: &ExecSink, cancel: &CancellationToken
 }
 /// What the attempts of one agent execution amount to.
 struct Attempts {
+    /// Denied tool calls and successful edits over all attempts.
+    tracker: crate::runtime::DenialTracker,
     result: Result<crate::runtime::AgentResult, AgentError>,
     /// How the turn ended, for workers (they are held to ending their turns with end_turn).
     final_turn: Option<TurnStatus>,
@@ -538,7 +542,7 @@ impl crate::turn::TurnHost for WorkerTurn<'_> {
 /// Run the agent; a worker that ends its turn without end_turn is reminded, up to the retry cap.
 #[allow(clippy::too_many_arguments)]
 async fn run_with_turn_enforcement(ctx: &RunCtx, exec_id: &str, sink: &ExecSink, runtime: &Arc<dyn AgentRuntime>, attempt_req: AgentRequest, cancel: &CancellationToken, enforce: bool, has_schema: bool, resumed_worker_session: bool, gated: bool, task_prompt: String, interrupted: bool) -> Attempts {
-    let turn_sink = Arc::new(TurnSink { inner: sink.clone(), calls: AtomicU64::new(0), text: Mutex::new(String::new()) });
+    let turn_sink = Arc::new(TurnSink { inner: sink.clone(), calls: AtomicU64::new(0), text: Mutex::new(String::new()), tracker: Mutex::new(Default::default()) });
     let base_prompt = attempt_req.prompt.clone();
     let mut host = WorkerTurn {
         ctx,
@@ -565,7 +569,8 @@ async fn run_with_turn_enforcement(ctx: &RunCtx, exec_id: &str, sink: &ExecSink,
         crate::turn::Driven::Final(t) => Some(t),
         crate::turn::Driven::Stopped => None,
     };
-    let WorkerTurn { turn_ctx, cost, result, limited_session, .. } = host;
+    let WorkerTurn { turn_ctx, cost, result, limited_session, turn_sink, .. } = host;
+    let tracker = std::mem::take(&mut *turn_sink.tracker.lock().unwrap());
     let result = result.expect("the driver ran at least one attempt");
     let final_turn = match (final_turn, &result) {
         (Some(t), _) => Some(t),
@@ -579,7 +584,7 @@ async fn run_with_turn_enforcement(ctx: &RunCtx, exec_id: &str, sink: &ExecSink,
         }
         _ => None,
     };
-    Attempts { result, final_turn, cost, limited_session }
+    Attempts { result, final_turn, cost, limited_session, tracker }
 }
 
 /// The node's outcome from how its attempts ended.
@@ -716,7 +721,10 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
     // A resumed session that no longer exists starts fresh.
     let resumed = session.lease.as_ref().is_some_and(|l| l.resumed) || interrupted;
     let task_prompt = task_prompt.unwrap_or_else(|| req.prompt.clone());
-    let Attempts { result, final_turn, cost, limited_session } = run_with_turn_enforcement(ctx, exec_id, &sink, &runtime, req, &cancel, enforce, has_schema, resumed, gated, task_prompt, interrupted).await;
+    let (guard_cwd, guard_prompt) = (req.cwd.clone(), task_prompt.clone());
+    let guard_kind = guard_kind_of(ctx, worker.as_deref());
+    let git_before = if guard_kind == GuardKind::Other { None } else { git_snapshot(&guard_cwd) };
+    let Attempts { result, final_turn, cost, limited_session, mut tracker } = run_with_turn_enforcement(ctx, exec_id, &sink, &runtime, req, &cancel, enforce, has_schema, resumed, gated, task_prompt, interrupted).await;
     if let Some((id, key)) = &advice {
         let retries = final_turn.as_ref().map(|t| t.retries).unwrap_or(0);
         ctx.advisor.outcome(key, id, result.as_ref().is_ok_and(|r| !r.is_error), retries, cost);
@@ -735,11 +743,155 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
     };
     session.record_result(sid, total);
     drop(session);
-    map_result(result, cost, has_schema, declared)
+    let after = if guard_kind == GuardKind::Other { None } else { git_snapshot(&guard_cwd) };
+    if let Ok(r) = &result {
+        tracker.add_reported(&r.permission_denials);
+    }
+    let guard = match &result {
+        Ok(r) if !r.is_error => guard_verdict(&tracker, guard_kind, &git_before, &after, &guard_prompt),
+        _ => Guard::default(),
+    };
+    if !tracker.denials.is_empty() || guard.warning.is_some() {
+        let (denied, warning) = (tracker.denials.clone(), guard.warning.clone());
+        sink.update_agent(|info| {
+            info.denied_tools = denied.clone();
+            info.warnings = warning.clone().into_iter().collect();
+        });
+        if let Some(w) = &guard.warning {
+            sink.system(format!("warning: {w}"));
+        }
+        if !tracker.denials.is_empty() {
+            sink.system(format!("{} tool call(s) were denied by permissions: {}", tracker.denials.len(), tracker.denials.join("; ")));
+        }
+    }
+    if let Some(why) = guard.failure {
+        return Outcome::failed(Value::Null, why);
+    }
+    let mut outcome = map_result(result, cost, has_schema, declared);
+    if let Some(w) = guard.warning {
+        if let Some(o) = outcome.outputs.as_object_mut() {
+            o.insert("warnings".into(), json!([w]));
+        }
+    }
+    outcome
+}
+
+/// Which agent nodes the guard watches: a worker of the coder type (it changes files), a custom worker
+/// (may change files), or any other (typed read-only roles, plain nodes: no guard).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum GuardKind {
+    Coder,
+    Custom,
+    Other,
+}
+
+#[derive(Default, Debug, PartialEq)]
+pub(super) struct Guard {
+    pub failure: Option<String>,
+    pub warning: Option<String>,
+}
+
+/// The state of a git folder (HEAD, status, diff): two equal snapshots mean nothing changed. `None`
+/// when `dir` is no git folder or git fails.
+pub(super) fn git_snapshot(dir: &std::path::Path) -> Option<String> {
+    let t = std::time::Duration::from_secs(20);
+    let head = crate::git::run(dir, &["rev-parse", "HEAD"], t).ok().map(|o| o.stdout).unwrap_or_default();
+    let status = crate::git::ok(dir, &["status", "--porcelain", "-z", "--untracked-files=all"], t).ok()?.stdout;
+    let diff = crate::git::run(dir, &["diff", "HEAD"], t).ok().map(|o| o.stdout).unwrap_or_default();
+    Some(format!("{head}\u{0}{status}\u{0}{diff}"))
+}
+
+fn read_only_task(prompt: &str) -> bool {
+    let p = prompt.to_lowercase();
+    p.contains("read-only") || p.contains("read only") || p.contains("do not change any file") || p.contains("don't change any file")
+}
+
+/// The denial guard (docs/turns.md): a turn with denied tool calls that changed nothing fails; a coder
+/// that changed nothing gets the warning `no files changed`.
+pub(super) fn guard_verdict(tracker: &crate::runtime::DenialTracker, kind: GuardKind, before: &Option<String>, after: &Option<String>, prompt: &str) -> Guard {
+    if kind == GuardKind::Other || read_only_task(prompt) {
+        return Guard::default();
+    }
+    let git_known = before.is_some() && after.is_some();
+    let git_changed = git_known && before != after;
+    if let Some(why) = tracker.verdict(git_changed) {
+        return Guard { failure: Some(why), warning: None };
+    }
+    let nothing = tracker.edits == 0 && git_known && !git_changed;
+    if kind == GuardKind::Coder && nothing {
+        return Guard { failure: None, warning: Some("no files changed".into()) };
+    }
+    if !tracker.denials.is_empty() {
+        return Guard { failure: None, warning: Some(format!("{} tool call(s) were denied by permissions", tracker.denials.len())) };
+    }
+    Guard::default()
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+    use crate::model::LogBody;
+    use serde_json::json;
+
+    fn tracker(events: &[(&str, &str, bool)]) -> crate::runtime::DenialTracker {
+        let mut t = crate::runtime::DenialTracker::default();
+        for (i, (name, text, err)) in events.iter().enumerate() {
+            let id = i.to_string();
+            t.observe(&LogBody::ToolUse { id: id.clone(), name: name.to_string(), input: json!({}) });
+            t.observe(&LogBody::ToolResult { tool_use_id: id, content: text.to_string(), is_error: *err });
+        }
+        t
+    }
+    const DENIED: &str = "Permission to use Bash has been denied.";
+    fn same() -> (Option<String>, Option<String>) {
+        (Some("a".into()), Some("a".into()))
+    }
+
+    #[test]
+    fn denials_and_no_change_fail_with_the_denial_text() {
+        let t = tracker(&[("Bash", DENIED, true), ("Write", "Claude requested permissions to write to x, but you haven't granted it yet.", true)]);
+        let (b, a) = same();
+        let g = guard_verdict(&t, GuardKind::Coder, &b, &a, "implement x");
+        let why = g.failure.unwrap();
+        assert!(why.contains("Bash:") && why.contains("Write:") && why.contains("denied"), "{why}");
+    }
+
+    #[test]
+    fn denials_with_a_successful_edit_succeed_with_a_warning() {
+        let t = tracker(&[("Bash", DENIED, true), ("Edit", "ok", false)]);
+        let (b, a) = same();
+        let g = guard_verdict(&t, GuardKind::Coder, &b, &a, "implement x");
+        assert!(g.failure.is_none());
+        assert!(g.warning.unwrap().contains("denied"));
+    }
+
+    #[test]
+    fn a_coder_that_changed_nothing_gets_a_warning_not_a_failure() {
+        let t = tracker(&[("Read", "text", false)]);
+        let (b, a) = same();
+        let g = guard_verdict(&t, GuardKind::Coder, &b, &a, "implement x");
+        assert_eq!(g, Guard { failure: None, warning: Some("no files changed".into()) });
+        // a git change counts as a change
+        let g = guard_verdict(&t, GuardKind::Coder, &Some("a".into()), &Some("b".into()), "implement x");
+        assert_eq!(g, Guard::default());
+    }
+
+    #[test]
+    fn a_read_only_task_or_role_gets_no_warning() {
+        let t = tracker(&[("Read", "text", false)]);
+        let (b, a) = same();
+        assert_eq!(guard_verdict(&t, GuardKind::Coder, &b, &a, "Investigate this, read-only"), Guard::default());
+        assert_eq!(guard_verdict(&t, GuardKind::Other, &b, &a, "review"), Guard::default());
+        let denied = tracker(&[("Bash", DENIED, true)]);
+        assert_eq!(guard_verdict(&denied, GuardKind::Other, &b, &a, "review"), Guard::default());
+    }
 }
 
 impl AgentSink for TurnSink {
     fn log(&self, body: LogBody) {
+        if matches!(body, LogBody::ToolUse { .. } | LogBody::ToolResult { .. }) {
+            self.tracker.lock().unwrap().observe(&body);
+        }
         match &body {
             LogBody::ToolUse { name, .. } if !name.ends_with("end_turn") => {
                 self.calls.fetch_add(1, Ordering::SeqCst);
@@ -754,5 +906,14 @@ impl AgentSink for TurnSink {
     }
     fn update_agent_with(&self, f: &mut dyn FnMut(&mut AgentInfo)) {
         AgentSink::update_agent_with(&self.inner, f)
+    }
+}
+
+fn guard_kind_of(ctx: &RunCtx, worker: Option<&str>) -> GuardKind {
+    let (Some(project), Some(worker)) = (ctx.run.project_id.as_deref(), worker) else { return GuardKind::Other };
+    match ctx.projects.get(project).and_then(|p| p.workers.get(worker).map(|w| w.worker_type.clone())) {
+        Some(Some(t)) if t == "coder" => GuardKind::Coder,
+        Some(None) => GuardKind::Custom,
+        _ => GuardKind::Other,
     }
 }

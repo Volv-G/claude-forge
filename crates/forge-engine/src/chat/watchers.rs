@@ -108,6 +108,21 @@ impl ChatManager {
                         self.notify_overseer(format!("[forge] Worker `{worker}` of project `{pid}` (run `{run_id}`) ended a turn without end_turn after {} reminders (status unfinished).", t.retries));
                     }
                 }
+                // Denied tool calls and a coder that changed nothing (docs/turns.md, "Denied tool calls").
+                if let Some(a) = execution.agent.as_ref().filter(|a| !a.denied_tools.is_empty() || !a.warnings.is_empty()) {
+                    if execution.status != ExecStatus::Running && self.first_report(format!("guard:{run_id}/{}#{}", execution.id, execution.attempt)) {
+                        let worker = a.worker.clone().unwrap_or_else(|| execution.id.clone());
+                        let mut what = Vec::new();
+                        if !a.denied_tools.is_empty() {
+                            what.push(format!("{} tool call(s) denied by permissions ({})", a.denied_tools.len(), a.denied_tools.join("; ")));
+                        }
+                        what.extend(a.warnings.iter().cloned());
+                        let what = what.join("; ");
+                        let level = if execution.status == ExecStatus::Failed { "error" } else { "warning" };
+                        self.notice(&pid, format!("Worker `{worker}`: {what}."), level, Some(run_id.clone()));
+                        self.notify_overseer(format!("[forge] Worker `{worker}` of project `{pid}` (run `{run_id}`): {what}."));
+                    }
+                }
                 if origin != Some(RunOrigin::Prime) {
                     return;
                 }

@@ -75,6 +75,8 @@ pub struct AgentResult {
     pub context_tokens: Option<u64>,
     /// Token usage of the turn, when reported.
     pub usage: Option<crate::types::usage::Usage>,
+    /// Tool calls the runtime reports as denied by permissions (`permission_denials` of the result event), each as `Tool: detail`.
+    pub permission_denials: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -227,5 +229,162 @@ mod cost_tests {
         let total: f64 = [1.0, 3.0, 6.0, 0.5, 1.5].iter().map(|c| f.turn_cost(*c, None)).sum();
         assert!((total - 7.5).abs() < 1e-12); // 6.0 then reset to 0.5, then +1.0
         assert_eq!(f.turn_cost(0.4, Some(1.9)), 0.4); // new-style entries are already deltas
+    }
+}
+
+/// Tools that change files by themselves (a successful call is a change).
+const EDIT_TOOLS: &[&str] = &["Edit", "MultiEdit", "Write", "NotebookEdit"];
+
+/// Whether a tool result's text says the call was refused by permissions (Claude Code: "Claude requested
+/// permissions to write to X, but you haven't granted it yet", "Permission to use Bash has been denied", ...).
+pub fn is_permission_denial(text: &str) -> bool {
+    let t = text.to_lowercase();
+    t.contains("requested permissions")
+        || t.contains("haven't granted")
+        || t.contains("hasn't been granted")
+        || t.contains("was denied")
+        || (t.contains("permission") && (t.contains("denied") || t.contains("not allowed")))
+}
+
+/// What the denial guard sees of one agent turn: denied tool calls and successful file edits
+/// (docs/turns.md, "Denied tool calls").
+#[derive(Debug, Default)]
+pub struct DenialTracker {
+    names: std::collections::HashMap<String, String>,
+    /// `Tool: message` per denied call.
+    pub denials: Vec<String>,
+    /// Successful calls of an editing tool.
+    pub edits: u32,
+}
+
+impl DenialTracker {
+    pub fn observe(&mut self, body: &crate::model::LogBody) {
+        use crate::model::LogBody;
+        match body {
+            LogBody::ToolUse { id, name, .. } => {
+                self.names.insert(id.clone(), name.clone());
+            }
+            LogBody::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => {
+                let name = self
+                    .names
+                    .get(tool_use_id)
+                    .cloned()
+                    .unwrap_or_else(|| "tool".into());
+                if *is_error && is_permission_denial(content) {
+                    let msg: String = content.trim().chars().take(200).collect();
+                    self.denials.push(format!("{name}: {msg}"));
+                } else if !*is_error && EDIT_TOOLS.contains(&name.as_str()) {
+                    self.edits += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    /// Adds the denials a result event reported when the tool results showed none.
+    pub fn add_reported(&mut self, reported: &[String]) {
+        if self.denials.is_empty() {
+            self.denials.extend(reported.iter().cloned());
+        }
+    }
+    /// The failure text when the turn was denied and changed nothing.
+    pub fn verdict(&self, git_changed: bool) -> Option<String> {
+        if self.denials.is_empty() || self.edits > 0 || git_changed {
+            return None;
+        }
+        Some(format!(
+            "{} tool call(s) were denied by permissions and nothing was changed: {}",
+            self.denials.len(),
+            self.denials.join("; ")
+        ))
+    }
+}
+
+#[cfg(test)]
+mod denial_tests {
+    use super::*;
+    use crate::model::LogBody;
+    use serde_json::json;
+
+    fn use_(id: &str, name: &str) -> LogBody {
+        LogBody::ToolUse {
+            id: id.into(),
+            name: name.into(),
+            input: json!({}),
+        }
+    }
+    fn res(id: &str, content: &str, is_error: bool) -> LogBody {
+        LogBody::ToolResult {
+            tool_use_id: id.into(),
+            content: content.into(),
+            is_error,
+        }
+    }
+
+    #[test]
+    fn recognises_recorded_denial_texts() {
+        assert!(is_permission_denial(
+            "Claude requested permissions to write to src/a.rs, but you haven't granted it yet."
+        ));
+        assert!(is_permission_denial(
+            "Permission to use Bash has been denied."
+        ));
+        assert!(!is_permission_denial("error: file not found"));
+        assert!(!is_permission_denial(
+            "Exit code 1\nerror[E0308]: mismatched types"
+        ));
+    }
+
+    #[test]
+    fn denials_without_a_change_fail() {
+        let mut t = DenialTracker::default();
+        for b in [
+            use_("1", "Bash"),
+            res(
+                "1",
+                "Claude requested permissions to use Bash, but you haven't granted it yet.",
+                true,
+            ),
+            use_("2", "Write"),
+            res("2", "Permission to use Write has been denied.", true),
+        ] {
+            t.observe(&b);
+        }
+        let v = t.verdict(false).unwrap();
+        assert!(
+            v.contains("Bash:") && v.contains("Write:") && v.contains("denied"),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn a_successful_edit_or_git_change_is_no_failure() {
+        let mut t = DenialTracker::default();
+        for b in [
+            use_("1", "Bash"),
+            res("1", "Permission to use Bash has been denied.", true),
+            use_("2", "Edit"),
+            res("2", "ok", false),
+        ] {
+            t.observe(&b);
+        }
+        assert_eq!(t.edits, 1);
+        assert!(t.verdict(false).is_none());
+        let mut t2 = DenialTracker::default();
+        t2.observe(&use_("1", "Bash"));
+        t2.observe(&res("1", "Permission to use Bash has been denied.", true));
+        assert!(t2.verdict(true).is_none());
+        assert!(t2.verdict(false).is_some());
+    }
+
+    #[test]
+    fn no_denials_no_verdict_and_reported_ones_are_added() {
+        let mut t = DenialTracker::default();
+        assert!(t.verdict(false).is_none());
+        t.add_reported(&["Bash: mkdir x".into()]);
+        assert!(t.verdict(false).unwrap().contains("mkdir x"));
     }
 }

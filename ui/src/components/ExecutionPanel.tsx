@@ -144,6 +144,22 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
             ["session", exec.agent?.session_id ? <Copyable text={exec.agent.session_id} /> : undefined],
             ["model", execModelText(exec.agent)],
             ["permissions", exec.agent?.permission_mode],
+            [
+              "denied tools",
+              exec.agent?.denied_tools?.length ? (
+                <span className="tag st-failed" title={exec.agent.denied_tools.join("\n")}>
+                  {exec.agent.denied_tools.length} denied by permissions
+                </span>
+              ) : undefined,
+            ],
+            [
+              "warnings",
+              exec.agent?.warnings?.length ? (
+                <span className="tag st-warning" title={exec.agent.warnings.join("\n")}>
+                  {exec.agent.warnings.join("; ")}
+                </span>
+              ) : undefined,
+            ],
             ["turns / cost", exec.agent ? `${exec.agent.num_turns} · ${fmtCost(exec.agent.cost_usd)}` : undefined],
             ["all activations", nodeTotal > 0 ? `${activations.length} · ${fmtCost(nodeTotal)}` : undefined],
           ]}

@@ -57,6 +57,26 @@ executions; plain pipeline agents are not enforced):
 3. At most 2 retries per turn. Then the status is `unfinished`, a notice is posted
    in the project chat and the overseer is told.
 
+## Denied tool calls (workers)
+
+A worker turn whose tool calls the permissions refused must not end as `succeeded` after a polite answer.
+`engine/agent.rs` tracks, per agent node, the tool results that say a call was denied (`is_error` with a
+permission text such as "Claude requested permissions ... but you haven't granted it yet" or "Permission to use X
+has been denied"; `runtime::is_permission_denial`) and the result event's `permission_denials`
+(`runtime::DenialTracker`), plus the successful `Edit`/`MultiEdit`/`Write`/`NotebookEdit` calls. The guard applies to
+workers of the `coder` type and custom workers (typed read-only roles and plain agent nodes are not guarded), and not
+to a task whose prompt says it is read-only:
+
+- Denials, no successful edit and an unchanged git state of the folder (HEAD, status and diff compared before and
+  after the node): the execution **fails**, the error names the denied tools and their messages.
+- Denials with a change: the execution succeeds with the warning "N tool call(s) were denied by permissions".
+- A coder that changed nothing (no edit, git state unchanged) gets the warning `no files changed`; this alone does not
+  fail the node.
+
+The denied calls and the warning are on the execution (`agent.denied_tools`, `agent.warnings`, shown as badges in
+the execution view), in the node's `warnings` output and in a system log line. The project's Prime gets a notice and the
+overseer a message once per execution. `end_turn` semantics are unchanged: the guard runs after the turn ended.
+
 ## Background commands after the result
 
 Claude Code stays alive while a background shell command it started (`run_in_background`) is still

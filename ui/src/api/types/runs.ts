@@ -225,6 +225,10 @@ export interface AgentInfo {
   /** Project worker (permanent session) this agent node ran as. */
   worker?: string;
   last_turn?: TurnStatus;
+  /** Tool calls the permissions denied (`Tool: message`). */
+  denied_tools?: string[];
+  /** Warnings about the result, e.g. `no files changed`. */
+  warnings?: string[];
 }
 
 export interface TaskInfo {

@@ -529,6 +529,7 @@ impl AgentRuntime for ClaudeCodeRuntime {
                                     num_turns: ev.get("num_turns").and_then(Value::as_u64).unwrap_or(0) as u32,
                                     usage: None,
                                     context_tokens: last_context,
+                                    permission_denials: permission_denials_of(&ev),
                                 };
                                 r.usage = crate::types::usage::Usage::from_result_event(&ev, last_context.take());
                                 // A limit reads like an ordinary (successful) result: tell it apart. The
@@ -708,6 +709,18 @@ fn drain_input(input: &mut tokio::sync::mpsc::UnboundedReceiver<AgentMessage>) -
     out
 }
 
+/// `permission_denials` of a result event as `Tool: detail` lines.
+fn permission_denials_of(ev: &Value) -> Vec<String> {
+    let Some(list) = ev.get("permission_denials").and_then(Value::as_array) else { return Vec::new() };
+    list.iter()
+        .map(|d| {
+            let tool = d.get("tool_name").and_then(Value::as_str).unwrap_or("tool");
+            let input = d.get("tool_input").map(|i| i.get("command").or_else(|| i.get("file_path")).and_then(Value::as_str).map(String::from).unwrap_or_else(|| i.to_string())).unwrap_or_default();
+            format!("{tool}: {}", truncate(&input, 160))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -742,6 +755,13 @@ mod tests {
             }
         }
         (verdict, logged)
+    }
+
+    #[test]
+    fn reads_permission_denials_of_a_result_event() {
+        let ev: Value = serde_json::from_str(r#"{"type":"result","permission_denials":[{"tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"mkdir out"}},{"tool_name":"Write","tool_input":{"file_path":"a.rs"}}]}"#).unwrap();
+        assert_eq!(permission_denials_of(&ev), vec!["Bash: mkdir out".to_string(), "Write: a.rs".to_string()]);
+        assert!(permission_denials_of(&serde_json::json!({"type":"result"})).is_empty());
     }
 
     const LIMIT_RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0,"session_id":"s1","result":"You've hit your 5-hour limit · resets 1pm (America/Los_Angeles)"}"#;

@@ -172,6 +172,12 @@ pub struct AgentInfo {
     /// How the agent's turn ended (see docs/turns.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn: Option<crate::types::turn::TurnStatus>,
+    /// Tool calls the permissions denied during the execution, as `Tool: message` (docs/turns.md).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied_tools: Vec<String>,
+    /// Warnings about the result, e.g. `no files changed`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
