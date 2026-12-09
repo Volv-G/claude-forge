@@ -537,6 +537,14 @@ impl Driver {
                         }
                     }
                 }
+                // The item title is the natural commit subject: pass it where the pipeline asks.
+                let declared = self.declared_inputs(name);
+                for (input, value) in [("commit_message", item.title.clone()), ("commit_ref", format!("backlog item {}/{}", self.b.id, item.id))] {
+                    let unset = arguments.get(input).is_none_or(|v| v.as_str().is_some_and(|s| s.trim().is_empty()));
+                    if declared.iter().any(|d| d == input) && unset {
+                        arguments.insert(input.into(), Value::String(value));
+                    }
+                }
                 self.engine()
                     .start_run(crate::StartRunRequest {
                         pipeline: Some(name.clone()),
@@ -581,6 +589,12 @@ impl Driver {
             }
             _ => Err("internal error: the rendered work doesn't match the item".into()),
         }
+    }
+
+    /// The names of the inputs `pipeline` declares (empty when it can't be found).
+    fn declared_inputs(&self, pipeline: &str) -> Vec<String> {
+        let Some(spec) = self.engine().project_library(&self.b.project).pipeline(pipeline).and_then(|p| p.spec) else { return Vec::new() };
+        spec.body.inputs.iter().map(|i| i.name.clone()).collect()
     }
 
     /// The input of `pipeline` that gets the context block: the one named, else the first required

@@ -20,7 +20,10 @@ description: >
   Then a deterministic `commit` step commits any uncommitted changes when the
   run is in a worktree (or in the workspace with `commit_in_workspace: true`),
   refusing build artefacts and oversized files (that loops back into the
-  coder); its hash is the `commit` output.
+  coder); its hash is the `commit` output. The commit subject is the input
+  `commit_message`, else the coder's summary's first sentence, else the first
+  task line that isn't a backlog brief header (max 72 characters); the body
+  holds the run id (and `commit_ref`).
   Then, if the human review policy asks for it (`human_review`, else the
   backlog's or the project's; default never), a person reviews the change (in
   VS Code or Forge): their requested changes loop back into the coder like the
@@ -50,6 +53,14 @@ inputs:
   - name: commit_max_file_kb
     type: string
     description: "The commit step refuses files bigger than this many KiB (empty = 5120)"
+    default: ""
+  - name: commit_message
+    type: string
+    description: "Subject of the final commit (the backlog driver passes the item title); empty = the coder's summary's first sentence, else the first line of the task that isn't a backlog brief header"
+    default: ""
+  - name: commit_ref
+    type: string
+    description: "Reference put in the commit body (the backlog driver passes `backlog item <backlog>/<item>`); the run id is always added"
     default: ""
 nodes:
   commands:
@@ -327,7 +338,7 @@ nodes:
     task:
       shell: bash
       allow_failure: true
-      env: { TASK: "{{ inputs.task }}", SUMMARY: "{{ inputs.summary }}", IN_WS: "{{ inputs.in_workspace }}", MAXKB: "{{ inputs.max_kb }}" }
+      env: { TASK: "{{ inputs.task }}", SUMMARY: "{{ inputs.summary }}", MSG_IN: "{{ inputs.message }}", REF_IN: "{{ inputs.ref }}", IN_WS: "{{ inputs.in_workspace }}", MAXKB: "{{ inputs.max_kb }}" }
       script: |
         out() { local v="FORGE_OUTPUT_$1"; printf '%s' "$2" > "${!v}"; }
         first_line() { printf '%s\n' "$1" | sed -n '/[^[:space:]]/{s/^[[:space:]]*//;s/[[:space:]]*$//;p;q}'; }
@@ -367,12 +378,33 @@ nodes:
         $f ($((size / 1024)) KiB, over the limit of $((limit / 1024)) KiB)"; fi
         done < <(git diff --cached --name-only --diff-filter=AM -z)
         if [ -n "$bad" ]; then refuse "would add files that look wrong:$bad"; fi
-        title="$(first_line "$TASK")"; title="${title:0:100}"
+        # Subject: the explicit input, else the summary's first sentence, else the task's first line
+        # that isn't a backlog brief header (`Backlog "..." - brief:` up to the `---` line).
+        task_line() {
+          printf '%s\n' "$1" | awk '
+            !started && /^[[:space:]]*Backlog "/ { skip = 1; started = 1; next }
+            skip && /^[[:space:]]*---[[:space:]]*$/ { skip = 0; next }
+            skip { buf[++n] = $0; next }
+            /[^[:space:]]/ { print; exit }
+            END { if (skip) for (i = 1; i <= n; i++) if (buf[i] ~ /[^[:space:]]/) { print buf[i]; break } }' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | head -n 1
+        }
+        sentence() { printf '%s\n' "$1" | sed -e 's/\([.!?]\)[[:space:]].*$/\1/' -e 's/\.$//'; }
+        clip() { local t="$1"; if [ ${#t} -gt 72 ]; then t="${t:0:69}"; t="${t% *}..."; fi; printf '%s' "$t"; }
+        title="$(first_line "$MSG_IN")"
+        if [ -z "$title" ]; then title="$(sentence "$(first_line "$SUMMARY")")"; fi
+        if [ -z "$title" ]; then title="$(task_line "$TASK")"; fi
+        title="$(clip "$title")"
         sum="$(first_line "$SUMMARY")"; sum="${sum:0:300}"
         msg="${title:-Forge change}"
         if [ -n "$sum" ]; then msg="$msg
 
         $sum"; fi
+        ref="Run: ${FORGE_RUN_ID:-unknown}"
+        refin="$(first_line "$REF_IN")"; if [ -n "$refin" ]; then ref="$refin
+        $ref"; fi
+        msg="$msg
+
+        $ref"
         name="${FORGE_GIT_NAME:-Claude Forge}"; email="${FORGE_GIT_EMAIL:-forge@localhost}"
         if ! GIT_COMMITTER_NAME="$name" GIT_COMMITTER_EMAIL="$email" git -c "user.name=$name" -c "user.email=$email" -c commit.gpgsign=false commit -q -m "$msg"; then
           out PASSED false; printf '%s' "git commit failed" > "$FORGE_OUTPUT_REPORT"; echo "git commit failed"; exit 1
@@ -382,6 +414,8 @@ nodes:
     inputs:
       task: pipeline.task
       summary: code.result
+      message: { from: pipeline.commit_message, required: false, default: "" }
+      ref: { from: pipeline.commit_ref, required: false, default: "" }
       in_workspace: { from: pipeline.commit_in_workspace, required: false, default: "" }
       max_kb: { from: pipeline.commit_max_file_kb, required: false, default: "" }
       enabled: full_red.negative

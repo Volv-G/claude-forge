@@ -371,8 +371,10 @@ async fn commit_step_commits_a_dirty_worktree() {
     let hash = r.outputs["commit"].as_str().unwrap().to_string();
     assert_eq!(hash, git(&wt, &["rev-parse", "HEAD"]), "{}", dump(&r));
     assert_eq!(git(&wt, &["status", "--porcelain"]), "");
-    assert_eq!(git(&wt, &["log", "-1", "--format=%s"]), "Add the greeting");
-    assert!(git(&wt, &["log", "-1", "--format=%B"]).contains("done"));
+    // The fake coder's summary is "done": it is the subject when no commit_message is given.
+    assert_eq!(git(&wt, &["log", "-1", "--format=%s"]), "done");
+    let body = git(&wt, &["log", "-1", "--format=%B"]);
+    assert!(body.contains(&format!("Run: {}", r.id)), "{body}");
     assert_eq!(
         git(&wt, &["log", "-1", "--format=%an <%ae>"]),
         "Repo Person <repo@example.com>"
@@ -381,6 +383,56 @@ async fn commit_step_commits_a_dirty_worktree() {
         git(&wt, &["show", "--name-only", "--format=", "HEAD"]),
         "new.txt"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_step_prefers_the_explicit_message_and_clips_it() {
+    let (fx, wt) = git_fixture("commit-msg");
+    std::fs::write(wt.join("new.txt"), "hello\n").unwrap();
+    let r = run_in_worktree(
+        &fx,
+        json!({"task": "Backlog \"X\" — brief:\nbrief text\n---\n\nreal task", "commit_message": "Temporary permission requests (access grants)", "commit_ref": "backlog item b/x"}),
+    )
+    .await;
+    assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
+    assert_eq!(git(&wt, &["log", "-1", "--format=%s"]), "Temporary permission requests (access grants)");
+    let body = git(&wt, &["log", "-1", "--format=%B"]);
+    assert!(body.contains("backlog item b/x") && body.contains(&format!("Run: {}", r.id)), "{body}");
+
+    std::fs::write(wt.join("more.txt"), "x\n").unwrap();
+    let long = "word ".repeat(30);
+    let r = run_in_worktree(&fx, json!({"task": "t", "commit_message": long})).await;
+    assert_eq!(r.outputs["done"], json!(true), "{}", dump(&r));
+    let subject = git(&wt, &["log", "-1", "--format=%s"]);
+    assert!(subject.chars().count() <= 72 && subject.ends_with("..."), "{subject}");
+}
+
+/// The task-line fallback of the commit step, run as shell (it only applies when there is no
+/// explicit message and no summary, which the fake agent never produces).
+fn task_line(task: &str) -> String {
+    let yaml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/pipelines/dev-loop.yaml")).unwrap().replace("\r\n", "\n");
+    let start = yaml.find("task_line() {").unwrap();
+    let end = yaml[start..].find("        sentence()").unwrap() + start;
+    let func: String = yaml[start..end].lines().map(|l| l.strip_prefix("        ").unwrap_or(l)).collect::<Vec<_>>().join("\n");
+    // Git Bash on Windows (`bash` on the PATH may be WSL), `bash` elsewhere.
+    let mut bash = "bash".to_string();
+    if cfg!(windows) {
+        if let Some(c) = [r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files (x86)\Git\bin\bash.exe"].into_iter().find(|c| std::path::Path::new(c).is_file()) {
+            bash = c.to_string();
+        }
+    }
+    let o = std::process::Command::new(bash).arg("-c").arg(format!("{func}\ntask_line \"$T\"")).env("T", task).output().expect("bash");
+    assert!(o.status.success(), "status {:?}\nstdout: {}\nstderr: {}", o.status, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+#[test]
+fn commit_subject_skips_backlog_brief_headers() {
+    assert_eq!(task_line("\n  Fix the bug  \nmore"), "Fix the bug");
+    let brief = "Backlog \"Queued\" — brief:\nClaude Forge repo. Read AGENTS.md.\n\nDone so far:\n#a b\n\n---\n\nThe request line\nsecond";
+    assert_eq!(task_line(brief), "The request line");
+    // No separator: the first brief line after the header.
+    assert_eq!(task_line("Backlog \"Q\" — brief:\nthe brief\nrest"), "the brief");
 }
 
 #[tokio::test(flavor = "multi_thread")]
