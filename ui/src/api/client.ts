@@ -345,6 +345,9 @@ export const api = {
   /** `worktree`: a worktree id or "main" to reset that place's worker; omitted resets all of the role's workers. */
   resetWorker: (id: string, name: string, worktree?: string) =>
     request<Worker>("POST", `api/projects/${enc(id)}/roles/${enc(name)}/reset${worktree === undefined ? "" : `?worktree=${enc(worktree)}`}`),
+  /** Adds an allow rule to a role's allowed tools (the fix for a denied tool call); `retryRun` restarts that run afterwards. */
+  allowRoleTool: (id: string, name: string, rule: string, retryRun?: string) =>
+    request<{ role: string; rule: string; changed: boolean; allowed_tools: string[]; retry_run?: string }>("POST", `api/projects/${enc(id)}/roles/${enc(name)}/allow-tool`, { rule, ...(retryRun ? { retry_run: retryRun } : {}) }),
   /** `worktree`: one worker (a worktree id, "main" or ""); omitted lists all of them. */
   workerActivity: (id: string, name: string, worktree?: string, limit?: number) => {
     const q = new URLSearchParams();

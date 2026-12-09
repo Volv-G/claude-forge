@@ -252,6 +252,10 @@ pub fn is_permission_denial(text: &str) -> bool {
 #[derive(Debug, Default)]
 pub struct DenialTracker {
     names: std::collections::HashMap<String, String>,
+    /// The command of each Bash call (the tool result of a denial doesn't repeat it).
+    commands: std::collections::HashMap<String, String>,
+    /// Suggested allow rules of the denied calls (`allow_rules`), without duplicates.
+    pub rules: Vec<String>,
     /// `Tool: message` per denied call.
     pub denials: Vec<String>,
     /// Successful calls of an editing tool.
@@ -262,8 +266,11 @@ impl DenialTracker {
     pub fn observe(&mut self, body: &crate::model::LogBody) {
         use crate::model::LogBody;
         match body {
-            LogBody::ToolUse { id, name, .. } => {
+            LogBody::ToolUse { id, name, input } => {
                 self.names.insert(id.clone(), name.clone());
+                if let Some(c) = input.get("command").and_then(|c| c.as_str()) {
+                    self.commands.insert(id.clone(), c.to_string());
+                }
             }
             LogBody::ToolResult {
                 tool_use_id,
@@ -278,6 +285,12 @@ impl DenialTracker {
                 if *is_error && is_permission_denial(content) {
                     let msg: String = content.trim().chars().take(200).collect();
                     self.denials.push(format!("{name}: {msg}"));
+                    let detail = self.commands.get(tool_use_id).map(String::as_str).unwrap_or("");
+                    if let Some(r) = crate::allow_rules::suggest_rule(&format!("{name}: {detail}")) {
+                        if !self.rules.contains(&r) {
+                            self.rules.push(r);
+                        }
+                    }
                 } else if !*is_error && EDIT_TOOLS.contains(&name.as_str()) {
                     self.edits += 1;
                 }
@@ -289,6 +302,7 @@ impl DenialTracker {
     pub fn add_reported(&mut self, reported: &[String]) {
         if self.denials.is_empty() {
             self.denials.extend(reported.iter().cloned());
+            self.rules = crate::allow_rules::suggest_rules(reported);
         }
     }
     /// The failure text when the turn was denied and changed nothing.
@@ -325,6 +339,22 @@ mod denial_tests {
         }
     }
 
+
+    #[test]
+    fn denials_record_suggested_allow_rules() {
+        let mut t = DenialTracker::default();
+        t.observe(&LogBody::ToolUse { id: "1".into(), name: "Bash".into(), input: json!({"command": "mkdir out && ls"}) });
+        t.observe(&res("1", "Permission to use Bash has been denied.", true));
+        t.observe(&LogBody::ToolUse { id: "2".into(), name: "Bash".into(), input: json!({"command": "mkdir other"}) });
+        t.observe(&res("2", "Permission to use Bash has been denied.", true));
+        t.observe(&use_("3", "mcp__forge-human__patch_page_state"));
+        t.observe(&res("3", "Permission to use mcp__forge-human__patch_page_state has been denied.", true));
+        assert_eq!(t.rules, ["Bash(mkdir:*)", "mcp__forge-human__patch_page_state"]);
+        // Reported denials carry the command in their detail.
+        let mut r = DenialTracker::default();
+        r.add_reported(&["Bash: git push".to_string(), "Write: a.rs".to_string()]);
+        assert_eq!(r.rules, ["Bash(git:*)", "Write"]);
+    }
     #[test]
     fn recognises_recorded_denial_texts() {
         assert!(is_permission_denial(

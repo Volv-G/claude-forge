@@ -67,7 +67,7 @@ mod review;
 mod tests;
 
 pub use handle::{ExecSink};
-pub use agent_mcp::{HUMAN_MCP_SERVER, HUMAN_TOOL, KNOWLEDGE_TOOLS, INVESTIGATOR_TOOLS, OPTIMIZER_TOOLS};
+pub use agent_mcp::{HUMAN_ALLOW_ALL, HUMAN_MCP_SERVER, HUMAN_TOOL, KNOWLEDGE_TOOLS, INVESTIGATOR_TOOLS, OPTIMIZER_TOOLS};
 pub use review::{ReviewPolicyHooks, VSCODE_EXTENSION_ID};
 use review::*;
 use handle::*;

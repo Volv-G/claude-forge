@@ -174,6 +174,12 @@ async fn the_self_improve_scope_is_resolved_by_the_engine_and_the_optimizer_is_r
     for t in OPTIMIZER_TOOLS {
         assert!(first.allowed_tools.contains(&format!("mcp__{HUMAN_MCP_SERVER}__{t}")), "{t}");
     }
+    // Every agent session gets the whole per-execution Forge server allowed, and nothing else beyond the role's own tools.
+    assert!(first.allowed_tools.iter().any(|t| t == HUMAN_ALLOW_ALL));
+    let own = crate::worker_types::worker_type("optimizer").unwrap().allowed_tools;
+    for t in &first.allowed_tools {
+        assert!(own.contains(&t.as_str()) || t.starts_with(&format!("mcp__{HUMAN_MCP_SERVER}__")), "unexpected allowed tool {t}");
+    }
     assert_eq!(engine.projects().get("demo").unwrap().workers["optimizer"].kind.as_deref(), Some("optimizer"));
     // An authorised project-less run analyses every active project, with a built-in analyst and no stored role.
     let run = engine.start_run(req(None, "all", true)).unwrap();

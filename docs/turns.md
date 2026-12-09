@@ -73,9 +73,29 @@ to a task whose prompt says it is read-only:
 - A coder that changed nothing (no edit, git state unchanged) gets the warning `no files changed`; this alone does not
   fail the node.
 
-The denied calls and the warning are on the execution (`agent.denied_tools`, `agent.warnings`, shown as badges in
+The denied calls and the warning are on the execution (`agent.denied_tools`, `agent.denied_rules`, `agent.warnings`, shown as badges in
 the execution view), in the node's `warnings` output and in a system log line. The project's Prime gets a notice and the
 overseer a message once per execution. `end_turn` semantics are unchanged: the guard runs after the turn ended.
+
+### Allowing what was denied
+
+Every agent session Forge starts is allowed the tools of its own per-execution `forge-human` MCP server by default
+(`mcp__forge-human__*`, added to `--allowedTools` in `engine/agent_mcp.rs`): the server scopes every call to the
+execution's token (its run and project) and decides itself what a role may call (knowledge write tools for
+investigators, improvement tools for optimizers, access grants while a helper is paired). Write, Edit, Bash and the
+other tools stay per role (`allowed_tools` of the role or its type). Prime and the overseer allow their own servers
+whole (`mcp__forge`, `mcp__overseer`).
+
+For a denial that still happens, the execution carries a suggested allow rule per distinct denied tool
+(`agent.denied_rules`, from `allow_rules::suggest_rule`): `Write`, `Edit`, the exact `mcp__...` name, and for Bash a
+narrowed `Bash(<program>:*)` from the first word of the denied command (no rule when the command has no plain
+program name). The system log line, the Prime notice and the overseer message name the rules. Operators and up get
+the button **Allow `<rule>` for role `<role>`** (and **Allow and retry**) in the execution view, Prime the MCP tool
+`allow_role_tool(name, rule, retry_run?)`; both call `POST /api/projects/{id}/roles/{name}/allow-tool`
+(`docs/projects-api.md`). The rule is merged into the role's `allowed_tools` without duplicates (a role that inherits
+its type's list gets a copy of it plus the rule). `allow_rules::check_rule` refuses broad rules: a bare `Bash`,
+`Bash(*)` and other wildcard-only patterns, `bypassPermissions`. "Retry" restarts the run (cancelled when still
+running) with the same pipeline, arguments and place.
 
 ## Background commands after the result
 

@@ -244,6 +244,11 @@ GET    /api/projects/{id}/pipelines/{name}   -> PipelineDetail  (project-owned p
 POST   /api/projects/{id}/roles/{name}/reset[?worktree=<id>|main] -> Worker   (prime_role)
           forgets memory: of one worker (a worktree id, or `main`) or, without the
           parameter, of all the role's workers. 409 if an affected worker is running.
+POST   /api/projects/{id}/roles/{name}/allow-tool {rule, retry_run?} -> {role, rule, changed, allowed_tools, retry_run?}   (operator)
+          adds one allow rule (the fix for a denied tool call, docs/turns.md) to the role's `allowed_tools`, merged and
+          deduplicated. 400 for a broad rule (`Bash`, `Bash(*)`, `bypassPermissions`), 404 unknown project, role or run.
+          `retry_run` (a run of the project) is cancelled if running and started again; the reply carries the new run's id.
+          MCP (Prime): `allow_role_tool(name, rule, retry_run?)`. Also under `/workers/{name}/allow-tool`.
 GET    /api/projects/{id}/worktrees          -> { worktrees: WorktreeInfo[] }   (viewer; also runs housekeeping)
 POST   /api/projects/{id}/worktrees {worker, name, base?, labels?: string[]} -> WorktreeInfo (201)  (prime_role)
           400 not a git repo / bad name / unknown base, 404 unknown worker, 409 exists

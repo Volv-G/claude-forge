@@ -227,6 +227,8 @@ export interface AgentInfo {
   last_turn?: TurnStatus;
   /** Tool calls the permissions denied (`Tool: message`). */
   denied_tools?: string[];
+  /** Suggested allow rules for the denied calls (`Write`, `Bash(<program>:*)`, `mcp__...`). */
+  denied_rules?: string[];
   /** Warnings about the result, e.g. `no files changed`. */
   warnings?: string[];
 }

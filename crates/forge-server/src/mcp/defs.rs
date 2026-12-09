@@ -184,6 +184,12 @@ impl ToolSet for ProjectTools {
                 &["role", "labels"],
             ),
             tool(
+                "allow_role_tool",
+                "Add one allow rule to a role's allowed tools (merged, no duplicates; the role's type tools are kept): the fix for a worker whose tool call was denied by permissions. Use the exact tool from the denial notice: `Write`, `Edit`, `mcp__...`, or for Bash a narrow `Bash(<program>:*)`. Broad rules (bare `Bash`, `Bash(*)`, `bypassPermissions`) are refused. With `retry_run` that run of the project is restarted (cancelled if running, started again with the same pipeline and arguments).",
+                json!({"name": s("role name"), "rule": s("the allow rule, e.g. `Write` or `Bash(mkdir:*)`"), "retry_run": s("optional: id of a run of this project to restart")}),
+                &["name", "rule"],
+            ),
+            tool(
                 "reset_role",
                 "Forget memory (the next use starts a fresh session). A role has one worker per place it works (the main workspace and each of its worktrees), each with its own memory. With `worktree` only that place's worker is reset; without it all of the role's workers are.",
                 json!({"name": s("role name"), "worktree": s("optional: a worktree id (<role>/<name>) or \"main\" to reset only the worker in that place")}),

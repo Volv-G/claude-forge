@@ -227,6 +227,7 @@ const PRIME_TOOLS: &[&str] = &[
     "recall",
     "remove_worktree",
     "reset_role",
+    "allow_role_tool",
     "rollback_page",
     "run_worker",
     "publish_pipeline",
@@ -406,6 +407,19 @@ async fn prime_accepts_old_tool_and_param_names() {
     assert!(!err && v["deleted"] == "scout", "{v}");
     let (v, err) = call_tool(&c, &token, "delete_role", json!({"name": "scout"})).await;
     assert!(err && v.as_str().unwrap().contains("not found"), "{v}");
+
+    // allow_role_tool: merged into the role's allowed tools, broad rules refused.
+    c.engine.projects().define_worker("demo", forge_engine::projects::WorkerDefaults { role: "r".into(), allowed_tools: vec!["Read".into()], ..Default::default() }, "scout2").unwrap();
+    let (v, err) = call_tool(&c, &token, "allow_role_tool", json!({"name": "scout2", "rule": "Bash(mkdir:*)"})).await;
+    assert!(!err && v["changed"] == true && v["allowed_tools"] == json!(["Read", "Bash(mkdir:*)"]), "{v}");
+    let (v, err) = call_tool(&c, &token, "allow_role_tool", json!({"name": "scout2", "rule": "Bash(mkdir:*)"})).await;
+    assert!(!err && v["changed"] == false, "{v}");
+    for bad in ["Bash", "Bash(*)", "bypassPermissions"] {
+        let (v, err) = call_tool(&c, &token, "allow_role_tool", json!({"name": "scout2", "rule": bad})).await;
+        assert!(err, "{bad}: {v}");
+    }
+    let (_, err) = call_tool(&c, &token, "allow_role_tool", json!({"name": "nope", "rule": "Write"})).await;
+    assert!(err);
     let _ = std::fs::remove_dir_all(&c.data);
 }
 

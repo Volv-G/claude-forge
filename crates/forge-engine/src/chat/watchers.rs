@@ -115,6 +115,10 @@ impl ChatManager {
                         let mut what = Vec::new();
                         if !a.denied_tools.is_empty() {
                             what.push(format!("{} tool call(s) denied by permissions ({})", a.denied_tools.len(), a.denied_tools.join("; ")));
+                            if !a.denied_rules.is_empty() {
+                                let (role, rules) = (a.worker.as_deref().unwrap_or("<role>"), a.denied_rules.iter().map(|r| format!("`{r}`")).collect::<Vec<_>>().join(", "));
+                                what.push(format!("to allow it: allow_role_tool(name: \"{role}\", rule: {rules}) or the \"Allow for role {role}\" button in the run view"));
+                            }
                         }
                         what.extend(a.warnings.iter().cloned());
                         let what = what.join("; ");

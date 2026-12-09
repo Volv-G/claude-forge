@@ -3,6 +3,7 @@ mod common;
 
 mod access_control;
 mod activity;
+mod allow_tool;
 mod api_tokens;
 mod attachments;
 mod backlog_archive;

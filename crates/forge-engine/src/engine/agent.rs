@@ -753,8 +753,10 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
     };
     if !tracker.denials.is_empty() || guard.warning.is_some() {
         let (denied, warning) = (tracker.denials.clone(), guard.warning.clone());
+        let rules = tracker.rules.clone();
         sink.update_agent(|info| {
             info.denied_tools = denied.clone();
+            info.denied_rules = rules.clone();
             info.warnings = warning.clone().into_iter().collect();
         });
         if let Some(w) = &guard.warning {
@@ -762,6 +764,9 @@ pub(super) async fn run_agent(ctx: &RunCtx, exec_id: &str, a: &AgentImpl, declar
         }
         if !tracker.denials.is_empty() {
             sink.system(format!("{} tool call(s) were denied by permissions: {}", tracker.denials.len(), tracker.denials.join("; ")));
+            if !rules.is_empty() {
+                sink.system(format!("suggested allow rule(s): {} (add them to the role's allowed tools)", rules.join(", ")));
+            }
         }
     }
     if let Some(why) = guard.failure {

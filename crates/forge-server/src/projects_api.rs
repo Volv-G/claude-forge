@@ -444,6 +444,67 @@ pub(crate) async fn reset_worker(
     Ok(Json(serde_json::to_value(w).unwrap_or_default()))
 }
 
+/// Body of `POST /api/projects/{id}/roles/{name}/allow-tool`.
+#[derive(Deserialize)]
+pub(crate) struct AllowToolBody {
+    /// The allow rule, e.g. `Write`, `mcp__forge-human__x` or `Bash(git:*)`. Broad rules are refused.
+    rule: String,
+    /// A run of this project to restart afterwards (cancelled when still running, started again with the same pipeline and arguments).
+    #[serde(default)]
+    retry_run: Option<String>,
+}
+
+/// Adds an allow rule (the fix for a denied tool call) to a role and optionally restarts a run. Shared by REST and Prime's MCP tool.
+/// `Err` carries the HTTP status.
+pub(crate) fn allow_role_tool(s: &AppState, who: &str, project: &str, role: &str, rule: &str, retry_run: Option<&str>) -> Result<Value, (StatusCode, String)> {
+    let rule = forge_engine::allow_rules::check_rule(rule).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let projects = s.engine.projects();
+    let Some(pr) = projects.get(project) else {
+        return Err((StatusCode::NOT_FOUND, format!("project {project} not found")));
+    };
+    if !pr.workers.contains_key(role) {
+        return Err((StatusCode::NOT_FOUND, format!("role {role} not found")));
+    }
+    // Check the run before changing anything.
+    let retry = match retry_run.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(id) => {
+            let run = s.engine.get_run(id).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+            if run.project_id.as_deref() != Some(project) {
+                return Err((StatusCode::BAD_REQUEST, format!("run {id} does not belong to project {project}")));
+            }
+            Some(run)
+        }
+        None => None,
+    };
+    let (w, changed) = projects.allow_tool(project, role, &rule).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    s.chat.notice(project, format!("{who} allowed `{rule}` for role `{role}`"), "info", None);
+    let mut out = json!({"role": role, "rule": rule, "changed": changed, "allowed_tools": w.allowed_tools});
+    if let Some(run) = retry {
+        if run.status == RunStatus::Running {
+            let _ = s.engine.cancel_run(&run.id, who);
+        }
+        let req = forge_engine::StartRunRequest {
+            pipeline: Some(run.pipeline_source.clone().unwrap_or_else(|| run.pipeline_name.clone())),
+            arguments: run.arguments.as_object().cloned().unwrap_or_default(),
+            workspace: if run.worktree.is_some() { None } else { Some(run.workspace.clone()) },
+            label: run.label.clone(),
+            project: run.project_id.clone(),
+            worktree: run.worktree.clone(),
+            created_by: Some(who.to_string()),
+            origin: Some("user".into()),
+            ..Default::default()
+        };
+        let new = s.engine.start_run(req).map_err(|e| (StatusCode::BAD_REQUEST, format!("the rule was added, but the run could not be restarted: {e}")))?;
+        out["retry_run"] = json!(new.id);
+    }
+    Ok(out)
+}
+
+/// `POST /api/projects/{id}/roles/{name}/allow-tool` (operators and up): adds the rule to the role's allowed tools.
+pub(crate) async fn allow_tool(State(s): State<AppState>, Extension(p): Extension<Principal>, Path((id, name)): Path<(String, String)>, Json(b): Json<AllowToolBody>) -> ApiResult<Json<Value>> {
+    allow_role_tool(&s, &p.username, &id, &name, &b.rule, b.retry_run.as_deref()).map(Json).map_err(|(c, m)| err(c, m))
+}
+
 /// The built-in worker types (any signed-in user).
 /// `GET /api/models`: what the model and effort pickers offer.
 pub(crate) async fn models() -> Json<Value> {
@@ -966,10 +1027,12 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/projects/{id}/roles", post(create_worker))
         .route("/projects/{id}/roles/{name}", axum::routing::delete(delete_worker).patch(patch_worker))
         .route("/projects/{id}/roles/{name}/reset", post(reset_worker))
+        .route("/projects/{id}/roles/{name}/allow-tool", post(allow_tool))
         .route("/projects/{id}/roles/{name}/activity", get(worker_activity))
         .route("/projects/{id}/workers", post(create_worker))
         .route("/projects/{id}/workers/{name}", axum::routing::delete(delete_worker).patch(patch_worker))
         .route("/projects/{id}/workers/{name}/reset", post(reset_worker))
+        .route("/projects/{id}/workers/{name}/allow-tool", post(allow_tool))
         .route("/projects/{id}/workers/{name}/activity", get(worker_activity))
         .route("/projects/{id}/prime/activity", get(prime_activity))
         .route("/projects/{id}/worktrees", get(list_worktrees).post(create_worktree))

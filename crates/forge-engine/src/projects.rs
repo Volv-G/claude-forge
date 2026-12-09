@@ -1084,6 +1084,25 @@ impl ProjectStore {
         Ok(p.workers[name].clone())
     }
 
+    /// Adds an allow rule to a role's `allowed_tools` (merged, deduplicated). A role without its own list inherits its type's;
+    /// that list is copied first so the rule extends it instead of replacing it. Broad rules are refused
+    /// ([`crate::allow_rules::check_rule`]). Returns the role and whether the list changed.
+    pub fn allow_tool(&self, project: &str, name: &str, rule: &str) -> Result<(Worker, bool)> {
+        let rule = crate::allow_rules::check_rule(rule).map_err(anyhow::Error::msg)?;
+        let (p, changed) = self.try_update(project, |p| {
+            let mut tools = {
+                let w = p.workers.get(name).with_context(|| format!("role `{name}` not found"))?;
+                crate::worker_types::resolve(w, p).allowed_tools
+            };
+            let changed = crate::allow_rules::merge_rule(&mut tools, &rule);
+            if changed {
+                p.workers.get_mut(name).expect("checked above").allowed_tools = tools;
+            }
+            Ok(changed)
+        })?;
+        Ok((p.workers[name].clone(), changed))
+    }
+
     pub fn update_worker(&self, project: &str, name: &str, f: impl FnOnce(&mut Worker)) -> Result<Worker> {
         let (p, ()) = self.try_update(project, |p| {
             f(p.workers.get_mut(name).with_context(|| format!("role `{name}` not found"))?);
@@ -1529,6 +1548,25 @@ mod tests {
         let store = ProjectStore::open(&dir).unwrap();
         store.create("Demo", None, &dir, None).unwrap();
         (store, dir)
+    }
+
+    #[test]
+    fn allow_tool_extends_the_resolved_list_and_refuses_broad_rules() {
+        let (store, dir) = store_with_project();
+        store.define_worker("demo", typed("reviewer"), "rev").unwrap();
+        let inherited = crate::worker_types::worker_type("reviewer").unwrap().allowed_tools.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (w, changed) = store.allow_tool("demo", "rev", "Bash(mkdir:*)").unwrap();
+        assert!(changed);
+        // The type's tools are kept, the rule is added once.
+        assert_eq!(w.allowed_tools.len(), inherited.len() + 1);
+        assert!(inherited.iter().all(|t| w.allowed_tools.contains(t)) && w.allowed_tools.contains(&"Bash(mkdir:*)".to_string()));
+        let (w, changed) = store.allow_tool("demo", "rev", " Bash(mkdir:*) ").unwrap();
+        assert!(!changed && w.allowed_tools.len() == inherited.len() + 1);
+        for bad in ["Bash", "Bash(*)", "bypassPermissions"] {
+            assert!(store.allow_tool("demo", "rev", bad).is_err(), "{bad}");
+        }
+        assert!(store.allow_tool("demo", "nope", "Write").unwrap_err().to_string().contains("not found"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -56,6 +56,7 @@ impl Ctx {
             "define_role" => self.define_role(a),
             "label_worker" => self.label_worker(a),
             "reset_role" => self.reset_role(req_str(a, "name")?, a.get("worktree")),
+            "allow_role_tool" => crate::projects_api::allow_role_tool(&self.s, "Prime", &self.project, req_str(a, "name")?, req_str(a, "rule")?, opt_str(a, "retry_run")).map_err(|(_, e)| e.into()),
             "create_worktree" => self.create_worktree(a).await,
             "list_worktrees" => self.list_worktrees(opt_str(a, "role")).await,
             "merge_worktree" => self.merge_worktree(req_str(a, "id")?, a.get("keep").and_then(Value::as_bool).unwrap_or(false)).await,

@@ -604,6 +604,7 @@ async fn denied_tool_calls_without_a_change_fail_the_worker_run() {
     let err = x.error.clone().unwrap();
     assert!(err.contains("denied by permissions") && err.contains("Bash:") && err.contains("Write:"), "{err}");
     assert_eq!(x.agent.as_ref().unwrap().denied_tools.len(), 2);
+    assert_eq!(x.agent.as_ref().unwrap().denied_rules, ["Write"]);
 }
 
 #[tokio::test]

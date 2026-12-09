@@ -44,6 +44,7 @@ pub mod types;
 pub mod usage_hold;
 pub mod util;
 pub mod worker_types;
+pub mod allow_rules;
 #[cfg(test)]
 mod turn_tests;
 pub mod worker_runs;

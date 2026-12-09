@@ -15,6 +15,7 @@ import { PinToggle } from "./PinToggle";
 import { runHref } from "../util/routes";
 import { subRunText } from "../util/subruns";
 import { usageWaitChip } from "../util/usageHold";
+import { allowActions } from "../util/permissionDenials";
 import { ReviewBox } from "./Review";
 import { PersonGlyph } from "./ui/PersonGlyph";
 
@@ -56,6 +57,22 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
     setBusy(true);
     try {
       await api.cancelExecution(run.id, exec.id);
+    } catch (e) {
+      setErr(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const allow = run.project_id ? allowActions(exec.agent, canControl) : [];
+  const allowRule = async (rule: string, retry: boolean) => {
+    const role = exec.agent?.worker;
+    if (!run.project_id || !role) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await api.allowRoleTool(run.project_id, role, rule, retry ? run.id : undefined);
+      if (r.retry_run) location.hash = runHref(r.retry_run);
     } catch (e) {
       setErr(String((e as Error).message));
     } finally {
@@ -147,8 +164,20 @@ export function ExecutionPanel({ run, exec, entries, loaded, loadLogs, activatio
             [
               "denied tools",
               exec.agent?.denied_tools?.length ? (
-                <span className="tag tag-warn" title={exec.agent.denied_tools.join("\n")}>
-                  {exec.agent.denied_tools.length} denied by permissions
+                <span>
+                  <span className="tag tag-warn" title={exec.agent.denied_tools.join("\n")}>
+                    {exec.agent.denied_tools.length} denied by permissions
+                  </span>
+                  {allow.map((a) => (
+                    <span key={a.rule} className="allow-offer">
+                      <button className="btn small" disabled={busy} title={a.title} onClick={() => void allowRule(a.rule, false)}>
+                        {a.label}
+                      </button>
+                      <button className="btn small" disabled={busy} title={`${a.title}, then restarts this run (a running one is cancelled)`} onClick={() => void allowRule(a.rule, true)}>
+                        Allow and retry
+                      </button>
+                    </span>
+                  ))}
                 </span>
               ) : undefined,
             ],

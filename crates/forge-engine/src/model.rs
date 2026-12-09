@@ -175,6 +175,9 @@ pub struct AgentInfo {
     /// Tool calls the permissions denied during the execution, as `Tool: message` (docs/turns.md).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denied_tools: Vec<String>,
+    /// Suggested allow rules for `denied_tools` (deduplicated; see `allow_rules::suggest_rules`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied_rules: Vec<String>,
     /// Warnings about the result, e.g. `no files changed`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,

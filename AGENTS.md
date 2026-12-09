@@ -54,7 +54,7 @@ Never make a lower crate depend on a higher one.
 - Layering (guarded by `crates/forge-engine/tests/it/layering.rs`): `types`/`error`/`util`/`git`/`process`/`toolchain` are leaves; the stores
   (`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`, `usage_hold`) don't import `engine`, `chat`, `overseer` or `triggers`;
   `knowledge` and `reviews` import only `types`, `util`, `git`, `projects`, `questions`; `usage_hold` only `types`, `util`, `runtime`; `attachments` (a store) only `types` and `util`; `grants` (a store) only `types` and `util`;
-  `advisor` only `types`, `util`, `runtime`, `projects`, `model`, `usage_hold` (it reads the hold, never waits); `screenshot` only `types`, `util`,
+  `allow_rules` (allow rules from denied tool calls) nothing; `advisor` only `types`, `util`, `runtime`, `projects`, `model`, `usage_hold` (it reads the hold, never waits); `screenshot` only `types`, `util`,
   `process`; `app_setting` nothing; `app_instances` only `types`, `util`, `process`, `app_setting`, `projects`; `engine` doesn't import `chat`, `overseer` or `triggers`.
 - `library.rs`: pipeline and component lookup by scope (`FileLibrary`: project > shared > library > built-in, refs like
   `shared/x@2`, canonical ids). `shared_library.rs`: the Forge-wide shared scope store (versions, owners, publish/delete);

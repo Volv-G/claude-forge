@@ -36,6 +36,8 @@ fn only_allowed() -> Vec<(&'static str, &'static [&'static str])> {
         // The path rules of file pins and the `pin_roots` validation (called by the engine).
         ("pin_roots", &["util"]),
         ("text", &[]),
+        // Allow rules derived from denied tool calls: pure string logic.
+        ("allow_rules", &[]),
         // Toolchain settings and detection (docs/design/pipeline-library.md section 3).
         ("toolchain", &[]),
         // File attachments: a leaf store (docs/design/file-attachments.md).
