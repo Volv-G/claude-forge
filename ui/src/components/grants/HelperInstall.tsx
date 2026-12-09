@@ -38,7 +38,7 @@ export function HelperInstall({ pairingKey }: { pairingKey?: string | null }) {
         <a href={i.releasePage} target="_blank" rel="noreferrer">
           GitHub release{i.version ? ` ${i.version}` : " (latest)"}
         </a>{" "}
-        (<a href={i.downloadUrl}>{`forge-grant-helper.exe`}</a>, <a href={i.sumsUrl}>SHA256SUMS</a>). Forge itself does not serve the file. Run the installer as your normal user, <strong>not elevated and not as the forge account</strong>.
+        (<a href={i.downloadUrl}>{i.assetName ?? "forge-grant-helper-<version>.exe"}</a>, <a href={i.sumsUrl}>SHA256SUMS</a>). Forge itself does not serve the file. Run the installer as your normal user, <strong>not elevated and not as the forge account</strong>. Double-clicking the downloaded file works too: it offers to install, or to upgrade a helper that is already installed.
       </p>
       {i.sha256 ? (
         <div className="muted small">

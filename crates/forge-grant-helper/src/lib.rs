@@ -27,6 +27,7 @@ pub mod security;
 pub mod selfcheck;
 pub mod store;
 pub mod tree;
+pub mod upgrade;
 
 #[cfg(windows)]
 pub mod win;

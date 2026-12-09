@@ -267,7 +267,12 @@ export function groupKey(key: string): string {
   return key.replace(/\s+/g, "").replace(/(.{8})(?=.)/g, "$1 ");
 }
 
+/** The installed copy's fixed file name. */
 export const HELPER_EXE = "forge-grant-helper.exe";
+/** The release asset's file name pattern: the version is part of the name. */
+export const HELPER_ASSET_GLOB = "forge-grant-helper-*.exe";
+/** The release asset of a version. */
+export const helperAssetName = (version: string): string => `forge-grant-helper-${version}.exe`;
 const TAG_PREFIX = "grant-helper-v";
 
 export interface HelperInstallInfo {
@@ -275,8 +280,10 @@ export interface HelperInstallInfo {
   repo: string | null;
   /** The release page a person opens. */
   releasePage: string;
-  /** The direct link to the .exe: Forge serves no binary, the download comes from GitHub. */
+  /** The direct link to the .exe (needs a known version; else the release page): Forge serves no binary, the download comes from GitHub. */
   downloadUrl: string;
+  /** `forge-grant-helper-<version>.exe`, null when the version is not known to this build. */
+  assetName: string | null;
   /** The release's SHA256SUMS file. */
   sumsUrl: string;
   /** The expected SHA256 of that version, when it is known to this build of the UI. */
@@ -310,16 +317,29 @@ export function helperInstallInfo(opts: { repositoryUrl: string; releasesUrl?: s
   const tag = version ? `${TAG_PREFIX}${version}` : null;
   const releasePage = tag ? `${base}/tag/${tag}` : `${base}/latest`;
   const dir = tag ? `${base}/download/${tag}` : `${base}/latest/download`;
-  const downloadUrl = `${dir}/${HELPER_EXE}`;
   const sumsUrl = `${dir}/SHA256SUMS`;
-  const file = `"$d\\${HELPER_EXE}"`;
-  const parts = [
-    `$d = "$env:LOCALAPPDATA\\ClaudeForgeGrantHelper\\download"`,
-    `New-Item -ItemType Directory -Force $d | Out-Null`,
-    `Invoke-WebRequest -Uri ${psQuote(downloadUrl)} -OutFile ${file}`,
-  ];
-  if (sha256) parts.push(`if ((Get-FileHash -Algorithm SHA256 ${file}).Hash -ne ${psQuote(sha256.toUpperCase())}) { throw 'SHA256 does not match' }`);
-  parts.push(`& ${file} install`);
-  const verifyCommand = slug ? `gh attestation verify "$env:LOCALAPPDATA\\ClaudeForgeGrantHelper\\download\\${HELPER_EXE}" -R ${slug}` : null;
-  return { repo: slug, releasePage, downloadUrl, sumsUrl, sha256, version, installCommand: parts.join("; "), verifyCommand };
+  // The release asset carries its version (forge-grant-helper-<version>.exe), so a direct link needs a known version;
+  // the installed copy keeps the fixed name HELPER_EXE.
+  const assetName = version ? helperAssetName(version) : null;
+  const downloadUrl = assetName ? `${dir}/${assetName}` : releasePage;
+  const folder = `$d = "$env:LOCALAPPDATA\\ClaudeForgeGrantHelper\\download"`;
+  const mkdir = `New-Item -ItemType Directory -Force $d | Out-Null`;
+  let parts: string[];
+  let verifyCommand: string | null;
+  if (assetName) {
+    const file = `"$d\\${assetName}"`;
+    parts = [folder, mkdir, `Invoke-WebRequest -Uri ${psQuote(downloadUrl)} -OutFile ${file}`];
+    if (sha256) parts.push(`if ((Get-FileHash -Algorithm SHA256 ${file}).Hash -ne ${psQuote(sha256.toUpperCase())}) { throw 'SHA256 does not match' }`);
+    parts.push(`& ${file} install`);
+    verifyCommand = slug ? `gh attestation verify "$env:LOCALAPPDATA\\ClaudeForgeGrantHelper\\download\\${assetName}" -R ${slug}` : null;
+  } else if (slug) {
+    // Latest release: its version (and so the file name) is not known here, the GitHub CLI finds the file.
+    const latest = `(Get-ChildItem "$d\\${HELPER_ASSET_GLOB}" | Sort-Object LastWriteTime | Select-Object -Last 1).FullName`;
+    parts = [folder, mkdir, `Remove-Item "$d\\${HELPER_ASSET_GLOB}"`, `gh release download --repo ${slug} --pattern '${HELPER_ASSET_GLOB}' --dir $d`, `$f = ${latest}`, `& $f install`];
+    verifyCommand = `gh attestation verify (Get-ChildItem "$env:LOCALAPPDATA\\ClaudeForgeGrantHelper\\download\\${HELPER_ASSET_GLOB}").FullName -R ${slug}`;
+  } else {
+    parts = [`# Download ${HELPER_ASSET_GLOB.replace("*", "<version>")} from ${releasePage}, then double-click it`];
+    verifyCommand = null;
+  }
+  return { repo: slug, releasePage, downloadUrl, assetName, sumsUrl, sha256, version, installCommand: parts.join("; "), verifyCommand };
 }

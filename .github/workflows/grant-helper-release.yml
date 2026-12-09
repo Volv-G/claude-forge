@@ -1,10 +1,10 @@
 # Release of the grant helper (docs/access-grants.md, "Download install").
 #
 # Pushing a tag `grant-helper-v<version>` (version = the version of crates/forge-grant-helper/Cargo.toml) builds
-# forge-grant-helper.exe on a GitHub-hosted runner and publishes a GitHub Release with the .exe, a SHA256SUMS file and a
+# forge-grant-helper-<version>.exe on a GitHub-hosted runner and publishes a GitHub Release with the .exe, a SHA256SUMS file and a
 # build provenance attestation, so that
 #
-#     gh attestation verify forge-grant-helper.exe -R <owner>/<repo>
+#     gh attestation verify forge-grant-helper-<version>.exe -R <owner>/<repo>
 #
 # proves the file was built by this workflow from the tagged commit. The trust root of a downloaded helper is this CI
 # run, not the forge account's machine. The build uses a scrubbed environment and none of the repository's cargo
@@ -100,17 +100,20 @@ jobs:
             $expected = 'forge-grant-helper ' + ($env:TAG -replace '^grant-helper-v', '')
             if ($version -ne $expected) { throw "The binary says '$version' but the tag expects '$expected': bump the helper crate version first." }
           }
+          # The release asset carries the version in its name; the installed copy keeps the fixed name forge-grant-helper.exe.
+          $number = $version -replace '^forge-grant-helper ', ''
+          $asset = "forge-grant-helper-$number.exe"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item -LiteralPath $exe -Destination dist\forge-grant-helper.exe
-          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath dist\forge-grant-helper.exe).Hash.ToLowerInvariant()
-          [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\SHA256SUMS'), "$hash  forge-grant-helper.exe`n")
+          Copy-Item -LiteralPath $exe -Destination "dist\$asset"
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "dist\$asset").Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\SHA256SUMS'), "$hash  $asset`n")
           Write-Host "sha256 $hash"
 
       - uses: actions/upload-artifact@v4
         with:
           name: forge-grant-helper
           path: |
-            dist/forge-grant-helper.exe
+            dist/forge-grant-helper-*.exe
             dist/SHA256SUMS
           if-no-files-found: error
 
@@ -132,7 +135,7 @@ jobs:
       - name: Attest the build provenance
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: dist/forge-grant-helper.exe
+          subject-path: dist/forge-grant-helper-*.exe
 
       - name: Create the GitHub Release
         shell: pwsh
@@ -143,15 +146,16 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $asset = (Get-ChildItem -Path dist -Filter 'forge-grant-helper-*.exe' | Select-Object -First 1).Name
           $notes = @"
           Claude Forge grant helper ($env:TAG). Windows x64, built by this repository's release workflow.
 
           Verify the download before running it:
 
-          ``gh attestation verify forge-grant-helper.exe -R $env:GH_REPO``
+          ``gh attestation verify $asset -R $env:GH_REPO``
 
-          and compare ``SHA256SUMS``. Install as your normal user (not elevated): ``.\forge-grant-helper.exe install``.
+          and compare ``SHA256SUMS``. Install as your normal user (not elevated): ``.\$asset install``, or double-click it (it offers to install or upgrade).
           See docs/access-grants.md.
           "@
-          gh release create $env:TAG dist/forge-grant-helper.exe dist/SHA256SUMS --target $env:SHA --title $env:TAG --notes $notes
+          gh release create $env:TAG "dist/$asset" dist/SHA256SUMS --target $env:SHA --title $env:TAG --notes $notes
           if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }

@@ -46,6 +46,7 @@ const ID_INCOMPLETE: usize = 4003;
 const ID_AUDIT: usize = 4004;
 const ID_PAIR: usize = 4005;
 const ID_QUIT: usize = 4006;
+const ID_UPDATES: usize = 4007;
 const PBT_APMRESUMEAUTOMATIC: usize = 0x12;
 const PBT_APMRESUMESUSPEND: usize = 0x7;
 
@@ -304,6 +305,11 @@ fn show_menu(hwnd: HWND, ctx: &Ctx) {
     );
     add(MF_STRING, ID_PAIR, "Pair with Forge...");
     add(MF_STRING, ID_AUDIT, "Open audit log");
+    add(
+        MF_STRING,
+        ID_UPDATES,
+        &format!("Version {} - Check for updates...", env!("CARGO_PKG_VERSION")),
+    );
     add(MF_STRING, ID_QUIT, "Quit (revokes everything)");
 
     let mut pt = POINT { x: 0, y: 0 };
@@ -367,6 +373,10 @@ fn show_menu(hwnd: HWND, ctx: &Ctx) {
                 "Run these in an elevated shell:\n\n{}",
                 status.incomplete.join("\n\n")
             ),
+        ),
+        ID_UPDATES => dialog::info(
+            "Claude Forge grant helper: updates",
+            &crate::upgrade::updates_text(env!("CARGO_PKG_VERSION"), env!("CARGO_PKG_REPOSITORY")),
         ),
         ID_QUIT => {
             quit(ctx);

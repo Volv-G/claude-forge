@@ -231,6 +231,28 @@ pub fn confirm(title: &str, text: &str) -> bool {
     r == IDYES
 }
 
+/// An OK/Cancel question (the install and upgrade offers); `warn`: the warning icon and Cancel as the default.
+pub fn ok_cancel(title: &str, text: &str, warn: bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IDOK, MB_DEFBUTTON1, MB_ICONINFORMATION, MB_OKCANCEL,
+    };
+    let (t, x) = (wide(title), wide(text));
+    let flags = if warn {
+        MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2
+    } else {
+        MB_OKCANCEL | MB_ICONINFORMATION | MB_DEFBUTTON1
+    };
+    let r = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            x.as_ptr(),
+            t.as_ptr(),
+            flags | MB_TOPMOST | MB_SETFOREGROUND,
+        )
+    };
+    r == IDOK
+}
+
 /// An information box.
 pub fn info(title: &str, text: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK};

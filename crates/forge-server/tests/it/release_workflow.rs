@@ -59,7 +59,7 @@ fn builds_the_helper_clean_and_locked_on_windows() {
         text.contains("RUSTC_WRAPPER") && text.contains("RUSTFLAGS") && text.contains("CARGO_")
     );
     assert!(text.contains("install-grant-helper.ps1 -CheckOnly"));
-    assert!(text.contains("SHA256SUMS") && text.contains("forge-grant-helper.exe"));
+    assert!(text.contains("SHA256SUMS") && text.contains("forge-grant-helper-$number.exe"));
     assert!(text.contains("--version"));
 }
 
@@ -85,7 +85,7 @@ fn publishes_with_attestation_and_least_privilege() {
     );
     let text = steps_text(publish);
     assert!(text.contains("actions/attest-build-provenance@"));
-    assert!(text.contains("subject-path: dist/forge-grant-helper.exe"));
+    assert!(text.contains("subject-path: dist/forge-grant-helper-*.exe"));
     assert!(text.contains("gh release create"));
     assert!(text.contains("dist/SHA256SUMS"));
     // Attest before the release is created.

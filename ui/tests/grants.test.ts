@@ -8,6 +8,7 @@ import {
   groupGrants,
   groupKey,
   helperInstallInfo,
+  helperAssetName,
   helperView,
   indicatorFor,
   recordText,
@@ -163,29 +164,35 @@ test("repoSlug reads owner/repo from GitHub repository URLs only", () => {
   assert.equal(repoSlug("http://github.com/o/r"), null);
 });
 
-test("helperInstallInfo: latest release of the repository, no hash unless known", () => {
+test("helperInstallInfo: latest release: the asset name carries a version, so no direct link; the GitHub CLI finds the file", () => {
   const i = helperInstallInfo({ repositoryUrl: "git+https://github.com/o/r.git" });
   assert.equal(i.repo, "o/r");
   assert.equal(i.releasePage, "https://github.com/o/r/releases/latest");
-  assert.equal(i.downloadUrl, "https://github.com/o/r/releases/latest/download/forge-grant-helper.exe");
+  assert.equal(i.assetName, null);
+  assert.equal(i.downloadUrl, "https://github.com/o/r/releases/latest");
   assert.equal(i.sumsUrl, "https://github.com/o/r/releases/latest/download/SHA256SUMS");
   assert.equal(i.sha256, null);
   assert.ok(!i.installCommand.includes("Get-FileHash"));
-  assert.ok(i.installCommand.includes("Invoke-WebRequest -Uri 'https://github.com/o/r/releases/latest/download/forge-grant-helper.exe'"));
-  assert.ok(i.installCommand.endsWith('& "$d\\forge-grant-helper.exe" install'));
+  assert.ok(i.installCommand.includes("gh release download --repo o/r --pattern 'forge-grant-helper-*.exe'"));
+  assert.ok(i.installCommand.endsWith("& $f install"));
   assert.ok(!i.installCommand.includes("\n"));
-  assert.equal(i.verifyCommand, 'gh attestation verify "$env:LOCALAPPDATA\\ClaudeForgeGrantHelper\\download\\forge-grant-helper.exe" -R o/r');
+  assert.ok(i.verifyCommand?.includes("forge-grant-helper-*.exe") && i.verifyCommand.endsWith("-R o/r"));
 });
 
-test("helperInstallInfo: a known version pins the tag and the checksum is checked by the command", () => {
+test("helperInstallInfo: a known version pins the tag, names the file with the version and checks the checksum", () => {
   const sha = "AB".repeat(32);
   const i = helperInstallInfo({ repositoryUrl: "https://github.com/o/r", version: "0.2.1", sha256: sha });
   assert.equal(i.releasePage, "https://github.com/o/r/releases/tag/grant-helper-v0.2.1");
-  assert.equal(i.downloadUrl, "https://github.com/o/r/releases/download/grant-helper-v0.2.1/forge-grant-helper.exe");
+  assert.equal(i.assetName, "forge-grant-helper-0.2.1.exe");
+  assert.equal(i.downloadUrl, "https://github.com/o/r/releases/download/grant-helper-v0.2.1/forge-grant-helper-0.2.1.exe");
+  assert.equal(helperAssetName("0.2.1"), "forge-grant-helper-0.2.1.exe");
   assert.equal(i.sha256, "ab".repeat(32));
+  assert.ok(i.installCommand.includes("Invoke-WebRequest -Uri 'https://github.com/o/r/releases/download/grant-helper-v0.2.1/forge-grant-helper-0.2.1.exe'"));
   assert.ok(i.installCommand.includes(`-ne '${"AB".repeat(32)}'`));
+  assert.ok(i.installCommand.endsWith('& "$d\\forge-grant-helper-0.2.1.exe" install'));
   // The hash check comes before the installer runs.
   assert.ok(i.installCommand.indexOf("Get-FileHash") < i.installCommand.lastIndexOf("install"));
+  assert.equal(i.verifyCommand, 'gh attestation verify "$env:LOCALAPPDATA\\ClaudeForgeGrantHelper\\download\\forge-grant-helper-0.2.1.exe" -R o/r');
 });
 
 test("helperInstallInfo: a configured releases URL wins; bad hashes, versions and non-https URLs are ignored", () => {
@@ -197,6 +204,6 @@ test("helperInstallInfo: a configured releases URL wins; bad hashes, versions an
   const j = helperInstallInfo({ repositoryUrl: "https://github.com/o/r", releasesUrl: "http://evil.example/releases" });
   assert.equal(j.releasePage, "https://github.com/o/r/releases/latest");
   const k = helperInstallInfo({ repositoryUrl: "https://git.example.com/o/r.git" });
-  assert.equal(k.downloadUrl, "https://git.example.com/o/r/releases/latest/download/forge-grant-helper.exe");
+  assert.equal(k.downloadUrl, "https://git.example.com/o/r/releases/latest");
   assert.equal(k.verifyCommand, null);
 });

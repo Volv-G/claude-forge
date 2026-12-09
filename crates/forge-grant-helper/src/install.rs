@@ -157,7 +157,7 @@ fn account_name_part(account: &str) -> &str {
     account.rsplit('\\').next().unwrap_or(account)
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub fn same_path(a: &Path, b: &Path) -> bool {
     let norm = |p: &Path| {
         std::fs::canonicalize(p)
             .unwrap_or_else(|_| p.to_path_buf())

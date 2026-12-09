@@ -26,6 +26,8 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 
 struct Args {
     cmd: String,
+    /// No command on the command line (a double-click).
+    bare: bool,
     dir: Option<PathBuf>,
     rest: Vec<String>,
 }
@@ -45,6 +47,7 @@ fn parse() -> Args {
         }
     }
     Args {
+        bare: cmd.is_none(),
         cmd: cmd.unwrap_or_else(|| "run".into()),
         dir,
         rest,
@@ -76,6 +79,17 @@ fn data_dir(a: &Args) -> PathBuf {
 pub fn main() -> i32 {
     let a = parse();
     let paths = Paths::new(data_dir(&a));
+    // Started without a command from outside the installed location (double-click in Downloads): offer the install or
+    // upgrade instead of the integrity refusal. Anything else (the Run entry's `run`, every explicit command) is as before.
+    if a.bare && !is_installed_copy() {
+        return match launcher(&paths) {
+            Ok(()) => 0,
+            Err(e) => {
+                dialog::info("Claude Forge grant helper", &format!("Not done: {e}"));
+                2
+            }
+        };
+    }
     let r = match a.cmd.as_str() {
         "run" => run(&paths),
         "init" => init(&paths, &a.rest),
@@ -235,6 +249,20 @@ fn run(paths: &Paths) -> Result<(), String> {
     helper.start();
 
     let stop = Arc::new(AtomicBool::new(false));
+    // For an upgrade: the PID (the upgrade stops exactly this process) and a way to ask for a clean exit.
+    let _ = std::fs::write(
+        forge_grant_helper::upgrade::pid_path(&paths.dir),
+        std::process::id().to_string(),
+    );
+    {
+        let (h, stop) = (helper.clone(), stop.clone());
+        forge_grant_helper::win::process::listen_for_stop(move || {
+            if !stop.swap(true, Ordering::SeqCst) {
+                h.shutdown("upgrade");
+            }
+            std::process::exit(0);
+        });
+    }
     // The poller: every 5 s (design 7.4).
     {
         let (h, stop) = (helper.clone(), stop.clone());
@@ -316,6 +344,7 @@ fn run(paths: &Paths) -> Result<(), String> {
     // Leaving the loop for any reason: nothing the helper manages may outlive it.
     stop.store(true, Ordering::SeqCst);
     helper.shutdown("helper_exit");
+    let _ = std::fs::remove_file(forge_grant_helper::upgrade::pid_path(&paths.dir));
     r
 }
 
@@ -417,6 +446,11 @@ fn layout() -> Result<Layout, String> {
 /// `install`: what the clone installer does after the build, from any copy of the binary (a download from a release,
 /// or the freshly built one). Refuses when elevated or as the service account.
 fn install_cmd(paths: &Paths, rest: &[String]) -> Result<(), String> {
+    install_flow(paths, rest, false)
+}
+
+/// `gui`: the pairing key is asked in a dialog (a double-clicked binary) instead of on the console.
+fn install_flow(paths: &Paths, rest: &[String], gui: bool) -> Result<(), String> {
     let args = parse_install_args(rest)?;
     let layout = layout()?;
     let stdin_key = if args.pairing_key_stdin {
@@ -430,6 +464,12 @@ fn install_cmd(paths: &Paths, rest: &[String]) -> Result<(), String> {
     };
     let src = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut prompt = || {
+        if gui {
+            return forge_grant_helper::win::reauth::ask_text(
+                "Pair with Forge",
+                "Paste the pairing key shown once in Forge (Access grants, Connect the grant helper), or cancel to pair later:",
+            );
+        }
         eprint!(
             "Pairing key (Forge: Access grants > Connect the grant helper; Enter to pair later): "
         );
@@ -451,6 +491,12 @@ fn install_cmd(paths: &Paths, rest: &[String]) -> Result<(), String> {
     println!("config written to {}", out.config.display());
     for w in &out.warnings {
         eprintln!("warning: {w}");
+    }
+    if gui && !out.paired {
+        dialog::info(
+            "Claude Forge grant helper",
+            "Not paired yet: use the tray icon's \"Pair with Forge...\" with the key from Forge.",
+        );
     }
     if !out.paired {
         println!("not paired yet: run `forge-grant-helper pair` or use the tray menu");
@@ -475,6 +521,114 @@ fn install_cmd(paths: &Paths, rest: &[String]) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("starting the helper: {e}"))?;
     println!("the helper is running (tray icon)");
+    Ok(())
+}
+
+/// Is this process the installed copy (the binary in the program folder)?
+fn is_installed_copy() -> bool {
+    match (layout(), std::env::current_exe()) {
+        (Ok(l), Ok(me)) => install::same_path(&me, &l.exe()),
+        _ => false,
+    }
+}
+
+/// The version of the installed binary, asked from the binary itself (`--version`); empty when unreadable.
+fn installed_version(exe: &std::path::Path) -> String {
+    std::process::Command::new(exe)
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|o| {
+            forge_grant_helper::upgrade::parse_version_text(&String::from_utf8_lossy(&o.stdout))
+        })
+        .unwrap_or_default()
+}
+
+fn start_helper(exe: &std::path::Path, dir: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new(exe)
+        .args(["run", "--dir"])
+        .arg(dir)
+        .creation_flags(0x0000_0008) // DETACHED_PROCESS
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("starting the helper: {e}"))
+}
+
+/// The no-argument start of a binary that is not the installed copy: ask, then install or upgrade.
+fn launcher(paths: &Paths) -> Result<(), String> {
+    use forge_grant_helper::install::RunEntry;
+    use forge_grant_helper::upgrade::{self, Plan};
+    let layout = layout()?;
+    let installed = layout
+        .exe()
+        .exists()
+        .then(|| installed_version(&layout.exe()));
+    let plan = upgrade::plan(installed.as_deref(), env!("CARGO_PKG_VERSION"));
+    let offer = upgrade::offer(&plan);
+    if !offer.confirm {
+        dialog::info(&offer.title, &offer.text);
+        return Ok(());
+    }
+    if !dialog::ok_cancel(&offer.title, &offer.text, offer.warn) {
+        return Ok(());
+    }
+    if plan == Plan::Install {
+        install_flow(paths, &[], true)?;
+        dialog::info(
+            "Claude Forge grant helper",
+            "Installed. The helper runs now (tray icon, bottom right).",
+        );
+        return Ok(());
+    }
+    // Upgrade, downgrade or replace: the install's refusals (not elevated, not the service account) apply before
+    // anything is stopped. The configuration (and with it the pairing key) stays as it is.
+    Config::load(&paths.config())
+        .map_err(|e| format!("the installed helper's configuration: {e}"))?;
+    install::check_who(&WinPlatform, install::DEFAULT_SERVICE_ACCOUNT)?;
+    let exe = layout.exe();
+    // Stop the running helper by the PID in its own folder (never by image name).
+    if let Some(pid) = std::fs::read_to_string(upgrade::pid_path(&paths.dir))
+        .ok()
+        .and_then(|t| upgrade::parse_pid(&t))
+    {
+        forge_grant_helper::win::process::stop_helper(pid, &exe, Duration::from_secs(20))?;
+    }
+    // A helper that is still running (an older version writes no PID file and has no stop event, or the stop failed)
+    // must not have its binary replaced: it would go on running the old version.
+    for _ in 0..20 {
+        if !forge_grant_helper::win::process::helper_running() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if forge_grant_helper::win::process::helper_running() {
+        return Err("the grant helper is still running and can't be stopped from here. Quit it from its tray icon (Quit), then run this file again.".into());
+    }
+    let src = std::env::current_exe().map_err(|e| e.to_string())?;
+    upgrade::replace_binary(&src, &exe)?;
+    let _ = std::fs::remove_file(upgrade::pid_path(&paths.dir));
+    // The Run entry keeps pointing at the installed binary.
+    let cmd = install::run_command(&exe, &paths.dir, &layout);
+    if WinRunEntry.get().as_deref() != Some(cmd.as_str()) && !WinRunEntry.set(&cmd) {
+        return Err("can't write the Run entry in HKCU".into());
+    }
+    let status = std::process::Command::new(&exe)
+        .args(["selfcheck", "--dir"])
+        .arg(&paths.dir)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("the new binary was installed, but its self-check failed, so the helper was not started (run `forge-grant-helper selfcheck` for details)".into());
+    }
+    start_helper(&exe, &paths.dir)?;
+    dialog::info(
+        "Claude Forge grant helper",
+        &format!(
+            "The grant helper is now {} and running again. Configuration and pairing were kept.",
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
     Ok(())
 }
 

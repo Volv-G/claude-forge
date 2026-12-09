@@ -12,17 +12,22 @@ end in the same state because both run the same code (`forge-grant-helper.exe in
 
 ### Download install (no build)
 
-Forge's UI (Access grants, "Connect the grant helper") shows the link to the latest GitHub release of this repository,
+Forge's UI (Access grants, "Connect the grant helper") shows the link to the GitHub release of this repository (the latest, or the pinned version),
 the expected SHA256 when this build of the UI knows it, the one-line install command and your pairing key. Forge itself
 serves no binary. The line it shows is, in essence:
 
 ```powershell
 $d = "$env:LOCALAPPDATA\ClaudeForgeGrantHelper\download"; New-Item -ItemType Directory -Force $d | Out-Null
-Invoke-WebRequest -Uri 'https://github.com/<owner>/<repo>/releases/latest/download/forge-grant-helper.exe' -OutFile "$d\forge-grant-helper.exe"
+Invoke-WebRequest -Uri 'https://github.com/<owner>/<repo>/releases/download/grant-helper-v<version>/forge-grant-helper-<version>.exe' -OutFile "$d\forge-grant-helper-<version>.exe"
 # optional, recommended: prove the file was built by this repository's release workflow (needs the GitHub CLI)
-gh attestation verify "$d\forge-grant-helper.exe" -R <owner>/<repo>
-& "$d\forge-grant-helper.exe" install
+gh attestation verify "$d\forge-grant-helper-<version>.exe" -R <owner>/<repo>
+& "$d\forge-grant-helper-<version>.exe" install
 ```
+
+The release file carries its version in its name (`forge-grant-helper-<version>.exe`, and `SHA256SUMS` lists that name); the
+installed copy always has the fixed name `forge-grant-helper.exe` in `%LOCALAPPDATA%\Programs\ClaudeForgeGrantHelper`. When the UI
+does not know a version it cannot link the file directly: it links the release page and its command uses the GitHub CLI
+(`gh release download --pattern 'forge-grant-helper-*.exe'`).
 
 Compare the file's SHA256 with the release's `SHA256SUMS` as well (the UI's command does it when the hash is known).
 The download folder is under your `%LOCALAPPDATA%`, which the `forge` account cannot write; do not download into a folder
@@ -42,7 +47,32 @@ it can write.
 5. registers the `HKCU\...\Run` entry, runs the self-check and starts the helper.
 
 `forge-grant-helper.exe --version` prints the version, `forge-grant-helper.exe uninstall` is described below. To upgrade,
-quit the helper from its tray icon and run `install` from the newer download.
+**double-click the newer download** (or run it without arguments), see below.
+
+**Double-click: install or upgrade.** A helper started without any command from anywhere other than the installed
+location (for example from Downloads) does not run; it asks first (OK / Cancel, nothing changes on Cancel):
+
+| Installed | Question |
+|---|---|
+| nothing | "Install the Claude Forge grant helper <version>?" then the install above; the pairing key is asked in a dialog |
+| older | "Upgrade the installed grant helper <old> to <new>?" |
+| the same version | "The installed grant helper is already <version>." (information only) |
+| newer | a warning, "Downgrade the installed helper ...?" (Cancel is the default) |
+| unreadable version | a warning, "Replace it with <new>?" |
+
+An upgrade refuses when elevated or as the service account, stops the running helper by the PID it wrote to its own
+folder (`helper.pid`; it first checks that this PID still runs the installed binary, asks it to quit like the tray's
+Quit, which revokes everything, and ends exactly that process only if it does not leave within 20 s; never by image
+name), replaces the binary, keeps the config and the pairing key, makes the Run entry point at the installed binary,
+runs the self-check and starts the helper. The integrity check is unchanged: the helper that the Run entry starts
+(`... run`) still refuses to run from any other path; only this explicit dialog choice installs or replaces anything.
+
+Upgrading from a version before 0.1.2: those helpers write no PID file and have no stop event, so the dialog can't stop
+them. It then refuses and asks you to quit the helper from its tray icon (Quit) and run the file again; nothing is
+replaced while a helper is running. From 0.1.2 on the upgrade stops the helper itself.
+
+The tray menu has "Version <x> - Check for updates...": it shows the installed version and where the releases are
+(the helper itself never contacts the internet).
 
 **Why this is as safe as the clone install, and what it trusts.** What runs as you must not be something the `forge`
 account chose. The downloaded file comes from GitHub's release of the repository, built by GitHub's CI from the tagged

@@ -11,5 +11,6 @@ mod install;
 mod link;
 mod selfcheck;
 mod tree;
+mod upgrade;
 #[cfg(windows)]
 mod win_acl;
