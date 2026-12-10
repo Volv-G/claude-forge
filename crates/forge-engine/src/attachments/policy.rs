@@ -93,6 +93,19 @@ pub enum Refusal {
     MessageTooLarge {
         limit_mb: u32,
     },
+    /// The page already holds its maximum number of files.
+    PageFull {
+        limit: u32,
+    },
+    /// The page's files would exceed its total.
+    PageTooLarge {
+        limit_mb: u32,
+    },
+    /// An image that can't be decoded (or is absurdly large in pixels).
+    BadImage {
+        name: String,
+        format: &'static str,
+    },
 }
 
 impl fmt::Display for Refusal {
@@ -114,6 +127,9 @@ impl fmt::Display for Refusal {
             }
             Refusal::TooManyFiles { limit } => write!(f, "At most {limit} files per message."),
             Refusal::MessageTooLarge { limit_mb } => write!(f, "The files of one message can't exceed {limit_mb} MB together."),
+            Refusal::PageFull { limit } => write!(f, "This page already holds {limit} files, the limit per page."),
+            Refusal::PageTooLarge { limit_mb } => write!(f, "The files of this page can't exceed {limit_mb} MB together."),
+            Refusal::BadImage { name, format } => write!(f, "`{name}` was refused: it isn't a readable {format} image."),
         }
     }
 }
@@ -121,7 +137,15 @@ impl fmt::Display for Refusal {
 impl Refusal {
     /// A size refusal (HTTP 413) rather than a type refusal (415).
     pub fn is_size(&self) -> bool {
-        matches!(self, Refusal::TooLarge { .. } | Refusal::ProjectFull { .. } | Refusal::MessageTooLarge { .. } | Refusal::TooManyFiles { .. })
+        matches!(
+            self,
+            Refusal::TooLarge { .. }
+                | Refusal::ProjectFull { .. }
+                | Refusal::MessageTooLarge { .. }
+                | Refusal::TooManyFiles { .. }
+                | Refusal::PageFull { .. }
+                | Refusal::PageTooLarge { .. }
+        )
     }
 }
 
@@ -250,6 +274,34 @@ fn check_content(name: &str, kind: FileKind, bytes: &[u8]) -> Result<FileKind, R
             _ => "text",
         };
         Err(Refusal::ContentMismatch { name: name.to_string(), expected })
+    }
+}
+
+/// Widest or tallest image accepted, in pixels, and the most memory its decoding may allocate.
+const MAX_IMAGE_DIMENSION: u32 = 16384;
+const MAX_IMAGE_ALLOC: u64 = 256 * 1024 * 1024;
+
+/// Decode an image completely (and drop the pixels) to prove it is a real PNG, JPEG, GIF or WebP.
+/// The format comes from the magic bytes, never from the extension or the client; limits refuse
+/// a header that claims huge dimensions before anything is allocated.
+pub fn validate_image(name: &str, bytes: &[u8]) -> Result<(), Refusal> {
+    let sniffed = crate::util::images::sniff_image(bytes).map(|(_, ext)| ext);
+    let (format, label) = match sniffed {
+        Some("png") => (image::ImageFormat::Png, "PNG"),
+        Some("jpg") => (image::ImageFormat::Jpeg, "JPEG"),
+        Some("gif") => (image::ImageFormat::Gif, "GIF"),
+        Some("webp") => (image::ImageFormat::WebP, "WebP"),
+        _ => return Err(Refusal::BadImage { name: name.to_string(), format: "PNG, JPEG, GIF or WebP" }),
+    };
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC);
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    reader.limits(limits);
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reader.decode())) {
+        Ok(Ok(_)) => Ok(()),
+        _ => Err(Refusal::BadImage { name: name.to_string(), format: label }),
     }
 }
 

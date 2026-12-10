@@ -40,7 +40,7 @@ pub struct WorkerRunSpec<'a> {
 /// worker is busy (the node waits for its lock), else `Started`.
 pub fn deliver_to_worker(engine: &Engine, project: &str, worker: &str, worktree: Option<&str>, message: AgentMessage, from: &ForgeEvent, on_started: OnStarted) -> Result<DeliveryOutcome> {
     let busy = engine.projects().is_instance_busy(project, worker, worktree.unwrap_or(""));
-    let run = start_worker_run(engine, project, worker, worktree, from.agent_text(&message.text), None, from.cause.clone(), None, on_started)?;
+    let run = start_worker_run(engine, project, worker, worktree, engine.event_text(from, &message.text), None, from.cause.clone(), None, on_started)?;
     let target = Target::Worker { name: worker.into(), worktree: worktree.map(String::from) };
     engine.events().deliveries().delivered(project, &from.id, &target, if busy { DeliveryHow::Queued } else { DeliveryHow::Started }, !busy, Some(run.id));
     Ok(if busy { DeliveryOutcome::Queued } else { DeliveryOutcome::Started })

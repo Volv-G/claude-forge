@@ -15,6 +15,7 @@ mod grants;
 mod install_checks;
 mod library;
 mod mcp_surfaces;
+mod page_uploads;
 mod pins;
 mod pins_mcp;
 mod release_workflow;

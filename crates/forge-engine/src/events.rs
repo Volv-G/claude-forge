@@ -3,6 +3,7 @@
 //! See docs/events.md for the contract.
 
 use crate::projects::ProjectStore;
+use crate::types::attachments::ChatFile;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -48,6 +49,10 @@ pub struct ForgeEvent {
     /// Set when a trigger (transitively) caused this event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<TriggerCause>,
+    /// Files of a page event (a snapshot of the page's attachments the event refers to, like the
+    /// files of a chat message). Events of other sources never carry files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ChatFile>,
 }
 
 impl ForgeEvent {
@@ -62,7 +67,13 @@ impl ForgeEvent {
             actor: None,
             targets: vec![],
             cause: None,
+            files: vec![],
         }
+    }
+
+    pub fn with_files(mut self, files: Vec<ChatFile>) -> Self {
+        self.files = files;
+        self
     }
 
     pub fn with_cause(mut self, cause: Option<TriggerCause>) -> Self {
@@ -330,6 +341,19 @@ mod tests {
         assert!(big.agent_text("").len() < MAX_DATA_IN_MESSAGE + 200);
         let bare = ev("p", "manual.ping");
         assert!(bare.header().starts_with("[event manual.ping from manual]"));
+    }
+
+    #[test]
+    fn files_round_trip_and_old_events_still_load() {
+        let f = ChatFile { label: "file-1".into(), id: "00000000-0000-4000-8000-000000000000".into(), name: "cv.pdf".into(), size: 3, media_type: "application/pdf".into() };
+        let e = ev("p", "page.submit").with_files(vec![f.clone()]);
+        let back: ForgeEvent = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+        assert_eq!(back.files, vec![f]);
+        // No files: the field is left out, and events written before it existed load.
+        let plain = serde_json::to_value(ev("p", "page.click")).unwrap();
+        assert!(plain.get("files").is_none());
+        let old: ForgeEvent = serde_json::from_value(plain).unwrap();
+        assert!(old.files.is_empty());
     }
 
     #[test]

@@ -46,6 +46,8 @@ pub const DEFAULT_MAX_FILE_MB: u32 = 25;
 pub const DEFAULT_MAX_MESSAGE_MB: u32 = 50;
 pub const DEFAULT_MAX_FILES_PER_MESSAGE: u32 = 10;
 pub const DEFAULT_MAX_PROJECT_MB: u32 = 1024;
+pub const DEFAULT_MAX_FILES_PER_PAGE: u32 = 50;
+pub const DEFAULT_MAX_PAGE_MB: u32 = 200;
 /// The server's upload ceiling: no project can allow a larger file.
 pub const MAX_FILE_MB_CEILING: u32 = 100;
 /// At most this many extensions in each of `allow` and `deny`.
@@ -65,6 +67,10 @@ pub struct AttachmentSettings {
     pub max_files_per_message: u32,
     /// All stored attachments of the project, in MB (1..=100000).
     pub max_project_mb: u32,
+    /// Files one interactive page may hold (1..=500).
+    pub max_files_per_page: u32,
+    /// All files of one interactive page together, in MB (1..=5000).
+    pub max_page_mb: u32,
     /// Extensions (lowercase, without the dot) accepted on top of the built-in list; this can
     /// override the built-in deny list (`ps1`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -81,6 +87,8 @@ impl Default for AttachmentSettings {
             max_message_mb: DEFAULT_MAX_MESSAGE_MB,
             max_files_per_message: DEFAULT_MAX_FILES_PER_MESSAGE,
             max_project_mb: DEFAULT_MAX_PROJECT_MB,
+            max_files_per_page: DEFAULT_MAX_FILES_PER_PAGE,
+            max_page_mb: DEFAULT_MAX_PAGE_MB,
             allow: vec![],
             deny: vec![],
         }
@@ -100,6 +108,9 @@ impl AttachmentSettings {
     pub fn max_project_bytes(&self) -> u64 {
         self.max_project_mb as u64 * MB
     }
+    pub fn max_page_bytes(&self) -> u64 {
+        self.max_page_mb as u64 * MB
+    }
 
     /// Apply a patch, checking the bounds and normalising the extension lists.
     pub fn patched(&self, p: &AttachmentSettingsPatch) -> Result<AttachmentSettings, String> {
@@ -118,6 +129,12 @@ impl AttachmentSettings {
         if let Some(v) = p.max_project_mb {
             s.max_project_mb = bounded("max_project_mb", v, 100_000)?;
         }
+        if let Some(v) = p.max_files_per_page {
+            s.max_files_per_page = bounded("max_files_per_page", v, 500)?;
+        }
+        if let Some(v) = p.max_page_mb {
+            s.max_page_mb = bounded("max_page_mb", v, 5000)?;
+        }
         if let Some(v) = &p.allow {
             s.allow = normalize_extensions("allow", v)?;
         }
@@ -135,6 +152,8 @@ pub struct AttachmentSettingsPatch {
     pub max_message_mb: Option<u32>,
     pub max_files_per_message: Option<u32>,
     pub max_project_mb: Option<u32>,
+    pub max_files_per_page: Option<u32>,
+    pub max_page_mb: Option<u32>,
     pub allow: Option<Vec<String>>,
     pub deny: Option<Vec<String>>,
 }
@@ -165,7 +184,7 @@ mod tests {
     fn settings_bounds_and_lists() {
         let d = AttachmentSettings::default();
         assert!(d.is_default());
-        assert_eq!(serde_json::to_string(&d).unwrap(), r#"{"max_file_mb":25,"max_message_mb":50,"max_files_per_message":10,"max_project_mb":1024}"#);
+        assert_eq!(serde_json::to_string(&d).unwrap(), r#"{"max_file_mb":25,"max_message_mb":50,"max_files_per_message":10,"max_project_mb":1024,"max_files_per_page":50,"max_page_mb":200}"#);
         let p = |j: &str| serde_json::from_str::<AttachmentSettingsPatch>(j).unwrap();
         for bad in [
             r#"{"max_file_mb":0}"#,
@@ -173,6 +192,9 @@ mod tests {
             r#"{"max_message_mb":501}"#,
             r#"{"max_files_per_message":51}"#,
             r#"{"max_project_mb":100001}"#,
+            r#"{"max_files_per_page":0}"#,
+            r#"{"max_files_per_page":501}"#,
+            r#"{"max_page_mb":5001}"#,
             r#"{"allow":["a.b"]}"#,
             r#"{"deny":[""]}"#,
         ] {

@@ -964,6 +964,7 @@ dependencies = [
  "futures",
  "hmac",
  "iana-time-zone",
+ "image",
  "indexmap",
  "memchr",
  "rand 0.8.8",

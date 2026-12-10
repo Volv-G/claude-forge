@@ -289,3 +289,222 @@ fn the_store_renders_a_message_with_paths_from_the_index() {
     assert!(st.render_for_agent("demo", &files).contains("deleted by the user"));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// -- images are decoded --------------------------------------------------------------------
+
+fn encoded(fmt: image::ImageFormat, rgba: bool) -> Vec<u8> {
+    let img = if rgba { image::DynamicImage::new_rgba8(3, 2) } else { image::DynamicImage::new_rgb8(3, 2) };
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, fmt).unwrap();
+    out.into_inner()
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for &b in data {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+        }
+    }
+    !c
+}
+
+#[test]
+fn images_must_decode() {
+    let png = encoded(image::ImageFormat::Png, true);
+    let jpg = encoded(image::ImageFormat::Jpeg, false);
+    let gif = encoded(image::ImageFormat::Gif, true);
+    let webp = encoded(image::ImageFormat::WebP, true);
+    for (name, bytes) in [("a.png", &png), ("a.jpg", &jpg), ("a.gif", &gif), ("a.webp", &webp)] {
+        assert_eq!(policy::validate_image(name, bytes), Ok(()), "{name}");
+    }
+    // A real header followed by garbage.
+    let mut broken = png[..24].to_vec();
+    broken.extend_from_slice(b"garbage garbage garbage");
+    assert!(matches!(policy::validate_image("b.png", &broken), Err(Refusal::BadImage { format: "PNG", .. })));
+    let mut cut = jpg.clone();
+    cut.truncate(jpg.len() / 3);
+    assert!(policy::validate_image("c.jpg", &cut).is_err());
+    assert!(policy::validate_image("d.png", b"not an image").is_err());
+    // A header that claims 100000 x 100000 pixels is refused by the limits, before any allocation.
+    let mut huge = png.clone();
+    huge[16..20].copy_from_slice(&100_000u32.to_be_bytes());
+    huge[20..24].copy_from_slice(&100_000u32.to_be_bytes());
+    let crc = crc32(&huge[12..29]);
+    huge[29..33].copy_from_slice(&crc.to_be_bytes());
+    assert!(matches!(policy::validate_image("huge.png", &huge), Err(Refusal::BadImage { .. })));
+    assert!(Refusal::BadImage { name: "x.png".into(), format: "PNG" }.to_string().contains("isn't a readable PNG image"));
+    assert!(!Refusal::BadImage { name: "x".into(), format: "PNG" }.is_size());
+    // The format comes from the bytes: a `.png` holding a JPEG decodes as JPEG (the type policy accepts it as today).
+    assert_eq!(policy::validate_image("mislabelled.png", &jpg), Ok(()));
+}
+
+#[test]
+fn save_refuses_a_broken_image_and_keeps_good_ones() {
+    let root = tmp("badimg");
+    let st = AttachmentStore::new(&root);
+    let mut broken = b"\x89PNG\r\n\x1a\n".to_vec();
+    broken.extend_from_slice(b"nonsense");
+    assert!(matches!(st.save("demo", "x.png", &broken, "ann", &settings()), Err(AttachmentError::Refused(Refusal::BadImage { .. }))));
+    assert!(st.list("demo").unwrap().is_empty());
+    let ok = st.save("demo", "x.png", &encoded(image::ImageFormat::Png, true), "ann", &settings()).unwrap();
+    assert_eq!(ok.kind, FileKind::Image);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// -- page-owned files ------------------------------------------------------------------------
+
+fn owner(id: &str, days_ago: i64) -> PageOwner {
+    PageOwner { id: id.into(), created_at: Utc::now() - Duration::days(days_ago) }
+}
+
+#[test]
+fn page_quota_counts_files_and_bytes() {
+    let root = tmp("pagequota");
+    let st = AttachmentStore::new(&root);
+    let (home, other) = (owner("home", 1), owner("other", 1));
+    let s = AttachmentSettings { max_files_per_page: 2, max_page_mb: 1, ..settings() };
+    let kb = vec![b'a'; 600 * 1024];
+    st.save_with("demo", Some(&home), "a.txt", &kb, "ann", &s).unwrap();
+    let r = st.save_with("demo", Some(&home), "b.txt", &kb, "ann", &s).unwrap_err();
+    assert!(matches!(r, AttachmentError::Refused(Refusal::PageTooLarge { limit_mb: 1 })), "{r}");
+    st.save_with("demo", Some(&home), "c.txt", b"x", "ann", &s).unwrap();
+    let r = st.save_with("demo", Some(&home), "d.txt", b"x", "ann", &s).unwrap_err();
+    assert!(matches!(r, AttachmentError::Refused(Refusal::PageFull { limit: 2 })), "{r}");
+    assert!(matches!(r, AttachmentError::Refused(ref x) if x.is_size()));
+    assert_eq!(st.page_usage("demo", &home), (2, 600 * 1024 + 1));
+    // Another page, another project upload and the same id with a new creation time have their own quota.
+    st.save_with("demo", Some(&other), "a.txt", &kb, "ann", &s).unwrap();
+    st.save("demo", "plain.txt", &kb, "ann", &s).unwrap();
+    assert_eq!(st.page_usage("demo", &owner("home", 0)), (0, 0));
+    assert_eq!(st.page_files("demo", &other).len(), 1);
+    // The project total still applies on top.
+    let tight = AttachmentSettings { max_project_mb: 1, ..s.clone() };
+    assert!(matches!(st.save_with("demo", Some(&other), "z.txt", &kb, "ann", &tight), Err(AttachmentError::Refused(Refusal::ProjectFull { .. }))));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn concurrent_page_saves_respect_the_page_file_limit() {
+    let root = tmp("pagerace");
+    let st = Arc::new(AttachmentStore::new(&root));
+    let home = owner("home", 1);
+    let s = AttachmentSettings { max_files_per_page: 3, ..settings() };
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let (st, home, s) = (st.clone(), home.clone(), s.clone());
+            std::thread::spawn(move || st.save_with("demo", Some(&home), &format!("f{i}.txt"), b"x", "ann", &s).is_ok())
+        })
+        .collect();
+    let ok = handles.into_iter().map(|h| h.join().unwrap()).filter(|ok| *ok).count();
+    assert_eq!(ok, 3);
+    assert_eq!(st.page_usage("demo", &home).0, 3);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn page_refs_are_checked_against_the_page() {
+    let root = tmp("pagerefs");
+    let st = AttachmentStore::new(&root);
+    let (home, other, reused) = (owner("home", 2), owner("other", 2), owner("home", 0));
+    let s = settings();
+    let a = st.save_with("demo", Some(&home), "a.txt", b"aaa", "ann", &s).unwrap();
+    let b = st.save_with("demo", Some(&home), "b.md", b"bb", "ann", &s).unwrap();
+    let theirs = st.save_with("demo", Some(&other), "o.txt", b"o", "ann", &s).unwrap();
+    let chat = st.save("demo", "chat.txt", b"c", "ann", &s).unwrap();
+    let refs = st.validate_page_refs("demo", &home, &[a.id.clone(), b.id.clone()], &s).unwrap();
+    assert_eq!(refs.iter().map(|f| (f.label.as_str(), f.name.as_str(), f.size)).collect::<Vec<_>>(), vec![("file-1", "a.txt", 3), ("file-2", "b.md", 2)]);
+    assert!(st.validate_page_refs("demo", &home, &[], &s).unwrap().is_empty());
+    let bad = |ids: &[&str], who: &PageOwner| st.validate_page_refs("demo", who, &ids.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &s);
+    assert!(matches!(bad(&[&theirs.id], &home), Err(AttachmentError::Invalid(_))), "another page's file");
+    assert!(matches!(bad(&[&chat.id], &home), Err(AttachmentError::Invalid(_))), "a chat file");
+    assert!(matches!(bad(&[&a.id], &reused), Err(AttachmentError::Invalid(_))), "the same id, a newer page");
+    assert!(matches!(bad(&[&a.id, &a.id], &home), Err(AttachmentError::Invalid(_))), "duplicate");
+    assert!(matches!(bad(&["not-an-id"], &home), Err(AttachmentError::Invalid(_))));
+    assert!(matches!(bad(&["00000000-0000-4000-8000-000000000000"], &home), Err(AttachmentError::Invalid(_))));
+    assert!(st.validate_page_refs("other-project", &home, &[a.id.clone()], &s).is_err(), "another project");
+    // Count and size.
+    let one = AttachmentSettings { max_files_per_message: 1, ..s.clone() };
+    assert!(matches!(st.validate_page_refs("demo", &home, &[a.id.clone(), b.id.clone()], &one), Err(AttachmentError::Refused(Refusal::TooManyFiles { limit: 1 }))));
+    let tiny = AttachmentSettings { max_message_mb: 1, ..s.clone() };
+    let big = st.save_with("demo", Some(&home), "big.txt", &vec![b'a'; 1024 * 1024 + 1], "ann", &tiny).unwrap();
+    assert!(matches!(st.validate_page_refs("demo", &home, &[big.id], &tiny), Err(AttachmentError::Refused(Refusal::MessageTooLarge { .. }))));
+    // Chats and answers refuse page files.
+    let cf = |f: &Attachment| ChatFile { label: "file-1".into(), id: f.id.clone(), name: String::new(), size: 0, media_type: String::new() };
+    assert!(matches!(st.validate_refs("demo", &[cf(&a)], &s), Err(AttachmentError::Invalid(m)) if m.contains("belongs to page `home`")));
+    assert!(st.validate_refs("demo", &[cf(&chat)], &s).is_ok());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn deleting_page_files_and_the_sent_rule() {
+    let root = tmp("pagedel");
+    let st = AttachmentStore::new(&root);
+    let (home, other) = (owner("home", 1), owner("other", 1));
+    let s = settings();
+    let a = st.save_with("demo", Some(&home), "a.txt", b"a", "ann", &s).unwrap();
+    let b = st.save_with("demo", Some(&home), "b.txt", b"b", "ann", &s).unwrap();
+    let o = st.save_with("demo", Some(&other), "o.txt", b"o", "ann", &s).unwrap();
+    let chat = st.save("demo", "chat.txt", b"c", "ann", &s).unwrap();
+    // Only the owner can delete.
+    assert!(matches!(st.delete_page_file("demo", &other, &a.id, true), Err(AttachmentError::NotFound)));
+    assert!(matches!(st.delete_page_file("demo", &home, &chat.id, true), Err(AttachmentError::NotFound)));
+    // A sent file needs `force`.
+    st.mark_sent("demo", std::slice::from_ref(&a.id));
+    assert!(matches!(st.delete_page_file("demo", &home, &a.id, false), Err(AttachmentError::Sent)));
+    assert!(st.path("demo", &a.id).unwrap().exists());
+    st.delete_page_file("demo", &home, &a.id, true).unwrap();
+    st.delete_page_file("demo", &home, &b.id, false).unwrap();
+    assert!(st.get("demo", &a.id).is_err() && st.get("demo", &b.id).is_err());
+    assert!(st.get("demo", &o.id).is_ok());
+    // Everything of a page at once; others stay.
+    st.save_with("demo", Some(&home), "c.txt", b"c", "ann", &s).unwrap();
+    st.save_with("demo", Some(&home), "d.txt", b"d", "ann", &s).unwrap();
+    assert_eq!(st.delete_page_files("demo", &home), (2, 0));
+    assert_eq!(st.delete_page_files("demo", &home), (0, 0));
+    assert!(st.get("demo", &o.id).is_ok() && st.get("demo", &chat.id).is_ok());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn unsent_page_uploads_are_swept() {
+    let root = tmp("pagesweep");
+    let st = AttachmentStore::new(&root);
+    let home = owner("home", 1);
+    let a = st.save_with("demo", Some(&home), "a.txt", b"a", "ann", &settings()).unwrap();
+    assert_eq!(st.sweep_unsent("demo", Duration::hours(24)), 0);
+    assert_eq!(st.sweep_unsent("demo", Duration::seconds(-1)), 1);
+    assert!(st.get("demo", &a.id).is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn orphans_of_gone_or_reused_pages_are_swept() {
+    let root = tmp("orphans");
+    let st = AttachmentStore::new(&root);
+    let (live, gone, old_home) = (owner("live", 1), owner("gone", 1), owner("home", 5));
+    let new_home = owner("home", 0);
+    let s = settings();
+    let keep = st.save_with("demo", Some(&live), "k.txt", b"k", "ann", &s).unwrap();
+    let a = st.save_with("demo", Some(&gone), "a.txt", b"a", "ann", &s).unwrap();
+    let b = st.save_with("demo", Some(&old_home), "b.txt", b"b", "ann", &s).unwrap();
+    let chat = st.save("demo", "chat.txt", b"c", "ann", &s).unwrap();
+    assert_eq!(st.sweep_orphans("demo", &[live.clone(), new_home.clone()]), 2);
+    assert!(st.get("demo", &a.id).is_err() && st.get("demo", &b.id).is_err());
+    assert!(st.get("demo", &keep.id).is_ok() && st.get("demo", &chat.id).is_ok());
+    assert_eq!(st.sweep_orphans("demo", &[live.clone()]), 0);
+    assert_eq!(st.project_scopes(), vec!["demo".to_string()]);
+
+    // A file held open can't be removed on Windows: it stays indexed and goes at the next sweep.
+    let held = st.save_with("demo", Some(&gone), "h.txt", b"h", "ann", &s).unwrap();
+    let handle = std::fs::File::open(st.path("demo", &held.id).unwrap()).unwrap();
+    let first = st.sweep_orphans("demo", &[live.clone()]);
+    drop(handle);
+    if first == 0 {
+        assert!(st.get("demo", &held.id).is_ok(), "kept while held open");
+        assert_eq!(st.sweep_orphans("demo", &[live]), 1);
+    }
+    assert!(st.get("demo", &held.id).is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}

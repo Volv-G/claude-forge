@@ -8,13 +8,16 @@
 
 use crate::mcp::ToolOut;
 use crate::{err, ApiResult, AppState};
-use axum::extract::{Path, Request, State};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, patch};
 use axum::Router;
 use axum::Json;
+use crate::attachments_api::{attachment_error, store_upload, UploadQuery, MAX_ATTACHMENT_UPLOAD};
+use forge_engine::attachments::{AttachmentError, AttachmentSettings, PageOwner};
 use forge_engine::deliveries::{DeliveryNote, DeliveryRec};
 use forge_engine::events::{EventSourceKind, ForgeEvent, Target};
 use forge_engine::pages::{self, NoticeKind, PageInfo, PageNotice};
@@ -124,9 +127,12 @@ struct EmitBody {
     data: Value,
     #[serde(default)]
     targets: Option<Vec<Target>>,
+    /// Ids of files uploaded through this page (by a signed-in user); delivered to the targets as paths.
+    #[serde(default)]
+    files: Vec<String>,
 }
 
-/// `POST …/events` `{type, data?, targets?}`: a visitor's event.
+/// `POST …/events` `{type, data?, targets?, files?}`: a visitor's event.
 pub(crate) async fn page_emit(State(s): State<AppState>, Path((project, page, secret)): PageKey, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let Some(info) = check(&s, &project, &page, &secret) else { return not_found() };
@@ -144,8 +150,29 @@ pub(crate) async fn page_emit(State(s): State<AppState>, Path((project, page, se
         Ok(b) => b,
         Err(e) => return bad(StatusCode::BAD_REQUEST, format!("invalid body: {e}")),
     };
-    match s.pages.emit(&info, &project, &b.r#type, b.data, b.targets, pages::guest()) {
-        Ok(ev) => cors((StatusCode::ACCEPTED, Json(json!({"ok": true, "id": ev.id}))).into_response()),
+    let files = if b.files.is_empty() {
+        vec![]
+    } else {
+        let Some(settings) = s.engine.projects().get(&project).map(|p| p.attachments.clone()) else { return not_found() };
+        match s.engine.attachments().validate_page_refs(&project, &info.owner(), &b.files, &settings) {
+            Ok(f) => f,
+            Err(e) => {
+                let status = match &e {
+                    AttachmentError::Refused(r) if r.is_size() => StatusCode::PAYLOAD_TOO_LARGE,
+                    AttachmentError::Refused(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    AttachmentError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                    _ => StatusCode::BAD_REQUEST,
+                };
+                return bad(status, e.to_string());
+            }
+        }
+    };
+    let ids: Vec<String> = files.iter().map(|f| f.id.clone()).collect();
+    match s.pages.emit_with_files(&info, &project, &b.r#type, b.data, b.targets, pages::guest(), files) {
+        Ok(ev) => {
+            s.engine.attachments().mark_sent(&project, &ids);
+            cors((StatusCode::ACCEPTED, Json(json!({"ok": true, "id": ev.id}))).into_response())
+        }
         Err(e) => bad(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }
@@ -381,6 +408,9 @@ fn strip_share_unless_manager(v: &mut Value, p: &crate::auth::Principal) {
     if p.role < crate::auth::Role::Operator {
         if let Some(o) = v.as_object_mut() {
             o.remove("share_path");
+            // File names can be personal.
+            o.remove("attachments");
+            o.remove("attachment_limits");
         }
     }
 }
@@ -400,6 +430,11 @@ fn full(s: &AppState, project: &str, page: &str) -> ApiResult<Value> {
     v["source"] = json!(source);
     v["state"] = s.pages.state(project, page).map_err(page_err)?;
     v["versions"] = json!(s.pages.versions(project, page).map_err(page_err)?);
+    let owner = info.owner();
+    v["attachments"] = json!(page_files_json(s, project, &owner));
+    if let Some(pr) = s.engine.projects().get(project) {
+        v["attachment_limits"] = attachment_limits(s, project, &pr.attachments, &owner);
+    }
     Ok(v)
 }
 
@@ -427,13 +462,15 @@ pub(crate) async fn create_page(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     require_project(&s, &id)?;
     s.pages.create(&id, &b.id, &b.title, &b.source, b.targets, &p.username).map_err(page_err)?;
+    s.pages.sweep_orphan_files(s.engine.attachments(), &id);
     Ok((StatusCode::CREATED, Json(full(&s, &id, &b.id)?)))
 }
 
 pub(crate) async fn delete_page(State(s): State<AppState>, Path((id, page)): Path<(String, String)>) -> ApiResult<Json<Value>> {
     require_project(&s, &id)?;
-    s.pages.delete(&id, &page).map_err(page_err)?;
-    Ok(Json(json!({"ok": true})))
+    let (e, sc, pg) = (s.clone(), id.clone(), page.clone());
+    let (removed, failed) = s.blocking(move || delete_page_with_files(&e, &sc, &pg)).await?.map_err(page_err)?;
+    Ok(Json(delete_json(removed, failed)))
 }
 
 #[derive(Deserialize)]
@@ -505,6 +542,113 @@ pub(crate) async fn stream_api(State(s): State<AppState>, Path((id, page)): Path
     Ok(page_sse(s, id, page, true, Event::default().event("hello").data("{}"), None))
 }
 
+
+// ---------------------------------------------------------------------------
+// Page attachments (docs/design/page-uploads.md)
+// ---------------------------------------------------------------------------
+
+/// What a page may still upload: the per-file and per-message limits and what is left of the
+/// page's and the project's quota.
+fn attachment_limits(s: &AppState, project: &str, settings: &AttachmentSettings, owner: &PageOwner) -> Value {
+    let store = s.engine.attachments();
+    let (files, bytes) = store.page_usage(project, owner);
+    let project_left = settings.max_project_bytes().saturating_sub(store.total_bytes(project));
+    json!({
+        "max_file_bytes": settings.max_file_bytes(),
+        "max_files_per_message": settings.max_files_per_message,
+        "max_message_bytes": settings.max_message_bytes(),
+        "remaining_files": settings.max_files_per_page.saturating_sub(files),
+        "remaining_bytes": settings.max_page_bytes().saturating_sub(bytes).min(project_left),
+    })
+}
+
+/// A page file as the page and the details list show it (never a path).
+fn page_file_json(a: &forge_engine::attachments::Attachment) -> Value {
+    json!({
+        "id": a.id, "name": a.name, "size": a.size, "media_type": a.media_type, "kind": a.kind,
+        "uploaded_by": a.uploaded_by, "uploaded_at": a.uploaded_at, "sent": a.sent_at.is_some(),
+    })
+}
+
+fn page_files_json(s: &AppState, project: &str, owner: &PageOwner) -> Vec<Value> {
+    let store = s.engine.attachments();
+    store.sweep_unsent(project, chrono::Duration::hours(forge_engine::attachments::UNSENT_TTL_HOURS));
+    store.page_files(project, owner).iter().map(page_file_json).collect()
+}
+
+/// Project settings and page owner of an upload or delete (404s for unknown ones).
+fn page_scope(s: &AppState, id: &str, page: &str) -> ApiResult<(AttachmentSettings, bool, PageOwner)> {
+    let project = s.engine.projects().get(id).ok_or_else(|| err(StatusCode::NOT_FOUND, format!("project `{id}` not found")))?;
+    let info = s.pages.get(id, page).map_err(page_err)?;
+    Ok((project.attachments.clone(), project.archived_at.is_some(), info.owner()))
+}
+
+/// `POST /api/projects/{id}/pages/{page}/attachments?name=…` (raw body): upload a file through a
+/// page. Operator (the role pages need for interaction); the page's own count, size and rate
+/// limits apply on top of the project's.
+pub(crate) async fn upload_page_file(
+    State(s): State<AppState>,
+    axum::Extension(p): axum::Extension<crate::auth::Principal>,
+    Path((id, page)): Path<(String, String)>,
+    Query(q): Query<UploadQuery>,
+    body: Bytes,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let (settings, archived, owner) = page_scope(&s, &id, &page)?;
+    if archived {
+        return Err(err(StatusCode::CONFLICT, "the project is archived"));
+    }
+    if !s.pages.upload_rate_ok(&id, &page, &p.username) {
+        return Err(err(StatusCode::TOO_MANY_REQUESTS, format!("too many uploads (max {} per minute)", pages::MAX_UPLOADS_PER_MINUTE)));
+    }
+    s.engine.attachments().sweep_unsent(&id, chrono::Duration::hours(forge_engine::attachments::UNSENT_TTL_HOURS));
+    let a = store_upload(&s, &p, (id.clone(), settings.clone(), archived), Some(owner.clone()), q, body).await?;
+    let limits = attachment_limits(&s, &id, &settings, &owner);
+    Ok((StatusCode::CREATED, Json(json!({"file": page_file_json(&a), "limits": limits}))))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DeleteFileQuery {
+    #[serde(default)]
+    force: Option<String>,
+}
+
+/// `DELETE /api/projects/{id}/pages/{page}/attachments/{att}[?force=1]`: delete one file this page
+/// owns. A file already delivered to an agent needs `force` (409 otherwise).
+pub(crate) async fn delete_page_file(
+    State(s): State<AppState>,
+    axum::Extension(p): axum::Extension<crate::auth::Principal>,
+    Path((id, page, att)): Path<(String, String, String)>,
+    Query(q): Query<DeleteFileQuery>,
+) -> ApiResult<Json<Value>> {
+    let (settings, _, owner) = page_scope(&s, &id, &page)?;
+    let force = q.force.as_deref().is_some_and(|v| v == "1" || v == "true");
+    let (e, sc, o) = (s.engine.clone(), id.clone(), owner.clone());
+    let gone = s.blocking(move || e.attachments().delete_page_file(&sc, &o, &att, force)).await?.map_err(attachment_error)?;
+    tracing::info!(project = id, page, id = %gone.id, "{} deleted a page attachment", p.username);
+    Ok(Json(json!({"ok": true, "limits": attachment_limits(&s, &id, &settings, &owner)})))
+}
+
+/// Delete a page and the files it owns. Returns `(removed, failed)` files; files still held open
+/// are removed by a later orphan sweep (they never attach to a new page with the same id).
+fn delete_page_with_files(s: &AppState, project: &str, page: &str) -> anyhow::Result<(usize, usize)> {
+    let owner = s.pages.get(project, page)?.owner();
+    s.pages.delete(project, page)?;
+    let store = s.engine.attachments();
+    let (removed, failed) = store.delete_page_files(project, &owner);
+    if failed > 0 {
+        s.pages.sweep_orphan_files(store, project);
+    }
+    Ok((removed, failed))
+}
+
+fn delete_json(removed: usize, failed: usize) -> Value {
+    let mut v = json!({"ok": true, "removed_files": removed});
+    if failed > 0 {
+        v["warning"] = json!(format!("{failed} attached file(s) are still in use and will be removed later"));
+    }
+    v
+}
+
 // ---------------------------------------------------------------------------
 // Agent tools
 // ---------------------------------------------------------------------------
@@ -515,7 +659,7 @@ pub(crate) fn tool_defs() -> Vec<Value> {
     vec![
         t(
             "create_page",
-            "Create an interactive React page pinned to this project, with its own secret share link (anyone with the link can open it). `source` is a TSX module `export default function Page() {…}` that may import only `react` and `forge` (`useForgeState`, `emit`, `Ask`, `Button`). Events from the page are sent to `targets` (default: you). See the Pages section of your instructions / docs/pages.md.",
+            "Create an interactive React page pinned to this project, with its own secret share link (anyone with the link can open it). `source` is a TSX module `export default function Page() {…}` that may import only `react` and `forge` (`useForgeState`, `emit`, `Ask`, `Button`, and for file/image uploads `AttachBox`, `useAttachments`, `attach`). Uploaded files reach you as `[file-N]` paths in the event, framed as untrusted data (docs/pages.md). Events from the page are sent to `targets` (default: you). See the Pages section of your instructions / docs/pages.md.",
             json!({"id": id, "title": {"type": "string"}, "source": {"type": "string", "description": "TSX source (max 256 KB)"}, "targets": {"type": "array", "items": {"type": "string"}, "description": "who may receive the page's events: `prime`, `worker:<name>`, `worker:<name>@<worktree>` (default [`prime`])"}}),
             &["id", "title", "source"],
         ),
@@ -573,6 +717,7 @@ fn call_inner(s: &AppState, project: &str, who: &str, name: &str, a: &Value) -> 
                 Some(v) => Some(serde_json::from_value::<Vec<Target>>(v.clone()).map_err(|e| anyhow::anyhow!("invalid `targets`: {e}"))?),
             };
             let info = p.create(project, req(a, "id").map_err(to_err)?, req(a, "title").map_err(to_err)?, req(a, "source").map_err(to_err)?, targets, who)?;
+            p.sweep_orphan_files(s.engine.attachments(), project);
             let mut v = json!({"id": info.id, "version": info.current_version, "targets": info.targets});
             v.as_object_mut().unwrap().extend(share_note(project, &info).as_object().unwrap().clone());
             Ok(v)
@@ -590,7 +735,7 @@ fn call_inner(s: &AppState, project: &str, who: &str, name: &str, a: &Value) -> 
         "get_page" => {
             let id = req(a, "id").map_err(to_err)?;
             let (info, source) = p.current_source(project, id)?;
-            let mut v = json!({"id": info.id, "title": info.title, "version": info.current_version, "targets": info.targets, "source": source, "state": p.state(project, id)?, "versions": p.versions(project, id)?.len()});
+            let mut v = json!({"id": info.id, "title": info.title, "version": info.current_version, "targets": info.targets, "source": source, "state": p.state(project, id)?, "versions": p.versions(project, id)?.len(), "attachments": page_files_json(s, project, &info.owner())});
             v.as_object_mut().unwrap().extend(share_note(project, &info).as_object().unwrap().clone());
             Ok(v)
         }
@@ -613,8 +758,10 @@ fn call_inner(s: &AppState, project: &str, who: &str, name: &str, a: &Value) -> 
         }
         "delete_page" => {
             let id = req(a, "id").map_err(to_err)?;
-            p.delete(project, id)?;
-            Ok(json!({"deleted": id}))
+            let (removed, failed) = delete_page_with_files(s, project, id)?;
+            let mut v = delete_json(removed, failed);
+            v["deleted"] = json!(id);
+            Ok(v)
         }
         "share_page" => {
             let id = req(a, "id").map_err(to_err)?;
@@ -641,6 +788,8 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/projects/{id}/pages/{page}/state", patch(patch_state_api))
         .route("/projects/{id}/pages/{page}/events", get(page_events_api))
         .route("/projects/{id}/pages/{page}/stream", get(stream_api))
+        .route("/projects/{id}/pages/{page}/attachments", post(upload_page_file).layer(axum::extract::DefaultBodyLimit::max(MAX_ATTACHMENT_UPLOAD)))
+        .route("/projects/{id}/pages/{page}/attachments/{att}", axum::routing::delete(delete_page_file))
 }
 
 #[cfg(test)]

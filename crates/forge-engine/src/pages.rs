@@ -4,7 +4,9 @@
 //! `page.json`, `v<N>.tsx` (all versions), `state.json`.
 
 use crate::events::{valid_event_type, Actor, ActorKind, Events, EventSource, EventSourceKind, ForgeEvent, Target};
+use crate::attachments::PageOwner;
 use crate::projects::{valid_name, ProjectStore};
+use crate::types::attachments::ChatFile;
 use crate::util::rate::RateLimiter;
 use crate::error::PageError;
 use anyhow::{bail, ensure, Context, Result};
@@ -22,6 +24,8 @@ pub const MAX_STATE_BYTES: usize = 1024 * 1024;
 pub const MAX_EVENT_DATA_BYTES: usize = 16 * 1024;
 pub const MAX_EVENTS_PER_MINUTE: usize = 30;
 pub const MAX_PAGES_PER_PROJECT: usize = 100;
+/// File uploads through one page per minute and user.
+pub const MAX_UPLOADS_PER_MINUTE: usize = 30;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageInfo {
@@ -39,6 +43,11 @@ impl PageInfo {
     /// Public path of the shared page, relative to the Forge root (no host/prefix).
     pub fn share_path(&self, project: &str) -> String {
         format!("p/{project}/{}/{}", self.id, self.share_secret)
+    }
+
+    /// The owner key page-uploaded files carry (id plus creation time).
+    pub fn owner(&self) -> PageOwner {
+        PageOwner { id: self.id.clone(), created_at: self.created_at }
     }
 }
 
@@ -76,12 +85,14 @@ pub struct Pages {
     /// Serializes writes (state patches, versions, deletes).
     write: Mutex<()>,
     rate: RateLimiter<(String, String, String)>,
+    /// Uploads through a page, per page and signed-in user.
+    upload_rate: RateLimiter<(String, String, String)>,
 }
 
 impl Pages {
     pub fn new(projects: Arc<ProjectStore>, events: Arc<Events>) -> Arc<Self> {
         let (tx, _) = broadcast::channel(256);
-        Arc::new(Pages { projects, events, tx, write: Mutex::new(()), rate: RateLimiter::new(Duration::from_secs(60)).gc_above(10_000) })
+        Arc::new(Pages { projects, events, tx, write: Mutex::new(()), rate: RateLimiter::new(Duration::from_secs(60)).gc_above(10_000), upload_rate: RateLimiter::new(Duration::from_secs(60)).gc_above(10_000) })
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<PageNotice> {
@@ -308,9 +319,35 @@ impl Pages {
         self.rate.hit((project.into(), page.into(), client.into()), MAX_EVENTS_PER_MINUTE, now)
     }
 
+    /// Remove files of pages that no longer exist (or whose id was reused) from a project.
+    pub fn sweep_orphan_files(&self, attachments: &crate::attachments::AttachmentStore, project: &str) -> usize {
+        let live: Vec<PageOwner> = self.list(project).iter().map(PageInfo::owner).collect();
+        attachments.sweep_orphans(project, &live)
+    }
+
+    /// Rate limit for uploads through a page: [`MAX_UPLOADS_PER_MINUTE`] per page and user.
+    pub fn upload_rate_ok(&self, project: &str, page: &str, user: &str) -> bool {
+        self.upload_rate.hit((project.into(), page.into(), user.into()), MAX_UPLOADS_PER_MINUTE, Instant::now())
+    }
+
     /// Publish an event from a page. `ty` gets the `page.` prefix when missing;
     /// `targets` (default: all of the page's) must be within the page's allowed targets.
     pub fn emit(&self, info: &PageInfo, project: &str, ty: &str, data: Value, targets: Option<Vec<Target>>, actor: Actor) -> Result<ForgeEvent> {
+        self.emit_with_files(info, project, ty, data, targets, actor, vec![])
+    }
+
+    /// [`Self::emit`] with the already validated files the event refers to.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_with_files(
+        &self,
+        info: &PageInfo,
+        project: &str,
+        ty: &str,
+        data: Value,
+        targets: Option<Vec<Target>>,
+        actor: Actor,
+        files: Vec<ChatFile>,
+    ) -> Result<ForgeEvent> {
         let ty = page_event_type(ty)?;
         ensure!(data.to_string().len() <= MAX_EVENT_DATA_BYTES, "event data is too large (max {} KB)", MAX_EVENT_DATA_BYTES / 1024);
         let targets = match targets {
@@ -322,7 +359,7 @@ impl Pages {
                 t
             }
         };
-        let mut ev = ForgeEvent::new(project, EventSource::new(EventSourceKind::Page, Some(info.id.clone())), &ty, data).with_actor(actor).with_targets(targets);
+        let mut ev = ForgeEvent::new(project, EventSource::new(EventSourceKind::Page, Some(info.id.clone())), &ty, data).with_actor(actor).with_targets(targets).with_files(files);
         if ev.id.trim().is_empty() {
             ev.id = uuid::Uuid::new_v4().to_string();
         }

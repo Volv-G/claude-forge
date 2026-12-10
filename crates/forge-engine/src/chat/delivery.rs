@@ -114,7 +114,7 @@ impl ChatManager {
                     self.projects().get(project).is_none_or(|p| p.archived_at.is_none()),
                     "the project is archived; restore it to deliver events to Prime"
                 );
-                Ok(self.deliver_prime(&chat, from.agent_text(&message.text), message.images, Some(from)))
+                Ok(self.deliver_prime(&chat, self.engine.event_text(from, &message.text), message.images, Some(from)))
             }
             Target::Worker { name, worktree } => self.deliver_to_worker(project, name, worktree.as_deref(), message, from),
         }

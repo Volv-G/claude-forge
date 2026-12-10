@@ -119,6 +119,8 @@ const ROUTES: &[Row] = &[
     ("PATCH", "/projects/{id}/pages/{page}/state", [401, 403, 404, 404]),
     ("GET", "/projects/{id}/pages/{page}/events", [401, 404, 404, 404]),
     ("GET", "/projects/{id}/pages/{page}/stream", [401, 404, 404, 404]),
+    ("POST", "/projects/{id}/pages/{page}/attachments", [401, 403, 404, 404]),
+    ("DELETE", "/projects/{id}/pages/{page}/attachments/{att}", [401, 403, 404, 404]),
     ("GET", "/knowledge/status", [401, 200, 200, 200]),
     ("GET", "/knowledge/global", [401, 200, 200, 200]),
     ("GET", "/knowledge/global/notes/{nid}", [401, 404, 404, 404]),

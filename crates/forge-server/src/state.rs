@@ -36,6 +36,10 @@ impl AppState {
         let pin_resolver = forge_engine::pin_resolve::PinResolver::with_pages(chat.clone(), pages.clone());
         let backlogs = forge_engine::backlog::BacklogManager::new(engine.clone());
         let grant_helper = Arc::new(crate::grants_api::GrantHelper::open(&engine.config().data_dir));
+        // Files of pages that no longer exist (a crash between the page delete and its file cleanup).
+        for project in engine.attachments().project_scopes() {
+            pages.sweep_orphan_files(engine.attachments(), &project);
+        }
         AppState { engine, auth, opts: Arc::new(opts), chat, pages, triggers, pin_resolver, overseer, backlogs, stream_counts: Default::default(), remotes: Default::default(), grant_helper }
     }
 }

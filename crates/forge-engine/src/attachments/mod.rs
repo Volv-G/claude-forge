@@ -43,10 +43,30 @@ pub struct Attachment {
     /// Set when a message or answer referring to it was accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<DateTime<Utc>>,
+    /// The interactive page this file was uploaded through (docs/design/page-uploads.md). Page
+    /// files are never referenced by chat messages or answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageOwner>,
+}
+
+/// A page incarnation: its id plus its creation time, so a new page that reuses an id never
+/// sees, counts or deletes the files of an older page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageOwner {
+    pub id: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl Attachment {
+    fn owned_by(&self, owner: &PageOwner) -> bool {
+        self.page.as_ref() == Some(owner)
+    }
 }
 
 #[derive(Debug)]
 pub enum AttachmentError {
+    /// A page file already delivered to an agent (deleting it needs `force`).
+    Sent,
     /// Refused by the type policy or a limit (the message is for the user).
     Refused(Refusal),
     NotFound,
@@ -59,6 +79,7 @@ impl std::fmt::Display for AttachmentError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AttachmentError::Refused(r) => write!(f, "{r}"),
+            AttachmentError::Sent => write!(f, "this file was already delivered to an agent; remove it from the page details"),
             AttachmentError::NotFound => write!(f, "attachment not found (it may have been deleted)"),
             AttachmentError::Invalid(m) => write!(f, "{m}"),
             AttachmentError::Io(e) => write!(f, "attachment storage failed: {e}"),
@@ -138,6 +159,20 @@ impl AttachmentStore {
     /// Store an upload after checking its type (extension and content) and the limits (per
     /// file, project total).
     pub fn save(&self, scope: &str, original_name: &str, bytes: &[u8], by: &str, limits: &AttachmentSettings) -> Result<Attachment> {
+        self.save_with(scope, None, original_name, bytes, by, limits)
+    }
+
+    /// [`Self::save`] for a file uploaded through an interactive page: the page's file count and
+    /// total size are checked too, under the same lock. Images are decoded once to prove them.
+    pub fn save_with(
+        &self,
+        scope: &str,
+        page: Option<&PageOwner>,
+        original_name: &str,
+        bytes: &[u8],
+        by: &str,
+        limits: &AttachmentSettings,
+    ) -> Result<Attachment> {
         let dir = self.need_dir(scope)?;
         let name = policy::clean_original_name(original_name);
         let stored = policy::safe_file_name(original_name);
@@ -147,11 +182,23 @@ impl AttachmentStore {
         if size > limits.max_file_bytes() {
             return Err(Refusal::TooLarge { name, limit_mb: limits.max_file_mb }.into());
         }
+        if kind == FileKind::Image {
+            policy::validate_image(&name, bytes)?;
+        }
         let _g = self.lock.lock().unwrap();
         let mut items = Self::read_index(&dir);
         let total: u64 = items.iter().map(|a| a.size).sum();
         if total + size > limits.max_project_bytes() {
             return Err(Refusal::ProjectFull { name, limit_mb: limits.max_project_mb }.into());
+        }
+        if let Some(owner) = page {
+            let (files, used) = items.iter().filter(|a| a.owned_by(owner)).fold((0u32, 0u64), |(n, b), a| (n + 1, b + a.size));
+            if files >= limits.max_files_per_page {
+                return Err(Refusal::PageFull { limit: limits.max_files_per_page }.into());
+            }
+            if used + size > limits.max_page_bytes() {
+                return Err(Refusal::PageTooLarge { limit_mb: limits.max_page_mb }.into());
+            }
         }
         let id = uuid::Uuid::new_v4().hyphenated().to_string();
         let folder = dir.join(&id);
@@ -173,6 +220,7 @@ impl AttachmentStore {
             uploaded_by: by.to_string(),
             uploaded_at: Utc::now(),
             sent_at: None,
+            page: page.cloned(),
         };
         items.push(a.clone());
         if let Err(e) = Self::write_index(&dir, &items) {
@@ -274,6 +322,9 @@ impl AttachmentStore {
                 return Err(AttachmentError::Invalid(format!("[{}] is attached twice", f.label)));
             }
             let a = items.iter().find(|a| a.id == f.id).ok_or_else(|| AttachmentError::Invalid(format!("[{}] was not uploaded (or was deleted)", f.label)))?;
+            if let Some(p) = &a.page {
+                return Err(AttachmentError::Invalid(format!("[{}] belongs to page `{}` and can only be sent from it", f.label, p.id)));
+            }
             out.push(ChatFile { label: f.label.clone(), id: a.id.clone(), name: a.name.clone(), size: a.size, media_type: a.media_type.clone() });
         }
         if out.iter().map(|f| f.size).sum::<u64>() > limits.max_message_bytes() {
@@ -308,6 +359,139 @@ impl AttachmentStore {
             })
             .collect();
         render::render_for_agent(&rendered)
+    }
+
+    /// The files a page incarnation owns, oldest first.
+    pub fn page_files(&self, scope: &str, owner: &PageOwner) -> Vec<Attachment> {
+        let Some(dir) = self.dir(scope) else { return vec![] };
+        let _g = self.lock.lock().unwrap();
+        Self::read_index(&dir).into_iter().filter(|a| a.owned_by(owner)).collect()
+    }
+
+    /// `(files, bytes)` a page incarnation holds.
+    pub fn page_usage(&self, scope: &str, owner: &PageOwner) -> (u32, u64) {
+        self.page_files(scope, owner).iter().fold((0, 0), |(n, b), a| (n + 1, b + a.size))
+    }
+
+    /// Delete one file a page owns. A file already delivered to an agent needs `force`.
+    pub fn delete_page_file(&self, scope: &str, owner: &PageOwner, id: &str, force: bool) -> Result<Attachment> {
+        let dir = self.need_dir(scope)?;
+        if !valid_id(id) {
+            return Err(AttachmentError::NotFound);
+        }
+        let _g = self.lock.lock().unwrap();
+        let mut items = Self::read_index(&dir);
+        let i = items.iter().position(|a| a.id == id && a.owned_by(owner)).ok_or(AttachmentError::NotFound)?;
+        if items[i].sent_at.is_some() && !force {
+            return Err(AttachmentError::Sent);
+        }
+        let folder = dir.join(id);
+        if folder.exists() {
+            remove_tree(&folder)?;
+        }
+        let gone = items.remove(i);
+        Self::write_index(&dir, &items)?;
+        tracing::info!(scope, id, "page attachment deleted");
+        Ok(gone)
+    }
+
+    /// Delete every file a page incarnation owns. Returns `(removed, failed)`; a file still held
+    /// open stays in the index and is removed by a later [`Self::sweep_orphans`].
+    pub fn delete_page_files(&self, scope: &str, owner: &PageOwner) -> (usize, usize) {
+        let Some(dir) = self.dir(scope) else { return (0, 0) };
+        let _g = self.lock.lock().unwrap();
+        let items = Self::read_index(&dir);
+        if !items.iter().any(|a| a.owned_by(owner)) {
+            return (0, 0);
+        }
+        let (removed, failed) = Self::remove_matching(&dir, items, |a| a.owned_by(owner));
+        (removed, failed)
+    }
+
+    /// Remove the files `pick` selects (folder and index entry); the ones that can't be removed
+    /// stay indexed. Caller holds the lock. Returns `(removed, failed)`.
+    fn remove_matching(dir: &Path, items: Vec<Attachment>, pick: impl Fn(&Attachment) -> bool) -> (usize, usize) {
+        let mut kept = Vec::new();
+        let (mut removed, mut failed) = (0, 0);
+        for a in items {
+            if !pick(&a) {
+                kept.push(a);
+                continue;
+            }
+            let folder = dir.join(&a.id);
+            if remove_tree(&folder).is_ok() || !folder.exists() {
+                removed += 1;
+            } else {
+                failed += 1;
+                kept.push(a);
+            }
+        }
+        if let Err(e) = Self::write_index(dir, &kept) {
+            tracing::warn!("couldn't update the attachment index: {e}");
+        }
+        (removed, failed)
+    }
+
+    /// The files an event of a page refers to: every id must be a uuid of this scope owned by
+    /// this page incarnation, listed once; labels `file-1…` are assigned in order and name, size
+    /// and type come from the index. Checks the per-message count and size.
+    pub fn validate_page_refs(&self, scope: &str, owner: &PageOwner, ids: &[String], limits: &AttachmentSettings) -> Result<Vec<ChatFile>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let dir = self.need_dir(scope)?;
+        if ids.len() > limits.max_files_per_message as usize {
+            return Err(Refusal::TooManyFiles { limit: limits.max_files_per_message }.into());
+        }
+        let items = {
+            let _g = self.lock.lock().unwrap();
+            Self::read_index(&dir)
+        };
+        let mut out: Vec<ChatFile> = Vec::new();
+        for (n, id) in ids.iter().enumerate() {
+            if !valid_id(id) {
+                return Err(AttachmentError::Invalid(format!("`{id}` is not a file id")));
+            }
+            if out.iter().any(|o| o.id == *id) {
+                return Err(AttachmentError::Invalid(format!("file `{id}` is attached twice")));
+            }
+            let a = items
+                .iter()
+                .find(|a| a.id == *id && a.owned_by(owner))
+                .ok_or_else(|| AttachmentError::Invalid(format!("file `{id}` was not uploaded through this page (or was deleted)")))?;
+            out.push(ChatFile { label: format!("file-{}", n + 1), id: a.id.clone(), name: a.name.clone(), size: a.size, media_type: a.media_type.clone() });
+        }
+        if out.iter().map(|f| f.size).sum::<u64>() > limits.max_message_bytes() {
+            return Err(Refusal::MessageTooLarge { limit_mb: limits.max_message_mb }.into());
+        }
+        Ok(out)
+    }
+
+    /// Remove page-owned files whose page incarnation isn't in `live` (the page is gone, or its
+    /// id was reused). Returns how many were removed.
+    pub fn sweep_orphans(&self, scope: &str, live: &[PageOwner]) -> usize {
+        let Some(dir) = self.dir(scope) else { return 0 };
+        let _g = self.lock.lock().unwrap();
+        let items = Self::read_index(&dir);
+        let is_orphan = |a: &Attachment| a.page.as_ref().is_some_and(|p| !live.contains(p));
+        if !items.iter().any(is_orphan) {
+            return 0;
+        }
+        Self::remove_matching(&dir, items, is_orphan).0
+    }
+
+    /// The projects that have an attachments folder (for the start-up sweeps).
+    pub fn project_scopes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(self.data_dir.join("projects")) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if valid_scope(&name) && e.path().join("attachments").is_dir() {
+                    out.push(name);
+                }
+            }
+        }
+        out
     }
 
     /// Delete uploads never sent and older than `older_than` (a tab closed before sending).

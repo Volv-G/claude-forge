@@ -39,6 +39,7 @@ pub(crate) fn attachment_error(e: AttachmentError) -> ApiError {
     match &e {
         AttachmentError::Refused(r) if r.is_size() => err(StatusCode::PAYLOAD_TOO_LARGE, e.to_string()),
         AttachmentError::Refused(_) => err(StatusCode::UNSUPPORTED_MEDIA_TYPE, e.to_string()),
+        AttachmentError::Sent => err(StatusCode::CONFLICT, e.to_string()),
         AttachmentError::NotFound => err(StatusCode::NOT_FOUND, e.to_string()),
         AttachmentError::Invalid(_) => err(StatusCode::BAD_REQUEST, e.to_string()),
         AttachmentError::Io(_) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -65,24 +66,26 @@ fn item_json(scope: &str, a: &Attachment) -> Value {
 pub(crate) struct UploadQuery {
     /// The original file name (its extension decides the type, together with the content).
     #[serde(default)]
-    name: Option<String>,
+    pub(crate) name: Option<String>,
 }
 
-async fn upload(
+/// Store an upload (of a chat, an answer or, with `page`, an interactive page).
+pub(crate) async fn store_upload(
     s: &AppState,
     p: &Principal,
     (scope, limits, archived): (String, AttachmentSettings, bool),
+    page: Option<forge_engine::attachments::PageOwner>,
     q: UploadQuery,
     body: Bytes,
-) -> ApiResult<(StatusCode, Json<Value>)> {
+) -> ApiResult<Attachment> {
     if archived {
         return Err(err(StatusCode::CONFLICT, "the project is archived"));
     }
     let name = q.name.filter(|n| !n.trim().is_empty()).ok_or_else(|| err(StatusCode::BAD_REQUEST, "missing `name` (the file name)"))?;
     let (e, by, sc) = (s.engine.clone(), p.username.clone(), scope.clone());
-    let saved = s.blocking(move || e.attachments().save(&sc, &name, &body, &by, &limits)).await?;
+    let saved = s.blocking(move || e.attachments().save_with(&sc, page.as_ref(), &name, &body, &by, &limits)).await?;
     match saved {
-        Ok(a) => Ok((StatusCode::CREATED, Json(item_json(&scope, &a)))),
+        Ok(a) => Ok(a),
         Err(e) => {
             if let AttachmentError::Refused(r) = &e {
                 tracing::info!(scope, "attachment refused: {:?}", std::mem::discriminant(r));
@@ -90,6 +93,12 @@ async fn upload(
             Err(attachment_error(e))
         }
     }
+}
+
+async fn upload(s: &AppState, p: &Principal, ctx: (String, AttachmentSettings, bool), q: UploadQuery, body: Bytes) -> ApiResult<(StatusCode, Json<Value>)> {
+    let scope = ctx.0.clone();
+    let a = store_upload(s, p, ctx, None, q, body).await?;
+    Ok((StatusCode::CREATED, Json(item_json(&scope, &a))))
 }
 
 async fn list(s: &AppState, (scope, limits, _): (String, AttachmentSettings, bool)) -> ApiResult<Json<Value>> {

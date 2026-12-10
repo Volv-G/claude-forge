@@ -462,6 +462,14 @@ impl Engine {
 
     // -- ask a human -------------------------------------------------------
 
+    /// What an agent receives for an event: the header, the text and the data, plus the files a
+    /// page event carries (paths, excerpts, framed as untrusted data like chat attachments).
+    pub fn event_text(&self, ev: &crate::events::ForgeEvent, text: &str) -> String {
+        let mut s = ev.agent_text(text);
+        s.push_str(&self.inner.attachments.render_for_agent(&ev.project, &ev.files));
+        s
+    }
+
     /// File attachments of chat messages and answers.
     pub fn attachments(&self) -> &Arc<crate::attachments::AttachmentStore> {
         &self.inner.attachments

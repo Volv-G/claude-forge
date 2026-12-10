@@ -274,7 +274,7 @@ pub(crate) struct ProjectPatchBody {
     /// Human review policy: `always`, `until_waived`, `never`; empty or `inherit` clears it.
     #[serde(default)]
     human_review: Option<String>,
-    /// Attachment limits and type lists `{max_file_mb?, max_message_mb?, max_files_per_message?, max_project_mb?, allow?, deny?}` (admin only).
+    /// Attachment limits and type lists `{max_file_mb?, max_message_mb?, max_files_per_message?, max_project_mb?, max_files_per_page?, max_page_mb?, allow?, deny?}` (admin only).
     #[serde(default)]
     attachments: Option<forge_engine::attachments::AttachmentSettingsPatch>,
 }
