@@ -115,9 +115,7 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
     }
   };
   const removeFile = async (a: { id: string; name: string; sent: boolean }) => {
-    const warn = a.sent ? "
-
-An agent already received this file; its copy in old events will show as deleted." : "";
+    const warn = a.sent ? "\n\nAn agent already received this file; its copy in old events will show as deleted." : "";
     if (!confirm(`Remove “${a.name}” from this page?${warn}`)) return;
     try {
       await api.deletePageAttachment(projectId, pageId, a.id, true);

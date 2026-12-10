@@ -31,10 +31,10 @@ export interface PageSummary {
 export interface PageDetail extends PageSummary {
   source: string;
   state: unknown;
-  versions: { version: number; bytes: number; modified: string   /** Files uploaded through the page and what it may still upload; operator+ only. */
+  versions: { version: number; bytes: number; modified: string | null }[];
+  /** Files uploaded through the page and what it may still upload; operator+ only. */
   attachments?: PageAttachment[];
   attachment_limits?: PageLimits;
-| null }[];
 }
 
 /** A file uploaded through a page, as the page details list it (never a path). */

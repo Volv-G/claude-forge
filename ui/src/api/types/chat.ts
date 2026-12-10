@@ -33,6 +33,8 @@ export interface AttachmentItem {
   uploaded_by: string;
   uploaded_at: string;
   sent_at?: string;
+  /** The interactive page it was uploaded through (page files are never sent from a chat). */
+  page?: { id: string; created_at: string };
   /** Relative download URL (`api/...`). */
   url: string;
 }
