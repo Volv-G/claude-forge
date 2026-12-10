@@ -408,21 +408,36 @@ GET    /api/projects/{id}/attachments/{att}  -> the file as `application/octet-s
           and PDF (`application/pdf`, `default-src 'none'`); 400 for other kinds. 404 for a file of
           another project, a deleted one or an id that isn't a uuid.
 DELETE /api/projects/{id}/attachments/{att} -> { ok, id }
+POST   /api/projects/{id}/pages/{page}/attachments?name=<file name>   body: the raw bytes (operator)
+          -> 201 { file: { id, name, size, media_type, kind, uploaded_by, uploaded_at, sent }, limits }; the
+          file belongs to the page (id + creation time) and counts in its quota (`max_files_per_page`,
+          `max_page_mb`) and the project's; 404 unknown project or page, 409 archived, 413 sizes and quotas,
+          415 types and unreadable images, 429 over 30 uploads per minute per page and user
+DELETE /api/projects/{id}/pages/{page}/attachments/{att}[?force=1] -> { ok, limits } (operator; 404 for a file
+          the page doesn't own, 409 for one already delivered to an agent unless `force=1`)
 POST/GET /api/overseer/attachments, GET/DELETE /api/overseer/attachments/{att}   the same for the overseer
 ```
 
 Types (built in): text (txt md csv tsv json jsonl yaml xml html log ini toml cfg conf, source code by
 extension incl. js/mjs, and files without an extension: valid UTF-8 or UTF-16 with a BOM, no NUL), pdf
 (`%PDF-` in the first KB), office (docx xlsx pptx odt ods odp: zip header), zip (stored, never extracted),
-images (png jpg gif webp, sniffed). Always refused unless the project allows them: exe dll sys drv msi msp
+images (png jpg gif webp: sniffed, then fully decoded on the server, at most 16384 px per side; 415 "it isn't a readable PNG image" when that fails). Always refused unless the project allows them: exe dll sys drv msi msp
 msix appx appxbundle bat cmd com scr pif cpl ps1 psm1 psd1 vbs vbe jse wsf wsh hta lnk url reg jar inf scf
 gadget application msc. Precedence: the project's `deny`, then its `allow` (no content check for a type only
 the project allows), then the built-in deny list, then the built-in kinds.
 
 `Project.attachments` (`AttachmentSettings`, omitted while default) = `{ max_file_mb: 25 (1..=100),
-max_message_mb: 50 (1..=500), max_files_per_message: 10 (1..=50), max_project_mb: 1024 (1..=100000),
+max_message_mb: 50 (1..=500), max_files_per_message: 10 (1..=50), max_project_mb: 1024 (1..=100000), max_files_per_page: 50 (1..=500), max_page_mb: 200 (1..=5000),
 allow?: string[], deny?: string[] }` (extensions without the dot, at most 100 each). Change it with
 `PATCH /api/projects/{id} {attachments: {...}}` (only the given fields change; admin only, 403 otherwise).
+
+`limits` (`AttachmentLimits`, in the page routes and the page detail) = `{ max_file_bytes, max_files_per_message,
+max_message_bytes, remaining_files, remaining_bytes }`: what the page may still upload (the smaller of its own quota
+and the project's). Page events (`POST /p/{project}/{page}/{secret}/events`) take `files?: string[]`, ids of files of
+this page (400 for any other id, 413 above `max_files_per_message`/`max_message_bytes`); the page detail
+(`GET …/pages/{page}`) lists `attachments` and `attachment_limits` for operators; MCP `get_page` lists the
+`attachments` without paths. Deleting a page (REST and MCP) deletes its files: `{ok, removed_files, warning?}`. Chat
+messages and answers refuse page files. See [pages.md](pages.md).
 
 Agents get each file as its local path plus a short description, and for small text files an excerpt
 (at most 4 KB or 80 lines per file, 12 KB per message), in an `<attached-files>` block that frames

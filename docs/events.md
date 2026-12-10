@@ -33,6 +33,10 @@ this contract; neither needs changes to the types below.
 * `cause` (optional `{"trigger": "<id>", "depth": n}`): set on events produced by runs/turns a trigger
   started (`run.*`, `trigger.fired`, Prime's `emit_event` during a trigger-started turn). The loop guard of the
   trigger system uses it, see [triggers.md](triggers.md#loop-guard).
+* `files` (page events only; omitted when empty): the files the event refers to, as `ChatFile` snapshots
+  `{label: "file-1", id, name, size, media_type}` of files uploaded through the page (docs/pages.md, "File and
+  image uploads"). Agents get them as an `<attached-files>` block (local path, excerpt, untrusted-data framing)
+  after the event text; a file deleted since renders as deleted. Events written before the field existed still load.
 * Rust: `forge_engine::events::{ForgeEvent, EventSource, EventSourceKind, Actor,
   ActorKind, Target}`. `ForgeEvent::new(project, source, type, data)` assigns id
   and ts; `.with_actor(..)`, `.with_targets(..)`. When deserializing, `id` may be
@@ -101,6 +105,9 @@ existing runtime type; `text` is extra text, to which the event is added:
 [event <type> from <source kind>[/<source id>] [by <actor name> (<actor kind>)]] <text>
 <compact JSON of data, clipped to ~4 KB>
 ```
+
+When the event carries `files`, the same `<attached-files>` block as for chat attachments follows the text and data
+(`Engine::event_text`, used for Prime, worker targets and triggers).
 
 `DeliveryOutcome` (serialized `{"outcome": "started"|"steered"|"queued"|"unsupported", "reason"?}`):
 

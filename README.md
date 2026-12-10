@@ -112,8 +112,8 @@ chips; Forge stores them per project under its data directory (never in the
 repository or workspace), and the agent gets each file's local path, type, size
 and, for small text files, an excerpt, framed as untrusted data. Executables and
 scripts (exe, msi, bat, ps1, ...) are refused unless an admin allows the type;
-files are checked by extension and content, within per-file (25 MB), per-message
-and per-project limits. The project panel lists them with download, preview and
+files are checked by extension and content (images are also decoded), within per-file
+(25 MB), per-message and per-project limits. The project panel lists them with download, preview and
 delete; deleting the project deletes them
 ([docs/projects-api.md](docs/projects-api.md#file-attachments)).
 
@@ -348,6 +348,10 @@ Agents publish small React pages (TSX that imports only `react` and `forge`)
 with a secret share link that works without a Forge account. Page events (a
 button, an answer) go back to an agent; agents update the shared state, and the
 page changes live. Pages are versioned and can be rolled back.
+Pages can take files and images too: `<AttachBox>` (paste, drop, attach) hands them to
+Forge, which uploads them for the signed-in user into the same attachments store
+and gives the agent their local paths in the page event (the share-link view has
+the control disabled; deleting a page deletes its files).
 
 ```tsx
 import { useForgeState, Button } from "forge";

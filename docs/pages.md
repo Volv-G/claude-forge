@@ -50,9 +50,10 @@ Runtime API (`forge`):
 
 * `useForgeState(path?, default?)`: value at a dotted path of the shared state
   (`""` = everything); re-renders on change.
-* `emit(type, data?, { targets? })`: sends an event. The type is prefixed `page.`
+* `emit(type, data?, { targets?, files? })`: sends an event. The type is prefixed `page.`
   when missing and validated like every event type; `data` ≤ 16 KB; `targets`
-  must be within the page's allowed targets (default: all of them). Resolves to
+  must be within the page's allowed targets (default: all of them); `files` are the
+  uploaded files (or their ids) the event refers to (at most 10). Resolves to
   the **event id** (a truthy string) or `false` when it could not be sent.
 * `<Ask id prompt placeholder? multiline? />`: text box + Send; emits
   `page.question` `{id, text}` and shows `state.answers[id]` when an agent sets it.
@@ -60,6 +61,12 @@ Runtime API (`forge`):
   thinking…").
 * `<Button event data? targets?>`: emits on click and shows the event's status
   (sending… / sent / working / done) next to the button while it is in flight.
+* `<AttachBox event? data? placeholder? accept? multiple? targets? onSent? onChange? />`: a textarea that takes **pasted
+  and dropped files**, with an Attach button, thumbnails or file chips (each with ✕) and Send. Send emits `event`
+  with `{...data, text}` and the file ids, then clears the box; without `event` it only reports `{text, files}`
+  through `onChange`. See [File and image uploads](#file-and-image-uploads).
+* `useAttachments({accept?, multiple?})`, `attach({accept?, multiple?})`, `attachData(blob, name?)`,
+  `removeAttachment(id)`: the building blocks below.
 * The runtime also reports compile errors and uncaught runtime errors as
   `page.error` `{kind: "compile"|"runtime", message, version, stack}` to the page's
   targets (once per distinct error); agents read them with `page_events`.
@@ -85,6 +92,80 @@ numeric segments index arrays; `""` is the root.
 
 Same implementation in Rust (`pages::apply_ops`) and the runtime
 (`ui/src/pages-runtime/patch.ts`); both are unit-tested with the same cases.
+
+## File and image uploads
+
+A page can take files (a CV, a screenshot of a bug) and hand them to its target agents. Design:
+[design/page-uploads.md](design/page-uploads.md). The sandbox stays closed (no session, no network beyond the
+page's own link), so the page never uploads anything itself:
+
+1. The page reads the files in its own document (a file input, paste or drop) and posts them to the **Forge UI
+   that framed it** in a narrow message `{forge: "page-host", v: 1, type: "attach", req, files: [{blob, name}]}`.
+2. The Forge UI checks the message (it must come from that iframe and from the opaque origin `"null"`; exact
+   shape; file count, size and what the page may still upload) and **uploads through the signed-in user's
+   session** to `POST /api/projects/{id}/pages/{page}/attachments` (the project's attachments store, the same
+   type policy, limits and safe names as chat attachments).
+3. It answers the page with an opaque **id**, name, type, size and, for images, a small JPEG **thumbnail**
+   (`data:` URL). The page never gets a path or the stored bytes back.
+4. The page puts the ids into the events it sends (`emit(type, data, {files})` or `<AttachBox>`). The event
+   carries a snapshot of the files, like a chat message, and **agents receive them as `[file-N]` with a local
+   path** in the same `<attached-files>` block as chat attachments: framed as untrusted data, not instructions
+   (small text files get an excerpt). Prime, workers and pipeline agents of the project can read the folder.
+
+```tsx
+import { AttachBox } from "forge";
+export default function Page() {
+  return <AttachBox event="submit" data={{ topic: "bug report" }} placeholder="Describe the bug, paste a screenshot" />;
+}
+```
+
+API (`forge`): `attach({accept?, multiple?}) → Promise<PageFile[]>` opens the picker inside the page and uploads
+the choice; `attachData(blob, name?) → Promise<PageFile>` for the page's own drop or paste handling;
+`removeAttachment(id)`; `useAttachments(opts?)` → `{files, add(blobs), pick(opts?), remove(id), clear(), busy, error,
+enabled, reason, remaining: {files, bytes}}`; `PageFile = {id, name, size, media_type, kind, thumb?}`. Upload
+functions reject with the refusal message (type, size, quota, rate, unreadable image). Don't put thumbnails
+into event data or state (events are limited to 16 KB).
+
+**Who can upload.** Uploads need a signed-in user with the **operator** role, the role pages need for interaction;
+the route requires it and the in-Forge iframe only renders for operators. A page opened through its share link
+(top-level, no parent) has uploads **disabled**: `AttachBox` greys out Attach and shows "Attaching files needs
+Forge: open this page in Forge while signed in." (`useAttachments` returns `enabled: false` with that `reason`).
+The same applies to a page embedded somewhere that doesn't answer the host handshake within 3 s. Guests with
+the share link can still send events, but only with ids a signed-in user uploaded into this very page.
+This widens what operators can do: through a page that targets Prime or workers, **any operator can put files in
+front of those agents**, where chat attachments need the Prime role (admin by default). They arrive with the same
+untrusted-data framing as any text an operator sends through page events. Downloading stays at the Prime role.
+
+**Limits.** The project's attachment limits apply (25 MB per file, 10 files and 50 MB per event, 1 GB per project,
+type allow/deny lists, extension and content checks, no executables or scripts), plus per page
+`max_files_per_page` (50) and `max_page_mb` (200), both set in the project's attachments settings. Images are
+**decoded on the server** (PNG, JPEG, GIF, WebP; at most 16384 px per side): a file that only claims to be an image
+is refused, and the original bytes are kept unchanged. Uploads are rate limited to 30 per minute per page and user.
+`POST` answers `201 {file, limits}`, `413` for sizes and quotas, `415` for types and unreadable images, `429`
+for the rate.
+
+**Removing.** A page may remove only the files it uploaded since it was opened (its current load) and that no agent
+has received yet; anything else (earlier loads, files other users uploaded, sent files) is refused. The page
+details drawer lists the page's files (name, size, uploaded by, sent / not sent yet, room left) and an operator
+can remove any file there, with a confirmation (`DELETE …/attachments/{att}?force=1`); old events then show it as
+deleted.
+
+**Lifecycle.** Every file records the page that took it (id and creation time), so a new page that reuses an id never
+sees an older page's files. Files no event referenced are deleted after 24 h. **Deleting a page deletes its files**
+(the REST and MCP delete report `removed_files`, and a `warning` when a file is still held open and will go with
+the next sweep: on page create and at start). Chat messages and answers can't reference page files, and nothing
+else references them, so nothing is "also referenced elsewhere". Renaming keeps the files.
+
+**Known limit.** A page can navigate its own frame to another document, which inherits the sandbox and could
+send the same messages. It can only upload what the signed-in user's page gave it, into this page's quota, and
+remove only unsent files of its load.
+
+**Protocol** (`util/pageHost.ts` on the Forge side, `pages-runtime/host.ts` in the page): page → host `hello`,
+`attach {req, files}` (1–10 files, names ≤ 255 chars), `remove {req, id}`, sent to the Forge origin; host → page
+(`postMessage(..., "*")`, the page checks `ev.source === window.parent` and the Forge origin) `caps {upload:
+{enabled, reason?, max_file_bytes, max_files_per_message, max_message_bytes, remaining_files, remaining_bytes}}`
+(on `hello`, on every iframe load and after every upload or remove), `attached {req, results}`, `removed {req, ok,
+error?}`. Requests time out after 120 s.
 
 ## Serving and security
 
@@ -114,7 +195,7 @@ Page code is agent-written and untrusted.
   | `GET …/{secret}/source` | `{id, title, version, targets, source}` |
   | `GET …/{secret}/state` | the shared state |
   | `GET …/{secret}/stream` | SSE: `hello {version}`, `state` (full state), `source {version, title}`, `revoked` (stream ends), plus the activity events below |
-  | `POST …/{secret}/events` | `{type, data?, targets?}` → `202 {ok, id}` |
+  | `POST …/{secret}/events` | `{type, data?, targets?, files?}` → `202 {ok, id}`; `files` are ids of files uploaded through this page (`400` for any other id) |
 
 * Limits: event data 16 KB (request body 64 KB), **30 events per minute per page
   and client IP** (`429`), state 1 MB, source 256 KB.
@@ -159,7 +240,7 @@ the top bar (Projects / Runs), the breadcrumb `<Project> › Pages › <title>` 
 the page header with the activity indicators; the page itself fills the rest of
 the viewport in the sandboxed iframe (no double scrollbars). The **details
 drawer** (toggle in the header: share link with copy / open / regenerate,
-version history with view / roll back, live events, shared state) is open beside
+version history with view / roll back, **attachments** (files uploaded through the page, sent or not, room left, download for the Prime role, remove with confirmation), live events, shared state) is open beside
 the page on desktop (the choice is remembered) and closed on phones, where it
 slides over the page.
 
@@ -199,7 +280,7 @@ GET    /pages                              -> { pages: PageSummary[] }
 POST   /pages {id,title,source,targets?}   -> PageDetail            (operator)
 GET    /pages/{page}                       -> PageDetail (source, state, versions)
 PATCH  /pages/{page} {title}               -> PageDetail            (operator; title only, 1-120 chars; id and share link stay)
-DELETE /pages/{page}                                                (operator)
+DELETE /pages/{page}                          -> {ok, removed_files, warning?}  (operator; deletes the page's files too)
 PUT    /pages/{page}/source {source,title?} -> PageDetail           (operator)
 GET    /pages/{page}/versions/{n}          -> { version, source }
 POST   /pages/{page}/rollback {version}    -> PageDetail            (operator)
@@ -207,9 +288,11 @@ POST   /pages/{page}/share/regenerate      -> PageDetail            (operator)
 PATCH  /pages/{page}/state {ops}           -> new state             (operator)
 GET    /pages/{page}/events                -> { events }  recent page events
 GET    /pages/{page}/stream                (SSE: state, source, share, event, revoked)
+POST   /pages/{page}/attachments?name=…  -> 201 {file, limits}   (operator; raw body; see File and image uploads)
+DELETE /pages/{page}/attachments/{att}[?force=1] -> {ok, limits}    (operator; a file an agent received needs force)
 ```
 
-`PageSummary` = `{ id, title, current_version, targets, created_by, created_at, updated_at, share_path, last_event }`.
+`PageSummary` = `{ id, title, current_version, targets, created_by, created_at, updated_at, share_path, last_event }`. `PageDetail` adds `source`, `state`, `versions` and, for operators (they are stripped below, with `share_path`), `attachments: [{id, name, size, media_type, kind, uploaded_by, uploaded_at, sent}]` and `attachment_limits: {max_file_bytes, max_files_per_message, max_message_bytes, remaining_files, remaining_bytes}`.
 
 ## Limits of this version
 

@@ -348,6 +348,13 @@ caps. `forge-server/pages_api.rs` serves them publicly under `/p/{project}/{page
 (sandboxed by CSP; `page.html` is the shell) and to the UI/MCP under
 `/api/projects/{id}/pages`. Page events go onto the event bus. The in-browser
 runtime is `ui/src/pages-runtime` (built by `vite.pages.config.ts`).
+File uploads (docs/design/page-uploads.md): the sandboxed page can't upload, so the runtime (`pages-runtime/host.ts`)
+posts the picked, pasted or dropped files to the Forge UI that frames it; `util/pageHost.ts` validates the message
+(source, opaque origin, shape, limits), `state/usePageHost.ts` uploads through the user's session to
+`POST /api/projects/{id}/pages/{page}/attachments` and answers with an opaque id and a thumbnail. Files are stored in
+the project's `attachments/` store owned by the page (`PageOwner`: id + creation time; quotas, orphan sweeps, deleted
+with the page); page events carry them as `ForgeEvent.files`, and `Engine::event_text` renders the `<attached-files>`
+block for Prime, workers and triggers. Images are decoded (`image` crate) before they are stored.
 See [docs/pages.md](docs/pages.md).
 
 ### Pins
