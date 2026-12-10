@@ -4,6 +4,7 @@ import { Icon } from "../Icon";
 import { useState } from "react";
 import { fmtRelative } from "../../util/format";
 import { projectListSections } from "../../util/projectList";
+import { ProjectStateBadge } from "../ProjectStateBadge";
 import { QuestionChip } from "../ui/QuestionChip";
 import type { ProjectSummary } from "../../api/types";
 
@@ -42,6 +43,21 @@ export function ProjectList({
           </span>
         )}
         <div className="spacer" />
+        {!p.archived_at && (
+          <ProjectStateBadge
+            projectId={p.id}
+            activity={{
+              lastTurn: p.last_turn,
+              openQuestions: p.open_questions,
+              paused: !!p.paused_at,
+              activeRuns: p.active_runs,
+              busyWorkers: p.busy_workers,
+              primeBusy: p.prime_busy,
+              lastRunStatus: p.last_run_status,
+              lastRunAt: p.last_run_at,
+            }}
+          />
+        )}
         <QuestionChip project={p.id} count={p.open_questions ?? 0} onOpen={() => onSelect(p.id)} />
         {p.active_runs > 0 && <span className="tag st-running">{p.active_runs} running</span>}
       </div>

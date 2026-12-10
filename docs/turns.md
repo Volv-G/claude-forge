@@ -161,3 +161,19 @@ losing the conversation. It is UI/REST only: Prime has no MCP tool for compactin
   "Context compacted ... Result: ...".
 - `ChatStatus.context_tokens` is the input (incl. cache) of the last model call of the latest turn, an approximation of the
   context size (unknown after a restart, a reset or a compaction); `compacting` is true while the compact turn runs.
+
+## The project state badge
+
+The badge next to a project (overseer card, project list, project chat header) shows what the whole project is doing, not
+only Prime's last `end_turn`. `ui/src/util/projectState.ts` (`projectState()`) maps it, first match wins:
+
+1. **waiting for you**: an open question for the user, or Prime ended `waiting_for_human`.
+2. **paused**: the project is paused, or its turn waits for a usage hold (`held_until`, project chat header).
+3. **working** / **running N**: a run, a busy worker or a Prime turn is active (also when Prime ended `waiting_for_run`).
+4. **blocked**: Prime ended `blocked`.
+5. **failed**: the newest run failed (or was denied) and no Prime turn ended after it was created.
+6. otherwise Prime's own last turn (`done`, `waiting for run`, ...).
+
+The inputs come from `GET /api/projects` and the overseer cards (`/api/overseer`): `open_questions`, `active_runs`,
+`busy_workers` (busy worker instances), `last_run_status` and `last_run_at` (the newest run), `paused`/`paused_at`, and
+`last_turn` (the project list; the cards have it under `prime`). The project chat header derives them from its own stream.

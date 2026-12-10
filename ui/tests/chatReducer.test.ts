@@ -76,6 +76,8 @@ test("connection and reset", () => {
 
 test("projectTarget maps a project", () => {
   const t = projectTarget({ id: "p", name: "P", status: "focused", archived_at: "x", paused_at: undefined });
-  assert.deepEqual(t, { id: "p", name: "P", kind: "project", archived: true, paused: false, who: "Prime", statusLine: "focused" });
+  assert.deepEqual(t, { id: "p", name: "P", kind: "project", archived: true, paused: false, who: "Prime", statusLine: "focused", busyWorkers: 0 });
   assert.equal(projectTarget({ id: "p", name: "P" }).archived, false);
+  const w = { instances: { a: { busy: true }, b: { busy: false } } } as never;
+  assert.equal(projectTarget({ id: "p", name: "P", workers: { x: w } }).busyWorkers, 1);
 });

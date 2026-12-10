@@ -66,6 +66,14 @@ export interface ProjectSummary {
   /** Open questions the user should answer (not those the overseer still triages). Absent from older servers. */
   open_questions?: number;
   prime_busy: boolean;
+  /** Prime's latest end_turn status. Absent from older servers. */
+  last_turn?: import("./runs").TurnStatus | null;
+  /** Workers busy now. Absent from older servers. */
+  busy_workers?: number;
+  /** Status of the newest run (`failed` also covers denied). Absent from older servers or without runs. */
+  last_run_status?: string | null;
+  /** Creation time of the newest run. */
+  last_run_at?: string | null;
   last_activity?: string;
   archived_at?: string;
   paused_at?: string;

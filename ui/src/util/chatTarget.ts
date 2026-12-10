@@ -12,8 +12,11 @@ export interface ChatTarget {
   who: string;
   /** Prime's status line of the project (shown in the header); none for the overseer. */
   statusLine?: string;
+  /** Workers busy now (projects only). */
+  busyWorkers?: number;
 }
 
-export function projectTarget(p: Pick<Project, "id" | "name" | "archived_at" | "paused_at" | "status">): ChatTarget {
-  return { id: p.id, name: p.name, kind: "project", archived: !!p.archived_at, paused: !!p.paused_at, who: "Prime", statusLine: p.status };
+export function projectTarget(p: Pick<Project, "id" | "name" | "archived_at" | "paused_at" | "status"> & Partial<Pick<Project, "workers">>): ChatTarget {
+  const busyWorkers = Object.values(p.workers ?? {}).reduce((n, w) => n + Object.values(w.instances ?? {}).filter((i) => i.busy).length, 0);
+  return { id: p.id, name: p.name, kind: "project", archived: !!p.archived_at, paused: !!p.paused_at, who: "Prime", statusLine: p.status, busyWorkers };
 }

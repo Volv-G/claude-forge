@@ -405,7 +405,7 @@ One agent above all projects, with its own chat and pins. It receives compact
 events from every project (runs finished or failed, questions, pauses), can
 look into any project, message its Prime, pause and resume projects, and
 triages questions: it answers what it can and passes the rest on to you with a
-note. A project with open questions waiting for you (not those the overseer still triages) shows a **"2 questions"** chip in the project list and on its overseer card; clicking it opens the questions. A count on **Projects** (top bar and the overseer page) shows how many projects are working right now. Next to every project name (card, list, chat header) a small menu copies the name or id, or quotes `[project name id:…]` into the visible chat input (copied with a toast when none is visible).
+note. A project with open questions waiting for you (not those the overseer still triages) shows a **"2 questions"** chip in the project list and on its overseer card; clicking it opens the questions. The state badge next to a project reflects the whole project (waiting for you, paused, working / running N, blocked, failed, then done), not only Prime's last turn: see docs/turns.md. A count on **Projects** (top bar and the overseer page) shows how many projects are working right now. Next to every project name (card, list, chat header) a small menu copies the name or id, or quotes `[project name id:…]` into the visible chat input (copied with a toast when none is visible).
 
 > Anything that needs me today?
 

@@ -14,6 +14,9 @@ export interface OverseerCard {
   status?: string;
   prime: { state: "idle" | "working" | "queued"; busy: boolean; queued: number; model?: string; effort?: string; can_edit: boolean; last_error?: string; last_turn?: TurnStatus };
   active_runs: number;
+  busy_workers?: number;
+  last_run_status?: string | null;
+  last_run_at?: string | null;
   /** Open questions the user can see. */
   open_questions: number;
   escalated_questions: number;

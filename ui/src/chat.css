@@ -1311,6 +1311,9 @@ a.tag.turn-chip {
   border-color: #c98a1b;
   color: #c98a1b;
 }
+.tag.turn-off {
+  color: var(--muted, #8a8f98);
+}
 .tag.turn-err {
   border-color: var(--c-failed, #c0453b);
   color: var(--c-failed, #c0453b);

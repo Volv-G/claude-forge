@@ -4,6 +4,8 @@ import { Icon } from "../Icon";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { OVERSEER_ID, api } from "../../api/client";
 import { TurnChip } from "../TurnChip";
+import { ProjectStateBadge } from "../ProjectStateBadge";
+import { latestRunAt, latestRunStatus } from "../../util/projectState";
 import type { ChatState } from "../../state/chatState";
 import { useAction } from "../../state/useAction";
 import { useAuth } from "../../state/auth";
@@ -120,7 +122,23 @@ export function ChatPanel({ target, chat, switcher, focusMsg = null }: { target:
           <>
             {!isOverseer && <ProjectRefMenu name={target.name} id={target.id} />}
             {archived && <span className="tag">archived</span>}
-            {!status?.busy && <TurnChip turn={status?.last_turn} projectId={isOverseer ? undefined : target.id} />}
+            {isOverseer ? (
+              !status?.busy && <TurnChip turn={status?.last_turn} />
+            ) : (
+              <ProjectStateBadge
+                projectId={target.id}
+                activity={{
+                  lastTurn: status?.last_turn,
+                  openQuestions: chat.questions.filter((q) => q.status === "open" && q.triage !== "overseer").length,
+                  paused: target.paused || !!status?.held_until,
+                  busyWorkers: target.busyWorkers,
+                  activeRuns: Object.values(chat.runs).filter((r) => r.status === "running").length,
+                  primeBusy: status?.busy,
+                  lastRunStatus: latestRunStatus(Object.values(chat.runs)),
+                  lastRunAt: latestRunAt(Object.values(chat.runs)),
+                }}
+              />
+            )}
             {target.paused && <span className="tag st-paused" title="Paused: no new Prime turns or runs; messages queue">paused</span>}
             {chatHeldText(status?.held_until) && (
               <span className="tag tag-usage" title="The turn waits for the Claude usage limit to reset; your messages are kept">

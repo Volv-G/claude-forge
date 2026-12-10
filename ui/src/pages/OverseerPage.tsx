@@ -10,7 +10,7 @@ import { OVERSEER_ID, api } from "../api/client";
 import type { OverseerCard } from "../api/types";
 import { ChatPanel } from "../components/chat/ChatPanel";
 import type { ChatTarget } from "../util/chatTarget";
-import { TurnChip } from "../components/TurnChip";
+import { ProjectStateBadge } from "../components/ProjectStateBadge";
 import { NewProjectModal } from "../components/project/NewProjectModal";
 import { useAuth } from "../state/auth";
 import { useOverseerStream } from "../state/overseerState";
@@ -143,7 +143,21 @@ function ProjectCard({ card, now, onError }: { card: OverseerCard; now: number; 
             {card.prime.state === "working" ? "Prime working" : `${card.prime.queued} queued`}
           </span>
         )}
-        {!card.archived && card.prime.state === "idle" && <TurnChip turn={card.prime.last_turn} projectId={card.id} />}
+        {!card.archived && (
+          <ProjectStateBadge
+            projectId={card.id}
+            activity={{
+              lastTurn: card.prime.last_turn,
+              openQuestions: card.open_questions,
+              paused: card.paused,
+              activeRuns: card.active_runs,
+              busyWorkers: card.busy_workers,
+              primeBusy: card.prime.busy,
+              lastRunStatus: card.last_run_status,
+              lastRunAt: card.last_run_at,
+            }}
+          />
+        )}
         {card.active_runs > 0 && <span className="tag st-running">{card.active_runs} running</span>}
         <QuestionChip project={card.id} count={card.open_questions} onOpen={() => navigate(`#/projects/${encodeURIComponent(card.id)}`)} />
         {q && card.open_questions === 0 && (

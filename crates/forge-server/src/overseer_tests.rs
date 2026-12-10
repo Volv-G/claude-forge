@@ -343,7 +343,13 @@ async fn project_list_counts_the_open_questions_for_the_user() {
     let e = env();
     let count = |v: &Value| v[0]["open_questions"].as_u64();
     let admin = Some(("admin", "pw-admin-123"));
-    assert_eq!(count(&e.http("GET", "/api/projects", admin, &[], None).await.1), Some(0));
+    let first = e.http("GET", "/api/projects", admin, &[], None).await.1;
+    assert_eq!(count(&first), Some(0));
+    // The fields the state badge needs: no busy workers, no runs yet.
+    assert_eq!(first[0]["busy_workers"].as_u64(), Some(0));
+    assert!(first[0]["last_run_status"].is_null());
+    assert!(first[0]["last_run_at"].is_null());
+    assert!(first[0].get("last_turn").is_some());
     let asker = forge_engine::questions::Asker { kind: "agent".into(), run_id: Some("r1".into()), exec_id: Some("n#1".into()), worker: None, instance: None, backlog: None, review: None };
     let new = forge_engine::questions::NewQuestion { question: "x".into(), allow_free_text: true, direct: true, ..Default::default() };
     let (q, _) = e.s.engine.questions().ask(Some("demo".into()), Some("r1".into()), asker, &new).unwrap();
