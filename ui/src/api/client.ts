@@ -34,7 +34,9 @@ import type {
   KnowledgeHit,
   KnowledgeNote,
   KnowledgeStatus,
+  PageAttachment,
   PageDetail,
+  PageLimits,
   PageSummary,
   SessionList,
   Health,
@@ -300,7 +302,13 @@ export const api = {
     request<PageDetail>("POST", `api/projects/${enc(id)}/pages/${enc(page)}/rollback`, { version }),
   pageRegenerate: (id: string, page: string) => request<PageDetail>("POST", `api/projects/${enc(id)}/pages/${enc(page)}/share/regenerate`, {}),
   pageRename: (id: string, page: string, title: string) => request<PageDetail>("PATCH", `api/projects/${enc(id)}/pages/${enc(page)}`, { title }),
-  pageDelete:(id: string, page: string) => request<{ ok: boolean }>("DELETE", `api/projects/${enc(id)}/pages/${enc(page)}`),
+  pageDelete:(id: string, page: string) => request<{ ok: boolean; removed_files?: number; warning?: string }>("DELETE", `api/projects/${enc(id)}/pages/${enc(page)}`),
+  /** Upload a file through a page (raw bytes): the page may attach it to the events it sends. */
+  uploadPageAttachment: (id: string, page: string, file: Blob, name: string) =>
+    request<{ file: PageAttachment; limits: PageLimits }>("POST", `api/projects/${enc(id)}/pages/${enc(page)}/attachments?name=${enc(name)}`, new Blob([file], { type: "application/octet-stream" })),
+  /** Delete a file of a page. A file an agent already received needs `force`. */
+  deletePageAttachment: (id: string, page: string, att: string, force = false) =>
+    request<{ ok: boolean; limits: PageLimits }>("DELETE", `api/projects/${enc(id)}/pages/${enc(page)}/attachments/${enc(att)}${force ? "?force=1" : ""}`),
   pageEvents: (id: string, page: string) => request<{ events: ForgeEvent[] }>("GET", `api/projects/${enc(id)}/pages/${enc(page)}/events`),
   projectPipeline: (id: string, name: string) =>
     request<PipelineDetail>("GET", `api/projects/${enc(id)}/pipelines/${enc(name)}`),

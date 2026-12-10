@@ -11,8 +11,8 @@ import { Modal } from "./ui/Modal";
 import { RowMenu } from "./ui/RowMenu";
 import "./pages.css";
 
-export const DELETE_PAGE_CONFIRM = (title: string) =>
-  `Delete the page “${title}”?\n\nIts share link stops working at once, and its shared state, events and versions are removed. This cannot be undone.`;
+export const DELETE_PAGE_CONFIRM = (title: string, files = 0) =>
+  `Delete the page “${title}”?\n\nIts share link stops working at once, and its shared state, events and versions are removed${files > 0 ? ` and its ${files} attached file${files === 1 ? "" : "s"}` : ""}. This cannot be undone.`;
 
 /** Small modal that edits a page's title (the id and share link stay). */
 export function RenamePageModal({ title, onClose, onSave }: { title: string; onClose: () => void; onSave: (title: string) => Promise<void> }) {

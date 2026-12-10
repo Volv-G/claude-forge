@@ -90,6 +90,7 @@ export function AttachmentsSection({ chatId, canView, canEditSettings, onChanged
                     <td className="attach-name" title={`${a.name} (${a.media_type})`}>
                       <span className={`file-chip-icon ${fileIcon(a.name, a.kind)}`}>{ICON_BADGE[fileIcon(a.name, a.kind)]}</span> {a.name}
                       {!a.sent_at && <span className="muted tiny"> · not sent</span>}
+                      {a.page && <span className="tag" title="Uploaded through an interactive page; only that page can send it">page: {a.page.id}</span>}
                     </td>
                     <td>{formatSize(a.size)}</td>
                     <td title={a.uploaded_at}>
@@ -152,6 +153,8 @@ function LimitsForm({ limits, onSave, onCancel }: { limits: AttachmentLimits; on
     max_message_mb: String(limits.max_message_mb),
     max_files_per_message: String(limits.max_files_per_message),
     max_project_mb: String(limits.max_project_mb),
+    max_files_per_page: String(limits.max_files_per_page ?? 50),
+    max_page_mb: String(limits.max_page_mb ?? 200),
     allow: (limits.allow ?? []).join(", "),
     deny: (limits.deny ?? []).join(", "),
   });
@@ -167,6 +170,8 @@ function LimitsForm({ limits, onSave, onCancel }: { limits: AttachmentLimits; on
       max_message_mb: Number(v.max_message_mb),
       max_files_per_message: Number(v.max_files_per_message),
       max_project_mb: Number(v.max_project_mb),
+      max_files_per_page: Number(v.max_files_per_page),
+      max_page_mb: Number(v.max_page_mb),
       allow: csv(v.allow),
       deny: csv(v.deny),
     });
@@ -176,6 +181,8 @@ function LimitsForm({ limits, onSave, onCancel }: { limits: AttachmentLimits; on
       {num("max_message_mb", "MB per message")}
       {num("max_files_per_message", "files per message")}
       {num("max_project_mb", "MB in total")}
+      {num("max_files_per_page", "files per page")}
+      {num("max_page_mb", "MB per page")}
       <label className="small">
         <span className="muted">Also allow (extensions, e.g. ps1)</span>
         <input value={v.allow} onChange={(e) => setV({ ...v, allow: e.target.value })} />

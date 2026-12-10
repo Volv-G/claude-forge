@@ -8,6 +8,8 @@ import { createRoot } from "react-dom/client";
 import { compilePage, loadPage } from "./compile";
 import { getPath, type Json } from "./patch";
 import { buildEmit, sendEvent } from "./validate";
+import { HostLink, NO_FORGE_REASON, blobName, filesOfDrop, filesOfPaste, type PageFile, type UploadCaps } from "./host";
+import { ICON_BADGE, fileIcon, formatSize, type FileKind } from "../util/attachments";
 import { agentName, agentText, ago, anyWorking, applyActivity, emptyActivity, eventRows, isActive, noteSent, phase, type Activity } from "./activity";
 
 // ---- store -------------------------------------------------------------------
@@ -74,7 +76,7 @@ function notify(kind: "error" | "note", text: string, ms = 6000) {
 // ---- forge module ------------------------------------------------------------
 
 /** Resolves to the event id, or `false` after showing the error. */
-async function post(body: { type: string; data?: unknown; targets?: string[] }): Promise<string | false> {
+async function post(body: { type: string; data?: unknown; targets?: string[]; files?: string[] }): Promise<string | false> {
   const r = await sendEvent(fetch, `${base}/events`, body);
   if ("id" in r) {
     setActivity(noteSent(activity, r.id, body.type));
@@ -86,7 +88,7 @@ async function post(body: { type: string; data?: unknown; targets?: string[] }):
 
 /** Send an event to the page's target agents. `page.` is prefixed to the type when missing.
  *  Resolves to the event id (truthy) or `false` when it could not be sent. */
-export async function emit(type: string, data?: unknown, opts?: { targets?: string[] }): Promise<string | false> {
+export async function emit(type: string, data?: unknown, opts?: { targets?: string[]; files?: readonly (string | { id: string })[] }): Promise<string | false> {
   let body;
   try {
     body = buildEmit(type, data, opts, allowedTargets);
@@ -195,7 +197,226 @@ export function Ask(props: { id: string; prompt?: string; placeholder?: string; 
   );
 }
 
-const forgeModule = { useForgeState, emit, Button, Ask };
+
+// ---- file and image uploads (docs/design/page-uploads.md) -------------------------------
+
+const link = new HostLink({
+  parent: window.parent !== window ? window.parent : null,
+  forgeOrigin: new URL(document.baseURI).origin,
+  setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+  clearTimeout: (t) => window.clearTimeout(t as number),
+  newReq: () => (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `r${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`),
+});
+window.addEventListener("message", (ev) => link.onMessage(ev));
+
+/** What the page may upload right now (the host's answer; disabled with a reason in the share view). */
+function useUploadCaps(): UploadCaps {
+  return React.useSyncExternalStore(link.subscribe, link.getCaps, link.getCaps);
+}
+
+/** The browser's file picker, inside the page (no user activation has to cross the frame). */
+function pickFiles(opts?: { accept?: string; multiple?: boolean }): Promise<File[]> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    if (opts?.accept) input.accept = opts.accept;
+    input.multiple = opts?.multiple === true;
+    input.style.display = "none";
+    document.body.appendChild(input);
+    const done = (files: File[]) => {
+      input.remove();
+      resolve(files);
+    };
+    input.addEventListener("change", () => done(Array.from(input.files ?? [])));
+    input.addEventListener("cancel", () => done([]));
+    input.click();
+  });
+}
+
+async function uploadBlobs(items: { blob: Blob; name: string }[]): Promise<{ files: PageFile[]; errors: string[] }> {
+  const results = await link.attach(items);
+  const files: PageFile[] = [];
+  const errors: string[] = [];
+  for (const r of results) {
+    if (r.ok) files.push(r.file);
+    else errors.push(r.error);
+  }
+  return { files, errors };
+}
+
+/** Ask for files with the browser's picker and upload them through Forge. Resolves to the files
+ *  (id, name, size, media_type, kind, thumb?); throws when nothing could be uploaded. */
+export async function attach(opts?: { accept?: string; multiple?: boolean }): Promise<PageFile[]> {
+  const picked = await pickFiles(opts);
+  if (picked.length === 0) return [];
+  const { files, errors } = await uploadBlobs(picked.map((b, i) => ({ blob: b, name: blobName(b, i) })));
+  if (files.length === 0) throw new Error(errors.join("\n") || "the upload failed");
+  if (errors.length) notify("error", errors.join("\n"));
+  return files;
+}
+
+/** Upload a Blob or File the page got itself (a drop, a paste, a canvas). */
+export async function attachData(data: Blob | File, name?: string): Promise<PageFile> {
+  const { files, errors } = await uploadBlobs([{ blob: data, name: name || blobName(data) }]);
+  if (!files[0]) throw new Error(errors.join("\n") || "the upload failed");
+  return files[0];
+}
+
+/** Remove a file this page uploaded since it was opened and no agent has received yet. */
+export function removeAttachment(id: string): Promise<void> {
+  return link.remove(id);
+}
+
+/** State for a page's own upload UI: the files so far, add/pick/remove/clear, busy, error, and
+ *  whether uploading works here (`enabled`, else `reason`). `remaining`: what the page may still upload. */
+export function useAttachments(opts?: { accept?: string; multiple?: boolean }) {
+  const caps = useUploadCaps();
+  const [files, setFiles] = React.useState<PageFile[]>([]);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const have = React.useRef(files);
+  have.current = files;
+
+  const add = React.useCallback(
+    async (blobs: ArrayLike<Blob>) => {
+      let list = Array.from(blobs);
+      if (list.length === 0) return;
+      if (!caps.enabled) return setError(caps.reason || NO_FORGE_REASON);
+      const room = Math.max(0, caps.max_files_per_message - have.current.length);
+      let note: string | null = null;
+      if (list.length > room) {
+        note = `At most ${caps.max_files_per_message} files per message.`;
+        list = list.slice(0, room);
+      }
+      if (list.length === 0) return setError(note);
+      setBusy(true);
+      setError(null);
+      try {
+        const r = await uploadBlobs(list.map((b, i) => ({ blob: b, name: blobName(b, i) })));
+        setFiles((f) => [...f, ...r.files]);
+        const msgs = [...r.errors, ...(note ? [note] : [])];
+        if (msgs.length) setError(msgs.join("\n"));
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [caps],
+  );
+  const pick = React.useCallback(async (o?: { accept?: string; multiple?: boolean }) => add(await pickFiles({ multiple: true, ...opts, ...o })), [add, opts?.accept, opts?.multiple]);
+  const remove = React.useCallback(async (id: string) => {
+    try {
+      await removeAttachment(id);
+      setFiles((f) => f.filter((x) => x.id !== id));
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, []);
+  const clear = React.useCallback(() => {
+    setFiles([]);
+    setError(null);
+  }, []);
+  return { files, add, pick, remove, clear, busy, error, enabled: caps.enabled, reason: caps.reason, remaining: { files: caps.remaining_files, bytes: caps.remaining_bytes } };
+}
+
+/** A textarea that takes pasted and dropped files and has an Attach button, thumbnails and Send.
+ *  With `event`, Send emits it with `{...data, text}` and the file ids; without, it only reports `{text, files}` through `onChange`. */
+export function AttachBox(props: {
+  event?: string;
+  data?: Record<string, unknown>;
+  placeholder?: string;
+  accept?: string;
+  multiple?: boolean;
+  targets?: string[];
+  rows?: number;
+  label?: string;
+  onSent?: (sent: { id: string; text: string; files: PageFile[] }) => void;
+  onChange?: (value: { text: string; files: PageFile[] }) => void;
+}) {
+  const a = useAttachments({ accept: props.accept, multiple: props.multiple !== false });
+  const [text, setText] = React.useState("");
+  const [sending, setSending] = React.useState(false);
+  const [over, setOver] = React.useState(false);
+  const { onChange } = props;
+  React.useEffect(() => onChange?.({ text, files: a.files }), [text, a.files]);
+  const full = a.remaining.files <= 0 || (props.multiple === false && a.files.length >= 1);
+  const canAttach = a.enabled && !a.busy && !full;
+  const canSend = !!props.event && !sending && !a.busy && (text.trim() !== "" || a.files.length > 0);
+  const send = async () => {
+    if (!props.event || !canSend) return;
+    setSending(true);
+    const files = a.files;
+    const r = await emit(props.event, { ...props.data, text }, { targets: props.targets, files }).catch(() => false as const);
+    setSending(false);
+    if (r) {
+      props.onSent?.({ id: r, text, files });
+      setText("");
+      a.clear();
+    }
+  };
+  return (
+    <div
+      className={`forge-attach${over ? " over" : ""}`}
+      onDragOver={(e) => {
+        if (!a.enabled) return;
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        setOver(false);
+        if (!a.enabled) return;
+        e.preventDefault();
+        void a.add(filesOfDrop(e.dataTransfer));
+      }}
+    >
+      {props.label && <div className="forge-ask-prompt">{props.label}</div>}
+      <textarea
+        value={text}
+        rows={props.rows ?? 3}
+        placeholder={props.placeholder ?? (a.enabled ? "Type here, or paste or drop files…" : "Type here…")}
+        onChange={(e) => setText(e.target.value)}
+        onPaste={(e) => {
+          const files = a.enabled ? filesOfPaste(e.clipboardData) : [];
+          if (files.length === 0) return;
+          e.preventDefault();
+          void a.add(files);
+        }}
+      />
+      {a.files.length > 0 && (
+        <div className="forge-attach-files">
+          {a.files.map((f) => (
+            <div key={f.id} className={`forge-attach-item${f.thumb ? " img" : ""}`} title={`${f.name} · ${formatSize(f.size)}`}>
+              {f.thumb ? <img src={f.thumb} alt={f.name} /> : <span className="forge-attach-badge">{ICON_BADGE[fileIcon(f.name, f.kind as FileKind)]}</span>}
+              <span className="forge-attach-name">{f.name}</span>
+              <span className="forge-attach-size">{formatSize(f.size)}</span>
+              <button type="button" className="forge-attach-x" aria-label={`Remove ${f.name}`} onClick={() => void a.remove(f.id)}>
+                ✕
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="forge-attach-row">
+        <button type="button" className="forge-btn ghost" disabled={!canAttach} onClick={() => void a.pick()} title={a.enabled ? "Attach files" : a.reason}>
+          {a.busy ? "Uploading…" : "Attach"}
+        </button>
+        {props.event && (
+          <button type="button" className="forge-btn" disabled={!canSend} onClick={() => void send()}>
+            Send
+          </button>
+        )}
+        {!a.enabled && a.reason && <span className="forge-attach-hint">{a.reason}</span>}
+        {a.enabled && a.remaining.files <= 0 && <span className="forge-attach-hint">This page can't take more files.</span>}
+      </div>
+      {a.error && <div className="forge-attach-error">{a.error}</div>}
+    </div>
+  );
+}
+
+const forgeModule = { useForgeState, emit, Button, Ask, AttachBox, useAttachments, attach, attachData, removeAttachment };
 
 // ---- error reporting -----------------------------------------------------------
 

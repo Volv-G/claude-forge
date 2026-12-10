@@ -18,6 +18,22 @@ button { font: inherit; cursor: pointer; }
 .forge-ask-prompt { font-weight: 600; }
 .forge-ask-row { display: flex; gap: 8px; align-items: flex-start; }
 .forge-ask textarea, .forge-ask input { flex: 1; font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #8886; background: Field; color: FieldText; }
+.forge-btn.ghost { background: transparent; color: inherit; border-color: #8886; }
+.forge-attach { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; padding: 8px; border-radius: 8px; border: 1px dashed #8886; }
+.forge-attach.over { border-color: #4f7cff; background: #4f7cff14; }
+.forge-attach textarea { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #8886; background: Field; color: FieldText; resize: vertical; }
+.forge-attach-files { display: flex; flex-wrap: wrap; gap: 8px; }
+.forge-attach-item { position: relative; display: flex; align-items: center; gap: 6px; max-width: 240px; padding: 4px 22px 4px 6px; border-radius: 6px; border: 1px solid #8886; font-size: 12px; }
+.forge-attach-item.img { flex-direction: column; align-items: flex-start; padding: 4px 6px; max-width: 168px; }
+.forge-attach-item img { max-width: 160px; max-height: 120px; border-radius: 4px; }
+.forge-attach-badge { font: 700 10px ui-monospace, Consolas, monospace; padding: 2px 4px; border-radius: 3px; background: #8883; }
+.forge-attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.forge-attach-size { opacity: .65; }
+.forge-attach-x { position: absolute; top: 1px; right: 1px; border: 0; background: transparent; color: inherit; opacity: .6; padding: 0 4px; }
+.forge-attach-x:hover { opacity: 1; }
+.forge-attach-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.forge-attach-hint { font-size: 12px; opacity: .7; }
+.forge-attach-error { font-size: 12px; color: #c0392b; white-space: pre-wrap; }
 .forge-answer { padding: 8px 10px; border-radius: 6px; background: #4f7cff22; border-left: 3px solid #4f7cff; white-space: pre-wrap; }
 .forge-pending { opacity: .7; font-style: italic; }
 .forge-banner { position: fixed; left: 8px; right: 8px; bottom: 8px; padding: 8px 12px; border-radius: 6px; background: #c0392b; color: #fff; font-size: 13px; white-space: pre-wrap; z-index: 10; }

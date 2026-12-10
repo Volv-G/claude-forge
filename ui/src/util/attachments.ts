@@ -21,11 +21,15 @@ export interface AttachmentLimits {
   max_message_mb: number;
   max_files_per_message: number;
   max_project_mb: number;
+  /** Files one interactive page may hold. */
+  max_files_per_page: number;
+  /** All files of one interactive page together, in MB. */
+  max_page_mb: number;
   allow?: string[];
   deny?: string[];
 }
 
-export const DEFAULT_LIMITS: AttachmentLimits = { max_file_mb: 25, max_message_mb: 50, max_files_per_message: 10, max_project_mb: 1024 };
+export const DEFAULT_LIMITS: AttachmentLimits = { max_file_mb: 25, max_message_mb: 50, max_files_per_message: 10, max_project_mb: 1024, max_files_per_page: 50, max_page_mb: 200 };
 
 /** Mirrors the server's built-in deny list (`attachments/policy.rs`): programs and scripts Windows runs directly. */
 export const BUILTIN_DENY = [

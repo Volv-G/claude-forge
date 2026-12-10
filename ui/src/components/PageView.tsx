@@ -1,9 +1,11 @@
 import { SurfaceHeader } from "./ui/SurfaceHeader";
 import { projectCrumbs } from "../util/crumbs";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, subscribePage } from "../api/client";
+import { api, attachmentUrl, subscribePage } from "../api/client";
 import { type ForgeEvent, type PageDetail } from "../api/types";
 import { useAuth } from "../state/auth";
+import { usePageHost } from "../state/usePageHost";
+import { fileIcon, formatSize, ICON_BADGE } from "../util/attachments";
 import { copyText, fmtRelative, fmtTime } from "../util/format";
 import { navigate } from "../util/nav";
 import { DELETE_PAGE_CONFIRM, RenamePageModal } from "./PagesSection";
@@ -40,6 +42,7 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
   const [renaming, setRenaming] = useState(false);
   const { canManagePrime: canManage } = useAuth();
   const alive = useRef(true);
+  const frame = useRef<HTMLIFrameElement>(null);
 
   const load = useCallback(() => {
     api
@@ -75,6 +78,9 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
     };
   }, [projectId, pageId, load]);
 
+  // The framed page can only upload through us (its sandbox has no session and no network beyond its own link).
+  const onFrameLoad = usePageHost(projectId, pageId, frame, page?.attachment_limits, load);
+
   const toggleSide = () => {
     const v = !drawer;
     setDrawerPref(v);
@@ -100,10 +106,22 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
     }
   };
   const remove = async () => {
-    if (!page || !confirm(DELETE_PAGE_CONFIRM(page.title))) return;
+    if (!page || !confirm(DELETE_PAGE_CONFIRM(page.title, page.attachments?.length ?? 0))) return;
     try {
       await api.pageDelete(projectId, pageId);
       navigate(`#/projects/${encodeURIComponent(projectId)}`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const removeFile = async (a: { id: string; name: string; sent: boolean }) => {
+    const warn = a.sent ? "
+
+An agent already received this file; its copy in old events will show as deleted." : "";
+    if (!confirm(`Remove “${a.name}” from this page?${warn}`)) return;
+    try {
+      await api.deletePageAttachment(projectId, pageId, a.id, true);
+      load();
     } catch (e) {
       setError((e as Error).message);
     }
@@ -155,6 +173,48 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
         </div>
         <div className="muted tiny">Events go to: {page.targets.map((t) => (typeof t === "string" ? t : `worker:${t.worker}`)).join(", ") || "nobody"}</div>
       </div>
+      )}
+
+      {page.attachments && (
+        <div className="pv-sec">
+          <div className="pdetail-h">
+            Attachments <span className="muted">{page.attachments.length}</span>
+          </div>
+          {page.attachments.length === 0 && <div className="muted small">Files uploaded through this page appear here.</div>}
+          {page.attachments.map((a) => (
+            <div key={a.id} className="pv-att">
+              <div className="pv-att-top">
+                <span className="tag" title={a.media_type}>
+                  {ICON_BADGE[fileIcon(a.name, a.kind)]}
+                </span>
+                <span className="strong small pv-att-name" title={a.name}>
+                  {a.name}
+                </span>
+                <span className="muted tiny">{formatSize(a.size)}</span>
+                <span className={`tag${a.sent ? "" : " tag-warn"}`}>{a.sent ? "sent" : "not sent yet"}</span>
+              </div>
+              <div className="pv-row">
+                <span className="muted tiny" title={fmtTime(a.uploaded_at)}>
+                  {a.uploaded_by} · {fmtRelative(a.uploaded_at)}
+                </span>
+                <div className="spacer" />
+                {canManage && (
+                  <a className="link small" href={attachmentUrl(projectId, a.id)} download={a.name}>
+                    download
+                  </a>
+                )}
+                <button className="link small" onClick={() => void removeFile(a)}>
+                  remove
+                </button>
+              </div>
+            </div>
+          ))}
+          {page.attachment_limits && (
+            <div className="muted tiny">
+              Room left: {page.attachment_limits.remaining_files} files, {formatSize(page.attachment_limits.remaining_bytes)}
+            </div>
+          )}
+        </div>
       )}
 
       <div className="pv-sec">
@@ -257,6 +317,8 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
         {url ? (
         <iframe
           key={page.share_path}
+          ref={frame}
+          onLoad={onFrameLoad}
           className="pv-frame"
           title={page.title}
           src={url}

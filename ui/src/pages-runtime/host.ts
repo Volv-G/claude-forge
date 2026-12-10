@@ -1,0 +1,206 @@
+// The page's side of the host protocol for file uploads (docs/design/page-uploads.md). The page
+// runs in an opaque-origin sandbox: it reads files itself (picker, paste, drop), posts them to
+// the Forge UI that framed it, and gets back an opaque id plus name, type, size and a thumbnail.
+// The pure parts (message checks, the link state machine) are unit-tested.
+import { pastedFiles, droppedFiles, type ClipboardLike } from "../util/attachments.ts";
+import { validAttachmentId, type AttachResult, type PageFile, type UploadCaps } from "../util/pageHost.ts";
+
+export type { AttachResult, PageFile, UploadCaps };
+
+const HOST_TAG = "page-host";
+const HOST_VERSION = 1;
+/** A request the host doesn't answer in this time fails. */
+export const REQUEST_TIMEOUT_MS = 120_000;
+/** A parent that sends no `caps` in this time isn't Forge. */
+export const CAPS_TIMEOUT_MS = 3_000;
+export const NO_FORGE_REASON = "Attaching files needs Forge: open this page in Forge while signed in.";
+/** Most files one event may carry (the server's limit per message can be lower). */
+export const MAX_EVENT_FILES = 10;
+
+export type HostReply =
+  | { type: "caps"; upload: UploadCaps }
+  | { type: "attached"; req: string; results: AttachResult[] }
+  | { type: "removed"; req: string; ok: boolean; error?: string };
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+
+function parseCaps(u: unknown): UploadCaps | null {
+  if (!isRecord(u) || typeof u.enabled !== "boolean") return null;
+  const keys = ["max_file_bytes", "max_files_per_message", "max_message_bytes", "remaining_files", "remaining_bytes"] as const;
+  if (!keys.every((k) => num(u[k]))) return null;
+  const caps: UploadCaps = {
+    enabled: u.enabled,
+    max_file_bytes: u.max_file_bytes as number,
+    max_files_per_message: u.max_files_per_message as number,
+    max_message_bytes: u.max_message_bytes as number,
+    remaining_files: u.remaining_files as number,
+    remaining_bytes: u.remaining_bytes as number,
+  };
+  if (typeof u.reason === "string") caps.reason = u.reason.slice(0, 300);
+  return caps;
+}
+
+function parseFile(f: unknown): PageFile | null {
+  if (!isRecord(f) || !validAttachmentId(f.id) || typeof f.name !== "string" || !num(f.size) || typeof f.media_type !== "string" || typeof f.kind !== "string") return null;
+  const file: PageFile = { id: f.id, name: f.name, size: f.size as number, media_type: f.media_type, kind: f.kind };
+  if (typeof f.thumb === "string" && f.thumb.startsWith("data:image/") && f.thumb.length < 200_000) file.thumb = f.thumb;
+  return file;
+}
+
+/**
+ * A host message the page accepts: from the parent window (`ev.source`), from the Forge origin,
+ * the protocol tag and version, and exact shapes. Anything else is ignored (null).
+ */
+export function acceptHostMessage(ev: { source: unknown; origin: string; data: unknown }, parent: unknown, forgeOrigin: string): HostReply | null {
+  if (!parent || ev.source !== parent || ev.origin !== forgeOrigin) return null;
+  const d = ev.data;
+  if (!isRecord(d) || d.forge !== HOST_TAG || d.v !== HOST_VERSION) return null;
+  if (d.type === "caps") {
+    const upload = parseCaps(d.upload);
+    return upload ? { type: "caps", upload } : null;
+  }
+  if (typeof d.req !== "string") return null;
+  if (d.type === "removed") return typeof d.ok === "boolean" ? { type: "removed", req: d.req, ok: d.ok, ...(typeof d.error === "string" ? { error: d.error.slice(0, 500) } : {}) } : null;
+  if (d.type === "attached" && Array.isArray(d.results)) {
+    const results: AttachResult[] = [];
+    for (const r of d.results) {
+      if (!isRecord(r)) return null;
+      if (r.ok === true) {
+        const file = parseFile(r.file);
+        if (!file) return null;
+        results.push({ ok: true, file });
+      } else if (r.ok === false && typeof r.name === "string" && typeof r.error === "string") {
+        results.push({ ok: false, name: r.name, error: r.error.slice(0, 500) });
+      } else return null;
+    }
+    return { type: "attached", req: d.req, results };
+  }
+  return null;
+}
+
+/** The ids an event's `files` option stands for (strings or the files `attach` returned). */
+export function fileIds(files: readonly (string | { id: string })[] | undefined): string[] {
+  const ids = (files ?? []).map((f) => (typeof f === "string" ? f : f?.id));
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (!validAttachmentId(id)) throw new Error(`\`${String(id)}\` is not a file id: pass the files that attach() returned`);
+    if (seen.has(id)) throw new Error(`file \`${id}\` is attached twice`);
+    seen.add(id);
+  }
+  if (ids.length > MAX_EVENT_FILES) throw new Error(`at most ${MAX_EVENT_FILES} files per event`);
+  return ids;
+}
+
+/** A name for a pasted or dropped blob that has none (`image.png`, `file.bin`). */
+export function blobName(blob: Blob, index = 0): string {
+  const named = (blob as File).name;
+  if (typeof named === "string" && named) return named;
+  const ext = ({ "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "text/plain": "txt", "application/pdf": "pdf" } as Record<string, string>)[blob.type];
+  return `${ext && blob.type.startsWith("image/") ? "image" : "file"}${index ? `-${index + 1}` : ""}.${ext ?? "bin"}`;
+}
+
+/** The files a paste brings (images are left out when the clipboard also has text). */
+export const filesOfPaste = (data: ClipboardLike): File[] => pastedFiles(data);
+/** The files a drop brings. */
+export const filesOfDrop = (data: { files: ArrayLike<File> }): File[] => droppedFiles(data);
+
+/** What a link needs from its window; replaceable in tests. */
+export interface LinkEnv {
+  /** `window.parent` when the page is framed, else null. */
+  parent: { postMessage(msg: unknown, origin: string): void } | null;
+  forgeOrigin: string;
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(t: unknown): void;
+  newReq(): string;
+}
+
+const disabled = (reason: string): UploadCaps => ({ enabled: false, reason, max_file_bytes: 0, max_files_per_message: 0, max_message_bytes: 0, remaining_files: 0, remaining_bytes: 0 });
+
+type Pending = { resolve(r: HostReply): void; reject(e: Error): void; timer: unknown };
+
+/** The page's connection to the Forge UI: the capabilities it announced and the requests in flight. */
+export class HostLink {
+  caps: UploadCaps;
+  private listeners = new Set<() => void>();
+  private pending = new Map<string, Pending>();
+  private capsTimer: unknown;
+  private env: LinkEnv;
+
+  constructor(env: LinkEnv) {
+    this.env = env;
+    if (!env.parent) {
+      this.caps = disabled(NO_FORGE_REASON);
+      return;
+    }
+    // Disabled until the host answers `hello`; a parent that never does isn't Forge.
+    this.caps = disabled("");
+    this.send({ type: "hello" });
+    this.capsTimer = env.setTimeout(() => {
+      this.capsTimer = undefined;
+      this.setCaps(disabled(NO_FORGE_REASON));
+    }, CAPS_TIMEOUT_MS);
+  }
+
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
+  };
+  getCaps = () => this.caps;
+
+  private setCaps(c: UploadCaps) {
+    this.caps = c;
+    this.listeners.forEach((l) => l());
+  }
+
+  private send(msg: Record<string, unknown>) {
+    this.env.parent?.postMessage({ forge: HOST_TAG, v: HOST_VERSION, ...msg }, this.env.forgeOrigin);
+  }
+
+  /** Feed a `message` event of the page window. */
+  onMessage(ev: { source: unknown; origin: string; data: unknown }) {
+    const m = acceptHostMessage(ev, this.env.parent, this.env.forgeOrigin);
+    if (!m) return;
+    if (m.type === "caps") {
+      if (this.capsTimer !== undefined) {
+        this.env.clearTimeout(this.capsTimer);
+        this.capsTimer = undefined;
+      }
+      this.setCaps(m.upload);
+      return;
+    }
+    const p = this.pending.get(m.req);
+    if (!p) return;
+    this.pending.delete(m.req);
+    this.env.clearTimeout(p.timer);
+    p.resolve(m);
+  }
+
+  private request(msg: Record<string, unknown>): Promise<HostReply> {
+    if (!this.caps.enabled) return Promise.reject(new Error(this.caps.reason || NO_FORGE_REASON));
+    const req = this.env.newReq();
+    return new Promise((resolve, reject) => {
+      const timer = this.env.setTimeout(() => {
+        this.pending.delete(req);
+        reject(new Error("Forge did not answer in time"));
+      }, REQUEST_TIMEOUT_MS);
+      this.pending.set(req, { resolve, reject, timer });
+      this.send({ ...msg, req });
+    });
+  }
+
+  /** Upload files through the host; one result per file, in order. */
+  async attach(files: { blob: Blob; name: string }[]): Promise<AttachResult[]> {
+    const r = await this.request({ type: "attach", files });
+    if (r.type !== "attached") throw new Error("unexpected answer from Forge");
+    return r.results;
+  }
+
+  /** Remove a file this load uploaded and no agent has received yet. */
+  async remove(id: string): Promise<void> {
+    const r = await this.request({ type: "remove", id });
+    if (r.type !== "removed") throw new Error("unexpected answer from Forge");
+    if (!r.ok) throw new Error(r.error || "the file could not be removed");
+  }
+}
