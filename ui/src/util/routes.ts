@@ -7,6 +7,8 @@ export type Route =
   | { kind: "users" }
   /** Settings → Access grants; `audit`: the audit tab. */
   | { kind: "grants"; audit: boolean }
+  /** The helper's pairing code to confirm (`#/grants/pair?code=..&secret=..`, opened by the helper). */
+  | { kind: "grantsPair"; code: string; secret: string }
   | { kind: "knowledge"; projectId: string | null; note: string | null }
   | { kind: "newRun"; pipeline: string | null; projectId: string | null }
   /** `review`: `?review=R3` selects the review step that opened that review. */
@@ -97,7 +99,7 @@ export function parseRoute(hash: string): ParsedRoute {
         ? "runs"
         : path === "/users"
           ? "users"
-          : path === "/grants"
+          : path === "/grants" || path === "/grants/pair"
             ? "grants"
             : path === "/knowledge"
             ? "knowledge"
@@ -111,6 +113,7 @@ export function parseRoute(hash: string): ParsedRoute {
 
   if (path === "/users") return done({ kind: "users" });
   if (path === "/grants") return done({ kind: "grants", audit: params.get("tab") === "audit" });
+  if (path === "/grants/pair") return done({ kind: "grantsPair", code: params.get("code") ?? "", secret: params.get("secret") ?? "" });
   if (path === "/knowledge") return done({ kind: "knowledge", projectId: null, note: params.get("note") });
   const km = path.match(/^\/projects\/([^/]+)\/knowledge$/);
   if (km) return done({ kind: "knowledge", projectId: dec(km[1]), note: params.get("note") });

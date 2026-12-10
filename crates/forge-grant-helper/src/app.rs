@@ -31,6 +31,8 @@ struct Args {
     bare: bool,
     dir: Option<PathBuf>,
     rest: Vec<String>,
+    /// Restarted by an elevated helper (`--relaunched`): a second elevated start refuses instead of restarting again.
+    relaunched: bool,
 }
 
 fn parse() -> Args {
@@ -38,8 +40,11 @@ fn parse() -> Args {
     let mut cmd = None;
     let mut dir = None;
     let mut rest = vec![];
+    let mut relaunched = false;
     while let Some(a) = it.next() {
-        if a == "--dir" {
+        if a == forge_grant_helper::relaunch::RELAUNCHED_FLAG {
+            relaunched = true;
+        } else if a == "--dir" {
             dir = it.next().map(PathBuf::from);
         } else if cmd.is_none() && !a.starts_with("--") {
             cmd = Some(a);
@@ -52,6 +57,7 @@ fn parse() -> Args {
         cmd: cmd.unwrap_or_else(|| "run".into()),
         dir,
         rest,
+        relaunched,
     }
 }
 
@@ -80,6 +86,27 @@ fn data_dir(a: &Args) -> PathBuf {
 pub fn main() -> i32 {
     let a = parse();
     let paths = Paths::new(data_dir(&a));
+    // `repair-dpapi` is the one elevated action: it takes no folder from outside (not even `--dir`).
+    if a.cmd == "repair-dpapi" {
+        if a.dir.is_some() {
+            eprintln!("forge-grant-helper: repair-dpapi accepts no folder (--dir)");
+            return 2;
+        }
+        return match forge_grant_helper::win::repair::repair_dpapi(&a.rest) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("forge-grant-helper: {e}");
+                2
+            }
+        };
+    }
+    // Started elevated (a double-click from an administrator context, an administrator shell): restart as the
+    // interactive user instead of failing.
+    if forge_grant_helper::relaunch::relaunches(&a.cmd) {
+        if let Some(code) = elevated_start(&a, &paths) {
+            return code;
+        }
+    }
     // Started without a command from outside the installed location (double-click in Downloads): offer the install or
     // upgrade instead of the integrity refusal. Anything else (the Run entry's `run`, every explicit command) is as before.
     if a.bare && !is_installed_copy() {
@@ -101,6 +128,8 @@ pub fn main() -> i32 {
         "uninstall" => uninstall(&paths),
         "admin-setup" => admin_setup(&paths, &a.rest),
         "boot-cleanup" => boot_cleanup(&paths),
+        "fix-key-storage" => fix_key_storage(&paths),
+        "undo-dpapi-repair" => undo_dpapi_repair(),
         other => Err(format!(
             "unknown command `{other}` (see the header of main.rs)"
         )),
@@ -112,6 +141,117 @@ pub fn main() -> i32 {
             2
         }
     }
+}
+
+/// The decision for an elevated start (see `relaunch`): `None` to go on, `Some(exit code)` when this process is done
+/// (it restarted itself as the user, or it said why it can't).
+fn elevated_start(a: &Args, paths: &Paths) -> Option<i32> {
+    use forge_grant_helper::relaunch::{self, Action};
+    use forge_grant_helper::win::{install::elevation, relaunch as win_relaunch};
+    let e = elevation();
+    let can = e.refuses() && win_relaunch::can_relaunch();
+    let audit = |event: &str, fields: serde_json::Value| {
+        if paths.dir.is_dir() {
+            file_audit(paths).record(event, fields);
+        }
+    };
+    match relaunch::decide(e, a.relaunched, can) {
+        Action::Continue => None,
+        Action::Relaunch => {
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            match win_relaunch::relaunch(&relaunch::relaunch_args(&args)) {
+                Ok(()) => {
+                    audit(
+                        "elevated_relaunch",
+                        json!({"command": a.cmd, "elevation": e.name()}),
+                    );
+                    Some(0)
+                }
+                Err(why) => {
+                    let m = relaunch::failed(&why);
+                    audit(
+                        "elevated_refused",
+                        json!({"command": a.cmd, "elevation": e.name(), "relaunch_error": why}),
+                    );
+                    dialog::info("Claude Forge grant helper: not started", &m);
+                    Some(2)
+                }
+            }
+        }
+        Action::Refuse(m) => {
+            audit(
+                "elevated_refused",
+                json!({"command": a.cmd, "elevation": e.name(), "relaunched": a.relaunched}),
+            );
+            dialog::info("Claude Forge grant helper: not started", &m);
+            eprintln!("forge-grant-helper: {m}");
+            Some(2)
+        }
+    }
+}
+
+/// The DPAPI self-test and, when it fails because the key folder is damaged, the guided repair (the helper does this
+/// at its start; `fix-key-storage` runs it by hand).
+fn key_storage_check(audit: Arc<dyn Audit>) {
+    use forge_grant_helper::dpapi_repair::Outcome;
+    let Ok(env) = forge_grant_helper::win::repair::WinRepairEnv::for_current_user(audit) else {
+        return;
+    };
+    let title = "Claude Forge grant helper: Windows key storage";
+    match forge_grant_helper::dpapi_repair::run(&env) {
+        Outcome::Healthy | Outcome::NotKeyStorage(_) | Outcome::Declined => {}
+        Outcome::Repaired => dialog::info(
+            title,
+            "Repaired. The permissions that were there before are saved; to put them back run `forge-grant-helper undo-dpapi-repair`.",
+        ),
+        Outcome::SignOutAdvised => dialog::info(
+            title,
+            "Windows key storage still fails. Sign out and in again with your Windows password (not the PIN or Hello), then start the helper again. Nothing else was changed.",
+        ),
+        Outcome::NewKeyCreated => dialog::info(
+            title,
+            "A new Windows key was created and works. The old one is saved next to it in %APPDATA%\\Microsoft\\Protect (Preferred.forge-backup-*).",
+        ),
+        Outcome::Failed(e) => dialog::info(title, &format!("The repair did not work: {e}")),
+    }
+}
+
+fn fix_key_storage(paths: &Paths) -> Result<(), String> {
+    key_storage_check(file_audit(paths));
+    Ok(())
+}
+
+/// Put back the permissions saved before the last repair (one UAC prompt).
+fn undo_dpapi_repair() -> Result<(), String> {
+    let sid = forge_grant_helper::win::acl::current_user()
+        .map_err(|e| e.to_string())?
+        .string();
+    forge_grant_helper::win::repair::run_elevated(&forge_grant_helper::dpapi_repair::RepairArgs {
+        user_sid: sid,
+        undo: true,
+    })?;
+    dialog::info(
+        "Claude Forge grant helper",
+        "The saved permissions of the Windows key folder were restored.",
+    );
+    Ok(())
+}
+
+/// Pair with a code: ask Forge for it, show it, open the confirm page, store the sealed key that comes back (encrypted
+/// for this user). Errors are the text for the user; the caller offers the pasted key.
+fn pair_by_code(paths: &Paths, reason: Option<String>) -> Result<[u8; 32], String> {
+    let cfg = Config::load(&paths.config()).map_err(|e| e.to_string())?;
+    let env = forge_grant_helper::win::pairing::WinPairEnv::new(&cfg.forge_url, reason)?;
+    let key = forge_grant_helper::pairflow::pair_with_code(&env, &cfg.forge_url)
+        .map_err(|e| e.to_string())?;
+    let audit = file_audit(paths);
+    let dpapi = Dpapi::with_audit(audit.clone());
+    let mut c = Config::load(&paths.config()).map_err(|e| e.to_string())?;
+    // Set in memory, written in one piece: a failure leaves the old config untouched.
+    c.set_pairing_key(&key, &dpapi).map_err(|e| e.to_string())?;
+    c.save(&paths.config()).map_err(|e| e.to_string())?;
+    audit.record("paired", json!({"how": "code"}));
+    Ok(key)
 }
 
 fn init(paths: &Paths, rest: &[String]) -> Result<(), String> {
@@ -250,6 +390,9 @@ fn run(paths: &Paths) -> Result<(), String> {
         return Err("self-check failed".into());
     }
 
+    // Windows key storage first: a damaged key folder is diagnosed and (with the user's consent) repaired before the
+    // pairing key is read.
+    key_storage_check(audit.clone());
     let paired = cfg.pairing_key(dpapi.as_ref());
     let key = paired.clone().unwrap_or([0u8; 32]);
     let link = Arc::new(SwitchLink::new(Arc::new(HttpLink::new(
@@ -349,19 +492,26 @@ fn run(paths: &Paths) -> Result<(), String> {
         });
     }
 
-    // Pairing again from the tray replaces the key without a restart.
-    let pair_paths = paths.clone();
+    // Pairing again (the tray, or at once when the stored key is missing or can't be decrypted) replaces the key
+    // without a restart.
     let pair_link = link.clone();
     let pair_clock = clock.clone();
     let pair_cfg = cfg.clone();
     let pair_dpapi = dpapi.clone();
-    let pair: Box<dyn Fn(String) -> Result<(), String> + Send + Sync> = Box::new(move |text| {
-        let key = forge_grants::channel::parse_key(&text).map_err(|e| e.to_string())?;
-        let mut c = Config::load(&pair_paths.config()).map_err(|e| e.to_string())?;
-        // Set in memory, written in one piece (temp file, rename): a failure leaves the old config untouched.
-        c.set_pairing_key(&key, pair_dpapi.as_ref())
-            .map_err(|e| e.to_string())?;
-        c.save(&pair_paths.config()).map_err(|e| e.to_string())?;
+    let pair_paths = paths.clone();
+    type PairFn = dyn Fn(String, Option<String>) -> Result<(), String> + Send + Sync;
+    let pair_with: Arc<PairFn> = Arc::new(move |text, reason| {
+        // An empty key asks for the pairing code (the browser confirms it); a pasted key is the fallback.
+        let key = if text.trim().is_empty() {
+            pair_by_code(&pair_paths, reason)?
+        } else {
+            let key = forge_grants::channel::parse_key(&text).map_err(|e| e.to_string())?;
+            let mut c = Config::load(&pair_paths.config()).map_err(|e| e.to_string())?;
+            c.set_pairing_key(&key, pair_dpapi.as_ref())
+                .map_err(|e| e.to_string())?;
+            c.save(&pair_paths.config()).map_err(|e| e.to_string())?;
+            key
+        };
         pair_link.set(Arc::new(HttpLink::new(
             &pair_cfg.forge_url,
             &key,
@@ -369,6 +519,27 @@ fn run(paths: &Paths) -> Result<(), String> {
         )));
         Ok(())
     });
+    if let forge_grant_helper::pairflow::StartAction::PairNow(reason) =
+        forge_grant_helper::pairflow::start_action(&paired)
+    {
+        // Stale or missing key: the dialog with the code opens right away (after the tray icon exists).
+        audit.record("pair_now", json!({"reason": reason}));
+        let (pair_with, ui, audit) = (pair_with.clone(), ui.clone(), audit.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            match pair_with(String::new(), Some(reason)) {
+                Ok(()) => ui.set_pair_state(PairState::Paired),
+                Err(e) => {
+                    audit.record("pair_failed", json!({"reason": e}));
+                    ui.set_pair_state(PairState::NotPaired(e));
+                }
+            }
+        });
+    }
+    let pair: Box<dyn Fn(String) -> Result<(), String> + Send + Sync> = {
+        let pair_with = pair_with.clone();
+        Box::new(move |text| pair_with(text, None))
+    };
     let r = tray::run(helper.clone(), ui, stop.clone(), paths.audit(), pair);
     // Leaving the loop for any reason: nothing the helper manages may outlive it.
     stop.store(true, Ordering::SeqCst);
@@ -494,10 +665,8 @@ fn install_flow(paths: &Paths, rest: &[String], gui: bool) -> Result<(), String>
     let src = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut prompt = || {
         if gui {
-            return forge_grant_helper::win::reauth::ask_text(
-                "Pair with Forge",
-                "Paste the pairing key shown once in Forge (Access grants, Connect the grant helper), or cancel to pair later:",
-            );
+            // No key to paste: the helper that starts below shows a pairing code and opens Forge to confirm it.
+            return None;
         }
         eprint!(
             "Pairing key (Forge: Access grants > Connect the grant helper; Enter to pair later): "
@@ -520,12 +689,6 @@ fn install_flow(paths: &Paths, rest: &[String], gui: bool) -> Result<(), String>
     println!("config written to {}", out.config.display());
     for w in &out.warnings {
         eprintln!("warning: {w}");
-    }
-    if gui && !out.paired {
-        dialog::info(
-            "Claude Forge grant helper",
-            "Not paired yet: use the tray icon's \"Pair with Forge...\" with the key from Forge.",
-        );
     }
     if !out.paired {
         println!("not paired yet: run `forge-grant-helper pair` or use the tray menu");
@@ -606,7 +769,7 @@ fn launcher(paths: &Paths) -> Result<(), String> {
         install_flow(paths, &[], true)?;
         dialog::info(
             "Claude Forge grant helper",
-            "Installed. The helper runs now (tray icon, bottom right).",
+            "Installed. The helper runs now (tray icon, bottom right). It shows a pairing code and opens Forge: confirm the code there.",
         );
         return Ok(());
     }

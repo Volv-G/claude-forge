@@ -463,3 +463,55 @@ fn a_key_with_the_ui_grouping_is_accepted() {
     .unwrap();
     assert!(out.paired);
 }
+
+#[test]
+fn an_undecryptable_key_of_an_earlier_install_is_not_silently_kept() {
+    let e = env("stale");
+    let paths = Paths::new(e.layout.helper_dir());
+    let mut old = Config::new("http://127.0.0.1:7300", SERVICE_SID);
+    old.key = Some("00112233".into()); // not something MarkerProtector produced: DPAPI would say bad key state
+    old.save(&paths.config()).unwrap();
+    let reg = FakeRunEntry::default();
+    let out = do_install(
+        &e,
+        &InstallArgs::default(),
+        &Plat::user(),
+        &reg,
+        None,
+        &mut || None,
+    )
+    .unwrap();
+    assert!(!out.paired);
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.contains("can't be decrypted") && w.contains("pair again")),
+        "{:?}",
+        out.warnings
+    );
+    assert_eq!(
+        Config::load(&paths.config()).unwrap().key,
+        None,
+        "the stale key is gone, so the helper pairs at start"
+    );
+}
+
+#[test]
+fn a_decryptable_key_of_an_earlier_install_is_kept() {
+    let e = env("kept");
+    let paths = Paths::new(e.layout.helper_dir());
+    let mut old = Config::new("http://127.0.0.1:7300", SERVICE_SID);
+    old.set_pairing_key(&[7u8; 32], &MarkerProtector).unwrap();
+    old.save(&paths.config()).unwrap();
+    let reg = FakeRunEntry::default();
+    let out = do_install(
+        &e,
+        &InstallArgs::default(),
+        &Plat::user(),
+        &reg,
+        None,
+        &mut no_prompt,
+    )
+    .unwrap();
+    assert!(out.paired && out.warnings.is_empty());
+}

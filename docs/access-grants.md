@@ -5,9 +5,32 @@ helper (`forge-grant-helper`, a program that runs as you). Forge's UI shows, den
 The design, the threat model and the reasons for every rule are in [design/access-grants.md](design/access-grants.md);
 this page is the operator's view.
 
+## Install (three steps)
+
+1. In Forge, open **Access grants** and press **Download the grant helper** (the newest release; Forge serves no file).
+2. **Double-click** the downloaded `forge-grant-helper-<version>.exe`, as your normal user. It offers to install (or upgrade),
+   copies itself, registers the autostart entry and starts. No script, no key to copy.
+3. The helper shows a **pairing code** (`ABCD-2345`) and opens Forge in your browser at `<forge>/#/grants/pair?code=...`.
+   Check that the code matches and press **The code matches: pair**. The helper is paired a few seconds later.
+
+How the pairing code works (`forge_grants::pairing`, server `helper_pairing.rs`): the helper makes a random 32-byte secret and sends only
+its SHA-256 (the *commit*) to `POST /api/grant-helper/pair/start` (loopback only, no login, at most 6 codes a minute and 8 live ones). Forge answers an
+8-character code valid 10 minutes. The secret travels only from the helper to your browser (in the opened link). When an
+admin confirms in the browser session (`POST /api/grant-helper/pair/confirm`, browser session and `X-Forge-Request` header
+like the key route; Basic and API tokens are refused), Forge checks the secret against the commit, makes the pairing key and
+seals it under the secret (an HMAC one-time pad plus a MAC). The helper's poll (`POST /api/grant-helper/pair/poll`, with a
+proof that it holds the secret) gets the sealed key once. A passive observer of the loopback connection sees the code, the
+commit and the sealed key, and can open none of them; a code works once and expires; wrong codes or secrets are rate limited
+(10 failures a minute, a code dies after 3 wrong secrets). Only the admin's confirming session can release a key. The
+paste-a-key flow stays as the fallback: Forge's "Use a pairing key instead", the tray's "Pair again..." after the code flow
+fails or is cancelled, `forge-grant-helper pair`. Pairing is an admin action (as the key route always was), not operator.
+
+If Forge is reached through a proxy or another address than the helper's `forge_url` (loopback), the opened page is the
+loopback URL: sign in to Forge there, or open `<your Forge address>/#/grants/pair?code=...&secret=...` yourself.
+
 ## Install the helper (no administrator rights)
 
-Two ways, both as the user who approves requests (not elevated, not the service account), in a normal PowerShell. Both
+Besides the double-click above, two more ways, both as the user who approves requests (not elevated, not the service account), in a normal PowerShell. Both
 end in the same state because both run the same code (`forge-grant-helper.exe install`).
 
 ### Download install (no build)
@@ -232,3 +255,41 @@ The pairing key is stored encrypted with Windows DPAPI for your account. Error 5
 
 The code between 0.1.1 and 0.1.3 does not touch DPAPI, the token or the key path (`win/dpapi.rs` is unchanged), so the
 cause on a machine where 0.1.1 paired fine has to come from the environment; the `dpapi_failed` record tells which.
+
+## Troubleshooting: what the helper fixes by itself (0.2.0 and later)
+
+| What you see | What the helper does |
+|---|---|
+| Started elevated (double-click from an administrator context, an administrator shell) | Restarts itself as your normal user with the desktop shell's token (`CreateProcessWithTokenW`; no password, no scheduled task) and exits; the restarted process carries `--relaunched`, so a second elevated start refuses instead of looping. If there is no shell of your account (or it belongs to another user) it says so: "Run this from a normal (not administrator) PowerShell or by double-clicking". Audit: `elevated_relaunch`, `elevated_refused`. `uninstall`, `admin-setup`, `boot-cleanup` and `repair-dpapi` are not restarted. |
+| The stored key can't be decrypted (`NTE_BAD_KEY_STATE`, password reset, config from another account) or encrypting fails | Shows "The helper needs to be paired again" with the pairing code at once (not only "not paired"). Audit: `pair_now`, `paired` or `pair_failed`. |
+| `install` finds a config with an undecryptable key | The key is removed, a warning says so, and the started helper pairs again. It is never kept silently. |
+| Windows key storage (DPAPI) is broken | At every start the helper protects and unprotects a few bytes (the self-test). If that fails with access denied or a bad key state it reads owner and ACL of `%APPDATA%\Microsoft\Protect` and `...\Protect\<your SID>`; expected: owner = you (for the SID folder), ACL inherited from `Roaming\Microsoft`, only SYSTEM, Administrators and you with full control. For a deviation it offers **Repair Windows key storage**. |
+
+### Repair Windows key storage
+
+After your confirmation the helper starts **one** UAC prompt that runs the fixed action
+`forge-grant-helper.exe repair-dpapi --user-sid <your SID>`. It accepts no path (not even `--dir`; any other argument is
+refused) and computes the folder from the SID's profile in the machine's profile list. It saves the ACLs
+(`icacls /save` to `%LOCALAPPDATA%\ClaudeForge\GrantHelper\dpapi-acl-backup.txt`, the two top owners to
+`dpapi-owner-backup.txt`; the previous backup is kept as `.previous.txt`), takes ownership as Administrators, resets the ACLs to
+inherited and sets the owner back (you for the SID folder). Only `Protect\<SID>` (recursively) and the ACL of `Protect` itself
+are touched, nothing else; every command is checked against those paths before it runs, the backup file is checked before a
+restore (a hand-edited file that names another folder is refused), and links in the helper's folder are refused. Because the key folders are in your own profile, the elevated action first refuses to run if any folder from the profile down to `Protect\<SID>`, or anything inside the SID folder, is a junction or symlink (so a replaced folder can't redirect `takeown` or `icacls` to a system folder); an undo takes its two paths from the computed folders, only the owner SIDs come from the saved file. Forge never changes profile
+ACLs. Then the self-test runs again as you. If it still fails the helper tells you to sign out and in with your **password**
+(not PIN or Hello); as the last resort it offers **Create a new key**: `Preferred` is copied to `Preferred.forge-backup-<time>` and
+renamed, with the warning that data encrypted with the old key (saved passwords, EFS files, credentials) can't be read afterwards.
+
+An unreadable key folder is handled in two phases: the six folders down to the SID folder must be real directories (checked without reading the SID folder), then `takeown` and `icacls /reset` run on the SID folder alone, then the tree is scanned and any link or still-unreadable subfolder refuses before the recursive steps run.
+
+Every step is in the audit (`dpapi_selftest`, `dpapi_diagnosis`, `dpapi_repair`, `dpapi_repair_step`, `dpapi_new_key`).
+**Undo:** `forge-grant-helper.exe undo-dpapi-repair` (one UAC prompt) restores the saved ACLs and the two owners.
+`forge-grant-helper.exe fix-key-storage` runs the self-test and the repair by hand.
+
+### Pairing: who may confirm, and what to watch
+
+Confirming a pairing code is an **admin** action in a **browser session** (as the pairing key always was), not operator, and
+there is no session-age check beyond the code's 10-minute life and single use. `pair/start` and `pair/poll` need no login
+(loopback only), so another local process can start codes and fill the 8 live slots (a nuisance, not a way to get a key:
+the key is sealed under the helper's secret). The protection against confirming someone else's code is to confirm only
+when the code on the page equals the one in the helper's own dialog. The confirm page removes the secret from the address
+bar as soon as it loads.

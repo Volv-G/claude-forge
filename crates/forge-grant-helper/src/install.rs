@@ -252,6 +252,15 @@ pub fn install(
         .transpose()
         .map_err(|e| format!("the pairing key: {e}"))?;
 
+    // A key left by an earlier install that can't be decrypted now (another account, a reset password, a repaired key
+    // store) is not silently kept: it is dropped, so the helper pairs again at its start.
+    let mut stale = None;
+    if cfg.key.is_some() {
+        if let Err(why) = cfg.pairing_key(protector) {
+            stale = Some(why.to_string());
+            cfg.key = None;
+        }
+    }
     // The key is encrypted before the first change: when the encryption fails nothing was installed or written.
     let mut paired = cfg.key.is_some();
     if let Some(key) = key {
@@ -274,6 +283,11 @@ pub fn install(
         })?;
     }
     let mut warnings = vec![];
+    if let Some(why) = stale {
+        warnings.push(format!(
+            "the pairing key of the earlier install can't be decrypted ({why}); it was removed and the helper will pair again"
+        ));
+    }
     if key.is_none() && !paired {
         if let Some(text) = prompt().filter(|t| !t.trim().is_empty()) {
             match forge_grants::channel::parse_key(&squeeze(&text))

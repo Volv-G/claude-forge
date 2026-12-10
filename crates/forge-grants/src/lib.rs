@@ -5,6 +5,7 @@
 //! - [`policy`]: classification of a path for a mode (Forbidden / Dangerous / Elevated / Normal), with the reference
 //!   folders as input so it is testable on every platform;
 //! - [`limits`]: durations, caps and clamping;
+//! - [`pairing`]: the pairing-code flow (commit, sealed key, proof);
 //! - [`channel`]: the HMAC of the helper↔Forge channel, nonce and clock checks;
 //! - [`text`]: sanitising text from untrusted sources (reasons, labels) before it is shown.
 //!
@@ -12,6 +13,7 @@
 
 pub mod channel;
 pub mod limits;
+pub mod pairing;
 pub mod path;
 pub mod policy;
 pub mod request;

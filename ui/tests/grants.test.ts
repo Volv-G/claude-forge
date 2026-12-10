@@ -10,6 +10,8 @@ import {
   helperInstallInfo,
   helperAssetName,
   helperView,
+  pairingCode,
+  pairingSecret,
   indicatorFor,
   recordText,
   repoSlug,
@@ -19,6 +21,7 @@ import {
   shownRisk,
   statusText,
 } from "../src/util/grants.ts";
+import { parseRoute } from "../src/util/routes.ts";
 import type { Grant, GrantRecord, HelperStatus } from "../src/api/types/index.ts";
 
 const grant = (over: Partial<Grant> = {}): Grant => ({
@@ -236,4 +239,20 @@ test("helperInstallInfo: the PowerShell command stops on errors and refuses a do
   assert.ok(c.includes("0x4D") && c.includes("0x5A") && c.includes("not a Windows executable"));
   assert.ok(c.indexOf("not a Windows executable") < c.lastIndexOf("install"));
   assert.ok(!c.includes("\n"));
+});
+
+test("pairing codes and secrets from the helper's link", () => {
+  assert.deepEqual(pairingCode("abcd-2345"), { canonical: "ABCD2345", display: "ABCD-2345" });
+  assert.deepEqual(pairingCode(" ABCD 2345 "), { canonical: "ABCD2345", display: "ABCD-2345" });
+  for (const bad of ["", "ABCD", "ABCD-2O45", "ABCD-23456", "ABCD-234I"]) assert.equal(pairingCode(bad), null, bad);
+  assert.equal(pairingSecret("AB".repeat(32)), "ab".repeat(32));
+  assert.equal(pairingSecret("zz".repeat(32)), null);
+  assert.equal(pairingSecret("ab"), null);
+});
+
+test("the helper's confirm link is a route", () => {
+  const r = parseRoute(`#/grants/pair?code=ABCD2345&secret=${"ab".repeat(32)}`);
+  assert.deepEqual(r.route, { kind: "grantsPair", code: "ABCD2345", secret: "ab".repeat(32) });
+  assert.equal(r.section, "grants");
+  assert.deepEqual(parseRoute("#/grants/pair").route, { kind: "grantsPair", code: "", secret: "" });
 });

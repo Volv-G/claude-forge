@@ -8,8 +8,8 @@ import { HelperInstall } from "./HelperInstall";
 import { Modal } from "../ui/Modal";
 
 /**
- * The helper pairing (design 9.3): "Connect the grant helper" creates the pairing key, shown once, to paste into the
- * helper's setup; "Unpair" removes it (active grants are revoked first). Admin only: the server also requires a browser
+ * The helper pairing (design 9.3): the helper pairs itself with a code that is confirmed on the pairing page (`GrantPairConfirm`);
+ * "Use a pairing key instead" creates the key, shown once, to paste into the helper's setup (the fallback); "Unpair" removes it (active grants are revoked first). Admin only: the server also requires a browser
  * session for the key.
  */
 export function HelperPairing({ helper, canManage, activeCount, onChanged }: { helper: HelperStatus | null; canManage: boolean; activeCount: number; onChanged: () => void }) {
@@ -20,7 +20,7 @@ export function HelperPairing({ helper, canManage, activeCount, onChanged }: { h
   const paired = !!helper?.paired;
   const pair = () =>
     run(async () => setKey((await api.pairGrantHelper()).key), {
-      confirmText: paired ? "Create a new pairing key? The helper stops working until it is given the new key; its access stays as it is." : undefined,
+      confirmText: paired ? "Create a new pairing key? (The helper's tray item \"Pair again…\" pairs with a code instead.) The helper stops working until it is given the new key; its access stays as it is." : undefined,
       after: onChanged,
     });
   const unpair = () =>
@@ -41,8 +41,8 @@ export function HelperPairing({ helper, canManage, activeCount, onChanged }: { h
         <div className="spacer" />
         {canManage && (
           <>
-            <button className="btn small primary" disabled={working} onClick={() => void pair()}>
-              {paired ? "Pair again…" : "Connect the grant helper"}
+            <button className="btn small" disabled={working} onClick={() => void pair()} title="The helper normally pairs itself with a code; this creates a key to paste instead">
+              {paired ? "Pair again with a key…" : "Use a pairing key instead"}
             </button>
             {(paired || helper?.retiring) && (
               <button className="btn small danger" disabled={working} onClick={() => void unpair()}>
@@ -53,8 +53,8 @@ export function HelperPairing({ helper, canManage, activeCount, onChanged }: { h
         )}
       </div>
       {canManage && !paired && !key && (
-        <details className="grant-install-details">
-          <summary className="muted small">How to install the helper</summary>
+        <details className="grant-install-details" open>
+          <summary>Connect the grant helper</summary>
           <HelperInstall />
         </details>
       )}

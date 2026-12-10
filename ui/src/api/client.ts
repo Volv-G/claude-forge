@@ -201,6 +201,7 @@ export const api = {
   grantHelperRelease: () => request<HelperRelease>("GET", "api/grant-helper/release"),
   pairGrantHelper: () => request<PairingKey>("POST", "api/grant-helper/pairing", {}),
   unpairGrantHelper: () => request<{ unpaired: boolean; revoking: number }>("DELETE", "api/grant-helper/pairing"),
+  confirmGrantPairing: (code: string, secret: string) => request<{ confirmed: boolean }>("POST", "api/grant-helper/pair/confirm", { code, secret }),
   pipelines: () => request<PipelineListItem[]>("GET", "api/pipelines"),
   pipeline: (name: string) => request<PipelineDetail>("GET", `api/pipelines/${enc(name)}`),
   validate: (yaml: string) => request<ValidateResponse>("POST", "api/validate", { yaml }),

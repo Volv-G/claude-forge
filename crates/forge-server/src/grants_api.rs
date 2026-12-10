@@ -47,6 +47,8 @@ pub(crate) struct GrantHelper {
     nonces: Mutex<NonceCache>,
     /// New on every start: the helper sees a Forge restart.
     boot_id: String,
+    /// Pairing codes in flight (docs/access-grants.md, "Install").
+    pairings: crate::helper_pairing::Pairings,
 }
 
 fn random_hex(n: usize) -> String {
@@ -80,6 +82,7 @@ impl GrantHelper {
             last_poll: Mutex::new(None),
             nonces: Mutex::new(NonceCache::default()),
             boot_id: random_hex(8),
+            pairings: Default::default(),
         }
     }
 
@@ -259,6 +262,9 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/grant-helper", get(helper_status))
         .route("/grant-helper/release", get(helper_release))
         .route("/grant-helper/pairing", post(pair).delete(unpair))
+        .route("/grant-helper/pair/start", post(pair_start))
+        .route("/grant-helper/pair/poll", post(pair_poll))
+        .route("/grant-helper/pair/confirm", post(pair_confirm))
         .route("/grant-helper/pending", get(helper_pending))
         .route("/grant-helper/report", post(helper_report))
 }
@@ -466,6 +472,125 @@ async fn pair(
     Ok(Json(
         json!({"key": key, "note": "Paste this key into the grant helper's setup now; it is not shown again."}),
     ))
+}
+
+fn pair_err(e: crate::helper_pairing::PairError) -> ApiError {
+    use crate::helper_pairing::PairError as E;
+    match e {
+        E::BadRequest(m) => err(StatusCode::BAD_REQUEST, m),
+        E::RateLimited => err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many pairing attempts; wait a minute",
+        ),
+        E::NotFound => err(
+            StatusCode::NOT_FOUND,
+            "no such pairing code (wrong, expired or already used)",
+        ),
+        E::Unauthorized => err(StatusCode::UNAUTHORIZED, "invalid proof"),
+        E::Failed(m) => err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("writing the pairing key: {m}"),
+        ),
+    }
+}
+
+fn local_only(headers: &HeaderMap) -> ApiResult<()> {
+    if crate::auth::came_through_proxy(headers) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "the grant helper endpoints are only available locally",
+        ));
+    }
+    Ok(())
+}
+
+fn str_field<'a>(v: &'a Value, name: &str) -> &'a str {
+    v.get(name).and_then(Value::as_str).unwrap_or("")
+}
+
+/// `POST /api/grant-helper/pair/start` (the helper, loopback, no login): body `{commit}`; answers a short code.
+/// The code alone opens nothing: the key is sealed under the secret behind the commit.
+async fn pair_start(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(a): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    local_only(&headers)?;
+    let random: [u8; forge_grants::pairing::CODE_LEN] =
+        std::array::from_fn(|_| rand::random::<u8>());
+    let (code, ttl) = s
+        .grant_helper
+        .pairings
+        .start(str_field(&a, "commit"), random, Instant::now())
+        .map_err(pair_err)?;
+    Ok(Json(
+        json!({"code": code, "display": forge_grants::pairing::display_code(&code), "expires_in": ttl}),
+    ))
+}
+
+/// `POST /api/grant-helper/pair/poll` (the helper): body `{code, nonce, proof}`; `waiting`, or the sealed key once.
+async fn pair_poll(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(a): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    local_only(&headers)?;
+    let r = s
+        .grant_helper
+        .pairings
+        .poll(
+            str_field(&a, "code"),
+            str_field(&a, "nonce"),
+            str_field(&a, "proof"),
+            Instant::now(),
+        )
+        .map_err(pair_err)?;
+    Ok(Json(match r {
+        crate::helper_pairing::Polled::Waiting => json!({"status": "waiting"}),
+        crate::helper_pairing::Polled::Key { ciphertext, mac } => {
+            json!({"status": "ok", "ciphertext": ciphertext, "mac": mac})
+        }
+    }))
+}
+
+/// `POST /api/grant-helper/pair/confirm` (admin's browser session, like the key route): body `{code, secret}`. Makes
+/// the pairing key and seals it for the helper that holds the secret. Only this session's request can release a key.
+async fn pair_confirm(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    headers: HeaderMap,
+    Json(a): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    if !matches!(p.method, AuthMethod::Session | AuthMethod::Open) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "pairing the grant helper needs a browser session",
+        ));
+    }
+    if headers.get(CSRF_HEADER).is_none() {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            format!("missing {CSRF_HEADER} header"),
+        ));
+    }
+    let h = s.grant_helper.clone();
+    let (code, secret) = (
+        str_field(&a, "code").to_string(),
+        str_field(&a, "secret").to_string(),
+    );
+    s.blocking(move || {
+        h.pairings.confirm(&code, &secret, Instant::now(), || {
+            let hex = h.pair().map_err(|e| e.to_string())?;
+            channel::parse_key(&hex).map_err(|e| e.to_string())
+        })
+    })
+    .await?
+    .map_err(pair_err)?;
+    tracing::info!(
+        "grant helper paired by pairing code, confirmed by {}",
+        p.username
+    );
+    Ok(Json(json!({"confirmed": true})))
 }
 
 /// `DELETE /api/grant-helper/pairing` (admin): unpair. Active grants are asked to be revoked first; until they are,

@@ -366,3 +366,15 @@ export function helperInstallInfo(opts: { repositoryUrl: string; releasesUrl?: s
   }
   return { repo: slug, releasePage, downloadUrl, assetName, sumsUrl, sha256, version, installCommand: parts.join("; "), verifyCommand };
 }
+
+/** A pairing code as shown (`ABCD-2345`) and in its canonical form (upper case, no spaces or dashes); `null` if it is not a code. */
+export function pairingCode(raw: string): { canonical: string; display: string } | null {
+  const c = raw.replace(/[\s-]+/g, "").toUpperCase();
+  if (!/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$/.test(c)) return null;
+  return { canonical: c, display: `${c.slice(0, 4)}-${c.slice(4)}` };
+}
+
+/** The pairing secret from the link the helper opened: 64 hex digits, else `null`. */
+export function pairingSecret(raw: string): string | null {
+  return /^[0-9a-f]{64}$/i.test(raw.trim()) ? raw.trim().toLowerCase() : null;
+}

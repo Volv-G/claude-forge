@@ -281,3 +281,14 @@ pub fn retry_cancel(title: &str, text: &str) -> bool {
     };
     r == IDRETRY
 }
+
+/// Close the message box with this exact title (a dialog of this process that has to go away because its question was
+/// answered elsewhere, like the pairing dialog once Forge confirmed).
+pub fn close_by_title(title: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
+    let t = wide(title);
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), t.as_ptr()) };
+    if !hwnd.is_null() {
+        unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+    }
+}

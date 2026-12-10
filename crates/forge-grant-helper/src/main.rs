@@ -15,6 +15,10 @@
 //! forge-grant-helper --version             print the version
 //! forge-grant-helper admin-setup [--remove]  elevated, optional: the at-startup SYSTEM cleanup task and the event-log source
 //! forge-grant-helper boot-cleanup          what that task runs: remove the ACEs of every grant still in the store
+//! forge-grant-helper fix-key-storage       DPAPI self-test and, if the key folder is damaged, the guided repair
+//! forge-grant-helper undo-dpapi-repair     put back the permissions saved before the last repair (one UAC prompt)
+//! forge-grant-helper repair-dpapi --user-sid <SID> [--undo]   the elevated repair action; takes no path (the UAC prompt runs it)
+//! --relaunched                             added when an elevated start restarts itself as the user
 //! --dir <folder>                           the helper's own folder (default %LOCALAPPDATA%\ClaudeForge\GrantHelper)
 //! ```
 

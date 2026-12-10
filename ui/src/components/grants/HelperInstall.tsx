@@ -47,32 +47,43 @@ export function HelperInstall({ pairingKey }: { pairingKey?: string | null }) {
   return (
     <div className="grant-install">
       <p>
-        Download the helper from the{" "}
+        <a className="btn primary" href={i.downloadUrl}>
+          Download the grant helper
+        </a>{" "}
+        and <strong>double-click it</strong>, as your normal user (not elevated, not as the forge account). It installs itself, shows a pairing code and opens Forge in your browser: confirm the code there. There is no key to copy.
+      </p>
+      <div className="muted small">
+        {i.sha256 ? (
+          <>
+            Expected SHA256: <code>{i.sha256}</code>.{" "}
+          </>
+        ) : (
+          <>
+            Compare the file's SHA256 with the release's <a href={i.sumsUrl}>SHA256SUMS</a>.{" "}
+          </>
+        )}
+        Forge itself does not serve the file; it comes from the{" "}
         <a href={i.releasePage} target="_blank" rel="noreferrer">
           GitHub release{i.version ? ` ${i.version}` : " (latest)"}
-        </a>{" "}
-        (<a href={i.downloadUrl}>{i.assetName ?? "forge-grant-helper-<version>.exe"}</a>, <a href={i.sumsUrl}>SHA256SUMS</a>). Forge itself does not serve the file. Run the installer as your normal user, <strong>not elevated and not as the forge account</strong>. Double-clicking the downloaded file works too: it offers to install, or to upgrade a helper that is already installed.
-      </p>
-      {i.sha256 ? (
-        <div className="muted small">
-          Expected SHA256: <code>{i.sha256}</code>
-        </div>
-      ) : (
-        <div className="muted small">Compare the file's SHA256 with the release's SHA256SUMS.</div>
-      )}
-      <Command label="Install (PowerShell, as your normal user)" text={i.installCommand} />
-      {i.verifyCommand && <Command label="Optional: verify the build provenance first (GitHub CLI)" text={i.verifyCommand} />}
-      {pairingKey && (
-        <>
-          <p>
-            The installer asks for this pairing key. <strong>It is shown once.</strong>
-          </p>
-          <pre className="grant-key" aria-label="Pairing key">
-            {groupKey(pairingKey)}
-          </pre>
-        </>
-      )}
-      <div className="muted small">Prefer to build it yourself? See docs/access-grants.md ("Build from a clone").</div>
+        </a>
+        {i.assetName ? ` (${i.assetName})` : ""}. Double-clicking a newer file later upgrades the installed helper.
+      </div>
+      <details className="grant-install-details">
+        <summary className="muted small">Other ways: one PowerShell line, verifying the build, or pasting a key</summary>
+        <Command label="Install (PowerShell, as your normal user)" text={i.installCommand} />
+        {i.verifyCommand && <Command label="Optional: verify the build provenance first (GitHub CLI)" text={i.verifyCommand} />}
+        {pairingKey && (
+          <>
+            <p>
+              The fallback to the code: the installer or the tray's "Pair again…" accepts this pairing key. <strong>It is shown once.</strong>
+            </p>
+            <pre className="grant-key" aria-label="Pairing key">
+              {groupKey(pairingKey)}
+            </pre>
+          </>
+        )}
+        <div className="muted small">Prefer to build it yourself? See docs/access-grants.md ("Build from a clone").</div>
+      </details>
     </div>
   );
 }

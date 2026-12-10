@@ -206,6 +206,11 @@ const ROUTES: &[Row] = &[
     // Pairing needs an admin's browser session (or the open-mode admin): Basic is refused.
     ("POST", "/grant-helper/pairing", [401, 403, 403, 403]),
     ("DELETE", "/grant-helper/pairing", [401, 403, 403, 200]),
+    // The pairing-code flow: the helper's calls need no login (an empty body is a bad request); confirming is the
+    // admin's browser session (Basic is refused).
+    ("POST", "/grant-helper/pair/start", [400, 400, 400, 400]),
+    ("POST", "/grant-helper/pair/poll", [400, 400, 400, 400]),
+    ("POST", "/grant-helper/pair/confirm", [401, 403, 403, 403]),
     // The helper's endpoints authenticate with the pairing key (MAC), never with users.
     ("GET", "/grant-helper/pending", [401, 401, 401, 401]),
     ("POST", "/grant-helper/report", [401, 401, 401, 401]),
@@ -303,7 +308,7 @@ fn table_covers_every_api_route() {
             }
         }
     }
-    assert_eq!(paths.len(), 153, "number of /api routes changed: update route_policy.rs");
+    assert_eq!(paths.len(), 156, "number of /api routes changed: update route_policy.rs");
     for p in &paths {
         assert!(ROUTES.iter().any(|(_, rp, _)| rp == p), "route {p} has no row in ROUTES");
     }

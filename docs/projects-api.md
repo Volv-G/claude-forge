@@ -706,6 +706,13 @@ POST   /api/grant-helper/pairing      -> {key, note}  a new 32-byte pairing key 
           session or the open-mode admin, always with X-Forge-Request; Basic and API tokens get 403
 DELETE /api/grant-helper/pairing      -> {unpaired, revoking}   (admin) tools disappear, pending requests are withdrawn, active
           grants are asked to be revoked; the helper keeps its access to the channel until they are
+POST   /api/grant-helper/pair/start   helper only (loopback, no login, not through a proxy) {commit: sha256(secret) hex}
+          -> {code, display, expires_in: 600}; 429 over 6 codes a minute or 8 live codes
+POST   /api/grant-helper/pair/poll    helper only (loopback) {code, nonce, proof} -> {status: "waiting"} | {status: "ok", ciphertext, mac}
+          (the sealed key, once); 404 unknown, expired or used code; 401 wrong proof
+POST   /api/grant-helper/pair/confirm {code, secret} -> {confirmed: true}   (admin, browser session + X-Forge-Request, like the key route)
+          makes the pairing key and seals it under the secret for the helper that made the commit; 404 wrong, expired or used
+          code (or secret), 429 after 10 failures a minute (docs/access-grants.md, "Install")
 GET    /api/grant-helper/pending      helper only (MAC) -> {boot_id, server_time, pending: [GrantRequest] (≤50), revoke: [{id, trigger}], active: [id]}
 POST   /api/grant-helper/report       helper only (MAC) {id, digest, outcome, resolved_path?, duration_s?, risk?, detail?, trigger?}
           -> {id, status}; 400 digest mismatch / invalid, 404, 409 transition does not fit (a refused `approved`: apply nothing)

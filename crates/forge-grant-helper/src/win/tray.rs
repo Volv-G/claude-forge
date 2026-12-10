@@ -228,7 +228,7 @@ impl Ui for WinUi {
     }
 }
 
-struct Ctx {
+pub struct Ctx {
     helper: Arc<Helper>,
     ui: Arc<WinUi>,
     stop: Arc<AtomicBool>,
@@ -411,27 +411,12 @@ fn show_menu(hwnd: HWND, ctx: &Ctx) {
         }
         ID_PAUSE => ctx.helper.set_paused(!status.paused),
         ID_PAIR => {
-            if let Some(key) = reauth::ask_text(
-                "Pair with Forge",
-                "Paste the pairing key shown once in Forge (Settings, Access grants):",
-            ) {
-                match (ctx.pair)(key) {
-                    Ok(()) => {
-                        ctx.ui.set_pair_state(PairState::Paired);
-                        dialog::info(
-                            "Claude Forge grant helper",
-                            "Paired. Requests will now reach this helper.",
-                        )
-                    }
-                    Err(e) => {
-                        ctx.ui.set_pair_state(PairState::NotPaired(e.clone()));
-                        dialog::info(
-                            "Claude Forge grant helper",
-                            &format!("Not paired: {e}\n\nUse \"Pair again...\" in the tray menu to enter a new key."),
-                        )
-                    }
+            // A pairing runs for minutes (the code is confirmed in the browser): not on the tray's message loop.
+            std::thread::spawn(|| {
+                if let Some(ctx) = CTX.get() {
+                    pair_from_tray(ctx);
                 }
-            }
+            });
         }
         ID_AUDIT => {
             let (op, f) = (wide("open"), wide(&ctx.audit_path.to_string_lossy()));
@@ -620,4 +605,43 @@ pub fn run(
         }
     }
     Ok(())
+}
+
+/// Pair with Forge from the tray: the pairing code first (an empty key asks the callback to run the code flow), and
+/// when that can't be done or is cancelled, the key pasted by hand (the fallback).
+pub fn pair_from_tray(ctx: &Ctx) {
+    let done = |r: Result<(), String>| match r {
+        Ok(()) => {
+            ctx.ui.set_pair_state(PairState::Paired);
+            dialog::info(
+                "Claude Forge grant helper",
+                "Paired. Requests will now reach this helper.",
+            );
+            true
+        }
+        Err(e) => {
+            ctx.ui.set_pair_state(PairState::NotPaired(e.clone()));
+            dialog::info(
+                "Claude Forge grant helper",
+                &format!("Not paired: {e}\n\nUse \"Pair again...\" in the tray menu to try again."),
+            );
+            false
+        }
+    };
+    match (ctx.pair)(String::new()) {
+        Ok(()) => {
+            done(Ok(()));
+        }
+        Err(why) => {
+            // The code flow failed or was cancelled: offer the pasted key.
+            if let Some(key) = reauth::ask_text(
+                "Pair with Forge",
+                &format!("{why}\n\nPaste the pairing key shown once in Forge (Access grants, Connect the grant helper), or cancel:"),
+            ) {
+                done((ctx.pair)(key));
+            } else {
+                ctx.ui.set_pair_state(PairState::NotPaired(why));
+            }
+        }
+    }
 }

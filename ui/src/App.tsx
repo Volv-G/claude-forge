@@ -11,6 +11,7 @@ import { Login } from "./pages/Login";
 import { Users } from "./pages/Users";
 import { GrantsPage } from "./pages/GrantsPage";
 import { GrantsIndicator } from "./components/grants/GrantsIndicator";
+import { GrantPairConfirm } from "./components/grants/GrantPairConfirm";
 import { useGrants } from "./state/grants";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { OverseerPage } from "./pages/OverseerPage";
@@ -101,6 +102,9 @@ function Shell() {
         break;
       case "grants":
         page = <GrantsPage key={path} initialTab={route.audit ? "audit" : "grants"} />;
+        break;
+      case "grantsPair":
+        page = <GrantPairConfirm key={path} code={route.code} secret={route.secret} />;
         break;
       case "knowledge":
         page = <KnowledgePage key={path} projectId={route.projectId} initialNote={route.note} />;

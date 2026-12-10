@@ -29,6 +29,7 @@ mod backlog_api;
 mod backlog_tools;
 mod error;
 mod grants_api;
+mod helper_pairing;
 mod helper_release;
 mod improvements_api;
 mod insights_api;
@@ -292,7 +293,10 @@ fn required_role(method: &Method, path: &str) -> Option<Role> {
         // in the handler; listing is for operators (decided choice 6); deny, the deny list, user requests and pairing
         // are for admins; revoke (always safe) for operators.
         "/grant-helper/pending" | "/grant-helper/report" => None,
-        "/grant-helper/pairing" => Some(Role::Admin),
+        // The pairing-code flow: the helper's two calls need no login (loopback only; the key is sealed under the
+        // helper's secret); confirming is the admin's browser session, like the pairing key.
+        "/grant-helper/pair/start" | "/grant-helper/pair/poll" => None,
+        "/grant-helper/pairing" | "/grant-helper/pair/confirm" => Some(Role::Admin),
         "/grant-helper" => Some(Role::Operator),
         p if (p == "/grants" || p.starts_with("/grants/")) && matches!(*method, Method::GET | Method::HEAD) => Some(Role::Operator),
         p if p.starts_with("/grants/") && (p.ends_with("/deny") || p == "/grants/denylist/clear") => Some(Role::Admin),
