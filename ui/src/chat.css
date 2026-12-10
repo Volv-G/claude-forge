@@ -188,27 +188,6 @@
   /* Never capped: a capped list hid the newest projects below its fold. The whole panel scrolls instead. */
   flex: none;
 }
-.pp-item {
-  padding: 6px 8px;
-  border-radius: var(--radius);
-  border: 1px solid transparent;
-  cursor: pointer;
-}
-.pp-item:hover {
-  background: var(--bg-hover);
-}
-.pp-item.active {
-  background: var(--bg-3);
-  border-color: var(--border-2);
-}
-.pp-item-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.pp-item.archived {
-  opacity: 0.65;
-}
 .pp-archived-toggle {
   display: block;
   margin: 6px 8px 2px;
@@ -1080,13 +1059,27 @@
   overflow: hidden;
 }
 .ov-cards {
-  display: flex;
-  flex-direction: column;
+  /* Responsive: one column in a narrow panel, more as the panel widens. */
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  align-content: start;
   gap: 8px;
   padding: 8px;
   overflow: auto;
   flex: 1;
   min-height: 0;
+}
+/* In a panel that scrolls as a whole (the Projects page): no scroll area or padding of its own. */
+.ov-cards.flow {
+  padding: 0;
+  overflow: visible;
+  flex: none;
+}
+/* Notes and the archived toggle span the whole grid. */
+.ov-cards > .chat-empty,
+.ov-cards > .muted.pad,
+.ov-cards > .pp-archived-toggle {
+  grid-column: 1 / -1;
 }
 .ov-card {
   display: flex;
@@ -1099,6 +1092,16 @@
 }
 .ov-card:hover {
   border-color: var(--border-2);
+}
+.ov-card.selectable {
+  cursor: pointer;
+}
+.ov-card.selected {
+  border-color: var(--border-2);
+  background: var(--bg-hover);
+}
+.ov-card {
+  min-width: 0;
 }
 .ov-card.archived {
   opacity: 0.65;

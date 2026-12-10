@@ -31,8 +31,11 @@ export function upsertCard(cards: OverseerCard[], id: string, card: OverseerCard
   return card ? [...rest, card] : rest;
 }
 
+/** What the Prime status dot needs of a card (an overseer card or a project list entry as a card). */
+export type PrimeDotInput = Pick<OverseerCard, "paused" | "archived"> & { prime: Pick<OverseerCard["prime"], "state" | "queued" | "last_error"> };
+
 /** CSS class of the Prime status dot. */
-export function primeDot(c: Pick<OverseerCard, "prime" | "paused" | "archived">): string {
+export function primeDot(c: PrimeDotInput): string {
   if (c.archived) return "off";
   if (c.paused) return "paused";
   if (c.prime.last_error && c.prime.state === "idle") return "error";
@@ -40,7 +43,7 @@ export function primeDot(c: Pick<OverseerCard, "prime" | "paused" | "archived">)
 }
 
 /** Text of the Prime status dot (tooltip). */
-export function primeLabel(c: Pick<OverseerCard, "prime" | "paused" | "archived">): string {
+export function primeLabel(c: PrimeDotInput): string {
   if (c.archived) return "archived";
   if (c.paused) return c.prime.queued > 0 ? `paused, ${c.prime.queued} message(s) queued` : "paused";
   if (c.prime.state === "queued") return `${c.prime.queued} message(s) queued`;

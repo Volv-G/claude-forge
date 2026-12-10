@@ -30,7 +30,7 @@ export function ProjectPanel({
 }) {
   return (
     <div className="projects-panel">
-      <ProjectList projects={projects} selectedId={selectedId} switcher={switcher} onSelect={onSelect} onNew={onNew} loadError={loadError} />
+      <ProjectList projects={projects} selectedId={selectedId} switcher={switcher} onSelect={onSelect} onNew={onNew} onChanged={onChanged} loadError={loadError} />
       {selectedId && (
         <div className="pp-detail">
           {detailError && <div className="callout error">{detailError}</div>}

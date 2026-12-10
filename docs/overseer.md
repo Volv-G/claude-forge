@@ -53,7 +53,11 @@ cancelled unless `cancel_runs: true`) and is shown as paused everywhere.
 Left: `ChatPanel` for the overseer chat. Right: project cards (name, status line, Prime
 dot + model, active runs, open/escalated questions, last activity, spend as
 information, paused/archived badges) with a ⋯ menu (open, pause/resume, stop Prime, new
-conversation, model / can-edit, archive) and a "New project" button. Live through
+conversation, model / can-edit, archive) and a "New project" button. The cards are the shared
+`ProjectCardList` / `ProjectCard` (`ui/src/components/project/ProjectCards.tsx`), laid out in a
+responsive grid; the Projects page shows its projects with the same component (`summaryToCard` in
+`util/projectCard.ts` adapts a list entry, leaving out what the list does not know: spend, Prime
+model and edit rights). Live through
 `GET /api/overseer/events` (SSE: overseer chat events plus changed cards and
 questions). On phones a Chat | Projects toggle; its Projects tab, like the top bar's
 "Projects" entry (from `GET /api/activity`), shows how many projects are active right now

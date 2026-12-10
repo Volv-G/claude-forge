@@ -323,24 +323,6 @@
   }
 
   /* ---- projects panel ---- */
-  .pp-item {
-    padding: 12px 12px;
-  }
-  .pp-item-top {
-    min-width: 0;
-  }
-  .pp-item-name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .pp-item .tag,
-  .pp-item-top .small {
-    flex: none;
-    white-space: nowrap;
-  }
-  .pp-item > .muted.tiny,
   .worker-name,
   .prun-name {
     overflow: hidden;
