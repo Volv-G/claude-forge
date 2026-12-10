@@ -232,6 +232,9 @@ impl Overseer {
                 if let Some(c) = &q.context {
                     line.push_str(&format!("\n  context: {}", clip(c, 600)));
                 }
+                if !q.allow_details && !q.options.is_empty() {
+                    line.push_str("\n  (details not allowed)");
+                }
                 line.push_str(&format!("\n  → answer_question(project=\"{project}\", qid=\"{}\") or escalate_question", q.id));
                 self.push(&project, line, true);
             }
@@ -298,11 +301,16 @@ impl Overseer {
 
     /// Answer a question that waits for the overseer. Delivered to the asker like a user's answer.
     pub fn answer_question(&self, project: &str, qid: &str, choices: Vec<String>, text: Option<String>) -> Result<Question> {
+        self.answer_question_with(project, qid, choices, text, None)
+    }
+
+    /// [`Self::answer_question`] with details alongside the chosen options (questions that allow them).
+    pub fn answer_question_with(&self, project: &str, qid: &str, choices: Vec<String>, text: Option<String>, details: Option<String>) -> Result<Question> {
         self.triage_target(project, qid)?;
         self.chat
             .engine()
             .questions()
-            .resolve(project, qid, Reply::Answer(Answer { choices, text, images: vec![], files: vec![] }), "overseer")
+            .resolve(project, qid, Reply::Answer(Answer { choices, text, images: vec![], files: vec![], details }), "overseer")
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
@@ -331,7 +339,7 @@ impl Overseer {
                 };
                 json!({
                     "project": q.project, "id": q.id, "asker": q.asker.label(), "question": q.question, "options": q.options,
-                    "multiple": q.multiple, "allow_free_text": q.allow_free_text, "context": q.context, "direct": q.direct,
+                    "multiple": q.multiple, "allow_free_text": q.allow_free_text, "allow_details": q.allow_details, "context": q.context, "direct": q.direct,
                     "waiting_for": waiting, "escalation_note": q.escalation_note, "asked_at": q.created_at,
                 })
             })
@@ -682,6 +690,28 @@ mod tests {
         // answered: can't be answered or escalated again; the overseer isn't told about its own answer
         assert!(e.o.escalate_question(&e.project, &q.id, "late").is_err());
         assert!(notices(&e, "[project demo] question Q1 answered").is_empty());
+        let _ = std::fs::remove_dir_all(&e.root);
+    }
+
+    #[tokio::test]
+    async fn the_overseer_can_answer_with_details_unless_the_question_opts_out() {
+        let e = env("answer-details", true, 100, 60_000);
+        e.chat.hold_for_test(OVERSEER_ID);
+        e.chat.hold_for_test(&e.project);
+        let (q, pending) = e.engine.ask_human_prime(&e.project, &nq(false, &["a", "b"], true)).unwrap();
+        let waiter = tokio::spawn(pending.unwrap().wait());
+        let done = e.o.answer_question_with(&e.project, &q.id, vec!["b".into()], None, Some("because".into())).unwrap();
+        assert_eq!(done.message(), format!("[human answer to {}] choice: b\ndetails: because", q.id));
+        assert_eq!(crate::questions::tool_result(&waiter.await.unwrap()).unwrap(), format!("The user answered {}: choice: b\ndetails: because", q.id));
+        let _ = std::fs::remove_dir_all(&e.root);
+        let e = env("answer-details-off", true, 100, 60_000);
+        e.chat.hold_for_test(OVERSEER_ID);
+        e.chat.hold_for_test(&e.project);
+        let off = NewQuestion { allow_details: false, ..nq(false, &["a", "b"], true) };
+        let (q2, _pending) = e.engine.ask_human_prime(&e.project, &off).unwrap();
+        assert!(e.o.answer_question_with(&e.project, &q2.id, vec!["a".into()], None, Some("x".into())).is_err());
+        let r = e.o.answer_question(&e.project, &q2.id, vec!["a".into()], None);
+        assert!(r.is_ok(), "{r:?}");
         let _ = std::fs::remove_dir_all(&e.root);
     }
 

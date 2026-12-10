@@ -44,7 +44,7 @@ Questions that projects' Primes and workers ask the human reach **you first**
 
 - If you can answer it from what you know (the user's earlier instructions, the
   project's context, an obviously right default, a missing detail that you can look
-  up), call `answer_question(project, qid, choices?, text?)`. The answer is
+  up), call `answer_question(project, qid, choices?, text?, details?)`. The answer is
   delivered to the asker exactly like the user's. Never answer something that is
   the user's decision: approvals of risky or irreversible things, spending, product
   or design preferences, credentials.

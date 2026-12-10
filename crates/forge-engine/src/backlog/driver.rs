@@ -874,7 +874,7 @@ impl Driver {
     /// A non-blocking question to the user in the project's question scope, asked as
     /// `backlog:<backlog>/<item>`. Returns its id.
     fn ask(&self, id: &str, question: String, options: &[&str], context: String) -> Result<String, String> {
-        let n = NewQuestion { question, options: options.iter().map(|s| s.to_string()).collect(), context: Some(context), wait: false, direct: true, ..Default::default() };
+        let n = NewQuestion { question, options: options.iter().map(|s| s.to_string()).collect(), context: Some(context), wait: false, direct: true, allow_details: false, ..Default::default() };
         self.engine().questions().ask(Some(self.b.project.clone()), None, Asker::backlog(&self.b.id, id), &n).map(|(q, _)| q.id).map_err(|e| format!("{e:?}"))
     }
 

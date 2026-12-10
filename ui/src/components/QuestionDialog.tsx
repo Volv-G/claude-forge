@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../state/auth";
 import { useMinimizedQuestions } from "../state/minimizedQuestions";
 import { api, type QuestionBase } from "../api/client";
@@ -14,6 +14,7 @@ import { dragHasFiles } from "../util/imagePaste";
 import { droppedFiles, pastedFiles } from "../util/attachments";
 import { AttachButton, ImageThumbs } from "./ImageThumbs";
 import { AttachmentChips } from "./AttachmentChips";
+import { buildAnswer, takesDetails } from "../util/questionDetails";
 import { SHOW_QUESTIONS_EVENT, takeShowQuestions } from "../util/questionCounts";
 import "./question.css";
 
@@ -122,16 +123,34 @@ function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase;
   // uploaded to the question's project (or the overseer's): images as chat images, other files
   // as attachments; the text refers to them as [image-1] / [file-1]. Runs without a project
   // have nowhere to keep them.
-  const draft = useDraft(`${q.project ?? ""}/${q.id}`);
-  const { text } = draft;
+  // The details box (options only) is a second text box; both share one set of attachments and labels.
+  const otherDraft = useDraft(`${q.project ?? ""}/${q.id}`);
+  const detailsDraft = useDraft(`${q.project ?? ""}/${q.id}/details`);
+  const [inDetails, setInDetails] = useState(false);
+  const { text } = otherDraft;
+  const detailsText = detailsDraft.text;
+  const detailsBox = takesDetails(q);
+  const sharedLabels = useRef<string[]>([]);
   const [dismissing, setDismissing] = useState(false);
   const [why, setWhy] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const imageChat = q.project && q.allow_free_text ? q.project : "";
-  const uploads = useAttachments(imageChat, draft, setErr);
-  const [dragging, setDragging] = useState(false);
   const hasOptions = q.options.length > 0;
+  const imageChat = q.project && (q.allow_free_text || detailsBox) ? q.project : "";
+  const textOpen = q.allow_free_text && (!hasOptions || other);
+  // Attachments go where the caret was last: the details box, or the Other… text.
+  const draft = detailsBox && (inDetails || !textOpen) ? detailsDraft : otherDraft;
+  const markers = {
+    labelsRef: sharedLabels,
+    insertMarker: (l: string) => draft.insertMarker(l),
+    removeMarker: (l: string) => {
+      sharedLabels.current = sharedLabels.current.filter((x) => x !== l);
+      otherDraft.removeMarker(l);
+      detailsDraft.removeMarker(l);
+    },
+  };
+  const uploads = useAttachments(imageChat, markers, setErr);
+  const [dragging, setDragging] = useState(false);
 
   const pick = (o: string) => {
     if (q.multiple) setChoices((c) => (c.includes(o) ? c.filter((x) => x !== o) : [...c, o]));
@@ -147,13 +166,14 @@ function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase;
       setOther(true);
     }
   };
-  const textOpen = q.allow_free_text && (!hasOptions || other);
+  const attachOpen = textOpen || detailsBox;
   const freeText = textOpen ? text.trim() : "";
-  const canAttach = textOpen && imageChat !== "" && canAnswer && !busy;
-  const images = textOpen ? uploads.ready.images : [];
-  const files = textOpen ? uploads.ready.files : [];
-  const pendingImages = textOpen && (uploads.uploading || uploads.hasError);
-  const ready = (choices.length > 0 || freeText !== "" || images.length > 0 || files.length > 0) && !pendingImages;
+  const canAttach = attachOpen && imageChat !== "" && canAnswer && !busy;
+  const images = attachOpen ? uploads.ready.images : [];
+  const files = attachOpen ? uploads.ready.files : [];
+  const pendingImages = attachOpen && (uploads.uploading || uploads.hasError);
+  // Details alone are no answer: they go with a choice.
+  const ready = (choices.length > 0 || freeText !== "" || (textOpen && (images.length > 0 || files.length > 0))) && !pendingImages;
 
   const onPaste = (e: React.ClipboardEvent) => {
     if (!canAttach) return;
@@ -188,7 +208,7 @@ function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase;
       setBusy(false);
     }
   };
-  const submit = () => run(() => api.answerQuestion(base, q.id, { choices, ...(freeText ? { text: freeText } : {}), ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}) }));
+  const submit = () => run(() => api.answerQuestion(base, q.id, buildAnswer(q, { choices, other: freeText, details: detailsText, images, files })));
   const dismiss = () => run(() => api.dismissQuestion(base, q.id, why.trim()));
 
   const canSubmit = canAnswer && !busy && ready;
@@ -272,18 +292,57 @@ function QuestionForm({ q, base, canAnswer }: { q: Question; base: QuestionBase;
             onDragLeave={() => setDragging(false)}
             onDrop={onDrop}
           >
-            <ImageThumbs images={uploads.images} onRemove={uploads.remove} />
-            <AttachmentChips files={uploads.files} onRemove={uploads.remove} />
+            {!detailsBox && <ImageThumbs images={uploads.images} onRemove={uploads.remove} />}
+            {!detailsBox && <AttachmentChips files={uploads.files} onRemove={uploads.remove} />}
             <div className="q-answer-row">
               <textarea
-                ref={draft.ref}
+                ref={otherDraft.ref}
                 className="q-other"
                 rows={3}
                 autoFocus={!hasOptions}
                 placeholder={(hasOptions ? "Your own answer" : "Your answer") + (imageChat ? " (paste or drop files)" : "")}
                 value={text}
-                onChange={draft.onChange}
-                onSelect={draft.readSelection}
+                onChange={otherDraft.onChange}
+                onSelect={otherDraft.readSelection}
+                onFocus={() => setInDetails(false)}
+                onPaste={onPaste}
+              />
+              {imageChat !== "" && !detailsBox && <AttachButton onFiles={onPick} disabled={!canAttach} />}
+            </div>
+          </div>
+        )}
+        {detailsBox && (
+          <div
+            className={`q-answer q-details ${dragging ? "dragging" : ""}`}
+            data-testid="q-details"
+            onDragOver={(e) => {
+              if (canAttach && dragHasFiles(e.dataTransfer.types)) {
+                e.preventDefault();
+                setDragging(true);
+              }
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              setInDetails(true);
+              onDrop(e);
+            }}
+          >
+            <label className="muted small" htmlFor={`q-details-${q.id}`}>
+              Details (optional) — added to the chosen option{q.multiple ? "s" : ""}
+            </label>
+            <ImageThumbs images={uploads.images} onRemove={uploads.remove} />
+            <AttachmentChips files={uploads.files} onRemove={uploads.remove} />
+            <div className="q-answer-row">
+              <textarea
+                id={`q-details-${q.id}`}
+                ref={detailsDraft.ref}
+                className="q-other"
+                rows={3}
+                placeholder={"Anything the asker should know about your choice" + (imageChat ? " (paste or drop files)" : "")}
+                value={detailsText}
+                onChange={detailsDraft.onChange}
+                onSelect={detailsDraft.readSelection}
+                onFocus={() => setInDetails(true)}
                 onPaste={onPaste}
               />
               {imageChat !== "" && <AttachButton onFiles={onPick} disabled={!canAttach} />}

@@ -244,7 +244,7 @@ async fn end_turn_validation() {
     // the overseer's questions are a different scope: Prime's question is not found there
     assert!(m.end_turn(OVERSEER_ID, &json!({"status": "waiting_for_human", "summary": "x", "question_id": q.id})).is_err());
     // an answered question can't be waited for
-    e.engine.questions().resolve(p, &q.id, crate::questions::Reply::Answer(crate::questions::Answer { choices: vec!["a".into()], text: None, images: vec![], files: vec![] }), "ann").unwrap();
+    e.engine.questions().resolve(p, &q.id, crate::questions::Reply::Answer(crate::questions::Answer { choices: vec!["a".into()], text: None, images: vec![], files: vec![], details: None }), "ann").unwrap();
     assert!(m.end_turn(p, &json!({"status": "waiting_for_human", "summary": "x", "question_id": q.id})).unwrap_err().contains("not open"));
 }
 

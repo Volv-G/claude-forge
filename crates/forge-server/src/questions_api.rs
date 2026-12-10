@@ -57,6 +57,9 @@ pub(crate) struct AnswerBody {
     /// Files uploaded to the attachments of the question's project (or the overseer's), referred to as `[file-1]`, ....
     #[serde(default)]
     pub files: Vec<ChatFileRef>,
+    /// Details alongside the chosen option(s) (questions that allow them).
+    #[serde(default)]
+    pub details: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -66,7 +69,7 @@ pub(crate) struct DismissBody {
 }
 
 pub(crate) fn answer_in(s: &AppState, scope: &str, qid: &str, b: AnswerBody, by: &str) -> ApiResult<Json<Value>> {
-    let q = s.engine.questions().resolve(scope, qid, Reply::Answer(Answer { choices: b.choices, text: b.text, images: chat_images(b.images)?, files: chat_files(b.files) }), by).map_err(question_error)?;
+    let q = s.engine.questions().resolve(scope, qid, Reply::Answer(Answer { choices: b.choices, text: b.text, images: chat_images(b.images)?, files: chat_files(b.files), details: b.details }), by).map_err(question_error)?;
     Ok(Json(json!({"ok": true, "question": q})))
 }
 

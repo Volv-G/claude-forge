@@ -197,3 +197,7 @@
   margin-top: 2px;
 }
 .q-hint { margin-right: 10px; align-self: center; }
+
+.q-details {
+  margin-top: 10px;
+}

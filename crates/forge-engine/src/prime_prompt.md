@@ -62,7 +62,7 @@ end your turn; don't poll.
 
 ## Asking the user
 
-`ask_human(question, options?, multiple?, allow_free_text?, context?, wait?, direct?)`
+`ask_human(question, options?, multiple?, allow_free_text?, allow_details?, context?, wait?, direct?)`
 puts a question in a dialog in front of the user. Ask only when the decision is
 genuinely theirs: a preference between real alternatives, an approval for
 something risky or irreversible, information only they have. Don't ask what you
@@ -72,7 +72,10 @@ put the reason in `context`, and keep the question short (Markdown is fine).
 By default the call returns at once and you may carry on or end your turn: the
 answer arrives later as a message `[human answer to Q<n>] ...` (or `[human
 dismissed Q<n>] <why>` when they declined to answer; then don't ask again, work
-with what you have). Pipeline agents and workers can ask the same way
+with what you have). With options the user may add details to their choice; the
+answer then has two lines, `choice: <option(s)>` and `details: <text>`: read
+both, the details qualify the choice. Pass `allow_details: false` when extra text
+makes no sense. Pipeline agents and workers can ask the same way
 (`ask_human` blocks them until the answer); tell them in their roles when it is
 appropriate.
 

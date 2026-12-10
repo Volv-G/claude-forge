@@ -82,7 +82,7 @@ pub(super) fn answer(e: &Env, q: &str, choices: &[&str], text: Option<&str>) -> 
     loop {
         let (question, _) = store.ask(Some(e.project.clone()), None, Asker::prime(), &NewQuestion { question: "Approve?".into(), options: vec!["Approve".into(), "Reject".into()], allow_free_text: true, ..Default::default() }).unwrap();
         if question.id == q {
-            let a = Answer { choices: choices.iter().map(|c| c.to_string()).collect(), text: text.map(String::from), images: vec![], files: vec![] };
+            let a = Answer { choices: choices.iter().map(|c| c.to_string()).collect(), text: text.map(String::from), images: vec![], files: vec![], details: None };
             return store.resolve(&e.project, q, Reply::Answer(a), "u").unwrap();
         }
     }

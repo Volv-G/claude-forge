@@ -319,7 +319,7 @@ fn own_tool_defs() -> Vec<Value> {
         tool(
             "answer_question",
             "Answer a project's question that waits for you. The answer reaches the asker like a user's answer and is recorded as answered by overseer. Only for questions you can really decide.",
-            json!({"project": st("project id"), "qid": st("question id, e.g. Q3"), "choices": {"type": "array", "items": {"type": "string"}, "description": "chosen options (exactly as offered)"}, "text": st("free-text answer (if the question allows it)")}),
+            json!({"project": st("project id"), "qid": st("question id, e.g. Q3"), "choices": {"type": "array", "items": {"type": "string"}, "description": "chosen options (exactly as offered)"}, "text": st("free-text answer (if the question allows it)"), "details": st("optional details to go with the chosen options (if the question allows details)")}),
             &["project", "qid"],
         ),
         tool(
@@ -593,7 +593,7 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
             Ok(json!({"count": qs.len(), "questions": qs}))
         }
         "answer_question" => {
-            let q = s.overseer.answer_question(&project_of(a, "project")?, req_str(a, "qid")?, str_list(a, "choices")?, opt_str(a, "text").map(String::from)).map_err(|e| format!("{e:#}"))?;
+            let q = s.overseer.answer_question_with(&project_of(a, "project")?, req_str(a, "qid")?, str_list(a, "choices")?, opt_str(a, "text").map(String::from), opt_str(a, "details").map(String::from)).map_err(|e| format!("{e:#}"))?;
             Ok(json!({"answered": q.id, "answer": q.answer.map(|x| x.display())}))
         }
         "escalate_question" => {

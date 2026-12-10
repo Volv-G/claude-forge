@@ -6,7 +6,7 @@ explanation) and the answer goes back to the asking agent.
 
 ## The tool
 
-`ask_human { question, options?, multiple?, allow_free_text?, context?, wait?, direct? }`
+`ask_human { question, options?, multiple?, allow_free_text?, allow_details?, context?, wait?, direct? }`
 
 | param | meaning |
 | --- | --- |
@@ -14,6 +14,7 @@ explanation) and the answer goes back to the asking agent.
 | `options` | choices to offer (strings, max 30) |
 | `multiple` | allow several choices (default `false`: exactly one; needs at least 2 options) |
 | `allow_free_text` | also offer an `Other…` free-text answer (default `true`; with no options and `false` the call is refused) |
+| `allow_details` | with options: let the user add free-text details (and images/files) to the chosen option(s); default `true`, `false` hides the details box (see [Details](#details-with-a-choice)) |
 | `context` | why it asks / what depends on it (Markdown) |
 | `direct` | `true`: the question goes straight to the user and is never routed to the overseer (use it for approvals and manual steps). Default `false` |
 | `wait` | `true`: the call blocks until the user answers and returns the answer; `false`: returns at once, the answer arrives later as a message. Default: `false` for Prime, `true` for pipeline agents |
@@ -51,7 +52,25 @@ everything while the overseer is unavailable. See docs/overseer.md.
     worker's memory (`pending_messages` of that worker/worktree) and put in front of the prompt at
     the start of its next use. An ephemeral node that is gone loses it.
 
-The answer text is the chosen options joined by `; `, then `other: <text>` for free text.
+The answer text is the chosen options joined by `; `, then `other: <text>` for free text. When the user added
+details it has two labelled lines instead (see below).
+
+### Details with a choice
+
+With options, a single **Details (optional)** box under them applies to the chosen option(s) (single and multi
+select; design: [design/question-details.md](design/question-details.md)). It takes pasted, dropped and attached
+images and files like the answer box and shares its attachments with `Other…`. The asker gets both, labelled:
+
+```
+choice: a; c
+details: <text>
+```
+
+(`[human answer to Q3] choice: a; c` + newline + `details: …` for Prime, the same after `The user answered Q3: ` in a
+blocking tool result, in a worker's queued message and for the overseer.) Attachment lines follow as for any answer.
+An answer without details is formatted as before. `allow_details: false` hides the box and the server refuses details
+for that question. The details are stored with the answer (`answer.details`) and shown in the chat history. Questions
+whose answers Forge parses itself (reviews, knowledge approvals, improvements, backlog decisions) don't offer it.
 
 ### Images in answers
 

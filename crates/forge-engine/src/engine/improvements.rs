@@ -252,6 +252,7 @@ impl Engine {
                 options: vec!["Approve all".into(), "Review in the UI".into(), "Reject all".into()],
                 multiple: false,
                 allow_free_text: true,
+                allow_details: false,
                 context: Some(lines.join("\n").chars().take(18_000).collect()),
                 wait: false,
                 direct: true,

@@ -2,6 +2,7 @@ import type { LogEntry } from "../api/types";
 import { fmtTime } from "../util/format";
 import { Markdown } from "./Markdown";
 import { UserText } from "./UserText";
+import { splitAnswer } from "../util/questionDetails";
 import { SentFileChips } from "./AttachmentChips";
 import "./question.css";
 
@@ -23,7 +24,18 @@ export function QuestionEntry({ entry, chatId }: { entry: QuestionLog; chatId: s
       {entry.answer && (
         <div className="q-entry-a">
           <span className="muted small">{entry.status === "dismissed" ? "Dismissed: " : "Answer: "}</span>
-          <UserText text={entry.answer} images={entry.images ?? []} chatId={chatId} />
+          {(() => {
+            // With details the recorded answer has `choice: …` and `details: …` lines.
+            const parts = entry.status === "answered" ? splitAnswer(entry.answer) : null;
+            if (!parts) return <UserText text={entry.answer} images={entry.images ?? []} chatId={chatId} />;
+            return (
+              <>
+                <UserText text={parts.choice} images={entry.images ?? []} chatId={chatId} />
+                <div className="muted small">Details:</div>
+                <UserText text={parts.details} images={entry.images ?? []} chatId={chatId} />
+              </>
+            );
+          })()}
         </div>
       )}
       <SentFileChips chatId={chatId} files={entry.files ?? []} />

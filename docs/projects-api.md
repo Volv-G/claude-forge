@@ -449,18 +449,18 @@ names and contents as untrusted data. Prime, the overseer and agent nodes of a p
 
 See [ask-human.md](ask-human.md). `Question` = `{ id: "Q<n>", project?, run_id?, asker: { kind: "prime" | "agent",
 run_id?, exec_id?, worker?, instance? }, question (markdown), options: string[], multiple, allow_free_text,
-context?, wait, status: "open" | "answered" | "dismissed" | "cancelled", created_at, resolved_at?,
-resolved_by?, answer?: { choices: string[], text?, images?: ChatImage[], files?: ChatFile[] }, explanation?, asker_gone? }`. `asker_gone` (in
+allow_details?, context?, wait, status: "open" | "answered" | "dismissed" | "cancelled", created_at, resolved_at?,
+resolved_by?, answer?: { choices: string[], text?, details?, images?: ChatImage[], files?: ChatFile[] }, explanation?, asker_gone? }`. `asker_gone` (in
 responses): the asking node no longer exists (e.g. after a restart).
 
 GET    /api/projects/{id}/questions          -> { questions: Question[] }   (prime_role)  all open + the 50 latest resolved, oldest first
-POST   /api/projects/{id}/questions/{qid}/answer  {choices?: string[], text?: string, images?: [{label, file}], files?: [{label, id}]} -> { ok, question }   (prime_role)
+POST   /api/projects/{id}/questions/{qid}/answer  {choices?: string[], text?: string, details?: string, images?: [{label, file}], files?: [{label, id}]} -> { ok, question }   (prime_role)
 POST   /api/projects/{id}/questions/{qid}/dismiss {explanation: string}               -> { ok, question }   (prime_role)
 GET    /api/runs/{id}/questions              -> { questions: Question[] }   questions of the agents of this run (any run)
 POST   /api/runs/{id}/questions/{qid}/answer | /dismiss    same bodies (operator)
 
 Validation (400): every choice must be one of `options`; a single-choice question takes at most one;
-`text` only if `allow_free_text`; an answer needs a choice, text, an image or a file; `explanation` is required to dismiss.
+`text` only if `allow_free_text`; `details` only for a question with options and `allow_details` (default true; a choice or `Other…` text must go with it); an answer needs a choice, text, an image or a file; `explanation` is required to dismiss.
 `images` (only with `allow_free_text`; at most 20): files uploaded with `POST /api/projects/{id}/chat/images`
 (`/api/overseer/chat/images` for the overseer's questions) under labels `image-<n>` that the text refers to
 as `[image-1]`; a bad label or file name, or a file that was never uploaded, is 400, and questions of runs

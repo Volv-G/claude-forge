@@ -255,7 +255,7 @@ fn nq(wait: bool) -> crate::questions::NewQuestion {
 }
 
 fn pick(a: &str) -> crate::questions::Reply {
-    crate::questions::Reply::Answer(crate::questions::Answer { choices: vec![a.into()], text: None, images: vec![], files: vec![] })
+    crate::questions::Reply::Answer(crate::questions::Answer { choices: vec![a.into()], text: None, images: vec![], files: vec![], details: None })
 }
 
 #[tokio::test]
@@ -452,7 +452,7 @@ async fn blocking_prime_question_is_not_also_delivered_as_a_message() {
 fn answer_with_image(mgr: &ChatManager, id: &str) -> (crate::questions::Reply, Vec<u8>) {
     let png = b"\x89PNG\r\n\x1a\nthe-screenshot".to_vec();
     let (file, media_type) = mgr.save_image(id, &png).unwrap();
-    let a = crate::questions::Answer { choices: vec![], text: Some("like [image-1]".into()), images: vec![ChatImage { label: "image-1".into(), file, media_type }], files: vec![] };
+    let a = crate::questions::Answer { choices: vec![], text: Some("like [image-1]".into()), images: vec![ChatImage { label: "image-1".into(), file, media_type }], files: vec![], details: None };
     (crate::questions::Reply::Answer(a), png)
 }
 
@@ -575,7 +575,7 @@ async fn an_answer_with_a_file_reaches_prime_with_its_path() {
     fake.limited.store(false, Ordering::SeqCst);
     let (q, _) = engine.ask_human_prime(&id, &nq(false)).unwrap();
     let (file, path) = upload_file(&engine, &id, "cv.md", b"# Jane\n");
-    let a = crate::questions::Answer { choices: vec![], text: Some("here: [file-1]".into()), images: vec![], files: vec![file] };
+    let a = crate::questions::Answer { choices: vec![], text: Some("here: [file-1]".into()), images: vec![], files: vec![file], details: None };
     let stored = engine.questions().resolve(&id, &q.id, crate::questions::Reply::Answer(a), "ann").unwrap();
     assert_eq!(stored.answer.as_ref().unwrap().files[0].name, "cv.md");
     wait_for("Prime's turn", || !fake.calls.lock().unwrap().is_empty()).await;

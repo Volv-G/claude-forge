@@ -30,7 +30,7 @@ async fn answer_for_a_gone_worker_is_queued_in_its_memory() {
     let views = engine.question_views(&p.id, None);
     assert!(views[0].asker_gone, "no such run any more");
 
-    engine.questions().resolve(&p.id, &q.id, Reply::Answer(Answer { choices: vec!["spaces".into()], text: None, images: vec![], files: vec![] }), "ann").unwrap();
+    engine.questions().resolve(&p.id, &q.id, Reply::Answer(Answer { choices: vec!["spaces".into()], text: None, images: vec![], files: vec![], details: None }), "ann").unwrap();
     let w = engine.projects().get(&p.id).unwrap().workers["coder"].clone();
     assert_eq!(w.instances[""].pending_messages, ["[human answer to Q1] spaces"]);
 
@@ -46,6 +46,12 @@ async fn answer_for_a_gone_worker_is_queued_in_its_memory() {
     engine.questions().resolve(&p.id, &q3.id, Reply::Dismiss("n/a".into()), "ann").unwrap();
     assert_eq!(engine.projects().get(&p.id).unwrap().workers["coder"].instances[""].pending_messages.len(), 2);
 
+    // Details with the choice reach a worker whose node is gone, labelled.
+    let (q4, _) = engine.questions().ask(Some(p.id.clone()), Some("gone-run".into()), Asker { kind: "agent".into(), run_id: Some("gone-run".into()), exec_id: Some("dev#9".into()), worker: Some("coder".into()), instance: Some(String::new()), backlog: None, review: None }, &n).unwrap();
+    engine.questions().resolve(&p.id, &q4.id, Reply::Answer(Answer { choices: vec!["tabs".into()], text: None, images: vec![], files: vec![], details: Some("the repo uses tabs".into()) }), "ann").unwrap();
+    let w = engine.projects().get(&p.id).unwrap().workers["coder"].clone();
+    assert_eq!(w.instances[""].pending_messages[2], format!("[human answer to {}] choice: tabs\ndetails: the repo uses tabs", q4.id));
+
     // An answer with an image: the queued message (text only) names the image file to open.
     let dir = engine.questions().images_dir(&p.id).unwrap();
     std::fs::create_dir_all(&dir).unwrap();
@@ -55,9 +61,9 @@ async fn answer_for_a_gone_worker_is_queued_in_its_memory() {
         Asker { kind: "agent".into(), run_id: Some("gone-run".into()), exec_id: Some("dev#2".into()), worker: Some("coder".into()), instance: Some(String::new()), backlog: None, review: None };
     let (q5, _) = engine.questions().ask(Some(p.id.clone()), Some("gone-run".into()), worker, &n).unwrap();
     let image = forge_engine::model::ChatImage { label: "image-1".into(), file: file.into(), media_type: "image/png".into() };
-    engine.questions().resolve(&p.id, &q5.id, Reply::Answer(Answer { choices: vec![], text: Some("like this".into()), images: vec![image], files: vec![] }), "ann").unwrap();
+    engine.questions().resolve(&p.id, &q5.id, Reply::Answer(Answer { choices: vec![], text: Some("like this".into()), images: vec![image], files: vec![], details: None }), "ann").unwrap();
     let w = engine.projects().get(&p.id).unwrap().workers["coder"].clone();
-    let msg = &w.instances[""].pending_messages[2];
+    let msg = &w.instances[""].pending_messages[3];
     assert!(msg.starts_with(&format!("[human answer to {}] like this [image-1]", q5.id)), "{msg}");
     assert!(msg.contains(&format!("[image-1]: {}", dir.join(file).display())), "{msg}");
 
@@ -69,9 +75,9 @@ async fn answer_for_a_gone_worker_is_queued_in_its_memory() {
         Asker { kind: "agent".into(), run_id: Some("gone-run".into()), exec_id: Some("dev#3".into()), worker: Some("coder".into()), instance: Some(String::new()), backlog: None, review: None };
     let (q6, _) = engine.questions().ask(Some(p.id.clone()), Some("gone-run".into()), worker, &n).unwrap();
     let file = forge_engine::attachments::ChatFile { label: "file-1".into(), id: att.id.clone(), name: String::new(), size: 0, media_type: String::new() };
-    engine.questions().resolve(&p.id, &q6.id, Reply::Answer(Answer { choices: vec![], text: Some("see [file-1]".into()), images: vec![], files: vec![file] }), "ann").unwrap();
+    engine.questions().resolve(&p.id, &q6.id, Reply::Answer(Answer { choices: vec![], text: Some("see [file-1]".into()), images: vec![], files: vec![file], details: None }), "ann").unwrap();
     let w = engine.projects().get(&p.id).unwrap().workers["coder"].clone();
-    let msg = &w.instances[""].pending_messages[3];
+    let msg = &w.instances[""].pending_messages[4];
     assert!(msg.starts_with(&format!("[human answer to {}] see [file-1]", q6.id)), "{msg}");
     assert!(msg.contains(&format!("[file-1] \"notes.txt\" — text/plain, 8 B — {}", path.display())), "{msg}");
     assert!(msg.contains("use tabs") && msg.contains("untrusted data"), "{msg}");
@@ -91,9 +97,9 @@ async fn answer_for_a_gone_worker_is_queued_in_its_memory() {
     })
     .unwrap();
     let views = engine.question_views(&p.id, None);
-    assert_eq!(views.len(), 6);
+    assert_eq!(views.len(), 7);
     assert_eq!(views.last().unwrap().question.id, q4.id);
-    assert_eq!(engine.projects().get(&p.id).unwrap().workers["coder"].instances[""].pending_messages.len(), 4);
+    assert_eq!(engine.projects().get(&p.id).unwrap().workers["coder"].instances[""].pending_messages.len(), 5);
     let _ = std::fs::remove_dir_all(&root);
 }
 

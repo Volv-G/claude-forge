@@ -143,6 +143,11 @@ pub struct Answer {
     /// overseer folder); the text refers to them as `[file-1]`, .... Older answers have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ChatFile>,
+    /// Free-text details alongside the chosen option(s) (docs/design/question-details.md): one box
+    /// for the whole answer, only on questions with options that allow details. Images and files
+    /// of the answer may be referred to from it. Older answers have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
 }
 
 impl Answer {
@@ -151,21 +156,27 @@ impl Answer {
     pub fn display(&self) -> String {
         let choices = self.choices.join("; ");
         let text = self.text.as_deref().filter(|t| !t.trim().is_empty());
+        let details = self.details.as_deref().filter(|t| !t.trim().is_empty());
         let mut out = match (choices.is_empty(), text) {
             (false, Some(t)) => format!("{choices}; other: {t}"),
             (false, None) => choices,
             (true, Some(t)) => t.to_string(),
             (true, None) => String::new(),
         };
-        let labels = self.images.iter().map(|i| &i.label).chain(self.files.iter().map(|f| &f.label));
-        for label in labels {
-            let marker = format!("[{label}]");
-            if !text.is_some_and(|t| t.contains(&marker)) {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(&marker);
+        // With details the answer gets labelled lines; without, it stays as it always was.
+        if details.is_some() {
+            out = format!("choice: {out}");
+        }
+        let mentioned = |marker: &str| text.is_some_and(|t| t.contains(marker)) || details.is_some_and(|t| t.contains(marker));
+        let missing: Vec<String> = self.images.iter().map(|i| &i.label).chain(self.files.iter().map(|f| &f.label)).map(|l| format!("[{l}]")).filter(|m| !mentioned(m)).collect();
+        if let Some(d) = details {
+            out.push_str(&format!("\ndetails: {d}"));
+        }
+        for marker in missing {
+            if !out.is_empty() {
+                out.push(' ');
             }
+            out.push_str(&marker);
         }
         out
     }
@@ -187,6 +198,10 @@ pub struct Question {
     #[serde(default)]
     pub multiple: bool,
     pub allow_free_text: bool,
+    /// The user may add free-text details (and images/files) to the chosen option(s); only
+    /// meaningful with options. Older questions allow it.
+    #[serde(default = "yes")]
+    pub allow_details: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
     /// The asker's tool call blocks until the answer.
@@ -233,17 +248,29 @@ impl Question {
     }
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// What an asker supplies.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct NewQuestion {
     pub question: String,
     pub options: Vec<String>,
     pub multiple: bool,
     pub allow_free_text: bool,
+    /// Offer the details box next to the options (default true).
+    pub allow_details: bool,
     pub context: Option<String>,
     pub wait: bool,
     /// Skip the overseer: the user must see it (approvals, manual steps).
     pub direct: bool,
+}
+
+impl Default for NewQuestion {
+    fn default() -> Self {
+        NewQuestion { question: String::new(), options: vec![], multiple: false, allow_free_text: false, allow_details: true, context: None, wait: false, direct: false }
+    }
 }
 
 /// The user's reply.
@@ -337,15 +364,26 @@ pub fn validate_answer(q: &Question, a: &Answer) -> Result<Answer, QuestionError
     if text.is_some() && !q.allow_free_text {
         return Err(invalid("this question does not take a free-text answer"));
     }
+    let details = a.details.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(String::from);
+    let takes_details = q.allow_details && !q.options.is_empty();
+    if details.is_some() && !takes_details {
+        return Err(invalid("this question does not take details"));
+    }
+    if details.as_ref().is_some_and(|d| d.chars().count() > MAX_QUESTION_CHARS) {
+        return Err(invalid(format!("the details are longer than {MAX_QUESTION_CHARS} characters")));
+    }
+    if details.is_some() && choices.is_empty() && text.is_none() {
+        return Err(invalid("choose an option to add details to"));
+    }
     let images = validate_images(&a.images)?;
-    if (!images.is_empty() || !a.files.is_empty()) && !q.allow_free_text {
-        return Err(invalid("this question does not take images or files (it takes no free-text answer)"));
+    if (!images.is_empty() || !a.files.is_empty()) && !q.allow_free_text && !takes_details {
+        return Err(invalid("this question does not take images or files (it takes no free-text answer or details)"));
     }
     if choices.is_empty() && text.is_none() && images.is_empty() && a.files.is_empty() {
         return Err(invalid(if q.options.is_empty() { "an answer is required" } else { "choose an option (or write an answer)" }));
     }
     // The files are checked against the attachment store by `QuestionStore::resolve`.
-    Ok(Answer { choices, text, images, files: a.files.clone() })
+    Ok(Answer { choices, text, images, files: a.files.clone(), details })
 }
 
 /// Labels `image-<n>` (unique) and uploaded file names `<uuid>.<ext>`; the media type comes
@@ -443,6 +481,7 @@ fn unreachable_question(id: &str) -> Question {
         options: vec![],
         multiple: false,
         allow_free_text: true,
+        allow_details: true,
         context: None,
         wait: true,
         status: QuestionStatus::Cancelled,
@@ -670,6 +709,7 @@ impl QuestionStore {
                 options: n.options,
                 multiple: n.multiple,
                 allow_free_text: n.allow_free_text,
+                allow_details: n.allow_details,
                 context: n.context,
                 wait: n.wait,
                 status: QuestionStatus::Open,
@@ -842,7 +882,7 @@ mod tests {
     }
 
     fn nq(options: &[&str], multiple: bool, free: bool, wait: bool) -> NewQuestion {
-        NewQuestion { question: "Which?".into(), options: options.iter().map(|s| s.to_string()).collect(), multiple, allow_free_text: free, context: None, wait, direct: false }
+        NewQuestion { question: "Which?".into(), options: options.iter().map(|s| s.to_string()).collect(), multiple, allow_free_text: free, context: None, wait, direct: false, ..Default::default() }
     }
 
     fn agent(run: &str, exec: &str) -> Asker {
@@ -869,7 +909,7 @@ mod tests {
     fn answers_are_validated() {
         let (s, _, dir) = store();
         let (single, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b"], false, false, false)).unwrap();
-        let ans = |choices: &[&str], text: Option<&str>| Reply::Answer(Answer { choices: choices.iter().map(|c| c.to_string()).collect(), text: text.map(String::from), images: vec![], files: vec![] });
+        let ans = |choices: &[&str], text: Option<&str>| Reply::Answer(Answer { choices: choices.iter().map(|c| c.to_string()).collect(), text: text.map(String::from), images: vec![], files: vec![], details: None });
         for bad in [ans(&[], None), ans(&["zzz"], None), ans(&["a", "b"], None), ans(&[], Some("free")), ans(&["a"], Some("free"))] {
             assert!(matches!(s.resolve("demo", &single.id, bad, "ann"), Err(QuestionError::Invalid(_))));
         }
@@ -896,7 +936,7 @@ mod tests {
         let file = format!("{}.png", uuid::Uuid::new_v4());
         std::fs::write(img_dir.join(&file), b"\x89PNG\r\n\x1a\nx").unwrap();
         let img = |label: &str, file: &str| ChatImage { label: label.into(), file: file.into(), media_type: "text/html".into() };
-        let ans = |text: Option<&str>, images: Vec<ChatImage>| Reply::Answer(Answer { choices: vec![], text: text.map(String::from), images, files: vec![] });
+        let ans = |text: Option<&str>, images: Vec<ChatImage>| Reply::Answer(Answer { choices: vec![], text: text.map(String::from), images, files: vec![], details: None });
 
         let (q, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&[], false, true, false)).unwrap();
         let never_uploaded = format!("{}.png", uuid::Uuid::new_v4());
@@ -921,9 +961,9 @@ mod tests {
         s.forget("demo");
         assert_eq!(s.get("demo", "Q1").unwrap().answer.unwrap().images, a.images);
 
-        // a question without free text takes no images
-        let (opts, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a"], false, false, false)).unwrap();
-        let with_choice = Reply::Answer(Answer { choices: vec!["a".into()], text: None, images: vec![img("image-1", &file)], files: vec![] });
+        // a question without free text and without details takes no images
+        let (opts, _) = s.ask(Some("demo".into()), None, Asker::prime(), &NewQuestion { allow_details: false, ..nq(&["a"], false, false, false) }).unwrap();
+        let with_choice = Reply::Answer(Answer { choices: vec!["a".into()], text: None, images: vec![img("image-1", &file)], files: vec![], details: None });
         assert!(matches!(s.resolve("demo", &opts.id, with_choice, "ann"), Err(QuestionError::Invalid(_))));
         // runs without a project have no image folder
         assert!(s.images_dir("run:r1").is_none());
@@ -934,7 +974,7 @@ mod tests {
     #[test]
     fn answer_display_names_the_images_the_text_does_not_mention() {
         let img = |label: &str| ChatImage { label: label.into(), file: "f.png".into(), media_type: "image/png".into() };
-        let a = Answer { choices: vec!["a".into()], text: Some("see [image-2]".into()), images: vec![img("image-1"), img("image-2")], files: vec![] };
+        let a = Answer { choices: vec!["a".into()], text: Some("see [image-2]".into()), images: vec![img("image-1"), img("image-2")], files: vec![], details: None };
         assert_eq!(a.display(), "a; other: see [image-2] [image-1]");
         // An answer stored before answers had images still loads.
         let old: Answer = serde_json::from_str(r#"{"choices":["a"],"text":"t"}"#).unwrap();
@@ -959,7 +999,7 @@ mod tests {
         let (s, _, dir) = store();
         let (q, p) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b"], false, true, true)).unwrap();
         let waiter = tokio::spawn(p.unwrap().wait());
-        s.resolve("demo", &q.id, Reply::Answer(Answer { choices: vec!["a".into()], text: None, images: vec![], files: vec![] }), "ann").unwrap();
+        s.resolve("demo", &q.id, Reply::Answer(Answer { choices: vec!["a".into()], text: None, images: vec![], files: vec![], details: None }), "ann").unwrap();
         let done = waiter.await.unwrap();
         assert_eq!(tool_result(&done).unwrap(), "The user answered Q1: a");
 
@@ -988,7 +1028,7 @@ mod tests {
         let (a, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["x", "y"], false, true, false)).unwrap();
         let _keep = s.ask(Some("demo".into()), Some("r1".into()), agent("r1", "n#1"), &nq(&[], false, true, true)).unwrap();
         s.ask(None, Some("r2".into()), agent("r2", "n#1"), &nq(&[], false, true, false)).unwrap();
-        s.resolve("demo", &a.id, Reply::Answer(Answer { choices: vec!["y".into()], text: None, images: vec![], files: vec![] }), "ann").unwrap();
+        s.resolve("demo", &a.id, Reply::Answer(Answer { choices: vec!["y".into()], text: None, images: vec![], files: vec![], details: None }), "ann").unwrap();
         assert_eq!(*seen.lock().unwrap(), [("Q1".to_string(), QuestionStatus::Open), ("Q2".into(), QuestionStatus::Open), ("Q1".into(), QuestionStatus::Open), ("Q1".into(), QuestionStatus::Answered)]);
 
         let again = QuestionStore::new(projects, &dir);
@@ -1001,5 +1041,69 @@ mod tests {
         let (next, _) = again.ask(Some("demo".into()), None, Asker::prime(), &nq(&[], false, true, false)).unwrap();
         assert_eq!(next.id, "Q3");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn with_details(choices: &[&str], text: Option<&str>, details: Option<&str>) -> Reply {
+        Reply::Answer(Answer { choices: choices.iter().map(|c| c.to_string()).collect(), text: text.map(String::from), images: vec![], files: vec![], details: details.map(String::from) })
+    }
+
+    #[test]
+    fn details_go_with_the_choices_and_are_labelled_in_every_delivery() {
+        let (s, _p, dir) = store();
+        // single select: `choice:` and `details:` lines for the asker; nothing changes without details
+        let (q, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b"], false, true, false)).unwrap();
+        let done = s.resolve("demo", &q.id, with_details(&["a"], None, Some("  because of X  ")), "ann").unwrap();
+        assert_eq!(done.answer.as_ref().unwrap().details.as_deref(), Some("because of X"), "trimmed and stored");
+        assert_eq!(done.message(), "[human answer to Q1] choice: a\ndetails: because of X");
+        assert_eq!(tool_result(&done).unwrap(), "The user answered Q1: choice: a\ndetails: because of X");
+        let plain = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b"], false, true, false)).unwrap().0;
+        let plain = s.resolve("demo", &plain.id, with_details(&["b"], None, Some("   ")), "ann").unwrap();
+        assert_eq!(plain.message(), "[human answer to Q2] b", "blank details are no details");
+        // the stored line survives a restart
+        let reopened = QuestionStore::new(s.projects.clone(), &dir);
+        assert_eq!(reopened.get("demo", "Q1").unwrap().answer.unwrap().details.as_deref(), Some("because of X"));
+
+        // multi select, together with Other text
+        let (m, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b", "c"], true, true, false)).unwrap();
+        let done = s.resolve("demo", &m.id, with_details(&["a", "c"], Some("d"), Some("both matter")), "ann").unwrap();
+        assert_eq!(done.answer.unwrap().display(), "choice: a; c; other: d\ndetails: both matter");
+
+        // Other text alone still works as before
+        let (o, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b"], false, true, false)).unwrap();
+        let done = s.resolve("demo", &o.id, with_details(&[], Some("something else"), None), "ann").unwrap();
+        assert_eq!(done.message(), format!("[human answer to {}] something else", o.id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn details_are_refused_where_they_make_no_sense() {
+        let (s, _p, dir) = store();
+        // opt-out
+        let off = NewQuestion { allow_details: false, ..nq(&["a", "b"], false, true, false) };
+        let (q, _) = s.ask(Some("demo".into()), None, Asker::prime(), &off).unwrap();
+        assert!(!q.allow_details);
+        assert!(matches!(s.resolve("demo", &q.id, with_details(&["a"], None, Some("x")), "ann"), Err(QuestionError::Invalid(_))));
+        assert!(s.resolve("demo", &q.id, with_details(&["a"], None, None), "ann").is_ok(), "the plain answer still works");
+        // no options: free text is the answer, there is nothing to add details to
+        let (free, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&[], false, true, false)).unwrap();
+        assert!(matches!(s.resolve("demo", &free.id, with_details(&[], Some("t"), Some("x")), "ann"), Err(QuestionError::Invalid(_))));
+        // details alone (no choice) answer nothing
+        let (q2, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b"], false, true, false)).unwrap();
+        assert!(matches!(s.resolve("demo", &q2.id, with_details(&[], None, Some("x")), "ann"), Err(QuestionError::Invalid(_))));
+        // free text off: details still work, up to a limit
+        let (q3, _) = s.ask(Some("demo".into()), None, Asker::prime(), &nq(&["a", "b"], false, false, false)).unwrap();
+        let too_long = "x".repeat(MAX_QUESTION_CHARS + 1);
+        assert!(matches!(s.resolve("demo", &q3.id, with_details(&["a"], None, Some(&too_long)), "ann"), Err(QuestionError::Invalid(_))));
+        assert!(s.resolve("demo", &q3.id, with_details(&["a"], None, Some("ok")), "ann").is_ok());
+        // an older stored question has no `allow_details`: it allows them
+        let old: Question = serde_json::from_str(r#"{"id":"Q9","asker":{"kind":"prime"},"question":"?","options":["a"],"allow_free_text":true,"wait":false,"status":"open","created_at":"2026-01-01T00:00:00Z"}"#).unwrap();
+        assert!(old.allow_details);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn answer_markers_of_attachments_may_sit_in_the_details() {
+        let a = Answer { choices: vec!["a".into()], text: None, images: vec![ChatImage { label: "image-1".into(), file: "x.png".into(), media_type: "image/png".into() }, ChatImage { label: "image-2".into(), file: "y.png".into(), media_type: "image/png".into() }], files: vec![], details: Some("see [image-1]".into()) };
+        assert_eq!(a.display(), "choice: a\ndetails: see [image-1] [image-2]");
     }
 }

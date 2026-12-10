@@ -236,6 +236,31 @@ async fn blocking_ask_gets_the_images_of_the_answer_as_image_blocks() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn details_come_back_labelled_and_the_flag_turns_them_off() {
+    let e = env().await;
+    // default: details allowed, delivered as labelled lines in the tool result
+    let call = e.ask(json!({"question": "Which?", "options": ["red", "green"]}));
+    e.wait_open(1).await;
+    assert!(e.qs()[0].question.allow_details);
+    let (st, body) = e.post("/api/projects/demo/questions/Q1/answer", None, None, json!({"choices": ["green"], "details": "  the darker one  "})).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["question"]["answer"]["details"], "the darker one");
+    assert_eq!(text(&call.await.unwrap()), "The user answered Q1: choice: green\ndetails: the darker one");
+    // opt out: no details box, and the server refuses details
+    let call = e.ask(json!({"question": "Which?", "options": ["red", "green"], "allow_details": false}));
+    e.wait_open(1).await;
+    assert!(!e.qs()[1].question.allow_details);
+    assert_eq!(e.post("/api/projects/demo/questions/Q2/answer", None, None, json!({"choices": ["red"], "details": "x"})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(e.post("/api/projects/demo/questions/Q2/answer", None, None, json!({"choices": ["red"]})).await.0, StatusCode::OK);
+    assert_eq!(text(&call.await.unwrap()), "The user answered Q2: red");
+    // the tool describes the flag; a non-boolean is refused
+    assert!(super::questions::ask_human_def().to_string().contains("allow_details"));
+    let c = Ctx { s: e.s.clone(), project: "demo".into() };
+    assert!(c.call("ask_human", &json!({"question": "x", "options": ["a"], "allow_details": "no"})).await.is_err());
+    e.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn blocking_ask_returns_the_rest_answer_and_dismiss_works() {
     let e = env().await;
 

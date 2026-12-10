@@ -249,6 +249,7 @@ impl ReviewHost {
             options: self.options(r),
             multiple: false,
             allow_free_text: true,
+            allow_details: false,
             context: Some(ctx),
             wait: false,
             direct: true,
