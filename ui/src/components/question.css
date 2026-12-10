@@ -190,6 +190,10 @@
 }
 .q-entry-a {
   margin-top: 4px;
-  font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.q-entry-a .md {
+  margin-top: 2px;
 }
 .q-hint { margin-right: 10px; align-self: center; }

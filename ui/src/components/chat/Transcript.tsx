@@ -1,8 +1,7 @@
 import { Icon } from "../Icon";
 import { memo, useContext, useEffect, useMemo, useState } from "react";
-import { chatImagePath } from "../../api/client";
 import { TurnChip } from "../TurnChip";
-import type { ChatImage, ExecStatus, JsonValue, LogEntry, NoticeLevel, RunSummary } from "../../api/types";
+import type { ExecStatus, JsonValue, LogEntry, NoticeLevel, RunSummary } from "../../api/types";
 import { elapsed, fmtCost, fmtShortTime, fmtTime, useNow } from "../../util/format";
 import { navigate } from "../../util/nav";
 import { runHref } from "../../util/routes";
@@ -14,6 +13,7 @@ import { StatusPill } from "../common";
 import { Stamp, ToolTime } from "../Stamp";
 import { Markdown } from "../Markdown";
 import { QuestionEntry } from "../QuestionEntry";
+import { UserText } from "../UserText";
 import { SentFileChips } from "../AttachmentChips";
 import { ChatPinsContext, PinMark } from "./ChatPins";
 import { CodeQuote } from "./CodeQuote";
@@ -132,30 +132,6 @@ function RunCard({ runId, pipeline, label, run }: { runId: string; pipeline: str
   );
 }
 
-/** The URL of a chat image (relative, so it works under any prefix like /forge/). */
-export function chatImageUrl(projectId: string, file: string): string {
-  return chatImagePath(projectId, file);
-}
-
-/**
- * A user message with its `[image-N]` markers replaced by the images inline.
- * Unknown markers stay as text; images the text doesn't mention follow it.
- */
-function UserText({ text, images, projectId }: { text: string; images: ChatImage[]; projectId: string }) {
-  const byLabel = new Map(images.map((i) => [i.label, i]));
-  const used = new Set<string>();
-  // Known markers become markdown images; unknown ones stay text.
-  const md = text.replace(/\[(image-\d+)\]/g, (whole, label: string) => {
-    const i = byLabel.get(label);
-    if (!i) return whole;
-    used.add(label);
-    return `![${label}](${chatImageUrl(projectId, i.file)})`;
-  });
-  const rest = images.filter((i) => !used.has(i.label));
-  const tail = rest.map((i) => `![${i.label}](${chatImageUrl(projectId, i.file)})`).join("\n\n");
-  return <Markdown className="md-user" text={tail ? `${md}\n\n${tail}` : md} />;
-}
-
 /** Compact time on phones (full date in the tooltip), the full stamp on desktop. */
 function Time({ ts, className }: { ts: string; className?: string }) {
   const mobile = useIsMobile();
@@ -255,7 +231,7 @@ function Entry({
           <div className="chat-bubble" data-msg={entry.seq}>
             <PinMark seq={entry.seq} />
             {entry.context && <CodeQuote context={entry.context} />}
-            <UserText text={entry.text} images={entry.images ?? []} projectId={target.id} />
+            <UserText text={entry.text} images={entry.images ?? []} chatId={target.id} />
             <SentFileChips chatId={target.id} files={entry.files ?? []} />
           </div>
         </div>
