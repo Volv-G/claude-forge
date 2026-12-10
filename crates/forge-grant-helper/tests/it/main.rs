@@ -8,6 +8,7 @@ mod dialog;
 mod engine;
 mod expiry;
 mod install;
+mod keyerr;
 mod link;
 mod selfcheck;
 mod tree;

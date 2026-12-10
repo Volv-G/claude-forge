@@ -136,8 +136,13 @@ impl Config {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(&tmp, path)
+        let r = std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)
+            .and_then(|()| std::fs::rename(&tmp, path));
+        if r.is_err() {
+            // Never leave a half-written file next to the config.
+            let _ = std::fs::remove_file(&tmp);
+        }
+        r
     }
 
     /// The pairing key in clear, through `protector`.

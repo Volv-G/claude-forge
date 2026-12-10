@@ -5,6 +5,7 @@ use forge_grant_helper::clock::{Clock, SystemClock};
 use forge_grant_helper::config::{Config, Paths};
 use forge_grant_helper::engine::{Deps, Helper};
 use forge_grant_helper::install::{self, parse_install_args, uninstall_files, Layout};
+use forge_grant_helper::keyerr::PairState;
 use forge_grant_helper::link::{ForgeLink, HttpLink, SwitchLink};
 use forge_grant_helper::security::Security;
 use forge_grant_helper::selfcheck::{self, Targets};
@@ -132,7 +133,26 @@ fn init(paths: &Paths, rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The audit file in the helper's folder.
+fn file_audit(paths: &Paths) -> Arc<dyn Audit> {
+    Arc::new(FileAudit::new(paths.audit(), Arc::new(SystemClock)))
+}
+
+/// Refuse an elevated (administrator) process before anything is read or written: the helper must run as the
+/// normal user. The refusal is audited with the token state.
+fn refuse_elevated(paths: &Paths, what: &str) -> Result<(), String> {
+    use forge_grant_helper::win::install::{elevation, session_id};
+    let e = elevation();
+    forge_grant_helper::keyerr::refuse_elevated(e).inspect_err(|_| {
+        file_audit(paths).record(
+            "elevated_refused",
+            json!({"command": what, "elevation": e.name(), "session_id": session_id()}),
+        );
+    })
+}
+
 fn pair(paths: &Paths, rest: &[String]) -> Result<(), String> {
+    refuse_elevated(paths, "pair")?;
     let key = match flag(rest, "--key") {
         Some(k) => k,
         None => {
@@ -145,7 +165,7 @@ fn pair(paths: &Paths, rest: &[String]) -> Result<(), String> {
     };
     let key = forge_grants::channel::parse_key(&key).map_err(|e| e.to_string())?;
     let mut cfg = Config::load(&paths.config()).map_err(|e| e.to_string())?;
-    cfg.set_pairing_key(&key, &Dpapi)
+    cfg.set_pairing_key(&key, &Dpapi::with_audit(file_audit(paths)))
         .map_err(|e| e.to_string())?;
     cfg.save(&paths.config()).map_err(|e| e.to_string())?;
     println!("paired; the key is stored encrypted for this user only");
@@ -201,12 +221,17 @@ fn single_instance() -> bool {
 }
 
 fn run(paths: &Paths) -> Result<(), String> {
+    if let Err(m) = refuse_elevated(paths, "run") {
+        dialog::info("Claude Forge grant helper: not started", &m);
+        return Err(m);
+    }
     if !single_instance() {
         return Err("the grant helper is already running".into());
     }
     let cfg = Config::load(&paths.config()).map_err(|e| e.to_string())?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let audit = Arc::new(FileAudit::new(paths.audit(), clock.clone()));
+    let dpapi = Arc::new(Dpapi::with_audit(audit.clone()));
     let sec = Arc::new(WinSecurity::new(&cfg.grantee_sid).map_err(|e| e.to_string())?);
     let user = sec.user_sid();
 
@@ -225,7 +250,7 @@ fn run(paths: &Paths) -> Result<(), String> {
         return Err("self-check failed".into());
     }
 
-    let paired = cfg.pairing_key(&Dpapi);
+    let paired = cfg.pairing_key(dpapi.as_ref());
     let key = paired.clone().unwrap_or([0u8; 32]);
     let link = Arc::new(SwitchLink::new(Arc::new(HttpLink::new(
         &cfg.forge_url,
@@ -243,8 +268,9 @@ fn run(paths: &Paths) -> Result<(), String> {
         audit: audit.clone(),
         store,
     }));
-    if paired.is_err() {
-        audit.record("not_paired", json!({}));
+    if let Err(e) = &paired {
+        audit.record("not_paired", json!({"reason": e.to_string()}));
+        ui.set_pair_state(PairState::NotPaired(e.to_string()));
     }
     helper.start();
 
@@ -328,10 +354,13 @@ fn run(paths: &Paths) -> Result<(), String> {
     let pair_link = link.clone();
     let pair_clock = clock.clone();
     let pair_cfg = cfg.clone();
+    let pair_dpapi = dpapi.clone();
     let pair: Box<dyn Fn(String) -> Result<(), String> + Send + Sync> = Box::new(move |text| {
         let key = forge_grants::channel::parse_key(&text).map_err(|e| e.to_string())?;
         let mut c = Config::load(&pair_paths.config()).map_err(|e| e.to_string())?;
-        c.set_pairing_key(&key, &Dpapi).map_err(|e| e.to_string())?;
+        // Set in memory, written in one piece (temp file, rename): a failure leaves the old config untouched.
+        c.set_pairing_key(&key, pair_dpapi.as_ref())
+            .map_err(|e| e.to_string())?;
         c.save(&pair_paths.config()).map_err(|e| e.to_string())?;
         pair_link.set(Arc::new(HttpLink::new(
             &pair_cfg.forge_url,
@@ -379,7 +408,7 @@ fn uninstall(paths: &Paths) -> Result<(), String> {
         fn notify(&self, _: &forge_grant_helper::dialog::Notice) {}
         fn status(&self, _: &forge_grant_helper::dialog::TrayStatus) {}
     }
-    let key = cfg.pairing_key(&Dpapi).unwrap_or([0u8; 32]);
+    let key = cfg.pairing_key(&Dpapi::new()).unwrap_or([0u8; 32]);
     let link: Arc<dyn ForgeLink> = Arc::new(HttpLink::new(&cfg.forge_url, &key, clock.clone()));
     let helper = Helper::new(Deps {
         cfg: cfg.clone(),
@@ -482,7 +511,7 @@ fn install_flow(paths: &Paths, rest: &[String], gui: bool) -> Result<(), String>
         &paths.dir,
         &WinPlatform,
         &WinRunEntry,
-        &Dpapi,
+        &Dpapi::with_audit(file_audit(paths)),
         &src,
         stdin_key.as_deref(),
         &mut prompt,

@@ -161,7 +161,7 @@ fn refuses_when_elevated_and_changes_nothing() {
         &mut no_prompt,
     )
     .unwrap_err();
-    assert!(err.contains("not elevated"), "{err}");
+    assert!(err.contains("normal (not administrator)"), "{err}");
     assert!(!e.layout.exe().exists() && reg.get().is_none());
     assert!(!e.layout.local_app_data.exists());
 }

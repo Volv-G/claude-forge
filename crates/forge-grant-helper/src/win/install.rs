@@ -3,34 +3,143 @@
 use super::acl::{current_user, Sid};
 use super::{registry, wide, Handle};
 use crate::install::{InstallPlatform, RunEntry};
+use crate::keyerr::{integrity_name, Elevation, TokenInfo};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::{
-    GetTokenInformation, LookupAccountNameW, TokenElevation, SID_NAME_USE, TOKEN_ELEVATION,
-    TOKEN_QUERY,
+    GetTokenInformation, LookupAccountNameW, TokenElevation, TokenElevationType, TokenSessionId,
+    SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 pub struct WinPlatform;
 
-impl InstallPlatform for WinPlatform {
-    fn is_elevated(&self) -> bool {
-        let mut token: HANDLE = std::ptr::null_mut();
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-            return true;
-        }
-        let token = Handle(token);
-        let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
-        let mut ret = 0u32;
-        let ok = unsafe {
+/// The process token's elevation: `TokenElevation` and `TokenElevationType == Full`, both asked of the process's own
+/// token. A token that can't be read is `Unknown`, which refuses like an elevated one.
+pub fn elevation() -> Elevation {
+    let mut token: HANDLE = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Elevation::Unknown;
+    }
+    let token = Handle(token);
+    let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut ret = 0u32;
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            &mut e as *mut _ as *mut _,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret,
+        )
+    } != 0;
+    let mut ty: i32 = 0;
+    let ok_ty = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevationType,
+            &mut ty as *mut _ as *mut _,
+            std::mem::size_of::<i32>() as u32,
+            &mut ret,
+        )
+    } != 0;
+    Elevation::from_token(
+        ok.then_some(e.TokenIsElevated != 0),
+        // TokenElevationTypeFull = 2
+        ok_ty.then_some(ty == 2),
+    )
+}
+
+/// The terminal-services session id of the process token (`None` when unreadable).
+pub fn session_id() -> Option<u32> {
+    let mut token: HANDLE = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    let token = Handle(token);
+    let mut id = 0u32;
+    let mut ret = 0u32;
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenSessionId,
+            &mut id as *mut _ as *mut _,
+            std::mem::size_of::<u32>() as u32,
+            &mut ret,
+        )
+    };
+    (ok != 0).then_some(id)
+}
+
+/// Kind, restriction and integrity level of the process token, and whether this thread impersonates.
+pub fn token_info() -> TokenInfo {
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, IsTokenRestricted, TokenIntegrityLevel,
+        TokenType, TOKEN_MANDATORY_LABEL,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+    let mut info = TokenInfo::default();
+    let mut t: HANDLE = std::ptr::null_mut();
+    if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut t) } != 0 {
+        info.thread_impersonating = true;
+        drop(Handle(t));
+    }
+    let mut token: HANDLE = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return info;
+    }
+    let token = Handle(token);
+    info.restricted = Some(unsafe { IsTokenRestricted(token.0) } != 0);
+    let mut ty: i32 = 0;
+    let mut ret = 0u32;
+    if unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenType,
+            &mut ty as *mut _ as *mut _,
+            std::mem::size_of::<i32>() as u32,
+            &mut ret,
+        )
+    } != 0
+    {
+        info.kind = Some(if ty == 1 { "primary" } else { "impersonation" });
+    }
+    let mut len = 0u32;
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenIntegrityLevel,
+            std::ptr::null_mut(),
+            0,
+            &mut len,
+        )
+    };
+    if len > 0 {
+        let mut buf = vec![0u8; len as usize];
+        if unsafe {
             GetTokenInformation(
                 token.0,
-                TokenElevation,
-                &mut e as *mut _ as *mut _,
-                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
-                &mut ret,
+                TokenIntegrityLevel,
+                buf.as_mut_ptr() as _,
+                len,
+                &mut len,
             )
-        };
-        ok == 0 || e.TokenIsElevated != 0
+        } != 0
+        {
+            let label = unsafe { &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL) };
+            let sid = label.Label.Sid;
+            let n = unsafe { *GetSidSubAuthorityCount(sid) };
+            if n > 0 {
+                let rid = unsafe { *GetSidSubAuthority(sid, (n - 1) as u32) };
+                info.integrity = Some(integrity_name(rid));
+            }
+        }
+    }
+    info
+}
+
+impl InstallPlatform for WinPlatform {
+    fn is_elevated(&self) -> bool {
+        elevation().refuses()
     }
 
     fn user_name(&self) -> String {

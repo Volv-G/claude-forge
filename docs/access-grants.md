@@ -210,3 +210,25 @@ The link and commands in Access grants come from the repository metadata of the 
 `repository.url`) and can be changed when the UI is built: `VITE_GRANT_HELPER_RELEASES_URL` (an https `.../releases` URL,
 e.g. of a fork), `VITE_GRANT_HELPER_VERSION` (pins `grant-helper-v<version>` instead of "latest") and
 `VITE_GRANT_HELPER_SHA256` (the expected hash of that version, which adds a hash check to the install command).
+
+### "Not paired: encrypting the key: CryptProtectData failed (5)" (0.1.4 and later)
+
+The pairing key is stored encrypted with Windows DPAPI for your account. Error 5 is "access denied". Since 0.1.4:
+
+- Install, upgrade, `pair` and a normal start refuse an elevated (administrator) token with: "Run this from a normal (not
+  administrator) PowerShell or by double-clicking; the helper stores its key with your account's encryption." The check
+  looks at `TokenElevation` and `TokenElevationType == Full` of the process token; a token that can't be read counts as
+  elevated. Before 0.1.4 only install and upgrade checked, not `run` or `pair`.
+- Every DPAPI failure writes a `dpapi_failed` audit record: `api`, `code`, `elevation`, `session_id`, `profile_loaded`
+  (is `HKEY_USERS\<sid>` loaded), `flags`/`flag_names`, `token_type` (primary or impersonation), `token_restricted`,
+  `integrity` (low, medium, high, ...), `thread_impersonating`, `master_key_dir_readable` (can
+  `%APPDATA%\Microsoft\Protect\<sid>` be listed) and the message shown. The message names the likely cause: elevated,
+  profile not loaded, restricted or impersonating token, unreadable master key folder (permissions damaged), or, for a
+  stored key that can't be decrypted (password reset, other account), "pair again".
+- The install encrypts the key before it copies anything; the config is written through a temp file and renamed, and the
+  temp file is removed on failure, so a failed pairing never leaves a half-written config.
+- When pairing failed the tray tooltip says "NOT PAIRED", the menu starts with "Not paired: <reason>", and the pairing
+  item reads **Pair again...** (it asks for a new key).
+
+The code between 0.1.1 and 0.1.3 does not touch DPAPI, the token or the key path (`win/dpapi.rs` is unchanged), so the
+cause on a machine where 0.1.1 paired fine has to come from the environment; the `dpapi_failed` record tells which.

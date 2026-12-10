@@ -11,6 +11,7 @@
 use super::{consent, dialog, reauth, wide};
 use crate::dialog::{Decision, Notice, Prompt, TrayStatus, Ui};
 use crate::engine::Helper;
+use crate::keyerr::PairState;
 use crate::reauth::Reauth;
 use chrono::Utc;
 use std::collections::VecDeque;
@@ -58,6 +59,7 @@ pub struct WinUi {
     recent: Mutex<Vec<Notice>>,
     trace: Mutex<Vec<serde_json::Value>>,
     reauth_mode: crate::config::ReauthMode,
+    pair_state: Mutex<PairState>,
 }
 
 impl WinUi {
@@ -69,7 +71,14 @@ impl WinUi {
             recent: Mutex::default(),
             trace: Mutex::default(),
             reauth_mode,
+            pair_state: Mutex::default(),
         }
+    }
+
+    /// Whether the helper holds a usable key: shown in the tooltip and the menu ("Pair again...").
+    pub fn set_pair_state(&self, s: PairState) {
+        *self.pair_state.lock().unwrap() = s;
+        self.post(REFRESH_MSG);
     }
 
     fn post(&self, msg: u32) {
@@ -241,6 +250,7 @@ fn tip(ui: &WinUi) -> String {
     if s.paused {
         t += " (paused)";
     }
+    t += ui.pair_state.lock().unwrap().tip_suffix();
     t
 }
 
@@ -303,6 +313,10 @@ fn show_menu(hwnd: HWND, ctx: &Ctx) {
             status.active.len()
         ),
     );
+    let pair_state = ctx.ui.pair_state.lock().unwrap().clone();
+    if let Some(line) = pair_state.status_line() {
+        add(MF_STRING | MF_GRAYED, 0, &line);
+    }
     for (i, a) in status.active.iter().enumerate() {
         let left = a
             .expires_at
@@ -358,7 +372,7 @@ fn show_menu(hwnd: HWND, ctx: &Ctx) {
         ID_PAUSE,
         "Pause requests",
     );
-    add(MF_STRING, ID_PAIR, "Pair with Forge...");
+    add(MF_STRING, ID_PAIR, pair_state.menu_label());
     add(MF_STRING, ID_AUDIT, "Open audit log");
     add(
         MF_STRING,
@@ -402,12 +416,19 @@ fn show_menu(hwnd: HWND, ctx: &Ctx) {
                 "Paste the pairing key shown once in Forge (Settings, Access grants):",
             ) {
                 match (ctx.pair)(key) {
-                    Ok(()) => dialog::info(
-                        "Claude Forge grant helper",
-                        "Paired. Requests will now reach this helper.",
-                    ),
+                    Ok(()) => {
+                        ctx.ui.set_pair_state(PairState::Paired);
+                        dialog::info(
+                            "Claude Forge grant helper",
+                            "Paired. Requests will now reach this helper.",
+                        )
+                    }
                     Err(e) => {
-                        dialog::info("Claude Forge grant helper", &format!("Not paired: {e}"))
+                        ctx.ui.set_pair_state(PairState::NotPaired(e.clone()));
+                        dialog::info(
+                            "Claude Forge grant helper",
+                            &format!("Not paired: {e}\n\nUse \"Pair again...\" in the tray menu to enter a new key."),
+                        )
                     }
                 }
             }

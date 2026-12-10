@@ -25,6 +25,18 @@ fn open(sub: &str, access: u32) -> Option<Key> {
         .then_some(Key(h))
 }
 
+/// Is the user's hive `HKEY_USERS\<sid>` loaded (the profile is loaded in this session)?
+pub fn user_hive_loaded(sid: &str) -> bool {
+    use windows_sys::Win32::System::Registry::HKEY_USERS;
+    let mut h: HKEY = std::ptr::null_mut();
+    let w = wide(sid);
+    let ok = unsafe { RegOpenKeyExW(HKEY_USERS, w.as_ptr(), 0, KEY_READ, &mut h) } == ERROR_SUCCESS;
+    if ok {
+        unsafe { RegCloseKey(h) };
+    }
+    ok
+}
+
 /// A string value of `HKCU\<sub>`.
 pub fn get_string(sub: &str, name: &str) -> Option<String> {
     let key = open(sub, KEY_READ)?;

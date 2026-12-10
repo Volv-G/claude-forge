@@ -21,6 +21,7 @@ pub mod engine;
 pub mod fake;
 pub mod inspect;
 pub mod install;
+pub mod keyerr;
 pub mod link;
 pub mod reauth;
 pub mod security;

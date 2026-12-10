@@ -181,7 +181,7 @@ pub fn run_command(exe: &Path, helper_dir: &Path, layout: &Layout) -> String {
 /// The refusals that apply before anything is changed: elevated, or the service account itself.
 pub fn check_who(plat: &dyn InstallPlatform, service_account: &str) -> Result<String, String> {
     if plat.is_elevated() {
-        return Err("run this as your normal user, not elevated: the helper must run as you (the optional admin step is separate)".into());
+        return Err(crate::keyerr::ELEVATED_MESSAGE.into());
     }
     let full = if service_account.contains('\\') {
         service_account.to_string()
@@ -252,6 +252,14 @@ pub fn install(
         .transpose()
         .map_err(|e| format!("the pairing key: {e}"))?;
 
+    // The key is encrypted before the first change: when the encryption fails nothing was installed or written.
+    let mut paired = cfg.key.is_some();
+    if let Some(key) = key {
+        cfg.set_pairing_key(&key, protector)
+            .map_err(|e| e.to_string())?;
+        paired = true;
+    }
+
     // Changes from here on.
     let exe = layout.exe();
     let copied = !same_path(src_exe, &exe);
@@ -266,12 +274,7 @@ pub fn install(
         })?;
     }
     let mut warnings = vec![];
-    let mut paired = cfg.key.is_some();
-    if let Some(key) = key {
-        cfg.set_pairing_key(&key, protector)
-            .map_err(|e| e.to_string())?;
-        paired = true;
-    } else if !paired {
+    if key.is_none() && !paired {
         if let Some(text) = prompt().filter(|t| !t.trim().is_empty()) {
             match forge_grants::channel::parse_key(&squeeze(&text))
                 .map_err(|e| e.to_string())
