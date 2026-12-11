@@ -3,6 +3,7 @@ import { api } from "../../api/client";
 import type { Grant, GrantRecord } from "../../api/types";
 import { usePolling } from "../../state/usePolling";
 import { fmtTime } from "../../util/format";
+import { PathLabel } from "./PathLabel";
 import { AUDIT_EVENTS, auditRows } from "../../util/grants";
 
 /** Forge's grant records (design 8), filterable by project, path and outcome. The authoritative log is on the desktop. */
@@ -49,7 +50,7 @@ export function GrantAudit({ grants, project }: { grants: Grant[]; project?: str
                 <td className="nowrap">{fmtTime(r.record.at)}</td>
                 <td>{r.record.id ?? "–"}</td>
                 <td>{r.project ?? "–"}</td>
-                <td className="grant-path-cell">{r.path ? <code>{r.path}</code> : "–"}</td>
+                <td className="grant-path-cell">{r.path ? <PathLabel path={r.path} /> : "–"}</td>
                 <td>{r.text}</td>
               </tr>
             ))}

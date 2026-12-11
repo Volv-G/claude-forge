@@ -60,9 +60,50 @@
   display: flex;
   gap: 8px;
 }
+.grants-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
 .grants-table .grant-path-cell {
+  min-width: 220px;
+  overflow-wrap: break-word;
+}
+.grants-table th:not(:first-child),
+.grants-table td:not(.grant-path-cell) {
+  white-space: nowrap;
+}
+.grants-table .grant-revoke-cell {
+  position: sticky;
+  right: 0;
+  background: var(--bg-2);
+}
+.grant-countdown {
+  font-variant-numeric: tabular-nums;
+}
+.path-label {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+}
+.path-label-text {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
   overflow-wrap: anywhere;
-  max-width: 340px;
+}
+.path-label .path-dir {
+  opacity: 0.6;
+}
+.path-label .path-name {
+  font-weight: 600;
+}
+.path-label .path-copy {
+  flex: none;
+  padding: 0 6px;
 }
 .grants-table .nowrap {
   white-space: nowrap;

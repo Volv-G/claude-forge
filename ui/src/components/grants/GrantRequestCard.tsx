@@ -4,6 +4,7 @@ import type { Grant, HelperStatus } from "../../api/types";
 import { useAction } from "../../state/useAction";
 import { fmtRelative, fmtTime, useNow } from "../../util/format";
 import { approvalHint, countdown, durationText, modeLabel, requesterText, riskClass, scopeLabel, shownPath, shownRisk } from "../../util/grants";
+import { PathLabel } from "./PathLabel";
 import "./grants.css";
 
 /**
@@ -32,8 +33,8 @@ export function GrantRequestCard({ grant: g, helper, canDeny, onChanged }: { gra
           asked {fmtRelative(g.created_at, now)} · expires in {countdown(g.pending_until, now)}
         </span>
       </div>
-      <div className="grant-path" title={g.access.path}>
-        <code>{shownPath(g)}</code>
+      <div className="grant-path">
+        <PathLabel path={shownPath(g)} title={g.access.path} />
       </div>
       {g.resolved_path && g.resolved_path !== g.access.path && (
         <div className="muted small">
