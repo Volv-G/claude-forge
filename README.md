@@ -256,7 +256,7 @@ you can message a running agent. Click the background for the run itself.
 
 ### The project panel
 
-Every section of the project panel (the project itself at the top, access, pins, backlogs, pages, workers, runs, ...) collapses with its chevron (`aria-expanded`; the title and count stay visible) and reorders by dragging its handle or with Move up / Move down in the section menu. The layout is kept per user in the browser for all projects; new sections are appended at the end, and Reset layout in the menu restores the default.
+Every section of the project panel (the project itself at the top, access, pins, backlogs, pages, workers, runs, ...) collapses with its chevron (`aria-expanded`; the title and count stay visible) and reorders by dragging its handle or with Move up / Move down in the section menu. The Projects list is a section too, with `+ New` in its header and the project count as badge, on the Projects page (first section of the project panel) and on the overseer page (its own panel with its own layout). The layout is kept per user in the browser for all projects; new sections are appended at the end, and Reset layout in the menu restores the default.
 
 ### Roles, workers and worktrees
 

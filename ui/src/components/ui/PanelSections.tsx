@@ -18,9 +18,10 @@ export type PanelSectionDef = {
   badge?: React.ReactNode;
   /** Section is not shown at all (no layout slot). */
   hidden?: boolean;
+  /** Buttons in the header (e.g. "+ New"): beside the toggle, not inside it, so clicking them never collapses the section. */
+  actions?: React.ReactNode;
   content: React.ReactNode;
 };
-
 
 const storage = (): Storage | null => {
   try {
@@ -93,6 +94,7 @@ export function PanelSections({ storageKey, sections }: { storageKey: string; se
                   <span className="psec-title">{s.title}</span>
                   {s.badge != null && s.badge !== false && <span className="psec-badge">{s.badge}</span>}
                 </button>
+                {s.actions}
                 <RowMenu
                   label="Section options"
                   items={[

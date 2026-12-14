@@ -31,7 +31,10 @@ export function ProjectDetails({
   chat,
   onChanged,
   onDeleted,
+  leading = [],
 }: {
+  /** Sections of the same pane that come with it (the "Projects" list), in the same reorderable container. */
+  leading?: PanelSectionDef[];
   detail: ProjectDetail;
   chat: ChatStatus | null;
   onChanged: () => void;
@@ -150,7 +153,7 @@ export function ProjectDetails({
 
   return (
     <div className="pdetail">
-      <PanelSections storageKey={PROJECT_PANEL_KEY} sections={[projectSection, ...sections]} />
+      <PanelSections storageKey={PROJECT_PANEL_KEY} sections={[...leading, projectSection, ...sections]} />
     </div>
   );
 }

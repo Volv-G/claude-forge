@@ -29,7 +29,6 @@ test("every surface renders the shared SurfaceHeader", () => {
     "components/PageView.tsx",
     "components/AgentView.tsx",
     "components/chat/ChatPanel.tsx",
-    "components/project/ProjectList.tsx",
   ];
   for (const f of files) {
     const src = readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");

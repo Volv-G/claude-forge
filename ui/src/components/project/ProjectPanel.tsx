@@ -1,5 +1,7 @@
-import { ProjectList } from "./ProjectList";
+import { projectsSection } from "./ProjectList";
 import { ProjectDetails } from "./ProjectDetails";
+import { PanelSections } from "../ui/PanelSections";
+import { PROJECT_PANEL_KEY } from "../../util/panelLayout";
 import type { ChatStatus, ProjectDetail, ProjectSummary } from "../../api/types";
 
 export function ProjectPanel({
@@ -28,17 +30,23 @@ export function ProjectPanel({
   onDeleted: () => void;
   loadError: string | null;
 }) {
+  const list = projectsSection({ projects, selectedId, onSelect, onNew, onChanged, loadError });
+  const loaded = detail && detail.project.id === selectedId;
   return (
     <div className="projects-panel">
-      <ProjectList projects={projects} selectedId={selectedId} switcher={switcher} onSelect={onSelect} onNew={onNew} onChanged={onChanged} loadError={loadError} />
-      {selectedId && (
-        <div className="pp-detail">
-          {detailError && <div className="callout error">{detailError}</div>}
-          {!detail && !detailError && <div className="muted small pad">Loading project…</div>}
-          {detail && detail.project.id === selectedId && (
-            <ProjectDetails detail={detail} chat={chat} onChanged={onChanged} onDeleted={onDeleted} />
+      {switcher && <div className="pp-switch mob-only">{switcher}</div>}
+      {loaded ? (
+        <ProjectDetails detail={detail} chat={chat} onChanged={onChanged} onDeleted={onDeleted} leading={[list]} />
+      ) : (
+        <>
+          <PanelSections storageKey={PROJECT_PANEL_KEY} sections={[list]} />
+          {selectedId && (
+            <div className="pp-detail">
+              {detailError && <div className="callout error">{detailError}</div>}
+              {!detail && !detailError && <div className="muted small pad">Loading project…</div>}
+            </div>
           )}
-        </div>
+        </>
       )}
     </div>
   );

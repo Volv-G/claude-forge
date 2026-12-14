@@ -1788,6 +1788,15 @@ a.file-chip-name,
 .psec-body > .pdetail-section {
   border-bottom: 0;
 }
+.psec-icon-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pp-switch {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
 .psec-body[hidden] {
   display: none;
 }

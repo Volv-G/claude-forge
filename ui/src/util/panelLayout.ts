@@ -31,7 +31,10 @@ export function saveLayout(store: Store | null, key: string, layout: PanelLayout
 }
 
 /** Sections whose default place is the top: when a saved layout lacks them they go first, not last (the project section was added later). */
-export const TOP_IDS = ["project"];
+export const TOP_IDS = ["projects", "project"];
+
+/** The overseer page's side pane keeps its own layout. */
+export const OVERSEER_PANEL_KEY = "forge.overseerPanelLayout";
 
 /** The ids in display order: saved order first (removed ids ignored); unknown/new ids are appended in their natural order, except `TOP_IDS`. */
 export function orderedIds(ids: string[], saved: string[]): string[] {

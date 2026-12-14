@@ -17,6 +17,8 @@ import { ActiveProjectsBadge } from "../components/ActiveProjectsBadge";
 import { cardWork, countActiveProjects } from "../util/activity";
 import { ProjectCardList } from "../components/project/ProjectCards";
 import { clampPanelWidth } from "../util/panel";
+import { PanelSections } from "../components/ui/PanelSections";
+import { OVERSEER_PANEL_KEY } from "../util/panelLayout";
 import { PanelResizer } from "../components/ui/PanelResizer";
 import { ViewSwitch } from "../components/ui/ViewSwitch";
 import { ModelDialog } from "../components/ui/ModelDialog";
@@ -71,7 +73,7 @@ export function OverseerPage({ msg = null }: { msg?: number | null }) {
         <SurfaceHeader
           className="pp-head"
           icon={<Icon name="runs" size={22} />}
-          title="Projects"
+          title="Overseer"
           badges={waiting > 0 && <span className="tag tag-warn" title="Questions waiting for you">{waiting} question{waiting === 1 ? "" : "s"}</span>}
           actions={
             <>
@@ -82,25 +84,49 @@ export function OverseerPage({ msg = null }: { msg?: number | null }) {
               <a className="btn small" href="#/overseer/improvements" title="Reports of the self-improvement analysis over all projects">
                 Improvements
               </a>
-              <button className="btn small primary" onClick={() => setCreating(true)}>
-                + New project
-              </button>
             </>
           }
         />
         {error && <div className="callout error">{error}</div>}
-        <PendingGrants grants={grants.data?.grants ?? []} helper={grants.data?.helper ?? null} onChanged={grants.reload} />
-        <PinsSection scope="overseer" canManage={allowed} />
-        <AttachmentsSection chatId={OVERSEER_ID} canView={allowed} />
-        <ProjectCardList cards={state.cards} now={now} onError={setError}>
-          {state.loaded && state.cards.length === 0 && (
-            <div className="chat-empty center">
-              <div className="chat-empty-title">No projects yet</div>
-              <p className="muted">Ask the overseer to create one, or press “New project”.</p>
-            </div>
-          )}
-          {!state.loaded && <div className="muted pad">Loading…</div>}
-        </ProjectCardList>
+        <PanelSections
+          storageKey={OVERSEER_PANEL_KEY}
+          sections={[
+            {
+              id: "projects",
+              title: (
+                <span className="psec-icon-title">
+                  <Icon name="runs" size={16} /> Projects
+                </span>
+              ),
+              badge: state.cards.filter((c) => !c.archived).length || undefined,
+              actions: (
+                <button className="btn small primary" onClick={() => setCreating(true)}>
+                  + New
+                </button>
+              ),
+              content: (
+                <ProjectCardList cards={state.cards} now={now} onError={setError} scroll={false}>
+                  {state.loaded && state.cards.length === 0 && (
+                    <div className="chat-empty center">
+                      <div className="chat-empty-title">No projects yet</div>
+                      <p className="muted">Ask the overseer to create one, or press “New”.</p>
+                    </div>
+                  )}
+                  {!state.loaded && <div className="muted pad">Loading…</div>}
+                </ProjectCardList>
+              ),
+            },
+            {
+              id: "grants",
+              title: "Access requests",
+              hidden: (grants.data?.grants ?? []).length === 0,
+              badge: (grants.data?.grants ?? []).length || undefined,
+              content: <PendingGrants grants={grants.data?.grants ?? []} helper={grants.data?.helper ?? null} onChanged={grants.reload} />,
+            },
+            { id: "pins", title: "Pins", content: <PinsSection scope="overseer" canManage={allowed} /> },
+            { id: "attachments", title: "Attachments", content: <AttachmentsSection chatId={OVERSEER_ID} canView={allowed} /> },
+          ]}
+        />
       </div>
       {pickingOwn && (
         <ModelDialog

@@ -1,6 +1,8 @@
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
+  OVERSEER_PANEL_KEY,
   PROJECT_PANEL_KEY,
   dropOn,
   emptyLayout,
@@ -85,4 +87,38 @@ test("corrupt storage falls back to the default", () => {
   assert.deepEqual(loadLayout(st, PROJECT_PANEL_KEY), emptyLayout());
   st.setItem(PROJECT_PANEL_KEY, JSON.stringify({ order: [1, "a"], collapsed: "x" }));
   assert.deepEqual(loadLayout(st, PROJECT_PANEL_KEY), { order: ["a"], collapsed: [] });
+});
+
+test("projects section: top by default, collapse, menu move and persistence in both side panes", () => {
+  const all = ["projects", "project", "access", "runs"];
+  assert.deepEqual(orderedIds(all, []), all);
+  // a layout saved before the projects section existed
+  assert.deepEqual(orderedIds(all, ["runs", "project", "access"]), ["projects", "runs", "project", "access"]);
+  const st = mem();
+  saveLayout(st, OVERSEER_PANEL_KEY, toggleCollapsed(emptyLayout(), "projects"));
+  assert.deepEqual(loadLayout(st, OVERSEER_PANEL_KEY).collapsed, ["projects"]);
+  assert.deepEqual(loadLayout(st, PROJECT_PANEL_KEY), emptyLayout());
+  assert.deepEqual(toggleCollapsed(loadLayout(st, OVERSEER_PANEL_KEY), "projects").collapsed, []);
+  const l = moveBy(emptyLayout(), all, "projects", 1);
+  assert.deepEqual(orderedIds(all, l.order), ["project", "projects", "access", "runs"]);
+  saveLayout(st, PROJECT_PANEL_KEY, l);
+  assert.deepEqual(orderedIds(all, loadLayout(st, PROJECT_PANEL_KEY).order), ["project", "projects", "access", "runs"]);
+});
+
+const src = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
+
+test("+ New sits beside the toggle, not inside it, so it never collapses the section", () => {
+  const ps = src("../src/components/ui/PanelSections.tsx");
+  const toggle = ps.slice(ps.indexOf("<button className=\"psec-toggle\""), ps.indexOf("</button>", ps.indexOf("psec-toggle")));
+  assert.ok(!toggle.includes("s.actions"));
+  assert.ok(ps.includes("{s.actions}"));
+  assert.match(src("../src/components/project/ProjectList.tsx"), /id: "projects"[\s\S]*badge: active[\s\S]*actions: onNew[\s\S]*\+ New/);
+});
+
+test("every side pane uses PanelSections, with a count badge on Projects", () => {
+  const ov = src("../src/pages/OverseerPage.tsx");
+  assert.match(ov, /<PanelSections\s+storageKey=\{OVERSEER_PANEL_KEY\}/);
+  assert.match(ov, /id: "projects"[\s\S]*badge:[\s\S]*\+ New/);
+  assert.match(src("../src/components/project/ProjectPanel.tsx"), /projectsSection\(/);
+  assert.match(src("../src/components/project/ProjectDetails.tsx"), /\[\.\.\.leading, projectSection, \.\.\.sections\]/);
 });
