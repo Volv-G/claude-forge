@@ -254,6 +254,10 @@ you can message a running agent. Click the background for the run itself.
 
 ![An agent node's transcript in the run view: Read, Grep, Edit and Bash calls with their durations, then end_turn and the turn's result and cost](docs/images/agent-transcript.png)
 
+### The project panel
+
+Every section of the project panel (access, pins, backlogs, pages, workers, runs, ...) collapses with its chevron (`aria-expanded`; the title and count stay visible) and reorders by dragging its handle or with Move up / Move down in the section menu. The layout is kept per user in the browser for all projects; new sections are appended at the end, and Reset layout in the menu restores the default.
+
 ### Roles, workers and worktrees
 
 A type (`coder`, `reviewer`, `designer`, `tester`, `investigator`, ...) is a

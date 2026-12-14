@@ -21,6 +21,8 @@ import { WorktreeSection } from "./WorktreeSection";
 import { AppSection } from "./AppSection";
 import { ImprovementsSection } from "./ImprovementsSection";
 import { AttachmentsSection } from "./AttachmentsSection";
+import { PanelSections, type PanelSectionDef } from "../ui/PanelSections";
+import { PROJECT_PANEL_KEY } from "../../util/panelLayout";
 import { GrantsSection } from "../grants/GrantsSection";
 import type { ChatStatus, ProjectDetail } from "../../api/types";
 
@@ -40,6 +42,55 @@ export function ProjectDetails({
   const status = chat ?? detail.chat;
   const allWorkers = Object.values(p.workers);
   const anyRunning = detail.runs.some((r) => r.status === "running");
+
+  const manage = can("operator") && !p.archived_at;
+  const sections: PanelSectionDef[] = [
+    { id: "access", title: "Access", content: <GrantsSection projectId={p.id} /> },
+    { id: "pins", title: "Pins", content: <PinsSection scope={{ project: p.id }} canManage={manage} /> },
+    { id: "backlogs", title: "Backlogs", content: <BacklogsSection projectId={p.id} canManage={manage} /> },
+    { id: "pages", title: "Pages", content: <PagesSection projectId={p.id} canManage={canManage} /> },
+    {
+      id: "workers",
+      title: "Workers",
+      badge: allWorkers.length || undefined,
+      content: <WorkersSection projectId={p.id} workers={allWorkers} worktrees={detail.worktrees ?? []} models={p.models} canManage={canManage} onChanged={onChanged} />,
+    },
+    { id: "models", title: "Models", content: <ModelsSection p={p} canManage={canManage} onChanged={onChanged} /> },
+    { id: "worktrees", title: "Worktrees", badge: detail.worktrees?.length || undefined, content: <WorktreeSection p={p} /> },
+    { id: "toolchain", title: "Toolchain", content: <ToolchainSection projectId={p.id} refreshKey={JSON.stringify(p.toolchain ?? null)} /> },
+    { id: "app", title: "App", content: <AppSection projectId={p.id} app={p.app} canManage={canManage} /> },
+    { id: "improvements", title: "Improvements", content: <ImprovementsSection projectId={p.id} /> },
+    { id: "attachments", title: "Attachments", content: <AttachmentsSection chatId={p.id} canView={canManage} canEditSettings={can("admin")} onChanged={onChanged} /> },
+    {
+      id: "knowledge",
+      title: "Knowledge",
+      content: (
+        <div className="pdetail-section">
+          <div className="pdetail-h">
+            <div className="spacer" />
+            <button className="link small" onClick={() => navigate(`#/projects/${encodeURIComponent(p.id)}/knowledge`)}>
+              Open
+            </button>
+          </div>
+          <div className="muted small">Notes the investigator keeps so nobody finds the same thing out twice.</div>
+        </div>
+      ),
+    },
+    { id: "pipelines", title: "Pipelines", badge: detail.pipelines.length || undefined, content: <GraphsSection projectId={p.id} pipelines={detail.pipelines} /> },
+    {
+      id: "triggers",
+      title: "Triggers",
+      content: (
+        <TriggersSection
+          projectId={p.id}
+          canManage={canManage}
+          archived={!!p.archived_at}
+          choices={{ pipelines: detail.pipelines.map((pl) => pl.name), workers: allWorkers.map((w) => w.name), worktrees: (detail.worktrees ?? []).map((w) => w.id) }}
+        />
+      ),
+    },
+    { id: "runs", title: "Runs", badge: detail.runs.length || undefined, content: <RunsSection runs={detail.runs} /> },
+  ];
 
   return (
     <div className="pdetail">
@@ -93,49 +144,7 @@ export function ProjectDetails({
         </div>
       </div>
 
-      <GrantsSection projectId={p.id} />
-
-      <PinsSection scope={{ project: p.id }} canManage={can("operator") && !p.archived_at} />
-
-      <BacklogsSection projectId={p.id} canManage={can("operator") && !p.archived_at} />
-
-      <PagesSection projectId={p.id} canManage={canManage} />
-
-      <WorkersSection projectId={p.id} workers={allWorkers} worktrees={detail.worktrees ?? []} models={p.models} canManage={canManage} onChanged={onChanged} />
-
-      <ModelsSection p={p} canManage={canManage} onChanged={onChanged} />
-
-      <WorktreeSection p={p} />
-
-      <ToolchainSection projectId={p.id} refreshKey={JSON.stringify(p.toolchain ?? null)} />
-
-      <AppSection projectId={p.id} app={p.app} canManage={canManage} />
-
-      <ImprovementsSection projectId={p.id} />
-
-      <AttachmentsSection chatId={p.id} canView={canManage} canEditSettings={can("admin")} onChanged={onChanged} />
-
-      <div className="pdetail-section">
-        <div className="pdetail-h">
-          <Icon name="knowledge" size={16} /> Knowledge
-          <div className="spacer" />
-          <button className="link small" onClick={() => navigate(`#/projects/${encodeURIComponent(p.id)}/knowledge`)}>
-            Open
-          </button>
-        </div>
-        <div className="muted small">Notes the investigator keeps so nobody finds the same thing out twice.</div>
-      </div>
-
-      <GraphsSection projectId={p.id} pipelines={detail.pipelines} />
-
-      <TriggersSection
-        projectId={p.id}
-        canManage={canManage}
-        archived={!!p.archived_at}
-        choices={{ pipelines: detail.pipelines.map((pl) => pl.name), workers: allWorkers.map((w) => w.name), worktrees: (detail.worktrees ?? []).map((w) => w.id) }}
-      />
-
-      <RunsSection runs={detail.runs} />
+      <PanelSections storageKey={PROJECT_PANEL_KEY} sections={sections} />
     </div>
   );
 }

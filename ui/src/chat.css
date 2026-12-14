@@ -1741,3 +1741,53 @@ a.file-chip-name,
   gap: 4px;
   margin-left: 8px;
 }
+.psec {
+  border-bottom: 1px solid var(--border);
+}
+.psec.dragging {
+  opacity: 0.5;
+}
+.psec.drop-target {
+  box-shadow: inset 0 2px 0 var(--accent, #4c8bf5);
+}
+.psec-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 0 4px;
+}
+.psec-handle {
+  cursor: grab;
+  color: var(--text-2);
+  padding: 0 4px;
+  user-select: none;
+}
+.psec-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: 0;
+  padding: 4px 2px;
+  font-weight: 600;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-2);
+  cursor: pointer;
+  text-align: left;
+}
+.psec-badge {
+  font-weight: 500;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--bg-2, rgba(128, 128, 128, 0.2));
+}
+.psec-body > .pdetail-section {
+  border-bottom: 0;
+}
+.psec-body[hidden] {
+  display: none;
+}
