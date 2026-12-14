@@ -30,13 +30,20 @@ export function saveLayout(store: Store | null, key: string, layout: PanelLayout
   }
 }
 
-/** The ids in display order: saved order first (removed ids ignored), unknown/new ids appended in their natural order. */
+/** Sections whose default place is the top: when a saved layout lacks them they go first, not last (the project section was added later). */
+export const TOP_IDS = ["project"];
+
+/** The ids in display order: saved order first (removed ids ignored); unknown/new ids are appended in their natural order, except `TOP_IDS`. */
 export function orderedIds(ids: string[], saved: string[]): string[] {
   const known = new Set(ids);
-  const seen = new Set<string>();
   const out: string[] = [];
-  for (const id of saved) if (known.has(id) && !seen.has(id)) (seen.add(id), out.push(id));
-  for (const id of ids) if (!seen.has(id)) (seen.add(id), out.push(id));
+  const seen = new Set<string>();
+  const add = (id: string) => {
+    if (!seen.has(id)) (seen.add(id), out.push(id));
+  };
+  for (const id of TOP_IDS) if (known.has(id) && !saved.includes(id)) add(id);
+  for (const id of saved) if (known.has(id)) add(id);
+  for (const id of ids) add(id);
   return out;
 }
 

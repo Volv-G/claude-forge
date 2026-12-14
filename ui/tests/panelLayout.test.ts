@@ -53,6 +53,24 @@ test("unknown sections append, removed ones are ignored", () => {
   assert.deepEqual(orderedIds(["a", "b"], ["b", "b"]), ["b", "a"]);
 });
 
+test("project section: default top, old saved layouts get it at the top, collapse and reorder persist", () => {
+  const all = ["project", "access", "pins", "runs"];
+  assert.deepEqual(orderedIds(all, []), all);
+  // a layout saved before the project section existed
+  assert.deepEqual(orderedIds(all, ["runs", "access", "pins"]), ["project", "runs", "access", "pins"]);
+  // collapse
+  const st = mem();
+  saveLayout(st, PROJECT_PANEL_KEY, toggleCollapsed(emptyLayout(), "project"));
+  assert.deepEqual(loadLayout(st, PROJECT_PANEL_KEY).collapsed, ["project"]);
+  // reorder: down, then drop onto the last
+  let l = moveBy(emptyLayout(), all, "project", 1);
+  assert.deepEqual(orderedIds(all, l.order), ["access", "project", "pins", "runs"]);
+  l = dropOn(emptyLayout(), all, "project", "runs");
+  assert.deepEqual(orderedIds(all, l.order), ["access", "pins", "runs", "project"]);
+  // once saved at a place, it stays there
+  assert.deepEqual(orderedIds(all, loadLayout(st, PROJECT_PANEL_KEY).order), all);
+});
+
 test("reset clears the stored layout", () => {
   const st = mem();
   saveLayout(st, PROJECT_PANEL_KEY, toggleCollapsed(emptyLayout(), "a"));

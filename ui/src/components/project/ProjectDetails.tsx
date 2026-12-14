@@ -92,8 +92,10 @@ export function ProjectDetails({
     { id: "runs", title: "Runs", badge: detail.runs.length || undefined, content: <RunsSection runs={detail.runs} /> },
   ];
 
-  return (
-    <div className="pdetail">
+  const projectSection: PanelSectionDef = {
+    id: "project",
+    title: "Project",
+    content: (
       <div className="pdetail-section">
         {p.archived_at && (
           <div className="callout small">
@@ -143,8 +145,12 @@ export function ProjectDetails({
           )}
         </div>
       </div>
+    ),
+  };
 
-      <PanelSections storageKey={PROJECT_PANEL_KEY} sections={sections} />
+  return (
+    <div className="pdetail">
+      <PanelSections storageKey={PROJECT_PANEL_KEY} sections={[projectSection, ...sections]} />
     </div>
   );
 }
