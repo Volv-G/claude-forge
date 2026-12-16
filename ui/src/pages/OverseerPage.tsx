@@ -19,7 +19,7 @@ import { ProjectCardList } from "../components/project/ProjectCards";
 import { clampPanelWidth } from "../util/panel";
 import { PanelSections } from "../components/ui/PanelSections";
 import { OVERSEER_PANEL_KEY } from "../util/panelLayout";
-import { PanelResizer } from "../components/ui/PanelResizer";
+import { PanelResizer, PanelToggle } from "../components/ui/PanelResizer";
 import { ViewSwitch } from "../components/ui/ViewSwitch";
 import { ModelDialog } from "../components/ui/ModelDialog";
 import { modelLabel } from "../util/models";
@@ -43,7 +43,7 @@ export function OverseerPage({ msg = null }: { msg?: number | null }) {
   useEffect(() => {
     if (allowed) void api.overseer().then((s) => setOwnModel(s.prime ?? null)).catch(() => {});
   }, [allowed]);
-  const { page, view, setView, panelWidth, commitWidth } = usePersistedPanel(PANEL_KEYS, clampPanelWidth);
+  const { page, view, setView, panelWidth, commitWidth, collapsed, setCollapsed, toggleCollapsed } = usePersistedPanel(PANEL_KEYS, clampPanelWidth);
 
   const waiting = state.questions.filter((q) => q.status === "open" && q.triage !== "overseer").length;
   // Live from the overseer stream's cards: the "Projects" tab counts the projects working right now.
@@ -64,11 +64,11 @@ export function OverseerPage({ msg = null }: { msg?: number | null }) {
     );
   }
   return (
-    <div className={`projects-page mv-${view}`} ref={page} style={panelWidth ? ({ "--pp-w": `${panelWidth}px` } as React.CSSProperties) : undefined}>
+    <div className={`projects-page mv-${view}${collapsed ? " pp-collapsed" : ""}`} ref={page} style={panelWidth ? ({ "--pp-w": `${panelWidth}px` } as React.CSSProperties) : undefined}>
       <div className="chat-pane">
         <ChatPanel target={OVERSEER_TARGET} chat={state} switcher={<ViewSwitch view={view} onChange={setView} labels={switchLabels} />} focusMsg={msg} />
       </div>
-      <PanelResizer page={page} width={panelWidth} onCommit={commitWidth} />
+      <PanelResizer page={page} width={panelWidth} onCommit={commitWidth} collapsed={collapsed} onCollapsedChange={setCollapsed} />
       <div className="projects-panel ov-panel">
         <SurfaceHeader
           className="pp-head"
@@ -78,6 +78,7 @@ export function OverseerPage({ msg = null }: { msg?: number | null }) {
           actions={
             <>
               <ViewSwitch view={view} onChange={setView} labels={switchLabels} />
+              <PanelToggle collapsed={false} onToggle={toggleCollapsed} className="pp-head-toggle" />
               <button className="btn small" title="The overseer's own model and effort" onClick={() => setPickingOwn(true)}>
                 Overseer model{ownModel ? `: ${modelLabel(ownModel.model, ownModel.effort)}` : ""}
               </button>

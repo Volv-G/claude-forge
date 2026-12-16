@@ -11,6 +11,7 @@ export function ProjectPanel({
   detailError,
   chat,
   switcher,
+  collapseToggle,
   onSelect,
   onNew,
   onChanged,
@@ -19,6 +20,8 @@ export function ProjectPanel({
 }: {
   /** Phone-only Chat | Project switch. */
   switcher?: React.ReactNode;
+  /** Desktop-only chevron in the panel header that collapses the panel. */
+  collapseToggle?: React.ReactNode;
   projects: ProjectSummary[] | null;
   selectedId: string | null;
   detail: ProjectDetail | null;
@@ -35,6 +38,7 @@ export function ProjectPanel({
   return (
     <div className="projects-panel">
       {switcher && <div className="pp-switch mob-only">{switcher}</div>}
+      {collapseToggle && <div className="pp-collapse-bar">{collapseToggle}</div>}
       {loaded ? (
         <ProjectDetails detail={detail} chat={chat} onChanged={onChanged} onDeleted={onDeleted} leading={[list]} />
       ) : (

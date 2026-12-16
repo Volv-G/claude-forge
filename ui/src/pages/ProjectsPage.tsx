@@ -10,7 +10,7 @@ import { useChatStream } from "../state/chatState";
 import { navigate } from "../util/nav";
 import { withLiveQuestionCount } from "../util/questionCounts";
 import { announcePinsChanged } from "../util/pins";
-import { PanelResizer } from "../components/ui/PanelResizer";
+import { PanelResizer, PanelToggle } from "../components/ui/PanelResizer";
 import { ViewSwitch } from "../components/ui/ViewSwitch";
 import { useDebouncedCallback } from "../state/useDebouncedCallback";
 import { usePersistedPanel } from "../state/usePersistedPanel";
@@ -34,7 +34,7 @@ export function ProjectsPage({ projectId, focusPages = false, msg = null }: { pr
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const { page, view, setView, panelWidth, commitWidth } = usePersistedPanel(PANEL_KEYS);
+  const { page, view, setView, panelWidth, commitWidth, collapsed, setCollapsed, toggleCollapsed } = usePersistedPanel(PANEL_KEYS);
   // Opened on the Pages section (the page view's breadcrumb): on mobile that is the Project view.
   useEffect(() => {
     if (focusPages) setView("project");
@@ -100,7 +100,7 @@ export function ProjectsPage({ projectId, focusPages = false, msg = null }: { pr
   const known = !projectId || !projects || projects.some((p) => p.id === projectId);
 
   return (
-    <div className={`projects-page mv-${view}`} ref={page} style={panelWidth ? ({ "--pp-w": `${panelWidth}px` } as React.CSSProperties) : undefined}>
+    <div className={`projects-page mv-${view}${collapsed ? " pp-collapsed" : ""}`} ref={page} style={panelWidth ? ({ "--pp-w": `${panelWidth}px` } as React.CSSProperties) : undefined}>
       <div className="chat-pane">
         {projects?.length === 0 ? (
           <div className="chat-empty center">
@@ -131,7 +131,7 @@ export function ProjectsPage({ projectId, focusPages = false, msg = null }: { pr
           <div className="muted pad">Loading…</div>
         )}
       </div>
-      <PanelResizer page={page} width={panelWidth} onCommit={commitWidth} />
+      <PanelResizer page={page} width={panelWidth} onCommit={commitWidth} collapsed={collapsed} onCollapsedChange={setCollapsed} />
       <ProjectPanel
         projects={withLiveQuestionCount(projects, projectId, chat.questions)}
         selectedId={projectId}
@@ -139,6 +139,7 @@ export function ProjectsPage({ projectId, focusPages = false, msg = null }: { pr
         detailError={detailError}
         chat={chat.status}
         switcher={<ViewSwitch view={view} onChange={setView} />}
+        collapseToggle={<PanelToggle collapsed={false} onToggle={toggleCollapsed} className="pp-head-toggle" />}
         onSelect={(id) => {
           goProject(id);
           setView("chat");

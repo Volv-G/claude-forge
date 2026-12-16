@@ -258,6 +258,8 @@ you can message a running agent. Click the background for the run itself.
 
 Every section of the project panel (the project itself at the top, access, pins, backlogs, pages, workers, runs, ...) collapses with its chevron (`aria-expanded`; the title and count stay visible) and reorders by dragging its handle or with Move up / Move down in the section menu. The Projects list is a section too, with `+ New` in its header and the project count as badge, on the Projects page (first section of the project panel) and on the overseer page (its own panel with its own layout). The layout is kept per user in the browser for all projects; new sections are appended at the end, and Reset layout in the menu restores the default.
 
+The whole side panel (overseer and Projects pages share `PanelResizer`) collapses too: the chevron on the splitter edge or in the panel header, or Ctrl+ (Cmd+), hides it and the chat uses the freed space; dragging the splitter narrower than 200 px snaps it collapsed. The chevron has `aria-expanded` and reopens the panel at its previous width. Width and collapsed state are kept per user in localStorage (`...PanelWidth` and `...PanelWidthCollapsed`). Narrow screens keep their stacked / Chat | Project layout and ignore the collapsed state.
+
 ### Roles, workers and worktrees
 
 A type (`coder`, `reviewer`, `designer`, `tester`, `investigator`, ...) is a

@@ -1800,3 +1800,64 @@ a.file-chip-name,
 .psec-body[hidden] {
   display: none;
 }
+
+/* ---- collapsible side panel (wide layout only; narrow screens keep the stacked / switched layout) ---- */
+.pp-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-2);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.pp-toggle:hover,
+.pp-toggle:focus-visible {
+  background: var(--accent);
+  color: #fff;
+}
+.pp-edge-toggle {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  cursor: pointer;
+}
+.pp-collapse-bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 6px 0;
+}
+@media (min-width: 1001px) {
+  .projects-page.pp-collapsed {
+    grid-template-columns: minmax(0, 1fr) 0;
+  }
+  .projects-page.pp-collapsed .projects-panel {
+    display: none;
+  }
+  .projects-page.pp-collapsed .chat-pane {
+    border-right: none;
+  }
+  .pp-resizer.collapsed {
+    right: 0;
+    width: 22px;
+    transform: none;
+    cursor: default;
+  }
+  .pp-resizer.collapsed .pp-edge-toggle {
+    left: 3px;
+    transform: none;
+  }
+}
+@media (max-width: 1000px) {
+  .pp-toggle {
+    display: none;
+  }
+}
