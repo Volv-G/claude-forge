@@ -65,6 +65,8 @@ Runtime API (`forge`):
   and dropped files**, with an Attach button, thumbnails or file chips (each with ✕) and Send. Send emits `event`
   with `{...data, text}` and the file ids, then clears the box; without `event` it only reports `{text, files}`
   through `onChange`. See [File and image uploads](#file-and-image-uploads).
+* `<Dictate value onChange mode? lang? label? maxSeconds? />` and `useSpeech(...)`, plus a `dictate` prop on `<Ask>` and
+  `<AttachBox>`: voice input inside Forge; see [Dictation](#dictation).
 * `useAttachments({accept?, multiple?})`, `attach({accept?, multiple?})`, `attachData(blob, name?)`,
   `removeAttachment(id)`: the building blocks below.
 * The runtime also reports compile errors and uncaught runtime errors as
@@ -167,6 +169,68 @@ remove only unsent files of its load.
 (on `hello`, on every iframe load and after every upload or remove), `attached {req, results}`, `removed {req, ok,
 error?}`. Requests time out after 120 s.
 
+## Dictation
+
+A page can take voice input (design: [docs/design/page-speech.md](design/page-speech.md)) without ever getting the
+microphone. The **Forge UI** (its own origin, signed in) runs the browser's speech recognition and sends the page the
+**recognised text only**: never audio, a stream or a device list. Same host channel as the uploads.
+
+```tsx
+import { Dictate } from "forge";
+export default function Page() {
+  const [answer, setAnswer] = React.useState("");
+  return (
+    <div>
+      <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} />
+      <Dictate value={answer} onChange={setAnswer} mode="hold" lang="en-US" />
+    </div>
+  );
+}
+```
+
+* `<Dictate value onChange mode? lang? label? maxSeconds?>`: a mic button. `mode="hold"` (default) is push-to-talk
+  (pointer down starts, up/leave stops; Space or Enter held on the focused button too; Esc stops); `"toggle"` starts
+  and stops with clicks. Final text is appended to `value` through `onChange` (a space is added when needed; what the
+  user typed is never touched, so the box stays editable); interim text shows greyed under the button.
+* `useSpeech({lang?, mode?, interim?, maxSeconds?, onFinal?})` → `{enabled, reason?, engine, armed, listening, state,
+  interim, error, ended, start(), stop()}` for custom UI. `start()` resolves when listening begins and rejects with the
+  reason it could not. `<Ask dictate>` and `<AttachBox dictate>` (`true` or `{lang, mode}`) add a `<Dictate>` bound to their text box.
+* `lang`: the author's value wins, else the browser's language. Max session length: `maxSeconds` (default 60, at most 120).
+
+**Who can dictate.** Only inside Forge, for a signed-in operator (the only ones who see the iframe). On the share link,
+or in a parent that doesn't answer the host handshake, `enabled` is `false` with the reason ("Dictation needs Forge: open
+this page in Forge while signed in.") and the button is disabled. Firefox has no `SpeechRecognition`
+(disabled with a hint); Chrome, Edge and Safari work (Safari needs Siri/Dictation on); the microphone needs HTTPS or
+localhost.
+
+**Privacy and consent.** Chrome and Edge usually send the audio to Google or Microsoft to recognise it (Safari to
+Apple, or on device). Forge says so before the first use: a dialog (Forge chrome, not page-controlled) asks once per
+user to allow the browser engine; the choice is remembered in the browser and can be undone with *Forget my choice*
+in the page's details drawer. Forge never stores audio and the page never receives it.
+
+**Enabling and trust.** A page can't be believed that a click was real, so the host never starts listening on a page
+message alone. The first `speech.start` of each page load shows a bar above the page: "*Title* wants to use
+dictation. [Enable dictation] [No]"; only that click arms the load (for 30 minutes, until the page reloads or you
+leave it). In toggle mode that click starts the session; in hold mode the button is no longer held, so the page asks
+to press and hold again. Later starts also need recent user activation in the frame (a weak check: any click counts).
+While listening the bar turns red ("● Listening · dictating into *Title* · Stop (Esc)") and the tab title gets a "● "
+prefix; the page can't hide or style it.
+
+**Limits.** One session at a time (`busy`); `maxSeconds`; 8 s without a result ends it (`silence`); losing window
+focus or hiding the tab ends it (focus moving into the page frame doesn't); navigating away or reloading ends it and
+disarms; at most 20 starts per minute and 15 minutes of listening per page load (`rate`, enable again). Nothing
+starts on load and nothing listens without a held button or an active toggle.
+
+**Protocol** (`page-host` v1, additive). Page → host: `speech.start {req, mode: "hold"|"toggle", lang?, interim, max_ms}`
+(`lang` a BCP 47 tag, `max_ms` clamped to 1–120 s), `speech.stop {req}`. Host → page: `caps {upload, speech}` (always both
+fields; `speech = {enabled, reason?, engine: "browser", armed}`), `speech.state {req, state: "waiting"|"listening"}`,
+`speech.text {req, seq, final, text}` (≤ 2000 chars; an interim replaces the last interim, a final is appended),
+`speech.end {req, reason, error?}` with reason `user`, `released`, `silence`, `max`, `blur`, `navigate`, `denied`,
+`unsupported`, `busy`, `rate` or `error` (exactly one per session). The host checks source, origin `"null"`, tag,
+version and exact shape like for uploads; a page whose `speech.start` gets no `speech.state` within 3 s ends with an error.
+Phase 2 (not built) adds an opt-in local engine (Whisper) behind the same API for Firefox and for audio that never
+leaves the machine.
+
 ## Serving and security
 
 Page code is agent-written and untrusted.
@@ -178,7 +242,9 @@ Page code is agent-written and untrusted.
   a new one and old links stop working at once (open viewers get `revoked`).
 * The document carries
   `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups; default-src 'self' blob: data:; script-src 'self' 'unsafe-eval' blob:; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'`,
-  `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. `sandbox`
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and
+  `Permissions-Policy: microphone=(), camera=(), geolocation=()` (the iframe's `allow` grants no microphone either;
+  see [Dictation](#dictation)). `sandbox`
   without `allow-same-origin` gives the document an **opaque origin** even when
   opened top-level: page code never gets the viewer's Forge cookies and cannot
   read `/api` responses. (`unsafe-eval` is for the in-browser compiler.) Inside

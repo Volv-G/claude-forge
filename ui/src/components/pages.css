@@ -255,3 +255,25 @@
   white-space: nowrap;
   min-width: 0;
 }
+
+.pv-speech {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+  font-size: 13px;
+}
+.pv-speech.listening {
+  background: #c0392b;
+  color: #fff;
+}
+.pv-rec {
+  animation: pv-rec-blink 1s ease-in-out infinite;
+}
+@keyframes pv-rec-blink {
+  50% {
+    opacity: 0.3;
+  }
+}

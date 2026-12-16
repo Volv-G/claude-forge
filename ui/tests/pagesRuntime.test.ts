@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { applyOps, getPath } from "../src/pages-runtime/patch.ts";
 import { buildEmit, pageEventType, validEventType } from "../src/pages-runtime/validate.ts";
-import { acceptHostMessage, blobName, CAPS_TIMEOUT_MS, filesOfDrop, filesOfPaste, fileIds, HostLink, NO_FORGE_REASON, REQUEST_TIMEOUT_MS, type LinkEnv } from "../src/pages-runtime/host.ts";
+import { acceptHostMessage, blobName, CAPS_TIMEOUT_MS, filesOfDrop, filesOfPaste, fileIds, HostLink, NO_FORGE_REASON, NO_FORGE_SPEECH_REASON, SPEECH_ANSWER_TIMEOUT_MS, REQUEST_TIMEOUT_MS, type LinkEnv } from "../src/pages-runtime/host.ts";
 import { compilePage, loadPage } from "../src/pages-runtime/compile.ts";
 
 test("set / append / merge / remove (same cases as the Rust tests)", () => {
@@ -97,7 +97,10 @@ test("emit carries file ids (objects become ids) and validates them", () => {
 
 test("the page accepts host messages only from its parent and the Forge origin", () => {
   const caps = { ...tag, type: "caps", upload: CAPS };
-  assert.deepEqual(acceptHostMessage(host(caps), PARENT, FORGE), { type: "caps", upload: CAPS });
+  assert.deepEqual(acceptHostMessage(host(caps), PARENT, FORGE), { type: "caps", upload: CAPS, speech: { enabled: false, reason: NO_FORGE_SPEECH_REASON, engine: "browser", armed: false } }, "a missing speech field disables speech only");
+  const speech = { enabled: true, engine: "browser", armed: true };
+  assert.deepEqual(acceptHostMessage(host({ ...caps, speech }), PARENT, FORGE), { type: "caps", upload: CAPS, speech });
+  assert.equal((acceptHostMessage(host({ ...caps, speech: { enabled: true } }), PARENT, FORGE) as any).speech.enabled, false, "a malformed speech field too");
   assert.equal(acceptHostMessage(host(caps, { source: {} }), PARENT, FORGE), null, "not the parent");
   assert.equal(acceptHostMessage(host(caps, { origin: "https://evil.example" }), PARENT, FORGE), null, "another origin");
   assert.equal(acceptHostMessage(host(caps, { origin: "null" }), PARENT, FORGE), null);
@@ -134,7 +137,9 @@ function fakeEnv(parent: boolean) {
 test("a page without a Forge parent has uploads disabled with the reason", async () => {
   const { env } = fakeEnv(false);
   const link = new HostLink(env);
-  assert.deepEqual([link.caps.enabled, link.caps.reason], [false, NO_FORGE_REASON]);
+  assert.deepEqual([link.caps.upload.enabled, link.caps.upload.reason], [false, NO_FORGE_REASON]);
+  assert.deepEqual([link.caps.speech.enabled, link.caps.speech.reason], [false, NO_FORGE_SPEECH_REASON]);
+  assert.throws(() => link.speechStart({ mode: "hold", interim: true, maxMs: 1000 }, { onState() {}, onText() {}, onEnd() {} }), /Dictation needs Forge/);
   await assert.rejects(() => link.attach([{ blob: new Blob(["x"]), name: "a.txt" }]), /needs Forge/);
 });
 
@@ -142,20 +147,20 @@ test("a parent that sends no caps within 3 s isn't Forge: uploads are disabled",
   const { env, sent, fire } = fakeEnv(true);
   const link = new HostLink(env);
   assert.deepEqual(sent, [{ m: { ...tag, type: "hello" }, origin: FORGE }], "hello goes to the Forge origin only");
-  assert.equal(link.caps.enabled, false);
+  assert.equal(link.caps.upload.enabled, false);
   let notified = 0;
   link.subscribe(() => notified++);
   fire(CAPS_TIMEOUT_MS);
-  assert.deepEqual([link.caps.enabled, link.caps.reason, notified], [false, NO_FORGE_REASON, 1]);
+  assert.deepEqual([link.caps.upload.enabled, link.caps.upload.reason, notified], [false, NO_FORGE_REASON, 1]);
 });
 
 test("caps from the host enable uploads; attach and remove are answered by request id", async () => {
   const { env, sent, fire } = fakeEnv(true);
   const link = new HostLink(env);
   link.onMessage(host({ ...tag, type: "caps", upload: CAPS }));
-  assert.equal(link.caps.enabled, true);
+  assert.equal(link.caps.upload.enabled, true);
   fire(CAPS_TIMEOUT_MS); // the timer was cleared by the caps
-  assert.equal(link.caps.enabled, true);
+  assert.equal(link.caps.upload.enabled, true);
 
   const blob = new Blob(["hello"]);
   const p = link.attach([{ blob, name: "a.txt" }]);
@@ -176,7 +181,7 @@ test("caps from the host enable uploads; attach and remove are answered by reque
   await r2;
   // New caps replace the old.
   link.onMessage(host({ ...tag, type: "caps", upload: { ...CAPS, enabled: false, reason: "closed" } }));
-  assert.deepEqual([link.caps.enabled, link.caps.reason], [false, "closed"]);
+  assert.deepEqual([link.caps.upload.enabled, link.caps.upload.reason], [false, "closed"]);
   await assert.rejects(() => link.remove(ID1), /closed/);
 });
 
@@ -205,4 +210,68 @@ test("blobs without a name get one from their type", () => {
   assert.equal(blobName(new Blob(["x"], { type: "image/jpeg" }), 1), "image-2.jpg");
   assert.equal(blobName(new Blob(["x"], { type: "text/plain" })), "file.txt");
   assert.equal(blobName(new Blob(["x"])), "file.bin");
+});
+
+const SPEECH_ON = { enabled: true, engine: "browser", armed: false };
+const speechListener = () => {
+  const log: any[] = [];
+  return { log, l: { onState: (s: string) => log.push(["state", s]), onText: (seq: number, final: boolean, text: string) => log.push(["text", seq, final, text]), onEnd: (r: string, e?: string) => log.push(["end", r, e]) } as any };
+};
+
+test("speech is gated on caps.speech while uploads stay gated on caps.upload", async () => {
+  const { env, sent } = fakeEnv(true);
+  const link = new HostLink(env);
+  // Uploads on, speech off.
+  link.onMessage(host({ ...tag, type: "caps", upload: CAPS, speech: { ...SPEECH_ON, enabled: false, reason: "Dictation isn't available in Firefox." } }));
+  assert.throws(() => link.speechStart({ mode: "hold", interim: true, maxMs: 1000 }, speechListener().l), /Firefox/);
+  const p = link.attach([{ blob: new Blob(["x"]), name: "a.txt" }]);
+  assert.equal(sent.at(-1).m.type, "attach", "uploads still work");
+  void p.catch(() => {});
+  // Speech on, uploads off.
+  link.onMessage(host({ ...tag, type: "caps", upload: { ...CAPS, enabled: false, reason: "closed" }, speech: SPEECH_ON }));
+  await assert.rejects(() => link.attach([{ blob: new Blob(["x"]), name: "a.txt" }]), /closed/);
+  const { l } = speechListener();
+  const req = link.speechStart({ mode: "toggle", lang: "en-US", interim: true, maxMs: 5000 }, l);
+  assert.deepEqual(sent.at(-1), { m: { ...tag, type: "speech.start", req, mode: "toggle", lang: "en-US", interim: true, max_ms: 5000 }, origin: FORGE });
+});
+
+test("a speech session gets many states and texts and one end, then later messages are dropped", () => {
+  const { env, sent } = fakeEnv(true);
+  const link = new HostLink(env);
+  link.onMessage(host({ ...tag, type: "caps", upload: CAPS, speech: SPEECH_ON }));
+  const { log, l } = speechListener();
+  const req = link.speechStart({ mode: "hold", interim: true, maxMs: 60000 }, l);
+  link.onMessage(host({ ...tag, type: "speech.state", req, state: "waiting" }));
+  link.onMessage(host({ ...tag, type: "speech.state", req, state: "listening" }));
+  link.onMessage(host({ ...tag, type: "speech.text", req, seq: 1, final: false, text: "hel" }));
+  link.onMessage(host({ ...tag, type: "speech.text", req, seq: 2, final: true, text: "hello" }));
+  link.onMessage(host({ ...tag, type: "speech.text", req: "other", seq: 1, final: true, text: "ignored" }), );
+  link.onMessage(host({ ...tag, type: "speech.text", req, seq: 3, final: true, text: "forged" }, { origin: "https://evil.example" }));
+  link.onMessage(host({ ...tag, type: "speech.end", req, reason: "released" }));
+  link.onMessage(host({ ...tag, type: "speech.end", req, reason: "user" }));
+  link.onMessage(host({ ...tag, type: "speech.text", req, seq: 4, final: true, text: "late" }));
+  assert.deepEqual(log, [["state", "waiting"], ["state", "listening"], ["text", 1, false, "hel"], ["text", 2, true, "hello"], ["end", "released", undefined]]);
+  link.speechStop(req);
+  assert.equal(sent.at(-1).m.type, "speech.start", "no stop for a finished session");
+  // Bad shapes are ignored.
+  assert.equal(acceptHostMessage(host({ ...tag, type: "speech.end", req, reason: "boom" }), PARENT, FORGE), null);
+  assert.equal(acceptHostMessage(host({ ...tag, type: "speech.state", req, state: "x" }), PARENT, FORGE), null);
+  assert.equal(acceptHostMessage(host({ ...tag, type: "speech.text", req, seq: "1", final: true, text: "a" }), PARENT, FORGE), null);
+});
+
+test("no speech.state within 3 s ends the session with an error", () => {
+  const { env, sent, fire } = fakeEnv(true);
+  const link = new HostLink(env);
+  link.onMessage(host({ ...tag, type: "caps", upload: CAPS, speech: SPEECH_ON }));
+  const { log, l } = speechListener();
+  const req = link.speechStart({ mode: "hold", interim: true, maxMs: 1000 }, l);
+  fire(SPEECH_ANSWER_TIMEOUT_MS);
+  assert.deepEqual(log, [["end", "error", "Forge did not answer"]]);
+  assert.deepEqual(sent.at(-1).m, { ...tag, type: "speech.stop", req });
+  // An answered session has no such timeout.
+  const b = speechListener();
+  const req2 = link.speechStart({ mode: "hold", interim: true, maxMs: 1000 }, b.l);
+  link.onMessage(host({ ...tag, type: "speech.state", req: req2, state: "waiting" }));
+  fire(SPEECH_ANSWER_TIMEOUT_MS);
+  assert.deepEqual(b.log, [["state", "waiting"]]);
 });

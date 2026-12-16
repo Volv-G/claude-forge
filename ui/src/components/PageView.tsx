@@ -5,6 +5,8 @@ import { api, attachmentUrl, subscribePage } from "../api/client";
 import { type ForgeEvent, type PageDetail } from "../api/types";
 import { useAuth } from "../state/auth";
 import { usePageHost } from "../state/usePageHost";
+import { usePageSpeech } from "../state/usePageSpeech";
+import { PageSpeechBar } from "./PageSpeechBar";
 import { fileIcon, formatSize, ICON_BADGE } from "../util/attachments";
 import { copyText, fmtRelative, fmtTime } from "../util/format";
 import { navigate } from "../util/nav";
@@ -79,7 +81,11 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
   }, [projectId, pageId, load]);
 
   // The framed page can only upload through us (its sandbox has no session and no network beyond its own link).
-  const onFrameLoad = usePageHost(projectId, pageId, frame, page?.attachment_limits, load);
+  // Dictation too: only the Forge UI touches the microphone, the page gets text (docs/design/page-speech.md).
+  const announceRef = useRef<() => void>(() => {});
+  const speech = usePageSpeech(frame, announceRef);
+  const host = usePageHost(projectId, pageId, frame, page?.attachment_limits, load, speech);
+  announceRef.current = host.announce;
 
   const toggleSide = () => {
     const v = !drawer;
@@ -216,6 +222,20 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
       )}
 
       <div className="pv-sec">
+        <div className="pdetail-h">Dictation</div>
+        <div className="muted small">
+          {speech.supported ? "Engine: your browser's speech recognition (audio may go to Google, Microsoft or Apple). Forge stores no audio; the page only gets text." : speech.unsupportedReason}
+        </div>
+        {speech.supported && speech.hasConsent() && (
+          <div className="pv-row">
+            <button className="btn small" onClick={speech.forget}>
+              Forget my choice
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="pv-sec">
         <div className="pdetail-h">
           Versions <span className="muted">{page.versions.length}</span>
         </div>
@@ -311,16 +331,18 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
           }}
         />
       )}
+      {url && <PageSpeechBar speech={speech} title={page.title} />}
       <div className={`pv-body${drawer ? " drawer-open" : ""}`}>
         {url ? (
         <iframe
           key={page.share_path}
           ref={frame}
-          onLoad={onFrameLoad}
+          onLoad={host.onFrameLoad}
           className="pv-frame"
           title={page.title}
           src={url}
           sandbox="allow-scripts allow-forms allow-popups"
+          allow="microphone 'none'; camera 'none'"
           referrerPolicy="no-referrer"
         />
         ) : (

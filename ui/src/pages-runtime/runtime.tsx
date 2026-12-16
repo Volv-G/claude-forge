@@ -8,7 +8,8 @@ import { createRoot } from "react-dom/client";
 import { compilePage, loadPage } from "./compile";
 import { getPath, type Json } from "./patch";
 import { buildEmit, sendEvent } from "./validate";
-import { HostLink, NO_FORGE_REASON, blobName, filesOfDrop, filesOfPaste, type PageFile, type UploadCaps } from "./host";
+import { HostLink, NO_FORGE_REASON, NO_FORGE_SPEECH_REASON, blobName, filesOfDrop, filesOfPaste, type EndReason, type PageFile, type SpeechMode, type UploadCaps } from "./host";
+import { appendDictation } from "../util/pageSpeech";
 import { ICON_BADGE, fileIcon, formatSize, type FileKind } from "../util/attachments";
 import { agentName, agentText, ago, anyWorking, applyActivity, emptyActivity, eventRows, isActive, noteSent, phase, type Activity } from "./activity";
 
@@ -145,7 +146,7 @@ export function Button(props: { event: string; data?: unknown; targets?: string[
 }
 
 /** A question box: emits `page.question` {id, text}; shows `state.answers[id]` once an agent fills it. */
-export function Ask(props: { id: string; prompt?: string; placeholder?: string; multiline?: boolean; targets?: string[] }) {
+export function Ask(props: { id: string; prompt?: string; placeholder?: string; multiline?: boolean; targets?: string[]; dictate?: DictateOption }) {
   const answer = useForgeState<unknown>(`answers.${props.id}`);
   const [text, setText] = React.useState("");
   const [sent, setSent] = React.useState<string | null>(null);
@@ -174,6 +175,7 @@ export function Ask(props: { id: string; prompt?: string; placeholder?: string; 
         ) : (
           <input value={text} placeholder={props.placeholder ?? "Type here…"} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void send()} />
         )}
+        {props.dictate && <Dictate value={text} onChange={setText} {...dictateProps(props.dictate)} />}
         <button className="forge-btn" disabled={!text.trim()} onClick={() => void send()}>
           Send
         </button>
@@ -211,7 +213,11 @@ window.addEventListener("message", (ev) => link.onMessage(ev));
 
 /** What the page may upload right now (the host's answer; disabled with a reason in the share view). */
 function useUploadCaps(): UploadCaps {
-  return React.useSyncExternalStore(link.subscribe, link.getCaps, link.getCaps);
+  return React.useSyncExternalStore(
+    link.subscribe,
+    () => link.getCaps().upload,
+    () => link.getCaps().upload,
+  );
 }
 
 /** The browser's file picker, inside the page (no user activation has to cross the frame). */
@@ -321,6 +327,175 @@ export function useAttachments(opts?: { accept?: string; multiple?: boolean }) {
   return { files, add, pick, remove, clear, busy, error, enabled: caps.enabled, reason: caps.reason, remaining: { files: caps.remaining_files, bytes: caps.remaining_bytes } };
 }
 
+// ---- dictation (docs/design/page-speech.md) ------------------------------------------------
+
+/** `dictate` on `Ask` / `AttachBox`: `true` or the options of `<Dictate>`. */
+type DictateOption = true | { lang?: string; mode?: SpeechMode };
+const dictateProps = (d: DictateOption) => (d === true ? {} : d);
+
+/** Why a session ended, as the user should read it (null: a normal end, nothing to say). */
+export function endMessage(reason: EndReason, error?: string): string | null {
+  switch (reason) {
+    case "denied":
+      return "Dictation was not enabled.";
+    case "busy":
+      return "Another dictation is running.";
+    case "rate":
+      return "Dictation limit reached: enable it again in Forge.";
+    case "unsupported":
+      return "Dictation isn't available in this browser.";
+    case "error":
+      return error || "Dictation failed.";
+    default:
+      return null;
+  }
+}
+
+export type SpeechOptions = { lang?: string; mode?: SpeechMode; interim?: boolean; maxSeconds?: number; onFinal?: (text: string) => void };
+
+/**
+ * Dictation through the Forge UI: `start()` / `stop()`, the recognised text (`interim` while speaking, `onFinal`
+ * for each final piece), `state`, and whether it works here (`enabled`, else `reason`). The page never gets audio.
+ */
+export function useSpeech(opts: SpeechOptions = {}) {
+  const caps = React.useSyncExternalStore(
+    link.subscribe,
+    () => link.getCaps().speech,
+    () => link.getCaps().speech,
+  );
+  const [state, setState] = React.useState<"idle" | "waiting" | "listening">("idle");
+  const [interim, setInterim] = React.useState("");
+  const [error, setError] = React.useState<string | null>(null);
+  const [ended, setEnded] = React.useState<EndReason | null>(null);
+  const req = React.useRef<string | null>(null);
+  const optsRef = React.useRef(opts);
+  optsRef.current = opts;
+  const alive = React.useRef(true);
+  React.useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      if (req.current) link.speechStop(req.current);
+    };
+  }, []);
+
+  const start = React.useCallback((): Promise<void> => {
+    if (!caps.enabled) return Promise.reject(new Error(caps.reason || NO_FORGE_SPEECH_REASON));
+    if (req.current) return Promise.resolve();
+    const o = optsRef.current;
+    setError(null);
+    setEnded(null);
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const settle = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        err ? reject(err) : resolve();
+      };
+      let mine: string | null = null;
+      mine = link.speechStart(
+        { mode: o.mode ?? "hold", lang: o.lang, interim: o.interim !== false, maxMs: Math.round((o.maxSeconds ?? 60) * 1000) },
+        {
+          onState: (st) => {
+            if (!alive.current) return;
+            setState(st);
+            if (st === "listening") settle();
+          },
+          onText: (_seq, final, text) => {
+            if (!alive.current) return;
+            if (final) {
+              setInterim("");
+              optsRef.current.onFinal?.(text);
+            } else setInterim(text);
+          },
+          onEnd: (reason, err) => {
+            if (req.current === mine) req.current = null;
+            const msg = endMessage(reason, err);
+            if (alive.current) {
+              setState("idle");
+              setInterim("");
+              setEnded(reason);
+              setError(msg);
+            }
+            settle(new Error(msg ?? "Dictation ended."));
+          },
+        },
+      );
+      req.current = mine;
+    });
+  }, [caps]);
+  const stop = React.useCallback(() => {
+    if (req.current) link.speechStop(req.current);
+  }, []);
+  return { enabled: caps.enabled, reason: caps.reason, engine: caps.engine, armed: caps.armed, listening: state === "listening", state, interim, error, ended, start, stop };
+}
+
+/**
+ * A microphone button that appends recognised text to `value` through `onChange` (the box stays editable).
+ * `mode="hold"` (default) is push-to-talk; `"toggle"` starts and stops with clicks. Interim text shows under the button.
+ */
+export function Dictate(props: { value: string; onChange: (value: string) => void; mode?: SpeechMode; lang?: string; label?: string; maxSeconds?: number }) {
+  const mode = props.mode ?? "hold";
+  const valueRef = React.useRef(props.value);
+  valueRef.current = props.value;
+  const sp = useSpeech({
+    lang: props.lang,
+    mode,
+    maxSeconds: props.maxSeconds,
+    onFinal: (text) => {
+      // Several finals can arrive before the next render: build on the last one.
+      valueRef.current = appendDictation(valueRef.current, text);
+      props.onChange(valueRef.current);
+    },
+  });
+  const begin = () => void sp.start().catch(() => {});
+  const busy = sp.state !== "idle";
+  const hint = !sp.enabled
+    ? sp.reason
+    : sp.error ?? (mode === "hold" && sp.ended === "denied" && sp.armed ? "Dictation enabled: press and hold again." : sp.state === "waiting" ? "Waiting for Forge: enable dictation above the page." : null);
+  const label = props.label ?? (mode === "hold" ? "Hold to talk" : "Dictate");
+  const holdHandlers =
+    mode === "hold"
+      ? {
+          onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+            if (e.button !== 0) return;
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+            begin();
+          },
+          onPointerUp: sp.stop,
+          onPointerCancel: sp.stop,
+          onPointerLeave: sp.stop,
+          onKeyDown: (e: React.KeyboardEvent) => {
+            if (e.key === "Escape") sp.stop();
+            if ((e.key === " " || e.key === "Enter") && !e.repeat) {
+              e.preventDefault();
+              begin();
+            }
+          },
+          onKeyUp: (e: React.KeyboardEvent) => (e.key === " " || e.key === "Enter") && sp.stop(),
+          onBlur: sp.stop,
+        }
+      : { onClick: () => (busy ? sp.stop() : begin()), onKeyDown: (e: React.KeyboardEvent) => e.key === "Escape" && sp.stop() };
+  return (
+    <span className="forge-dictate">
+      <button
+        type="button"
+        className={`forge-btn ghost forge-mic${sp.listening ? " on" : ""}`}
+        disabled={!sp.enabled}
+        title={sp.enabled ? label : sp.reason}
+        aria-pressed={sp.listening}
+        style={{ touchAction: "none", userSelect: "none", WebkitUserSelect: "none" }}
+        onContextMenu={(e) => e.preventDefault()}
+        {...holdHandlers}
+      >
+        {sp.listening ? "● Listening…" : `🎤 ${label}`}
+      </button>
+      {sp.interim && <span className="forge-dictate-interim">{sp.interim}</span>}
+      {hint && <span className="forge-attach-hint">{hint}</span>}
+    </span>
+  );
+}
+
 /** A textarea that takes pasted and dropped files and has an Attach button, thumbnails and Send.
  *  With `event`, Send emits it with `{...data, text}` and the file ids; without, it only reports `{text, files}` through `onChange`. */
 export function AttachBox(props: {
@@ -332,6 +507,7 @@ export function AttachBox(props: {
   targets?: string[];
   rows?: number;
   label?: string;
+  dictate?: DictateOption;
   onSent?: (sent: { id: string; text: string; files: PageFile[] }) => void;
   onChange?: (value: { text: string; files: PageFile[] }) => void;
 }) {
@@ -403,6 +579,7 @@ export function AttachBox(props: {
         <button type="button" className="forge-btn ghost" disabled={!canAttach} onClick={() => void a.pick()} title={a.enabled ? "Attach files" : a.reason}>
           {a.busy ? "Uploading…" : "Attach"}
         </button>
+        {props.dictate && <Dictate value={text} onChange={setText} {...dictateProps(props.dictate)} />}
         {props.event && (
           <button type="button" className="forge-btn" disabled={!canSend} onClick={() => void send()}>
             Send
@@ -416,7 +593,7 @@ export function AttachBox(props: {
   );
 }
 
-const forgeModule = { useForgeState, emit, Button, Ask, AttachBox, useAttachments, attach, attachData, removeAttachment };
+const forgeModule = { useForgeState, emit, Button, Ask, AttachBox, useAttachments, attach, attachData, removeAttachment, useSpeech, Dictate };
 
 // ---- error reporting -----------------------------------------------------------
 

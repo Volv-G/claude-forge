@@ -258,7 +258,7 @@ named.
 
 | type | fields |
 |---|---|
-| `caps` | `upload: {enabled, reason?, max_file_bytes, max_files_per_message, remaining_files, remaining_bytes}`. Sent in reply to `hello`, on every iframe `load`, and after every upload or remove (from the fresh `AttachmentLimits`). |
+| `caps` | `upload: {enabled, reason?, max_file_bytes, max_files_per_message, remaining_files, remaining_bytes}`. `speech: {enabled, reason?, engine, armed}` (dictation, [page-speech.md](page-speech.md)); both fields are always sent. Sent in reply to `hello`, on every iframe `load`, after every upload or remove (from the fresh `AttachmentLimits`) and when dictation changes. |
 | `attached` | `req`, `results: [{ok: true, file: {id, name, size, media_type, kind, thumb?}} \| {ok: false, name, error}]` |
 | `removed` | `req`, `ok`, `error?` |
 

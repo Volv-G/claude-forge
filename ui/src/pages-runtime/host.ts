@@ -4,8 +4,15 @@
 // The pure parts (message checks, the link state machine) are unit-tested.
 import { pastedFiles, droppedFiles, type ClipboardLike } from "../util/attachments.ts";
 import { validAttachmentId, type AttachResult, type PageFile, type UploadCaps } from "../util/pageHost.ts";
+import { END_REASONS, MAX_TEXT_LEN, type EndReason, type SpeechCaps, type SpeechMode } from "../util/pageSpeech.ts";
 
-export type { AttachResult, PageFile, UploadCaps };
+export type { AttachResult, PageFile, UploadCaps, SpeechCaps, SpeechMode, EndReason };
+
+/** Both capability sets the host announces. */
+export interface PageCaps {
+  upload: UploadCaps;
+  speech: SpeechCaps;
+}
 
 const HOST_TAG = "page-host";
 const HOST_VERSION = 1;
@@ -14,11 +21,17 @@ export const REQUEST_TIMEOUT_MS = 120_000;
 /** A parent that sends no `caps` in this time isn't Forge. */
 export const CAPS_TIMEOUT_MS = 3_000;
 export const NO_FORGE_REASON = "Attaching files needs Forge: open this page in Forge while signed in.";
+export const NO_FORGE_SPEECH_REASON = "Dictation needs Forge: open this page in Forge while signed in.";
+/** A `speech.start` the host doesn't answer with a `speech.state` in this time fails. */
+export const SPEECH_ANSWER_TIMEOUT_MS = 3_000;
 /** Most files one event may carry (the server's limit per message can be lower). */
 export const MAX_EVENT_FILES = 10;
 
 export type HostReply =
-  | { type: "caps"; upload: UploadCaps }
+  | { type: "caps"; upload: UploadCaps; speech: SpeechCaps }
+  | { type: "speech.state"; req: string; state: "waiting" | "listening" }
+  | { type: "speech.text"; req: string; seq: number; final: boolean; text: string }
+  | { type: "speech.end"; req: string; reason: EndReason; error?: string }
   | { type: "attached"; req: string; results: AttachResult[] }
   | { type: "removed"; req: string; ok: boolean; error?: string };
 
@@ -42,6 +55,12 @@ function parseCaps(u: unknown): UploadCaps | null {
   return caps;
 }
 
+/** The `speech` field of `caps`; a missing or malformed one disables dictation only. */
+function parseSpeechCaps(u: unknown): SpeechCaps {
+  if (!isRecord(u) || typeof u.enabled !== "boolean" || typeof u.armed !== "boolean" || u.engine !== "browser") return disabledSpeech(NO_FORGE_SPEECH_REASON);
+  return { enabled: u.enabled, ...(typeof u.reason === "string" ? { reason: u.reason.slice(0, 300) } : {}), engine: "browser", armed: u.armed };
+}
+
 function parseFile(f: unknown): PageFile | null {
   if (!isRecord(f) || !validAttachmentId(f.id) || typeof f.name !== "string" || !num(f.size) || typeof f.media_type !== "string" || typeof f.kind !== "string") return null;
   const file: PageFile = { id: f.id, name: f.name, size: f.size as number, media_type: f.media_type, kind: f.kind };
@@ -59,9 +78,18 @@ export function acceptHostMessage(ev: { source: unknown; origin: string; data: u
   if (!isRecord(d) || d.forge !== HOST_TAG || d.v !== HOST_VERSION) return null;
   if (d.type === "caps") {
     const upload = parseCaps(d.upload);
-    return upload ? { type: "caps", upload } : null;
+    return upload ? { type: "caps", upload, speech: parseSpeechCaps(d.speech) } : null;
   }
   if (typeof d.req !== "string") return null;
+  if (d.type === "speech.state") return d.state === "waiting" || d.state === "listening" ? { type: "speech.state", req: d.req, state: d.state } : null;
+  if (d.type === "speech.text") {
+    if (typeof d.seq !== "number" || !Number.isFinite(d.seq) || typeof d.final !== "boolean" || typeof d.text !== "string") return null;
+    return { type: "speech.text", req: d.req, seq: d.seq, final: d.final, text: d.text.slice(0, MAX_TEXT_LEN) };
+  }
+  if (d.type === "speech.end") {
+    if (typeof d.reason !== "string" || !END_REASONS.includes(d.reason as EndReason)) return null;
+    return { type: "speech.end", req: d.req, reason: d.reason as EndReason, ...(typeof d.error === "string" ? { error: d.error.slice(0, 300) } : {}) };
+  }
   if (d.type === "removed") return typeof d.ok === "boolean" ? { type: "removed", req: d.req, ok: d.ok, ...(typeof d.error === "string" ? { error: d.error.slice(0, 500) } : {}) } : null;
   if (d.type === "attached" && Array.isArray(d.results)) {
     const results: AttachResult[] = [];
@@ -118,11 +146,24 @@ export interface LinkEnv {
 
 const disabled = (reason: string): UploadCaps => ({ enabled: false, reason, max_file_bytes: 0, max_files_per_message: 0, max_message_bytes: 0, remaining_files: 0, remaining_bytes: 0 });
 
+const disabledSpeech = (reason: string): SpeechCaps => ({ enabled: false, reason, engine: "browser", armed: false });
+const disabledCaps = (reason: string, speechReason: string): PageCaps => ({ upload: disabled(reason), speech: disabledSpeech(speechReason) });
+
+/** What a dictation session reports to the page. */
+export interface SpeechListener {
+  onState(state: "waiting" | "listening"): void;
+  onText(seq: number, final: boolean, text: string): void;
+  onEnd(reason: EndReason, error?: string): void;
+}
+
+type SpeechEntry = { listener: SpeechListener; timer: unknown };
+
 type Pending = { resolve(r: HostReply): void; reject(e: Error): void; timer: unknown };
 
 /** The page's connection to the Forge UI: the capabilities it announced and the requests in flight. */
 export class HostLink {
-  caps: UploadCaps;
+  caps: PageCaps;
+  private speech = new Map<string, SpeechEntry>();
   private listeners = new Set<() => void>();
   private pending = new Map<string, Pending>();
   private capsTimer: unknown;
@@ -131,15 +172,15 @@ export class HostLink {
   constructor(env: LinkEnv) {
     this.env = env;
     if (!env.parent) {
-      this.caps = disabled(NO_FORGE_REASON);
+      this.caps = disabledCaps(NO_FORGE_REASON, NO_FORGE_SPEECH_REASON);
       return;
     }
     // Disabled until the host answers `hello`; a parent that never does isn't Forge.
-    this.caps = disabled("");
+    this.caps = disabledCaps("", "");
     this.send({ type: "hello" });
     this.capsTimer = env.setTimeout(() => {
       this.capsTimer = undefined;
-      this.setCaps(disabled(NO_FORGE_REASON));
+      this.setCaps(disabledCaps(NO_FORGE_REASON, NO_FORGE_SPEECH_REASON));
     }, CAPS_TIMEOUT_MS);
   }
 
@@ -149,7 +190,7 @@ export class HostLink {
   };
   getCaps = () => this.caps;
 
-  private setCaps(c: UploadCaps) {
+  private setCaps(c: PageCaps) {
     this.caps = c;
     this.listeners.forEach((l) => l());
   }
@@ -167,9 +208,10 @@ export class HostLink {
         this.env.clearTimeout(this.capsTimer);
         this.capsTimer = undefined;
       }
-      this.setCaps(m.upload);
+      this.setCaps({ upload: m.upload, speech: m.speech });
       return;
     }
+    if (m.type === "speech.state" || m.type === "speech.text" || m.type === "speech.end") return this.onSpeech(m);
     const p = this.pending.get(m.req);
     if (!p) return;
     this.pending.delete(m.req);
@@ -178,7 +220,7 @@ export class HostLink {
   }
 
   private request(msg: Record<string, unknown>): Promise<HostReply> {
-    if (!this.caps.enabled) return Promise.reject(new Error(this.caps.reason || NO_FORGE_REASON));
+    if (!this.caps.upload.enabled) return Promise.reject(new Error(this.caps.upload.reason || NO_FORGE_REASON));
     const req = this.env.newReq();
     return new Promise((resolve, reject) => {
       const timer = this.env.setTimeout(() => {
@@ -188,6 +230,48 @@ export class HostLink {
       this.pending.set(req, { resolve, reject, timer });
       this.send({ ...msg, req });
     });
+  }
+
+  private onSpeech(m: Extract<HostReply, { type: "speech.state" | "speech.text" | "speech.end" }>) {
+    const e = this.speech.get(m.req);
+    if (!e) return;
+    if (m.type === "speech.end") {
+      this.speech.delete(m.req);
+      if (e.timer !== undefined) this.env.clearTimeout(e.timer);
+      e.listener.onEnd(m.reason, m.error);
+      return;
+    }
+    if (e.timer !== undefined) {
+      this.env.clearTimeout(e.timer);
+      e.timer = undefined;
+    }
+    if (m.type === "speech.state") e.listener.onState(m.state);
+    else e.listener.onText(m.seq, m.final, m.text);
+  }
+
+  /**
+   * Ask the host to listen; the listener gets states, text and exactly one end. Returns the request id for
+   * `speechStop`. Throws when dictation isn't available here. Speech has its own gate (`caps.speech`):
+   * uploads being on or off doesn't matter.
+   */
+  speechStart(opts: { mode: SpeechMode; lang?: string; interim: boolean; maxMs: number }, listener: SpeechListener): string {
+    if (!this.caps.speech.enabled) throw new Error(this.caps.speech.reason || NO_FORGE_SPEECH_REASON);
+    const req = this.env.newReq();
+    const timer = this.env.setTimeout(() => {
+      const e = this.speech.get(req);
+      if (!e) return;
+      this.speech.delete(req);
+      this.send({ type: "speech.stop", req });
+      e.listener.onEnd("error", "Forge did not answer");
+    }, SPEECH_ANSWER_TIMEOUT_MS);
+    this.speech.set(req, { listener, timer });
+    this.send({ type: "speech.start", req, mode: opts.mode, ...(opts.lang ? { lang: opts.lang } : {}), interim: opts.interim, max_ms: opts.maxMs });
+    return req;
+  }
+
+  /** End a dictation session (a released button, a second click). */
+  speechStop(req: string) {
+    if (this.speech.has(req)) this.send({ type: "speech.stop", req });
   }
 
   /** Upload files through the host; one result per file, in order. */

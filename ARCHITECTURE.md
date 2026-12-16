@@ -355,6 +355,10 @@ posts the picked, pasted or dropped files to the Forge UI that frames it; `util/
 the project's `attachments/` store owned by the page (`PageOwner`: id + creation time; quotas, orphan sweeps, deleted
 with the page); page events carry them as `ForgeEvent.files`, and `Engine::event_text` renders the `<attached-files>`
 block for Prime, workers and triggers. Images are decoded (`image` crate) before they are stored.
+Dictation (docs/design/page-speech.md): same host channel; only the Forge UI touches the microphone. `util/pageSpeech.ts`
+(pure: message parsing, the `SpeechSession` state machine with its limits, consent storage) is wired to the browser's
+SpeechRecognition by `state/usePageSpeech.ts`; `components/PageSpeechBar.tsx` is the host-owned enable prompt and
+recording indicator; the page gets `useSpeech` / `<Dictate>` in `forge` and recognised text only.
 See [docs/pages.md](docs/pages.md).
 
 ### Pins

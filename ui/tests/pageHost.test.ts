@@ -140,7 +140,8 @@ test("thumbnails are at most 160 px on the longest edge and never enlarged", () 
 test("replies and caps are built from the limits", () => {
   const caps = capsFromLimits(LIMITS, true);
   assert.deepEqual(caps, { enabled: true, ...LIMITS });
-  assert.deepEqual(capsReply(caps), { forge: "page-host", v: 1, type: "caps", upload: caps });
+  const speech = { enabled: true, engine: "browser" as const, armed: false };
+  assert.deepEqual(capsReply(caps, speech), { forge: "page-host", v: 1, type: "caps", upload: caps, speech });
   const off = capsFromLimits(LIMITS, false, "nope");
   assert.equal(off.enabled, false);
   assert.equal(off.reason, "nope");
@@ -155,4 +156,17 @@ test("replies and caps are built from the limits", () => {
   });
   assert.deepEqual(removedReply("r2", true), { forge: "page-host", v: 1, type: "removed", req: "r2", ok: true });
   assert.deepEqual(removedReply("r2", false, "sent"), { forge: "page-host", v: 1, type: "removed", req: "r2", ok: false, error: "sent" });
+});
+
+test("an upload change and a speech change each resend caps with both fields", () => {
+  const speech = { enabled: true, engine: "browser" as const, armed: false };
+  const armed = { ...speech, armed: true };
+  const a = capsReply(capsFromLimits(LIMITS, true), speech) as any;
+  const b = capsReply(capsFromLimits({ ...LIMITS, remaining_files: 1 }, true), speech) as any;
+  const c = capsReply(capsFromLimits(LIMITS, true), armed) as any;
+  for (const m of [a, b, c]) assert.deepEqual(Object.keys(m).sort(), ["forge", "speech", "type", "upload", "v"]);
+  assert.equal(b.upload.remaining_files, 1);
+  assert.equal(b.speech.armed, false);
+  assert.equal(c.speech.armed, true);
+  assert.equal(c.upload.remaining_files, LIMITS.remaining_files);
 });

@@ -503,6 +503,10 @@ Source = a TSX module `export default function Page() {…}` that may import onl
   images (Attach button, thumbnails, remove) and Send; it emits `event` with `{...data, text}` and the uploaded
   files. For your own UI: `useAttachments()`, `attach({accept?, multiple?})`, `attachData(blob, name?)` and
   `emit(type, data, {files})`.
+- `<Dictate value onChange mode? lang?>`: a mic button (push-to-talk by default, `mode="toggle"` for click on/off) that
+  appends the recognised text to `value`, which stays editable; also `useSpeech()` and `dictate` on `<Ask>` /
+  `<AttachBox>`. Forge only: the user enables it in Forge's own bar; the page gets text, never audio. On the share link
+  or in Firefox it is disabled with a hint, so don't depend on it.
 - Plain React (`useState`, inline styles/`style` props) works; no other imports,
   no network. A page that fails to compile or crashes reports a `page.error`
   event to the targets (check `page_events` after changing the source).

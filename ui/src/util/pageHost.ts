@@ -6,6 +6,8 @@
  * id, name, type, size and a thumbnail. Pure, so node:test can check it.
  */
 
+import type { SpeechCaps } from "./pageSpeech.ts";
+
 export const HOST_TAG = "page-host";
 export const HOST_VERSION = 1;
 export const MAX_REQ_LEN = 64;
@@ -114,7 +116,8 @@ export function capsFromLimits(limits: PageLimits | null | undefined, enabled: b
   return { enabled: enabled && !!limits, ...(reason ? { reason } : {}), ...l };
 }
 
-export const capsReply = (upload: UploadCaps) => reply("caps", { upload });
+/** `caps` always carries both fields, so a change of one never drops the other. */
+export const capsReply = (upload: UploadCaps, speech: SpeechCaps) => reply("caps", { upload, speech });
 export const attachedReply = (req: string, results: AttachResult[]) => reply("attached", { req, results });
 export const removedReply = (req: string, ok: boolean, error?: string) => reply("removed", { req, ok, ...(error ? { error } : {}) });
 

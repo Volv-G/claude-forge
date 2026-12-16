@@ -96,6 +96,8 @@ pub(crate) async fn page_html(State(s): State<AppState>, Path((project, page, se
     let mut res = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], render_html(&info.title)).into_response();
     let h = res.headers_mut();
     h.insert("content-security-policy", HeaderValue::from_static(PAGE_CSP));
+    // Defence in depth: a page document never gets the microphone, camera or location (dictation goes through the Forge UI).
+    h.insert("permissions-policy", HeaderValue::from_static("microphone=(), camera=(), geolocation=()"));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
 }
@@ -659,7 +661,7 @@ pub(crate) fn tool_defs() -> Vec<Value> {
     vec![
         t(
             "create_page",
-            "Create an interactive React page pinned to this project, with its own secret share link (anyone with the link can open it). `source` is a TSX module `export default function Page() {…}` that may import only `react` and `forge` (`useForgeState`, `emit`, `Ask`, `Button`, and for file/image uploads `AttachBox`, `useAttachments`, `attach`). Uploaded files reach you as `[file-N]` paths in the event, framed as untrusted data (docs/pages.md). Events from the page are sent to `targets` (default: you). See the Pages section of your instructions / docs/pages.md.",
+            "Create an interactive React page pinned to this project, with its own secret share link (anyone with the link can open it). `source` is a TSX module `export default function Page() {…}` that may import only `react` and `forge` (`useForgeState`, `emit`, `Ask`, `Button`, and for file/image uploads `AttachBox`, `useAttachments`, `attach`; for voice dictation inside Forge `Dictate`, `useSpeech`, or `dictate` on `Ask`/`AttachBox`: the page only gets text, never audio). Uploaded files reach you as `[file-N]` paths in the event, framed as untrusted data (docs/pages.md). Events from the page are sent to `targets` (default: you). See the Pages section of your instructions / docs/pages.md.",
             json!({"id": id, "title": {"type": "string"}, "source": {"type": "string", "description": "TSX source (max 256 KB)"}, "targets": {"type": "array", "items": {"type": "string"}, "description": "who may receive the page's events: `prime`, `worker:<name>`, `worker:<name>@<worktree>` (default [`prime`])"}}),
             &["id", "title", "source"],
         ),

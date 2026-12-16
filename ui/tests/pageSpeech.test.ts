@@ -1,0 +1,406 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { parsePageMessage } from "../src/util/pageHost.ts";
+import {
+  appendDictation,
+  ARM_MS,
+  consentKey,
+  FINISH_MS,
+  forgetConsent,
+  MAX_TEXT_LEN,
+  parseSpeechMessage,
+  readConsent,
+  SILENCE_MS,
+  SpeechSession,
+  unsupportedReason,
+  validLang,
+  writeConsent,
+  type RecogniserCallbacks,
+  type SessionEnv,
+} from "../src/util/pageSpeech.ts";
+
+const FRAME = { frame: true };
+const tag = { forge: "page-host", v: 1 };
+const ev = (data: unknown, over: Partial<{ source: unknown; origin: string }> = {}) => ({ source: FRAME, origin: "null", data, ...over });
+const START = { ...tag, type: "speech.start", req: "r1", mode: "hold", interim: true, max_ms: 60000 };
+
+test("parseSpeechMessage accepts exact shapes from the frame only", () => {
+  assert.deepEqual(parseSpeechMessage(ev(START), FRAME), { type: "speech.start", req: "r1", mode: "hold", interim: true, max_ms: 60000 });
+  assert.deepEqual(parseSpeechMessage(ev({ ...START, lang: "en-US" }), FRAME), { type: "speech.start", req: "r1", mode: "hold", lang: "en-US", interim: true, max_ms: 60000 });
+  assert.deepEqual(parseSpeechMessage(ev({ ...tag, type: "speech.stop", req: "r1" }), FRAME), { type: "speech.stop", req: "r1" });
+  assert.equal(parseSpeechMessage(ev(START, { source: {} }), FRAME), null, "wrong source");
+  assert.equal(parseSpeechMessage(ev(START), null), null, "no frame");
+  assert.equal(parseSpeechMessage(ev(START, { origin: "https://evil.example" }), FRAME), null, "wrong origin");
+  assert.equal(parseSpeechMessage(ev({ ...START, forge: "x" }), FRAME), null, "wrong tag");
+  assert.equal(parseSpeechMessage(ev({ ...START, v: 2 }), FRAME), null, "wrong version");
+  assert.equal(parseSpeechMessage(ev({ ...START, req: "" }), FRAME), null);
+  assert.equal(parseSpeechMessage(ev({ ...START, req: "x".repeat(65) }), FRAME), null);
+  assert.equal(parseSpeechMessage(ev({ ...START, mode: "always" }), FRAME), null, "bad mode");
+  assert.equal(parseSpeechMessage(ev({ ...START, lang: "en_US" }), FRAME), null, "bad lang");
+  assert.equal(parseSpeechMessage(ev({ ...START, lang: 5 }), FRAME), null);
+  assert.equal(parseSpeechMessage(ev({ ...START, interim: "yes" }), FRAME), null);
+  assert.equal(parseSpeechMessage(ev({ ...START, max_ms: "10" }), FRAME), null);
+  assert.equal(parseSpeechMessage(ev({ ...tag, type: "speech.other", req: "r1" }), FRAME), null, "unknown type ignored");
+  assert.equal(parseSpeechMessage(ev({ ...tag, type: "attach", req: "r1" }), FRAME), null);
+  assert.equal((parseSpeechMessage(ev({ ...START, max_ms: 5 }), FRAME) as any).max_ms, 1000, "clamped up");
+  assert.equal((parseSpeechMessage(ev({ ...START, max_ms: 9e9 }), FRAME) as any).max_ms, 120000, "clamped down");
+  // The upload parser leaves speech messages alone.
+  assert.equal(parsePageMessage(ev(START), FRAME, null), null);
+});
+
+test("validLang", () => {
+  for (const ok of ["en", "en-US", "zh-Hant-TW", "fil", "de-CH-1996"]) assert.equal(validLang(ok), true, ok);
+  for (const bad of ["", "e", "english", "en_US", "en-", "en US", "en-US;x", 5, null]) assert.equal(validLang(bad), false, String(bad));
+});
+
+test("appendDictation never rewrites what the user typed", () => {
+  assert.equal(appendDictation("", "hello"), "hello");
+  assert.equal(appendDictation("hello", "world"), "hello world");
+  assert.equal(appendDictation("hello ", "world"), "hello world");
+  assert.equal(appendDictation("line\n", "next"), "line\nnext");
+  assert.equal(appendDictation("keep", "  "), "keep");
+  assert.equal(appendDictation("keep", " more "), "keep more");
+  assert.equal(appendDictation("a  b ", "c"), "a  b c");
+});
+
+test("consent is stored per user and can be forgotten", () => {
+  const m = new Map<string, string>();
+  const store = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+  assert.equal(readConsent(store, "ann"), false);
+  writeConsent(store, "ann");
+  assert.equal(readConsent(store, "ann"), true);
+  assert.equal(readConsent(store, "bob"), false, "per user");
+  assert.equal(consentKey(undefined), "forge.speech.consent.local");
+  writeConsent(store, undefined);
+  assert.equal(readConsent(store, undefined), true);
+  forgetConsent(store, "ann");
+  assert.equal(readConsent(store, "ann"), false);
+  m.set(consentKey("bob"), "{not json");
+  assert.equal(readConsent(store, "bob"), false, "corrupt data is no consent");
+});
+
+test("unsupportedReason", () => {
+  assert.equal(unsupportedReason({ hasRecognition: true, secure: true, userAgent: "Chrome" }), null);
+  assert.match(unsupportedReason({ hasRecognition: false, secure: true, userAgent: "Mozilla Firefox/120" })!, /Firefox/);
+  assert.match(unsupportedReason({ hasRecognition: false, secure: true, userAgent: "x" })!, /this browser/);
+  assert.match(unsupportedReason({ hasRecognition: true, secure: false, userAgent: "Chrome" })!, /HTTPS or localhost/);
+});
+
+// ---- the session ----------------------------------------------------------------------
+
+function setup(opts: { consent?: boolean; active?: boolean | undefined; unsupported?: string | null; noRecogniser?: boolean } = {}) {
+  let now = 1_000_000;
+  const timers: { fn: () => void; at: number; live: boolean }[] = [];
+  const sent: any[] = [];
+  const recs: { cb: RecogniserCallbacks; stopped: number; aborted: number; lang: string }[] = [];
+  const st = { consent: opts.consent ?? true, focus: true, active: "active" in opts ? opts.active : true, changed: 0 };
+  const env: SessionEnv = {
+    recogniser: opts.noRecogniser
+      ? null
+      : (o) => {
+          const r = { cb: o, stopped: 0, aborted: 0, lang: o.lang };
+          recs.push(r);
+          return { stop: () => void r.stopped++, abort: () => void r.aborted++ };
+        },
+    unsupported: opts.unsupported ?? null,
+    now: () => now,
+    setTimeout: (fn, ms) => timers.push({ fn, at: now + ms, live: true }) - 1,
+    clearTimeout: (t) => void (timers[t as number].live = false),
+    hasFocus: () => st.focus,
+    userActive: () => st.active,
+    hasConsent: () => st.consent,
+    saveConsent: () => void (st.consent = true),
+    browserLang: () => "de-DE",
+    send: (m) => void sent.push(m),
+    changed: () => void st.changed++,
+  };
+  const s = new SpeechSession(env);
+  const advance = (ms: number) => {
+    const to = now + ms;
+    for (;;) {
+      const next = timers.filter((t) => t.live && t.at <= to).sort((a, b) => a.at - b.at)[0];
+      if (!next) break;
+      now = Math.max(now, next.at);
+      next.live = false;
+      next.fn();
+    }
+    now = to;
+  };
+  const start = (over: Record<string, unknown> = {}) => s.start({ type: "speech.start", req: "r1", mode: "toggle", interim: true, max_ms: 60_000, ...over } as any);
+  const types = () => sent.map((m) => m.type + (m.state ? `:${m.state}` : "") + (m.reason ? `:${m.reason}` : ""));
+  return { s, st, sent, recs, advance, start, types };
+}
+
+test("no start without consent: the page waits, the prompt shows, Allow then enable starts a toggle session", () => {
+  const t = setup({ consent: false });
+  t.start();
+  assert.deepEqual(t.types(), ["speech.state:waiting"]);
+  assert.deepEqual(t.s.view(), { phase: "waiting", armed: false, needsConsent: true });
+  assert.equal(t.recs.length, 0, "the microphone is not touched");
+  t.s.enable(); // no consent: ignored
+  assert.equal(t.recs.length, 0);
+  t.s.grantConsent();
+  t.s.enable();
+  assert.deepEqual(t.types(), ["speech.state:waiting", "speech.state:listening"]);
+  assert.equal(t.recs.length, 1);
+  assert.equal(t.recs[0].lang, "de-DE", "the browser language when the page gave none");
+  assert.equal(t.s.caps().armed, true);
+});
+
+test("the first start of a load waits for enabling; No ends it with denied", () => {
+  const t = setup();
+  t.start();
+  assert.deepEqual(t.s.view().phase, "waiting");
+  assert.equal(t.recs.length, 0);
+  t.s.deny();
+  assert.deepEqual(t.types(), ["speech.state:waiting", "speech.end:denied"]);
+  assert.equal(t.s.view().phase, "idle");
+  assert.equal(t.s.caps().armed, false);
+});
+
+test("enabling in hold mode ends the pending session with denied and arms the load", () => {
+  const t = setup();
+  t.start({ mode: "hold" });
+  t.s.stop("r1"); // the button was released while the prompt is up: the prompt stays
+  assert.equal(t.s.view().phase, "waiting");
+  t.s.enable();
+  assert.deepEqual(t.types(), ["speech.state:waiting", "speech.end:denied"]);
+  assert.equal(t.s.caps().armed, true);
+  assert.equal(t.recs.length, 0);
+  // The next press listens.
+  t.start({ mode: "hold", req: "r2" });
+  assert.deepEqual(t.types().slice(2), ["speech.state:listening"]);
+});
+
+test("a newer press replaces a pending prompt", () => {
+  const t = setup();
+  t.start({ mode: "hold" });
+  t.start({ mode: "hold", req: "r2" });
+  assert.deepEqual(t.types(), ["speech.state:waiting", "speech.end:user", "speech.state:waiting"]);
+});
+
+test("an armed load needs recent user activation for each start", () => {
+  const t = setup({ active: false });
+  t.s.enable();
+  t.start();
+  assert.deepEqual(t.types(), ["speech.end:denied"]);
+  assert.equal(t.recs.length, 0);
+  const u = setup({ active: undefined }); // userActivation unknown (older Safari): rely on enabling
+  u.s.enable();
+  u.start();
+  assert.deepEqual(u.types(), ["speech.state:listening"]);
+});
+
+test("one session at a time: busy", () => {
+  const t = setup();
+  t.s.enable();
+  t.start();
+  t.start({ req: "r2" });
+  assert.deepEqual(t.types(), ["speech.state:listening", "speech.end:busy"]);
+  assert.equal(t.s.view().phase, "listening", "the first is unaffected");
+});
+
+test("texts carry an increasing seq, are cut at 2000 chars; stop waits for the last result and sends one end", () => {
+  const t = setup();
+  t.s.enable();
+  t.start({ mode: "hold" });
+  t.recs[0].cb.onResult("hel", false);
+  t.recs[0].cb.onResult("hello", true);
+  t.recs[0].cb.onResult("x".repeat(3000), true);
+  t.recs[0].cb.onResult("   ", true); // nothing to say
+  const texts = t.sent.filter((m) => m.type === "speech.text");
+  assert.deepEqual(texts.map((m) => [m.seq, m.final]), [[1, false], [2, true], [3, true]]);
+  assert.equal(texts[2].text.length, MAX_TEXT_LEN);
+  t.s.stop("r1");
+  assert.equal(t.recs[0].stopped, 1, "graceful stop");
+  assert.equal(t.sent.filter((m) => m.type === "speech.end").length, 0, "still waiting for the last result");
+  t.recs[0].cb.onResult("tail", true); // arrives after the release
+  t.recs[0].cb.onEnd();
+  const ends = t.sent.filter((m) => m.type === "speech.end");
+  assert.deepEqual(ends.map((m) => m.reason), ["released"]);
+  assert.equal(t.sent.at(-2).text, "tail");
+  t.recs[0].cb.onEnd(); // a second end changes nothing
+  t.advance(FINISH_MS * 2);
+  assert.equal(t.sent.filter((m) => m.type === "speech.end").length, 1, "exactly one end");
+});
+
+test("a recogniser that never ends is cut off after the finish timeout", () => {
+  const t = setup();
+  t.s.enable();
+  t.start();
+  t.s.stop("r1");
+  t.advance(FINISH_MS);
+  assert.deepEqual(t.types().slice(-1), ["speech.end:user"]);
+  assert.equal(t.recs[0].aborted, 1);
+});
+
+test("max length ends the session", () => {
+  const t = setup();
+  t.s.enable();
+  t.start({ max_ms: 5000 });
+  t.recs[0].cb.onResult("a", true);
+  t.advance(4900);
+  assert.equal(t.s.view().phase, "listening");
+  t.advance(200);
+  t.recs[0].cb.onEnd();
+  assert.deepEqual(t.types().slice(-1), ["speech.end:max"]);
+});
+
+test("8 s without a result ends the session with silence", () => {
+  const t = setup();
+  t.s.enable();
+  t.start();
+  t.advance(SILENCE_MS - 100);
+  t.recs[0].cb.onResult("still here", false);
+  t.advance(SILENCE_MS - 100);
+  assert.equal(t.s.view().phase, "listening", "a result resets the silence timer");
+  t.advance(200);
+  t.recs[0].cb.onEnd();
+  assert.deepEqual(t.types().slice(-1), ["speech.end:silence"]);
+});
+
+test("in hold mode an engine that ends on its own is restarted once while held", () => {
+  const t = setup();
+  t.s.enable();
+  t.start({ mode: "hold" });
+  t.recs[0].cb.onEnd();
+  assert.equal(t.recs.length, 2, "restarted");
+  assert.equal(t.s.view().phase, "listening");
+  t.recs[1].cb.onEnd();
+  assert.deepEqual(t.types().slice(-1), ["speech.end:silence"]);
+  assert.equal(t.recs.length, 2, "only once per session");
+  // Toggle mode is not restarted.
+  const u = setup();
+  u.s.enable();
+  u.start();
+  u.recs[0].cb.onEnd();
+  assert.deepEqual(u.types().slice(-1), ["speech.end:silence"]);
+});
+
+test("recogniser errors map to denied and error", () => {
+  const a = setup();
+  a.s.enable();
+  a.start();
+  a.recs[0].cb.onEnd("not-allowed");
+  assert.deepEqual(a.types().slice(-1), ["speech.end:denied"]);
+  const b = setup();
+  b.s.enable();
+  b.start();
+  b.recs[0].cb.onEnd("network");
+  assert.deepEqual(b.types().slice(-1), ["speech.end:error"]);
+  assert.match(b.sent.at(-1).error, /network/);
+  const c = setup();
+  c.s.enable();
+  c.start();
+  c.recs[0].cb.onEnd("no-speech");
+  assert.deepEqual(c.types().slice(-1), ["speech.end:silence"]);
+});
+
+test("focus moving into the page frame does not stop; leaving the window does; a hidden tab stops at once", () => {
+  const t = setup();
+  t.s.enable();
+  t.start();
+  t.s.blur(); // focus went into our own iframe: hasFocus() stays true
+  t.advance(0);
+  assert.equal(t.s.view().phase, "listening");
+  t.st.focus = false; // the window really lost focus
+  t.s.blur();
+  t.advance(0);
+  assert.deepEqual(t.types().slice(-1), ["speech.end:blur"]);
+  assert.equal(t.recs[0].aborted, 1);
+  const u = setup();
+  u.s.enable();
+  u.start();
+  u.s.hidden();
+  assert.deepEqual(u.types().slice(-1), ["speech.end:blur"]);
+});
+
+test("navigate (reload or unmount) ends the session and disarms; the enable prompt is not kept", () => {
+  const t = setup();
+  t.s.enable();
+  t.start();
+  t.s.navigate();
+  assert.deepEqual(t.types().slice(-1), ["speech.end:navigate"]);
+  assert.equal(t.s.caps().armed, false);
+  t.start({ req: "r2" });
+  assert.deepEqual(t.types().slice(-1), ["speech.state:waiting"], "has to be enabled again");
+  t.s.navigate();
+  assert.deepEqual(t.types().slice(-1), ["speech.end:navigate"]);
+});
+
+test("enabling lasts 30 minutes", () => {
+  const t = setup();
+  t.s.enable();
+  t.advance(ARM_MS - 1000);
+  assert.equal(t.s.caps().armed, true);
+  t.advance(2000);
+  assert.equal(t.s.caps().armed, false);
+});
+
+test("rate limits: 20 starts a minute, then rate and disarmed", () => {
+  const t = setup();
+  t.s.enable();
+  for (let i = 0; i < 20; i++) {
+    t.start({ req: `s${i}` });
+    t.s.stopByUser();
+    t.recs.at(-1)!.cb.onEnd();
+  }
+  t.start({ req: "over" });
+  assert.deepEqual(t.types().slice(-1), ["speech.end:rate"]);
+  assert.equal(t.s.caps().armed, false, "re-enabling is required");
+  // After a minute and enabling again it works.
+  t.advance(61_000);
+  t.s.enable();
+  t.start({ req: "again" });
+  assert.deepEqual(t.types().slice(-1), ["speech.state:listening"]);
+});
+
+test("15 minutes of listening per load, then rate", () => {
+  const t = setup();
+  t.s.enable();
+  // Nine sessions of 110 s (results keep the silence timer quiet), then the budget of 900 s is used up.
+  for (let i = 0; i < 9; i++) {
+    t.start({ req: `s${i}`, max_ms: 120_000 });
+    assert.equal(t.s.view().phase, "listening", `session ${i}`);
+    for (let k = 0; k < 22; k++) {
+      t.recs.at(-1)!.cb.onResult("x", false);
+      t.advance(5_000);
+    }
+    t.s.stopByUser();
+    t.recs.at(-1)!.cb.onEnd();
+  }
+  t.start({ req: "last" });
+  assert.deepEqual(t.types().slice(-1), ["speech.end:rate"]);
+  assert.equal(t.s.caps().armed, false);
+});
+
+test("an unsupported browser answers unsupported and reports disabled caps", () => {
+  const t = setup({ noRecogniser: true, unsupported: "Dictation isn't available in Firefox." });
+  assert.deepEqual(t.s.caps(), { enabled: false, reason: "Dictation isn't available in Firefox.", engine: "browser", armed: false });
+  t.start();
+  assert.deepEqual(t.types(), ["speech.end:unsupported"]);
+});
+
+test("forgetting the consent ends the session and the enabling", () => {
+  const t = setup();
+  t.s.enable();
+  t.start();
+  t.s.consentForgotten();
+  assert.deepEqual(t.types().slice(-1), ["speech.end:denied"]);
+  assert.equal(t.s.caps().armed, false);
+});
+
+// ---- source guards --------------------------------------------------------------------
+
+const src = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
+
+test("the page frame never gets same-origin or the microphone, and only Forge touches the recogniser", () => {
+  const view = src("../src/components/PageView.tsx");
+  const iframe = view.slice(view.indexOf("<iframe"), view.indexOf("/>", view.indexOf("<iframe")));
+  assert.match(iframe, /sandbox="allow-scripts allow-forms allow-popups"/);
+  assert.doesNotMatch(iframe, /allow-same-origin/);
+  assert.match(iframe, /allow="microphone 'none'; camera 'none'"/);
+  assert.doesNotMatch(src("../src/pages-runtime/runtime.tsx"), /getUserMedia|SpeechRecognition|MediaRecorder/, "page code has no audio API");
+  assert.doesNotMatch(src("../src/pages-runtime/host.ts"), /getUserMedia|SpeechRecognition|MediaRecorder/);
+});

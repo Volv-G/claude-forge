@@ -3,6 +3,8 @@
 // user's session and answers with an opaque id and a thumbnail. The page never sees a path.
 import { useEffect, useRef, type RefObject } from "react";
 import { api } from "../api/client";
+import type { PageSpeech } from "./usePageSpeech";
+import { parseSpeechMessage } from "../util/pageSpeech";
 import {
   attachedReply,
   canPageRemove,
@@ -43,7 +45,7 @@ const warned = new Set<string>();
  * (the host re-announces what the page may still upload after every upload or remove);
  * `onChanged` runs after the page's files changed (to reload the page details). * changes when the iframe is replaced.
  */
-export function usePageHost(project: string, page: string, frame: RefObject<HTMLIFrameElement | null>, limits: PageLimits | undefined, onChanged: () => void) {
+export function usePageHost(project: string, page: string, frame: RefObject<HTMLIFrameElement | null>, limits: PageLimits | undefined, onChanged: () => void, speech: PageSpeech) {
   const limitsRef = useRef<PageLimits | null>(limits ?? null);
   // Ids the current load of the frame uploaded: the only ones the page may remove.
   const loadSet = useRef(new Set<string>());
@@ -52,7 +54,10 @@ export function usePageHost(project: string, page: string, frame: RefObject<HTML
   changed.current = onChanged;
 
   const post = (msg: object) => frame.current?.contentWindow?.postMessage(msg, "*");
-  const announce = () => post(capsReply(capsFromLimits(limitsRef.current, true)));
+  const speechRef = useRef(speech);
+  speechRef.current = speech;
+  // Always both fields: a change of upload limits or of dictation never drops the other.
+  const announce = () => post(capsReply(capsFromLimits(limitsRef.current, true), speechRef.current.caps()));
   const announceRef = useRef(announce);
   announceRef.current = announce;
 
@@ -108,6 +113,8 @@ export function usePageHost(project: string, page: string, frame: RefObject<HTML
     const onMessage = (ev: MessageEvent) => {
       const win = frame.current?.contentWindow;
       if (!win || ev.source !== win) return;
+      const sp = parseSpeechMessage(ev, win);
+      if (sp) return speechRef.current.request(sp);
       const req = parsePageMessage(ev, win, limitsRef.current);
       if (!req) {
         const d = ev.data as { forge?: unknown; type?: unknown } | null;
@@ -128,9 +135,13 @@ export function usePageHost(project: string, page: string, frame: RefObject<HTML
     return () => window.removeEventListener("message", onMessage);
   }, [project, page, frame]);
 
-  /** The iframe (re)loaded: a new document starts, so earlier uploads can't be removed by it, and it gets the caps. */
-  return () => {
-    loadSet.current = new Set();
-    announceRef.current();
+  /** `onFrameLoad`: the iframe (re)loaded, so a new document starts: earlier uploads can't be removed by it, dictation ends and is disarmed, and it gets the caps. */
+  return {
+    announce: () => announceRef.current(),
+    onFrameLoad: () => {
+      loadSet.current = new Set();
+      speechRef.current.navigate();
+      announceRef.current();
+    },
   };
 }

@@ -76,6 +76,7 @@ async fn html_has_sandbox_csp_and_wrong_secret_is_404() {
     assert!(csp.contains("connect-src 'self'"));
     assert_eq!(h["x-content-type-options"], "nosniff");
     assert_eq!(h["referrer-policy"], "no-referrer");
+    assert_eq!(h["permissions-policy"], "microphone=(), camera=(), geolocation=()");
     assert!(h.get("x-frame-options").is_none(), "pages are framed by the Forge UI");
     assert!(String::from_utf8_lossy(&body).contains("<title>Home</title>"));
     for bad in ["/p/demo/home/wrong", "/p/demo/nope/x", "/p/other/home/x", &format!("/p/demo/home/{}x", info.share_secret)] {
