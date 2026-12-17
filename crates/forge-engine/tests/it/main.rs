@@ -11,6 +11,7 @@ mod pipelines;
 mod questions;
 mod result_grace;
 mod screenshot_browser;
+mod speech;
 mod test_changed_script;
 mod usage_limits;
 mod worktrees;

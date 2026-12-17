@@ -209,6 +209,8 @@ struct Inner {
     apps: Arc<crate::app_instances::AppInstances>,
     /// Access grants (docs/design/access-grants.md).
     grants: Arc<crate::grants::GrantStore>,
+    /// Local speech-to-text (docs/design/page-speech-local.md); created on first use, nothing loads at start.
+    speech: Mutex<Option<Arc<crate::speech::SpeechService>>>,
 }
 
 /// Pipelines shipped inside the binary, `(name, yaml)`: the knowledge pipelines and the
@@ -290,6 +292,7 @@ impl Engine {
             }));
         }
         let inner = Arc::new(Inner {
+            speech: Mutex::new(None),
             attachments,
             apps,
             grants,
@@ -325,6 +328,17 @@ impl Engine {
         engine.watch_usage_hold();
         engine.install_grants();
         Ok(engine)
+    }
+
+    /// The local speech service (docs/design/page-speech-local.md), created on first use.
+    pub fn speech(&self) -> Arc<crate::speech::SpeechService> {
+        let mut slot = self.inner.speech.lock().unwrap();
+        slot.get_or_insert_with(|| crate::speech::SpeechService::open(&self.inner.config.data_dir)).clone()
+    }
+
+    /// Replace the speech service (server tests register one with a fake transcriber).
+    pub fn set_speech(&self, service: Arc<crate::speech::SpeechService>) {
+        *self.inner.speech.lock().unwrap() = Some(service);
     }
 
     /// The Forge-wide usage hold: agent sessions wait while a Claude usage limit is in force

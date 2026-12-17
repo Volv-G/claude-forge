@@ -2,9 +2,13 @@ import { useState } from "react";
 import type { PageSpeech } from "../state/usePageSpeech";
 import { Modal } from "./ui/Modal";
 
-/** The consent text, in plain words (docs/design/page-speech.md). */
+/** The consent text of the browser engine, in plain words (docs/design/page-speech.md). */
 export const SPEECH_CONSENT_TEXT =
   "Dictation uses your browser's speech recognition. In Chrome and Edge your audio is sent to Google or Microsoft to be recognised. Forge never stores audio; the page only receives the text.";
+
+/** The consent text of the local engine (docs/design/page-speech-local.md). */
+export const LOCAL_CONSENT_TEXT =
+  "Dictation records your voice in this tab and sends it to this Forge server, which turns it into text on this machine. The audio is never stored, and the page only receives the text.";
 
 /**
  * Forge's own dictation chrome above the page frame: the enable prompt for a page that asked to listen, and
@@ -43,9 +47,18 @@ export function PageSpeechBar({ speech, title }: { speech: PageSpeech; title: st
           </button>
         </div>
       )}
+      {phase === "transcribing" && (
+        <div className="pv-speech transcribing" role="status">
+          <span>Transcribing… (microphone off)</span>
+          <div className="spacer" />
+          <button className="btn small" onClick={speech.stop}>
+            Cancel (Esc)
+          </button>
+        </div>
+      )}
       {consent && (
         <Modal title="Allow dictation?" onClose={() => setConsent(false)}>
-          <p>{SPEECH_CONSENT_TEXT}</p>
+          <p>{speech.engine === "local" ? LOCAL_CONSENT_TEXT : SPEECH_CONSENT_TEXT}</p>
           <div className="pv-row">
             <button
               className="btn primary"

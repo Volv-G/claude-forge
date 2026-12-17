@@ -1,6 +1,7 @@
 # Local speech-to-text for page dictation (phase 2)
 
-Status: design, round 1, waiting for approval. Builds on [page-speech.md](page-speech.md) (phase 1: the speech
+Status: approved and built. Not yet done on the host: the step 1 measurements (latency per model, the stdin check of the
+pinned `whisper-cli`) and a real-browser run; `docs/speech.md` says so where it matters. Builds on [page-speech.md](page-speech.md) (phase 1: the speech
 bridge with the browser engine). Nothing here changes the page API (`useSpeech()`, `<Dictate>`, `<Ask dictate>`):
 pages still get text only and don't know which engine ran.
 

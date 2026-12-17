@@ -224,8 +224,21 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
       <div className="pv-sec">
         <div className="pdetail-h">Dictation</div>
         <div className="muted small">
-          {speech.supported ? "Engine: your browser's speech recognition (audio may go to Google, Microsoft or Apple). Forge stores no audio; the page only gets text." : speech.unsupportedReason}
+          {speech.supported
+            ? speech.engine === "local"
+              ? "Engine: Forge's local engine. Your voice goes to this Forge server only and is turned into text on its machine; it is never stored, and the page only gets text."
+              : "Engine: your browser's speech recognition (audio may go to Google, Microsoft or Apple). Forge stores no audio; the page only gets text."
+            : speech.unsupportedReason}
         </div>
+        {speech.available.length > 1 && (
+          <label className="pv-row small">
+            <span className="muted">Use</span>
+            <select aria-label="Dictation engine" value={speech.engine ?? ""} disabled={speech.view.phase !== "idle"} onChange={(e) => speech.chooseEngine(e.target.value as "local" | "browser")}>
+              <option value="local">On this Forge machine (private)</option>
+              <option value="browser">Browser (audio goes to Google, Microsoft or Apple)</option>
+            </select>
+          </label>
+        )}
         {speech.supported && speech.hasConsent() && (
           <div className="pv-row">
             <button className="btn small" onClick={speech.forget}>

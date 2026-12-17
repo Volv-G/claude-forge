@@ -47,6 +47,8 @@ fn only_allowed() -> Vec<(&'static str, &'static [&'static str])> {
         // The project setting `app` is a leaf like `toolchain`; app instances are store-like.
         ("app_setting", &[]),
         ("app_instances", &["types", "util", "process", "app_setting", "projects"]),
+        // Local speech-to-text: a leaf service with one child process per clip (docs/design/page-speech-local.md).
+        ("speech", &["util", "process"]),
     ]
 }
 

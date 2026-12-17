@@ -6,6 +6,7 @@ import { Modal } from "./ui/Modal";
 import { ApiTokensDialog } from "./ApiTokensDialog";
 import { VscodeExtensionDialog } from "./VscodeExtensionDialog";
 import { PauseAgentsDialog } from "./PauseAgentsDialog";
+import { SpeechSettingsDialog } from "./SpeechSettingsDialog";
 
 function ChangePassword({ onClose }: { onClose: () => void }) {
   const [current, setCurrent] = useState("");
@@ -72,6 +73,7 @@ export function UserMenu({ extra, onUsageChanged }: { extra?: React.ReactNode; o
   const [tokensOpen, setTokensOpen] = useState(false);
   const [vscodeOpen, setVscodeOpen] = useState(false);
   const [pauseOpen, setPauseOpen] = useState(false);
+  const [speechOpen, setSpeechOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -171,6 +173,18 @@ export function UserMenu({ extra, onUsageChanged }: { extra?: React.ReactNode; o
           >
             VS Code extension
           </button>
+          {can("admin") && (
+            <button
+              className="menu-item"
+              title="Local speech-to-text for page dictation: engine, model, threads"
+              onClick={() => {
+                setOpen(false);
+                setSpeechOpen(true);
+              }}
+            >
+              Dictation settings…
+            </button>
+          )}
           {canManagePrime && (
             <button
               className="menu-item"
@@ -195,6 +209,7 @@ export function UserMenu({ extra, onUsageChanged }: { extra?: React.ReactNode; o
         </div>
       )}
       {pwOpen && <ChangePassword onClose={() => setPwOpen(false)} />}
+      {speechOpen && <SpeechSettingsDialog onClose={() => setSpeechOpen(false)} />}
       {pauseOpen && <PauseAgentsDialog onClose={() => setPauseOpen(false)} onDone={() => onUsageChanged?.()} />}
       {tokensOpen && (
         <ApiTokensDialog

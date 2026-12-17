@@ -85,8 +85,8 @@ It sits **behind the same page API**: pages don't know which engine ran.
 - **Phase 1 (this task, after approval):** the bridge with the browser engine; `useSpeech`, `<Dictate>`, a
   `dictate` prop on `<Ask>` and `<AttachBox>`; consent, enabling, indicator, limits; a defensive
   `Permissions-Policy` on page documents. No server routes.
-- **Phase 2 (separate backlog item, not built here):** the local engine behind the same protocol, enabled by an
-  admin setting; the private option and the Firefox path. Sketch below.
+- **Phase 2:** the local engine behind the same protocol, enabled by an admin setting; the private option and the
+  Firefox path. See [page-speech-local.md](page-speech-local.md) (built; the user docs are `docs/speech.md`).
 - Not planned: streaming interim results from the local engine (chunked decoding), storing audio.
 
 ## Design (phase 1)
@@ -254,17 +254,10 @@ Plain words in the consent modal and in `docs/pages.md`: browser engines usually
 stores no audio (phase 1 never has it; phase 2 deletes it right after transcription); pages get text only; the
 local engine (phase 2) is the private option.
 
-## Phase 2 sketch (separate backlog item)
+## Phase 2
 
-- Setting (admin): `speech.local = {command, args, model, threads, max_concurrent = 1}`; no new crate.
-- `GET /api/speech` → `{local: {available, model, languages?}}` (viewer+).
-- `POST /api/speech/transcribe?lang=` raw `audio/wav` (16 kHz mono, ≤ 4 MB / 120 s) → `{text, duration_ms}`
-  (operator; 20 per minute per user; one running per user, queue of `max_concurrent`; `413`/`415`/`429`/`503`).
-  The audio goes to a unique temp folder, the command runs through `process.rs` with a timeout, the folder is
-  deleted afterwards. Rows in `crates/forge-server/tests/it/route_policy.rs`; tests with a fake transcriber
-  command.
-- Host: engine choice in the drawer when both are available (consent per engine; local needs none beyond the
-  browser's mic prompt); `caps.speech.engine: "local"`; `speech.text` final only.
+The local engine is designed and built in [page-speech-local.md](page-speech-local.md); how to set it up and what it
+does with audio is in [docs/speech.md](../speech.md).
 
 ## Tests (phase 1)
 

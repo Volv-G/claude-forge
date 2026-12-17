@@ -6,6 +6,9 @@ import { pastedFiles, droppedFiles, type ClipboardLike } from "../util/attachmen
 import { validAttachmentId, type AttachResult, type PageFile, type UploadCaps } from "../util/pageHost.ts";
 import { END_REASONS, MAX_TEXT_LEN, type EndReason, type SpeechCaps, type SpeechMode } from "../util/pageSpeech.ts";
 
+/** What a dictation is doing, as the host reports it. `transcribing`: the local engine has stopped recording and is making the text. */
+export type SpeechState = "waiting" | "listening" | "transcribing";
+
 export type { AttachResult, PageFile, UploadCaps, SpeechCaps, SpeechMode, EndReason };
 
 /** Both capability sets the host announces. */
@@ -29,7 +32,7 @@ export const MAX_EVENT_FILES = 10;
 
 export type HostReply =
   | { type: "caps"; upload: UploadCaps; speech: SpeechCaps }
-  | { type: "speech.state"; req: string; state: "waiting" | "listening" }
+  | { type: "speech.state"; req: string; state: SpeechState }
   | { type: "speech.text"; req: string; seq: number; final: boolean; text: string }
   | { type: "speech.end"; req: string; reason: EndReason; error?: string }
   | { type: "attached"; req: string; results: AttachResult[] }
@@ -57,8 +60,8 @@ function parseCaps(u: unknown): UploadCaps | null {
 
 /** The `speech` field of `caps`; a missing or malformed one disables dictation only. */
 function parseSpeechCaps(u: unknown): SpeechCaps {
-  if (!isRecord(u) || typeof u.enabled !== "boolean" || typeof u.armed !== "boolean" || u.engine !== "browser") return disabledSpeech(NO_FORGE_SPEECH_REASON);
-  return { enabled: u.enabled, ...(typeof u.reason === "string" ? { reason: u.reason.slice(0, 300) } : {}), engine: "browser", armed: u.armed };
+  if (!isRecord(u) || typeof u.enabled !== "boolean" || typeof u.armed !== "boolean" || (u.engine !== "browser" && u.engine !== "local")) return disabledSpeech(NO_FORGE_SPEECH_REASON);
+  return { enabled: u.enabled, ...(typeof u.reason === "string" ? { reason: u.reason.slice(0, 300) } : {}), engine: u.engine as "browser" | "local", armed: u.armed };
 }
 
 function parseFile(f: unknown): PageFile | null {
@@ -81,7 +84,7 @@ export function acceptHostMessage(ev: { source: unknown; origin: string; data: u
     return upload ? { type: "caps", upload, speech: parseSpeechCaps(d.speech) } : null;
   }
   if (typeof d.req !== "string") return null;
-  if (d.type === "speech.state") return d.state === "waiting" || d.state === "listening" ? { type: "speech.state", req: d.req, state: d.state } : null;
+  if (d.type === "speech.state") return d.state === "waiting" || d.state === "listening" || d.state === "transcribing" ? { type: "speech.state", req: d.req, state: d.state } : null;
   if (d.type === "speech.text") {
     if (typeof d.seq !== "number" || !Number.isFinite(d.seq) || typeof d.final !== "boolean" || typeof d.text !== "string") return null;
     return { type: "speech.text", req: d.req, seq: d.seq, final: d.final, text: d.text.slice(0, MAX_TEXT_LEN) };
@@ -151,7 +154,7 @@ const disabledCaps = (reason: string, speechReason: string): PageCaps => ({ uplo
 
 /** What a dictation session reports to the page. */
 export interface SpeechListener {
-  onState(state: "waiting" | "listening"): void;
+  onState(state: SpeechState): void;
   onText(seq: number, final: boolean, text: string): void;
   onEnd(reason: EndReason, error?: string): void;
 }

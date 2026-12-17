@@ -55,7 +55,7 @@ Never make a lower crate depend on a higher one.
   (`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`, `usage_hold`) don't import `engine`, `chat`, `overseer` or `triggers`;
   `knowledge` and `reviews` import only `types`, `util`, `git`, `projects`, `questions`; `usage_hold` only `types`, `util`, `runtime`; `attachments` (a store) only `types` and `util`; `grants` (a store) only `types` and `util`;
   `allow_rules` (allow rules from denied tool calls) nothing; `advisor` only `types`, `util`, `runtime`, `projects`, `model`, `usage_hold` (it reads the hold, never waits); `screenshot` only `types`, `util`,
-  `process`; `app_setting` nothing; `app_instances` only `types`, `util`, `process`, `app_setting`, `projects`; `engine` doesn't import `chat`, `overseer` or `triggers`.
+  `process`; `speech` only `util`, `process`; `app_setting` nothing; `app_instances` only `types`, `util`, `process`, `app_setting`, `projects`; `engine` doesn't import `chat`, `overseer` or `triggers`.
 - `library.rs`: pipeline and component lookup by scope (`FileLibrary`: project > shared > library > built-in, refs like
   `shared/x@2`, canonical ids). `shared_library.rs`: the Forge-wide shared scope store (versions, owners, publish/delete);
   `engine/shared.rs` adds what needs the engine (shadowing, neutral-view validation, pins, events). `toolchain.rs`
@@ -73,6 +73,7 @@ Never make a lower crate depend on a higher one.
 - `worker_types.rs` + `worker_types/*.md`: built-in types and their role texts (coder, reviewer, ...).
 - `prime_prompt.md`, `overseer_prompt.md`: system prompts for Prime and the overseer.
 - `process.rs`: spawning and killing child processes.
+- `speech/`: local speech-to-text for page dictation (docs/speech.md, docs/design/page-speech-local.md): `SpeechService` (queue, limits, status), settings, the model catalogue and checksummed download, WAV validation, the `whisper-cli` argv and output cleanup, and the runner (one child process per clip, audio on stdin only, never written to disk or logged). Imports only `util` and `process`; routes in `forge-server/src/speech_api.rs`.
 - `screenshot/`: headless-browser captures (browser discovery and launch, a minimal WebSocket and DevTools client, the
   origin policy, the fixed in-page functions, the shot store); `app_setting.rs` (a leaf) and `app_instances.rs`: the
   project setting `app` and throwaway app instances (docs/screenshots.md).

@@ -6,8 +6,14 @@ import {
   appendDictation,
   ARM_MS,
   consentKey,
+  engineKey,
   FINISH_MS,
   forgetConsent,
+  LOCAL_FINISH_MS,
+  pickEngine,
+  readEngineChoice,
+  transcribeFailure,
+  writeEngineChoice,
   MAX_TEXT_LEN,
   parseSpeechMessage,
   readConsent,
@@ -89,13 +95,15 @@ test("unsupportedReason", () => {
 
 // ---- the session ----------------------------------------------------------------------
 
-function setup(opts: { consent?: boolean; active?: boolean | undefined; unsupported?: string | null; noRecogniser?: boolean } = {}) {
+function setup(opts: { consent?: boolean; active?: boolean | undefined; unsupported?: string | null; noRecogniser?: boolean; local?: boolean } = {}) {
   let now = 1_000_000;
   const timers: { fn: () => void; at: number; live: boolean }[] = [];
   const sent: any[] = [];
   const recs: { cb: RecogniserCallbacks; stopped: number; aborted: number; lang: string }[] = [];
+  const localOpts = opts.local ? { engine: "local" as const, finishMs: LOCAL_FINISH_MS } : {};
   const st = { consent: opts.consent ?? true, focus: true, active: "active" in opts ? opts.active : true, changed: 0 };
   const env: SessionEnv = {
+    ...localOpts,
     recogniser: opts.noRecogniser
       ? null
       : (o) => {
@@ -403,4 +411,187 @@ test("the page frame never gets same-origin or the microphone, and only Forge to
   assert.match(iframe, /allow="microphone 'none'; camera 'none'"/);
   assert.doesNotMatch(src("../src/pages-runtime/runtime.tsx"), /getUserMedia|SpeechRecognition|MediaRecorder/, "page code has no audio API");
   assert.doesNotMatch(src("../src/pages-runtime/host.ts"), /getUserMedia|SpeechRecognition|MediaRecorder/);
+});
+
+// ---- the local engine -----------------------------------------------------------------
+
+const localSession = () => {
+  const t = setup({ local: true });
+  t.s.enable();
+  t.start({ mode: "toggle", interim: false });
+  return t;
+};
+
+test("local engine: listening, then transcribing, then one final text and one end", () => {
+  const t = localSession();
+  assert.equal(t.s.caps().engine, "local");
+  assert.deepEqual(t.types(), ["speech.state:listening"]);
+  t.s.stopByUser();
+  assert.equal(t.recs[0].stopped, 1, "the recorder is asked to stop");
+  t.recs[0].cb.onTranscribing!();
+  assert.deepEqual(t.types(), ["speech.state:listening", "speech.state:transcribing"]);
+  assert.equal(t.s.view().phase, "transcribing");
+  t.recs[0].cb.onResult("hello there", true);
+  t.recs[0].cb.onEnd();
+  assert.deepEqual(t.types(), ["speech.state:listening", "speech.state:transcribing", "speech.text", "speech.end:user"]);
+  assert.equal(t.sent.filter((m) => m.type === "speech.end").length, 1);
+  assert.equal(t.s.view().phase, "idle");
+});
+
+test("local engine: the finish timer is the local one (95 s), not the browser's 1.5 s", () => {
+  const t = localSession();
+  t.s.stopByUser();
+  t.recs[0].cb.onTranscribing!();
+  t.advance(FINISH_MS + 1000);
+  assert.equal(t.s.view().phase, "transcribing", "still waiting for the server");
+  t.advance(LOCAL_FINISH_MS);
+  assert.deepEqual(t.types().slice(-1), ["speech.end:user"]);
+});
+
+test("local engine: blur and a hidden tab while transcribing do not cancel, navigation does and aborts", () => {
+  const t = localSession();
+  t.s.stopByUser();
+  t.recs[0].cb.onTranscribing!();
+  t.st.focus = false;
+  t.s.blur();
+  t.advance(10);
+  t.s.hidden();
+  assert.equal(t.s.view().phase, "transcribing");
+  assert.equal(t.recs[0].aborted, 0);
+  t.s.navigate();
+  assert.deepEqual(t.types().slice(-1), ["speech.end:navigate"]);
+  assert.equal(t.recs[0].aborted, 1, "the request is aborted");
+});
+
+test("local engine: blur while still recording stops the session", () => {
+  const t = localSession();
+  t.st.focus = false;
+  t.s.blur();
+  t.advance(10);
+  assert.deepEqual(t.types().slice(-1), ["speech.end:blur"]);
+});
+
+test("local engine: Stop while transcribing cancels, the page's stop does not", () => {
+  const t = localSession();
+  t.s.stopByUser();
+  t.recs[0].cb.onTranscribing!();
+  t.s.stop("r1");
+  assert.equal(t.s.view().phase, "transcribing", "the page can't cancel");
+  t.s.stopByUser();
+  assert.deepEqual(t.types().slice(-1), ["speech.end:user"]);
+  assert.equal(t.recs[0].aborted, 1);
+});
+
+test("local engine: sound keeps the silence timer away, no sound ends the session with silence", () => {
+  const t = localSession();
+  for (let i = 0; i < 4; i++) {
+    t.advance(SILENCE_MS - 1000);
+    t.recs[0].cb.onActivity!();
+  }
+  assert.equal(t.s.view().phase, "listening", "someone is talking");
+  t.advance(SILENCE_MS + 10);
+  assert.equal(t.recs[0].stopped, 1, "the silence timer asked the recorder to stop");
+  t.recs[0].cb.onEnd(); // an all-silent clip: nothing to send
+  assert.deepEqual(t.types().slice(-1), ["speech.end:silence"]);
+});
+
+test("local engine: the end reasons of a failed request", () => {
+  for (const [error, reason] of [
+    ["rate", "rate"],
+    ["busy", "busy"],
+    ["unsupported", "unsupported"],
+    ["transcribe", "error"],
+    ["not-allowed", "denied"],
+  ] as const) {
+    const t = localSession();
+    t.s.stopByUser();
+    t.recs[0].cb.onTranscribing!();
+    t.recs[0].cb.onEnd(error, "Transcription failed: the engine timed out");
+    const end = t.sent.at(-1);
+    assert.equal(end.reason, reason, error);
+    if (error === "transcribe") assert.match(end.error, /engine timed out/);
+  }
+});
+
+test("local engine: a recorder that ends on its own is not restarted", () => {
+  const t = setup({ local: true });
+  t.s.enable();
+  t.start({ mode: "hold" });
+  t.recs[0].cb.onEnd();
+  assert.equal(t.recs.length, 1, "no second recorder");
+  assert.deepEqual(t.types().slice(-1), ["speech.end:silence"]);
+});
+
+test("transcribeFailure maps each HTTP error", () => {
+  assert.equal(transcribeFailure(429, "rate_limited", "x").error, "rate");
+  assert.equal(transcribeFailure(409, "user_busy", "x").error, "busy");
+  assert.equal(transcribeFailure(503, "busy", "x").error, "busy");
+  assert.equal(transcribeFailure(503, "not_set_up", "local dictation is not set up (the model is missing)").error, "unsupported");
+  assert.equal(transcribeFailure(403, undefined, "requires the operator role").error, "forbidden");
+  assert.equal(transcribeFailure(401, undefined, "").error, "forbidden");
+  const f = transcribeFailure(504, undefined, "the speech engine timed out");
+  assert.deepEqual([f.error, f.message], ["transcribe", "Transcription failed: the speech engine timed out"]);
+  assert.equal(transcribeFailure(502, undefined, undefined).message, "Transcription failed");
+  assert.equal(transcribeFailure(413, undefined, "the clip is longer than 120 s").error, "transcribe");
+});
+
+test("consent is per engine and the phase 1 format still reads", () => {
+  const m = new Map<string, string>();
+  const store = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+  m.set(consentKey("ann"), JSON.stringify({ browser: true }));
+  assert.equal(readConsent(store, "ann", "browser"), true, "old format");
+  assert.equal(readConsent(store, "ann", "local"), false, "local needs its own consent");
+  writeConsent(store, "ann", "local");
+  assert.equal(readConsent(store, "ann", "local"), true);
+  assert.equal(readConsent(store, "ann", "browser"), true, "writing one keeps the other");
+  assert.equal(readConsent(store, "ann"), true, "the default engine is the browser");
+  m.set(consentKey("bob"), JSON.stringify({ local: "yes", other: true }));
+  assert.equal(readConsent(store, "bob", "local"), false, "only true counts");
+  forgetConsent(store, "ann");
+  assert.equal(readConsent(store, "ann", "local") || readConsent(store, "ann", "browser"), false, "forgetting clears every engine");
+});
+
+test("the engine choice is stored per user", () => {
+  const m = new Map<string, string>();
+  const store = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+  assert.equal(readEngineChoice(store, "ann"), null);
+  writeEngineChoice(store, "ann", "browser");
+  assert.equal(readEngineChoice(store, "ann"), "browser");
+  assert.equal(readEngineChoice(store, "bob"), null);
+  assert.equal(engineKey(undefined), "forge.speech.engine.local");
+  m.set(engineKey("bob"), "carrier-pigeon");
+  assert.equal(readEngineChoice(store, "bob"), null, "unknown values are no choice");
+  writeEngineChoice(store, "ann", null);
+  assert.equal(readEngineChoice(store, "ann"), null);
+});
+
+test("pickEngine: the default is local when ready, else the browser; the choice wins when it works", () => {
+  const base = { secure: true, userAgent: "Chrome" };
+  const ready = { ready: true, canRecord: true };
+  assert.equal(pickEngine({ ...base, hasRecognition: true, local: ready }, null).engine, "local", "private by default");
+  assert.equal(pickEngine({ ...base, hasRecognition: true, local: ready }, "browser").engine, "browser");
+  assert.equal(pickEngine({ ...base, hasRecognition: true, local: ready }, "local").engine, "local");
+  assert.deepEqual(pickEngine({ ...base, hasRecognition: true, local: ready }, null).available, ["local", "browser"]);
+  assert.equal(pickEngine({ ...base, hasRecognition: true }, null).engine, "browser", "status unknown");
+  assert.equal(pickEngine({ ...base, hasRecognition: true, local: { ready: false, problem: "disabled", canRecord: true } }, "local").engine, "browser", "a choice that doesn't work is ignored");
+  assert.equal(pickEngine({ ...base, hasRecognition: false, local: ready }, "browser").engine, "local");
+});
+
+test("pickEngine: Firefox gets the local engine or a plain hint", () => {
+  const ff = { secure: true, userAgent: "Mozilla/5.0 Firefox/130.0", hasRecognition: false };
+  assert.equal(pickEngine({ ...ff, local: { ready: true, canRecord: true } }, null).engine, "local");
+  const off = pickEngine({ ...ff, local: { ready: false, problem: "disabled", canRecord: true } }, null);
+  assert.equal(off.engine, null);
+  assert.match(off.reason!, /Firefox needs the local engine\. An admin can set it up under Dictation settings/);
+  assert.match(pickEngine({ ...ff, local: { ready: false, problem: "no_model", canRecord: true } }, null).reason!, /model is missing/);
+  assert.match(pickEngine({ ...ff, local: { ready: true, canRecord: false } }, null).reason!, /can't record audio/);
+  assert.match(pickEngine({ ...ff, secure: false }, null).reason!, /HTTPS or localhost/);
+  assert.match(pickEngine({ ...ff }, null).reason!, /Firefox/, "before the status is known");
+});
+
+test("the local recogniser keeps audio in memory only and stops the microphone", () => {
+  const rec = src("../src/state/localRecogniser.ts");
+  assert.doesNotMatch(rec, /localStorage|sessionStorage|indexedDB|caches\.|MediaRecorder|createObjectURL\(\s*(wav|clip|blob)/i, "no storing of audio");
+  assert.match(rec, /getTracks\(\)\.forEach\(\(\w+\) => \w+\.stop\(\)\)/, "the tracks are stopped");
+  assert.match(rec, /AbortController/, "the request can be cancelled");
 });

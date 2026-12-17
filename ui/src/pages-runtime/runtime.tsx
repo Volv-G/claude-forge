@@ -363,7 +363,7 @@ export function useSpeech(opts: SpeechOptions = {}) {
     () => link.getCaps().speech,
     () => link.getCaps().speech,
   );
-  const [state, setState] = React.useState<"idle" | "waiting" | "listening">("idle");
+  const [state, setState] = React.useState<"idle" | "waiting" | "listening" | "transcribing">("idle");
   const [interim, setInterim] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [ended, setEnded] = React.useState<EndReason | null>(null);
@@ -452,7 +452,14 @@ export function Dictate(props: { value: string; onChange: (value: string) => voi
   const busy = sp.state !== "idle";
   const hint = !sp.enabled
     ? sp.reason
-    : sp.error ?? (mode === "hold" && sp.ended === "denied" && sp.armed ? "Dictation enabled: press and hold again." : sp.state === "waiting" ? "Waiting for Forge: enable dictation above the page." : null);
+    : sp.error ??
+      (mode === "hold" && sp.ended === "denied" && sp.armed
+        ? "Dictation enabled: press and hold again."
+        : sp.state === "waiting"
+          ? "Waiting for Forge: enable dictation above the page."
+          : sp.state === "transcribing"
+            ? "Transcribing…"
+            : null);
   const label = props.label ?? (mode === "hold" ? "Hold to talk" : "Dictate");
   const holdHandlers =
     mode === "hold"

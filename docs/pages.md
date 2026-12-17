@@ -199,14 +199,17 @@ export default function Page() {
 
 **Who can dictate.** Only inside Forge, for a signed-in operator (the only ones who see the iframe). On the share link,
 or in a parent that doesn't answer the host handshake, `enabled` is `false` with the reason ("Dictation needs Forge: open
-this page in Forge while signed in.") and the button is disabled. Firefox has no `SpeechRecognition`
-(disabled with a hint); Chrome, Edge and Safari work (Safari needs Siri/Dictation on); the microphone needs HTTPS or
-localhost.
+this page in Forge while signed in.") and the button is disabled. Two engines, picked by Forge, not the page: the
+**local engine** (an admin sets it up, see [speech.md](speech.md); works in every browser, Firefox too) and the browser's
+own `SpeechRecognition` (Chrome, Edge and Safari; Safari needs Siri/Dictation on). Firefox without the local engine is
+disabled with a hint. The microphone needs HTTPS or localhost.
 
 **Privacy and consent.** Chrome and Edge usually send the audio to Google or Microsoft to recognise it (Safari to
 Apple, or on device). Forge says so before the first use: a dialog (Forge chrome, not page-controlled) asks once per
-user to allow the browser engine; the choice is remembered in the browser and can be undone with *Forget my choice*
-in the page's details drawer. Forge never stores audio and the page never receives it.
+user to allow the engine in use; the choice is remembered in the browser per engine and can be undone with *Forget my
+choice* in the page's details drawer. The local engine is the default when it is ready: the audio goes only to this
+Forge server and is turned into text on its machine. When both engines work, the drawer lets you choose. Forge never
+stores audio and the page never receives it.
 
 **Enabling and trust.** A page can't be believed that a click was real, so the host never starts listening on a page
 message alone. The first `speech.start` of each page load shows a bar above the page: "*Title* wants to use
@@ -214,7 +217,8 @@ dictation. [Enable dictation] [No]"; only that click arms the load (for 30 minut
 leave it). In toggle mode that click starts the session; in hold mode the button is no longer held, so the page asks
 to press and hold again. Later starts also need recent user activation in the frame (a weak check: any click counts).
 While listening the bar turns red ("● Listening · dictating into *Title* · Stop (Esc)") and the tab title gets a "● "
-prefix; the page can't hide or style it.
+prefix; the page can't hide or style it. With the local engine the text comes when you stop: the bar turns grey
+("Transcribing… (microphone off)", Cancel/Esc) and the page sees one final text, no interim results.
 
 **Limits.** One session at a time (`busy`); `maxSeconds`; 8 s without a result ends it (`silence`); losing window
 focus or hiding the tab ends it (focus moving into the page frame doesn't); navigating away or reloading ends it and
@@ -223,13 +227,12 @@ starts on load and nothing listens without a held button or an active toggle.
 
 **Protocol** (`page-host` v1, additive). Page → host: `speech.start {req, mode: "hold"|"toggle", lang?, interim, max_ms}`
 (`lang` a BCP 47 tag, `max_ms` clamped to 1–120 s), `speech.stop {req}`. Host → page: `caps {upload, speech}` (always both
-fields; `speech = {enabled, reason?, engine: "browser", armed}`), `speech.state {req, state: "waiting"|"listening"}`,
+fields; `speech = {enabled, reason?, engine: "browser"|"local", armed}`), `speech.state {req, state: "waiting"|"listening"|"transcribing"}`,
 `speech.text {req, seq, final, text}` (≤ 2000 chars; an interim replaces the last interim, a final is appended),
 `speech.end {req, reason, error?}` with reason `user`, `released`, `silence`, `max`, `blur`, `navigate`, `denied`,
 `unsupported`, `busy`, `rate` or `error` (exactly one per session). The host checks source, origin `"null"`, tag,
 version and exact shape like for uploads; a page whose `speech.start` gets no `speech.state` within 3 s ends with an error.
-Phase 2 (not built) adds an opt-in local engine (Whisper) behind the same API for Firefox and for audio that never
-leaves the machine.
+`useSpeech().state` can be `"transcribing"` and `<Dictate>` shows "Transcribing…"; with the local engine `interim` is ignored.
 
 ## Serving and security
 

@@ -269,6 +269,10 @@
   background: #c0392b;
   color: #fff;
 }
+.pv-speech.transcribing {
+  background: var(--bg-3);
+  color: var(--muted);
+}
 .pv-rec {
   animation: pv-rec-blink 1s ease-in-out infinite;
 }

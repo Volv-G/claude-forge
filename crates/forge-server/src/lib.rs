@@ -20,6 +20,7 @@
 //! POST /api/projects/{id}/reviews/{rid}/comments|decision  PATCH/DELETE .../comments/{cid}   (prime role)
 //! GET  /api/usage-hold                                          (viewer; the Forge-wide Claude usage hold)
 //! POST /api/usage-hold/resume   PUT /api/usage-hold {until, note?}   (prime role; resume now / pause agents until)
+//! GET  /api/speech (viewer)   POST /api/speech/transcribe (operator)   /api/speech/settings, /api/speech/models/{name}[/download] (admin)
 //! ```
 
 pub mod auth;
@@ -44,6 +45,7 @@ mod questions_api;
 mod reviews_api;
 mod runs_api;
 mod screenshot_api;
+mod speech_api;
 mod app_api;
 mod sessions_api;
 mod state;
@@ -160,6 +162,7 @@ pub fn router_with(engine: Engine, auth: Arc<Auth>, opts: ServerOptions, chat: A
         .merge(vscode_api::routes())
         .merge(usage_api::routes())
         .merge(screenshot_api::routes())
+        .merge(speech_api::routes())
         .merge(app_api::routes())
         .merge(grants_api::routes())
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
@@ -301,6 +304,9 @@ fn required_role(method: &Method, path: &str) -> Option<Role> {
         p if (p == "/grants" || p.starts_with("/grants/")) && matches!(*method, Method::GET | Method::HEAD) => Some(Role::Operator),
         p if p.starts_with("/grants/") && (p.ends_with("/deny") || p == "/grants/denylist/clear") => Some(Role::Admin),
         p if p.starts_with("/projects/") && p.ends_with("/grants") => Some(Role::Admin),
+        // Local speech: the settings and the model files are admin-only for every method; `GET /speech` is a viewer's,
+        // `POST /speech/transcribe` an operator's (the defaults below).
+        p if p == "/speech/settings" || p.starts_with("/speech/models/") => Some(Role::Admin),
         _ if matches!(*method, Method::GET | Method::HEAD) => Some(Role::Viewer),
         // Writes to the shared library and to project pipeline copies change what runs: admins only.
         p if p.starts_with("/library/") || (p.starts_with("/projects/") && p.contains("/pipelines/")) => Some(Role::Admin),

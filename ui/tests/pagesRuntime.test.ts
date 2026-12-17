@@ -275,3 +275,12 @@ test("no speech.state within 3 s ends the session with an error", () => {
   fire(SPEECH_ANSWER_TIMEOUT_MS);
   assert.deepEqual(b.log, [["state", "waiting"]]);
 });
+
+test("engine local and the transcribing state are accepted, unknown values are not", () => {
+  const caps = { ...tag, type: "caps", upload: CAPS };
+  const local = { enabled: true, engine: "local", armed: true };
+  assert.deepEqual(acceptHostMessage(host({ ...caps, speech: local }), PARENT, FORGE), { type: "caps", upload: CAPS, speech: local });
+  assert.equal((acceptHostMessage(host({ ...caps, speech: { ...local, engine: "cloud" } }), PARENT, FORGE) as any).speech.enabled, false, "an unknown engine disables speech only");
+  assert.deepEqual(acceptHostMessage(host({ ...tag, type: "speech.state", req: "r1", state: "transcribing" }), PARENT, FORGE), { type: "speech.state", req: "r1", state: "transcribing" });
+  assert.equal(acceptHostMessage(host({ ...tag, type: "speech.state", req: "r1", state: "thinking" }), PARENT, FORGE), null);
+});

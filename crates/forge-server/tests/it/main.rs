@@ -22,6 +22,7 @@ mod release_workflow;
 mod reviews;
 mod route_policy;
 mod screenshots;
+mod speech;
 mod sub_runs;
 mod triggers;
 mod usage_hold;

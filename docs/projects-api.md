@@ -686,6 +686,21 @@ POST /api/usage-hold/resume   {} -> HoldView  ("Resume now": the hold lapses; no
 PUT  /api/usage-hold          {until: RFC 3339, note?} -> HoldView  ("Pause agents until"; manual hold)  (prime_role)
           400: until in the past or more than 14 days ahead; 422: missing or malformed until
 
+Local speech-to-text for page dictation (docs/speech.md, docs/design/page-speech-local.md):
+GET  /api/speech              -> {local: {enabled, ready, problem?, model, models: [{name, size, installed, verified, recommended, english_only}],
+                                  download?: {name, bytes, total, error?}, limits: {max_bytes, max_ms, per_minute}}}   (viewer; no paths)
+                                  problem: disabled | no_binary | binary_fails | no_model | bad_model
+POST /api/speech/transcribe?lang=<BCP 47 tag>   Content-Type: audio/wav (16 kHz mono 16-bit, 0.3-120 s, <= 4 MB)
+                              -> {text, duration_ms, model}                                   (operator)
+          400: not a valid WAV; 413: too short, too long or too large; 415: not audio/wav; 422: language not supported by the model;
+          409 (code user_busy): one of yours is running; 429 (code rate_limited, Retry-After): 20 a minute; 503: code not_set_up
+          (with problem) or code busy (queue full, Retry-After); 504: timed out; 502: the engine failed.
+          The audio is processed in memory and dropped; errors never contain it or the text.
+GET  /api/speech/settings     -> {enabled, binary, model, threads, gpu, binary_resolved, setup_problem, max_threads}   (admin)
+PUT  /api/speech/settings     {enabled?, binary?, model?, threads?, gpu?} -> settings   (admin; 422: unknown model, threads out of 1..max)
+POST /api/speech/models/{name}/download  {} -> 202   (admin; catalogue models only, SHA-256 checked; 404 unknown, 409 one is running)
+DELETE /api/speech/models/{name}         -> {ok}     (admin; 404 not installed)
+
 HoldView = { hold: Hold | null, probing: bool, lapsed: bool, waiting: {agent_nodes, chats}, summary: string }
 Hold = { since, until, reason: "limit" | "manual", resets_at?, scope?: "five_hour" | "weekly" | "weekly_opus" |
          "weekly_sonnet" | "other", tz?, message, by?, hit_by?: {project?, run_id?, exec_id?, chat?}, failed_probes }

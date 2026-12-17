@@ -359,6 +359,14 @@ Dictation (docs/design/page-speech.md): same host channel; only the Forge UI tou
 (pure: message parsing, the `SpeechSession` state machine with its limits, consent storage) is wired to the browser's
 SpeechRecognition by `state/usePageSpeech.ts`; `components/PageSpeechBar.tsx` is the host-owned enable prompt and
 recording indicator; the page gets `useSpeech` / `<Dictate>` in `forge` and recognised text only.
+The local engine (docs/design/page-speech-local.md, docs/speech.md) is a second recogniser behind the same session:
+`state/localRecogniser.ts` records after the user's click (`getUserMedia` + an AudioWorklet, samples in memory only),
+`util/speechAudio.ts` (pure) makes the 16 kHz mono WAV, and `POST /api/speech/transcribe` sends it to
+`forge-engine/src/speech/`: `SpeechService` (settings, a one-at-a-time queue with 2 waiting, one clip per user in flight,
+20 a minute) runs `whisper-cli` as one child process per clip (audio on stdin, text on stdout, a Job Object with
+`ActiveProcessLimit = 1`, a memory cap and below-normal priority through `process::spawn_limited`), so the model is
+only in memory while a clip is transcribed. Models come from a pinned catalogue (`speech/catalog.rs`, SHA-256 checked
+downloads in `speech/download.rs`). The session gains a `transcribing` state (microphone off); `speech_api.rs` has the routes.
 See [docs/pages.md](docs/pages.md).
 
 ### Pins
@@ -402,8 +410,8 @@ See [docs/knowledge.md](docs/knowledge.md).
 
 ### The module layering inside `forge-engine`
 
-Leaves: `types/`, `error.rs`, `util/`, `text.rs`, `toolchain.rs`, `app_setting.rs`, `git.rs`, `process.rs`; `screenshot/` imports
-only types, util and process, `app_instances` only those, `app_setting` and `projects`. Then the stores
+Leaves: `types/`, `error.rs`, `util/`, `text.rs`, `toolchain.rs`, `app_setting.rs`, `git.rs`, `process.rs`; `screenshot/` and `speech/` import
+only types, util and process (`speech/`: util and process only), `app_instances` only those, `app_setting` and `projects`. Then the stores
 (`projects`, `questions`, `store`, `pages`, `pins`, `deliveries`, `events`, `shared_library`, `usage_hold`), `knowledge/` and `reviews/` (import only types,
 util, git, projects, questions), the `engine/`, and on top `chat/`, `overseer`, `triggers/`, `worker_runs` and `backlog/`, which may import the engine
 and not the other way round. `crates/forge-engine/tests/it/layering.rs` guards this.

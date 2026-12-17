@@ -88,17 +88,40 @@ impl KillGroup {
     }
 }
 
+/// Extra limits for a child that runs native code we don't control (the speech engine).
+/// Enforced on Windows through the Job Object and the priority class; other platforms start the
+/// child as with [`spawn`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Limits {
+    /// At most this many processes alive in the job, the child included (`1`: it can't start others).
+    pub active_processes: Option<u32>,
+    /// Memory cap per process, in bytes.
+    pub memory_bytes: Option<usize>,
+    /// Start at below-normal priority.
+    pub below_normal: bool,
+}
+
 /// Spawn `cmd` (created with [`command`]) so that its whole tree can be killed.
 pub fn spawn(cmd: &mut Command) -> std::io::Result<(tokio::process::Child, KillGroup)> {
+    spawn_limited(cmd, Limits::default())
+}
+
+/// [`spawn`] with [`Limits`].
+pub fn spawn_limited(cmd: &mut Command, limits: Limits) -> std::io::Result<(tokio::process::Child, KillGroup)> {
     #[cfg(windows)]
     {
         const CREATE_SUSPENDED: u32 = 0x0000_0004;
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        let mut flags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
+        if limits.below_normal {
+            flags |= BELOW_NORMAL_PRIORITY_CLASS;
+        }
+        cmd.creation_flags(flags);
         let child = cmd.spawn()?;
         let pid = child.id();
         let job = match (child.raw_handle(), pid) {
             (Some(handle), Some(pid)) => {
-                let job = win::Job::new().and_then(|j| j.assign(handle).map(|_| j));
+                let job = win::Job::new(limits).and_then(|j| j.assign(handle).map(|_| j));
                 // Resume even if job setup failed, so the process still runs.
                 win::resume_process(pid);
                 job.map_err(|e| tracing::warn!("job object setup failed, falling back to taskkill: {e}")).ok()
@@ -109,6 +132,7 @@ pub fn spawn(cmd: &mut Command) -> std::io::Result<(tokio::process::Child, KillG
     }
     #[cfg(not(windows))]
     {
+        let _ = limits;
         let child = cmd.spawn()?;
         let pid = child.id();
         Ok((child, KillGroup { pid }))
@@ -124,7 +148,8 @@ mod win {
     };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-        TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
     };
     use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
@@ -132,7 +157,7 @@ mod win {
     pub struct Job(usize);
 
     impl Job {
-        pub fn new() -> std::io::Result<Job> {
+        pub fn new(limits: super::Limits) -> std::io::Result<Job> {
             unsafe {
                 let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
                 if h.is_null() {
@@ -141,6 +166,14 @@ mod win {
                 let job = Job(h as usize);
                 let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
                 info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                if let Some(n) = limits.active_processes {
+                    info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+                    info.BasicLimitInformation.ActiveProcessLimit = n.max(1);
+                }
+                if let Some(bytes) = limits.memory_bytes {
+                    info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+                    info.ProcessMemoryLimit = bytes;
+                }
                 let ok = SetInformationJobObject(
                     job.handle(),
                     JobObjectExtendedLimitInformation,
@@ -328,5 +361,37 @@ mod tests {
         let mut none = Vec::new();
         pump_lines(&b""[..], |l| none.push(l)).await;
         assert!(none.is_empty());
+    }
+
+    #[tokio::test]
+    async fn spawn_limited_runs_a_plain_child() {
+        let mut cmd = if cfg!(windows) {
+            let mut c = command("cmd");
+            c.args(["/C", "echo limited"]);
+            c
+        } else {
+            let mut c = command("sh");
+            c.args(["-c", "echo limited"]);
+            c
+        };
+        cmd.stdout(std::process::Stdio::piped());
+        let limits = Limits { active_processes: Some(1), memory_bytes: Some(512 * 1024 * 1024), below_normal: true };
+        let (child, _group) = spawn_limited(&mut cmd, limits).unwrap();
+        let out = child.wait_with_output().await.unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("limited"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn active_process_limit_stops_the_child_from_starting_another_program() {
+        let mut cmd = command("cmd");
+        cmd.args(["/C", "echo outer & cmd /C echo inner_ran"]);
+        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        let limits = Limits { active_processes: Some(1), ..Limits::default() };
+        let (child, _group) = spawn_limited(&mut cmd, limits).unwrap();
+        let out = child.wait_with_output().await.unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(text.contains("outer"), "{text}");
+        assert!(!text.contains("inner_ran"), "a second process started: {text}");
     }
 }

@@ -17,6 +17,11 @@ export const MAX_LISTEN_MS_PER_LOAD = 15 * 60_000;
 export const ARM_MS = 30 * 60_000;
 /** How long a stopping session waits for the recogniser's last result. */
 export const FINISH_MS = 1_500;
+/** The local engine's last result comes after the server is done: above the server's 90 s request limit. */
+export const LOCAL_FINISH_MS = 95_000;
+
+/** Which engine hears the user: the browser's own recognition, or Forge's local one (docs/design/page-speech-local.md). */
+export type EngineKind = "browser" | "local";
 
 export type SpeechMode = "hold" | "toggle";
 export type EndReason = "user" | "released" | "silence" | "max" | "blur" | "navigate" | "denied" | "unsupported" | "busy" | "rate" | "error";
@@ -26,7 +31,7 @@ export const END_REASONS: readonly EndReason[] = ["user", "released", "silence",
 export interface SpeechCaps {
   enabled: boolean;
   reason?: string;
-  engine: "browser";
+  engine: EngineKind;
   armed: boolean;
 }
 
@@ -65,7 +70,7 @@ export function parseSpeechMessage(ev: MessageLike, frame: unknown): SpeechReque
 
 const reply = <T extends object>(type: string, fields: T) => ({ forge: HOST_TAG, v: HOST_VERSION, type, ...fields });
 
-export const speechStateReply = (req: string, state: "waiting" | "listening") => reply("speech.state", { req, state });
+export const speechStateReply = (req: string, state: "waiting" | "listening" | "transcribing") => reply("speech.state", { req, state });
 export const speechTextReply = (req: string, seq: number, final: boolean, text: string) => reply("speech.text", { req, seq, final, text: text.slice(0, MAX_TEXT_LEN) });
 export const speechEndReply = (req: string, reason: EndReason, error?: string) => reply("speech.end", { req, reason, ...(error ? { error: error.slice(0, 300) } : {}) });
 
@@ -92,31 +97,118 @@ export interface KeyValueStore {
 
 export const consentKey = (user: string | undefined) => `forge.speech.consent.${user || "local"}`;
 
-/** Whether this user allowed the browser engine (remembered per user and engine). */
-export function readConsent(store: KeyValueStore, user: string | undefined): boolean {
+/** The consents stored for a user: `{browser?: true, local?: true}` (the phase 1 format `{browser: true}` reads as is). */
+function consents(store: KeyValueStore, user: string | undefined): { browser?: true; local?: true } {
   try {
     const v = JSON.parse(store.getItem(consentKey(user)) ?? "null");
-    return isRecord(v) && v.browser === true;
+    if (!isRecord(v)) return {};
+    return { ...(v.browser === true ? { browser: true as const } : {}), ...(v.local === true ? { local: true as const } : {}) };
   } catch {
-    return false;
+    return {};
   }
 }
 
-export function writeConsent(store: KeyValueStore, user: string | undefined) {
-  store.setItem(consentKey(user), JSON.stringify({ browser: true }));
+/** Whether this user allowed an engine (remembered per user and engine). */
+export function readConsent(store: KeyValueStore, user: string | undefined, engine: EngineKind = "browser"): boolean {
+  return consents(store, user)[engine] === true;
 }
 
+export function writeConsent(store: KeyValueStore, user: string | undefined, engine: EngineKind = "browser") {
+  store.setItem(consentKey(user), JSON.stringify({ ...consents(store, user), [engine]: true }));
+}
+
+/** Forget the consent of every engine. */
 export function forgetConsent(store: KeyValueStore, user: string | undefined) {
   store.removeItem(consentKey(user));
 }
 
+// ---- engine choice --------------------------------------------------------------------
+
+export const engineKey = (user: string | undefined) => `forge.speech.engine.${user || "local"}`;
+
+/** The engine the user picked, if any. */
+export function readEngineChoice(store: KeyValueStore, user: string | undefined): EngineKind | null {
+  try {
+    const v = store.getItem(engineKey(user));
+    return v === "local" || v === "browser" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeEngineChoice(store: KeyValueStore, user: string | undefined, engine: EngineKind | null) {
+  if (engine) store.setItem(engineKey(user), engine);
+  else store.removeItem(engineKey(user));
+}
+
 // ---- support --------------------------------------------------------------------------
 
-/** Why dictation can't work here (null: it can). */
-export function unsupportedReason(env: { hasRecognition: boolean; secure: boolean; userAgent: string }): string | null {
-  if (!env.secure) return "Dictation needs Forge over HTTPS or localhost.";
-  if (!env.hasRecognition) return /firefox/i.test(env.userAgent) ? "Dictation isn't available in Firefox." : "Dictation isn't available in this browser.";
-  return null;
+/** What `GET /api/speech` and the browser say about the local engine. */
+export interface LocalAvailability {
+  /** The server says it is set up and enabled. */
+  ready: boolean;
+  /** `disabled`, `no_binary`, `binary_fails`, `no_model`, `bad_model` when not ready. */
+  problem?: string | null;
+  /** The browser can record: getUserMedia and AudioWorklet exist. */
+  canRecord: boolean;
+}
+
+export interface SupportEnv {
+  hasRecognition: boolean;
+  secure: boolean;
+  userAgent: string;
+  /** Absent until the status is known (or when it could not be read). */
+  local?: LocalAvailability;
+}
+
+export interface EnginePick {
+  /** The engine to use, null when none works here. */
+  engine: EngineKind | null;
+  /** Why not (null when an engine was picked). */
+  reason: string | null;
+  /** The engines that work here, for the choice in the page drawer. */
+  available: EngineKind[];
+}
+
+const SETUP_HINT = "An admin can set it up under Dictation settings.";
+
+/**
+ * The engine to use: the user's choice when it works, else the local engine when it is ready (the private
+ * one), else the browser's recognition. With none, a plain reason.
+ */
+export function pickEngine(env: SupportEnv, choice: EngineKind | null): EnginePick {
+  if (!env.secure) return { engine: null, reason: "Dictation needs Forge over HTTPS or localhost.", available: [] };
+  const available: EngineKind[] = [];
+  if (env.local?.ready && env.local.canRecord) available.push("local");
+  if (env.hasRecognition) available.push("browser");
+  if (available.length) {
+    const engine = choice && available.includes(choice) ? choice : available[0];
+    return { engine, reason: null, available };
+  }
+  const firefox = /firefox/i.test(env.userAgent);
+  let reason: string;
+  if (env.local?.ready && !env.local.canRecord) reason = "This browser can't record audio for local dictation.";
+  else if (env.local?.problem === "no_model" || env.local?.problem === "bad_model") reason = "Local dictation is set up but the model is missing.";
+  else if (firefox) reason = `Dictation in Firefox needs the local engine. ${SETUP_HINT}`;
+  else reason = env.local ? `Dictation isn't available in this browser. ${SETUP_HINT}` : "Dictation isn't available in this browser.";
+  return { engine: null, reason, available };
+}
+
+/** Why dictation can't work here (null: it can), with no engine choice made. */
+export function unsupportedReason(env: SupportEnv): string | null {
+  return pickEngine(env, null).reason;
+}
+
+// ---- errors of the local engine --------------------------------------------------------
+
+/** How a failed `POST /api/speech/transcribe` ends the session: a recogniser error code and a short message. */
+export function transcribeFailure(status: number, code: string | undefined, message: string | undefined): { error: string; message: string } {
+  const detail = (message || "").slice(0, 200);
+  if (status === 429) return { error: "rate", message: "Too many transcriptions: wait a moment." };
+  if (status === 409 || (status === 503 && code === "busy")) return { error: "busy", message: "Another transcription is running." };
+  if (status === 503) return { error: "unsupported", message: detail || "Local dictation isn't set up." };
+  if (status === 401 || status === 403) return { error: "forbidden", message: "Transcription isn't allowed for your account." };
+  return { error: "transcribe", message: `Transcription failed${detail ? `: ${detail}` : ""}` };
 }
 
 // ---- the session ----------------------------------------------------------------------
@@ -124,8 +216,12 @@ export function unsupportedReason(env: { hasRecognition: boolean; secure: boolea
 /** What a started recogniser reports. */
 export interface RecogniserCallbacks {
   onResult(text: string, final: boolean): void;
-  /** The recogniser ended; `error` is a browser error code (`not-allowed`, `network`, …) when it failed. */
-  onEnd(error?: string): void;
+  /** The recogniser ended; `error` is a browser error code (`not-allowed`, `network`, …) when it failed, `message` its text. */
+  onEnd(error?: string, message?: string): void;
+  /** Local engine: sound was heard (keeps the silence timer from ending the session). */
+  onActivity?(): void;
+  /** Local engine: recording stopped, the microphone is off and the clip is being transcribed. */
+  onTranscribing?(): void;
 }
 
 export interface RecogniserHandle {
@@ -136,9 +232,13 @@ export interface RecogniserHandle {
 }
 
 export interface SessionEnv {
-  /** Starts listening at once; null when the browser has no speech recognition. */
+  /** Starts listening at once; null when no engine works here. */
   recogniser: ((opts: { lang: string; interim: boolean } & RecogniserCallbacks) => RecogniserHandle) | null;
   unsupported: string | null;
+  /** The engine `recogniser` is (default: the browser's). */
+  engine?: EngineKind;
+  /** How long a stopping session waits for the last result (default `FINISH_MS`). */
+  finishMs?: number;
   now(): number;
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(t: unknown): void;
@@ -155,7 +255,7 @@ export interface SessionEnv {
   changed(): void;
 }
 
-export type SpeechPhase = "idle" | "waiting" | "listening";
+export type SpeechPhase = "idle" | "waiting" | "listening" | "transcribing";
 
 /** What the speech bar shows. */
 export interface SpeechView {
@@ -171,7 +271,7 @@ interface Current {
   lang: string;
   interim: boolean;
   maxMs: number;
-  status: "waiting" | "listening";
+  status: "waiting" | "listening" | "transcribing";
   seq: number;
   handle?: RecogniserHandle;
   ending?: EndReason;
@@ -201,7 +301,7 @@ export class SpeechSession {
 
   caps(): SpeechCaps {
     const reason = this.env.unsupported;
-    return { enabled: !reason, ...(reason ? { reason } : {}), engine: "browser", armed: this.armed };
+    return { enabled: !reason, ...(reason ? { reason } : {}), engine: this.env.engine ?? "browser", armed: this.armed };
   }
 
   view(): SpeechView {
@@ -256,12 +356,15 @@ export class SpeechSession {
       else this.finalize("user");
       return;
     }
+    if (c.status === "transcribing") return; // the page can't cancel a clip that is being transcribed
     this.finish(c.mode === "hold" ? "released" : "user");
   }
 
-  /** The user's Stop in Forge chrome (or Esc). */
+  /** The user's Stop in Forge chrome (or Esc); while transcribing it cancels the request. */
   stopByUser() {
-    if (this.cur) this.finish("user");
+    if (!this.cur) return;
+    if (this.cur.status === "transcribing") this.finalize("user");
+    else this.finish("user");
   }
 
   grantConsent() {
@@ -303,9 +406,9 @@ export class SpeechSession {
     }, 0);
   }
 
-  /** The tab was hidden. */
+  /** The tab was hidden. Transcribing goes on: the microphone is off and the text should not be lost. */
   hidden() {
-    if (this.cur) this.finalize("blur");
+    if (this.cur && this.cur.status !== "transcribing") this.finalize("blur");
   }
 
   /** Forget the user's consent: the session and the enabling end too. */
@@ -353,17 +456,29 @@ export class SpeechSession {
         this.armSilence();
         this.env.send(speechTextReply(req, ++this.cur!.seq, final, text));
       },
-      onEnd: (error) => {
+      onActivity: () => {
+        if (this.cur?.req === req && this.cur.status === "listening") this.armSilence();
+      },
+      onTranscribing: () => {
+        if (this.cur?.req === req) this.transcribing(this.cur);
+      },
+      onEnd: (error, message) => {
         const cur = this.cur;
         if (!cur || cur.req !== req) return;
-        if (cur.ending) return this.finalize(cur.ending);
+        const local = this.env.engine === "local";
+        // The browser engine's errors after a stop are noise; the local engine's are real (the request failed).
+        if (cur.ending && !(local && error && error !== "aborted")) return this.finalize(cur.ending);
+        if (error === "rate" || error === "busy" || error === "unsupported") {
+          if (message) cur.error = message;
+          return this.finalize(error);
+        }
         if (error === "not-allowed" || error === "service-not-allowed") return this.finalize("denied");
         if (error && error !== "no-speech" && error !== "aborted") {
-          cur.error = `Speech recognition failed (${error}).`;
+          cur.error = message || `Speech recognition failed (${error}).`;
           return this.finalize("error");
         }
         // The engine ended on its own while the user still holds: restart once.
-        if (cur.mode === "hold" && !cur.released && !cur.restarted && !error && this.env.now() - cur.startedAt < cur.maxMs) {
+        if (!local && cur.mode === "hold" && !cur.released && !cur.restarted && !error && this.env.now() - cur.startedAt < cur.maxMs) {
           cur.restarted = true;
           return this.listen();
         }
@@ -374,9 +489,29 @@ export class SpeechSession {
 
   private armSilence() {
     const c = this.cur;
-    if (!c) return;
+    if (!c || c.status === "transcribing") return;
     if (c.timers.silence !== undefined) this.env.clearTimeout(c.timers.silence);
     c.timers.silence = this.env.setTimeout(() => this.finish("silence"), SILENCE_MS);
+  }
+
+  /** Recording stopped: the clip is being transcribed. No more listening time counts, the timers stop. */
+  private transcribing(c: Current) {
+    if (c.status !== "listening") return;
+    const { env } = this;
+    this.listened += Math.max(0, env.now() - c.startedAt);
+    c.status = "transcribing";
+    if (c.timers.max !== undefined) env.clearTimeout(c.timers.max);
+    if (c.timers.silence !== undefined) env.clearTimeout(c.timers.silence);
+    c.timers.max = c.timers.silence = undefined;
+    if (c.timers.finish === undefined) {
+      // A safety net when nobody asked for the end: the request has its own limit, this one is a bit above it.
+      c.timers.finish = env.setTimeout(() => {
+        c.error = "Transcription took too long.";
+        this.finalize("error");
+      }, env.finishMs ?? FINISH_MS);
+    }
+    env.send(speechStateReply(c.req, "transcribing"));
+    env.changed();
   }
 
   /** End the session; the graceful reasons wait briefly for the recogniser's last result. */
@@ -387,7 +522,7 @@ export class SpeechSession {
     c.ending = reason;
     if (c.timers.max !== undefined) this.env.clearTimeout(c.timers.max);
     if (c.timers.silence !== undefined) this.env.clearTimeout(c.timers.silence);
-    c.timers.finish = this.env.setTimeout(() => this.finalize(reason), FINISH_MS);
+    c.timers.finish = this.env.setTimeout(() => this.finalize(reason), this.env.finishMs ?? FINISH_MS);
     try {
       c.handle.stop();
     } catch {
@@ -401,8 +536,8 @@ export class SpeechSession {
     if (!c) return;
     this.cur = null;
     for (const t of Object.values(c.timers)) if (t !== undefined) this.env.clearTimeout(t);
-    if (c.status === "listening") {
-      this.listened += Math.max(0, this.env.now() - c.startedAt);
+    if (c.status !== "waiting") {
+      if (c.status === "listening") this.listened += Math.max(0, this.env.now() - c.startedAt);
       try {
         c.handle?.abort();
       } catch {

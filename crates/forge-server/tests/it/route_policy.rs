@@ -216,6 +216,13 @@ const ROUTES: &[Row] = &[
     // The helper's endpoints authenticate with the pairing key (MAC), never with users.
     ("GET", "/grant-helper/pending", [401, 401, 401, 401]),
     ("POST", "/grant-helper/report", [401, 401, 401, 401]),
+    // Local speech (docs/design/page-speech-local.md): settings and models are admin-only; transcribe needs audio/wav (415 for the {} body).
+    ("GET", "/speech", [401, 200, 200, 200]),
+    ("POST", "/speech/transcribe", [401, 403, 415, 415]),
+    ("GET", "/speech/settings", [401, 403, 403, 200]),
+    ("PUT", "/speech/settings", [401, 403, 403, 200]),
+    ("POST", "/speech/models/{name}/download", [401, 403, 403, 404]),
+    ("DELETE", "/speech/models/{name}", [401, 403, 403, 404]),
     ("GET", "/usage-hold", [401, 200, 200, 200]),
     ("POST", "/usage-hold/resume", [401, 403, 403, 200]),
     ("PUT", "/usage-hold", [401, 403, 403, 422]),
@@ -310,7 +317,7 @@ fn table_covers_every_api_route() {
             }
         }
     }
-    assert_eq!(paths.len(), 158, "number of /api routes changed: update route_policy.rs");
+    assert_eq!(paths.len(), 163, "number of /api routes changed: update route_policy.rs");
     for p in &paths {
         assert!(ROUTES.iter().any(|(_, rp, _)| rp == p), "route {p} has no row in ROUTES");
     }

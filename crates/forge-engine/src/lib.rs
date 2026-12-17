@@ -35,6 +35,7 @@ pub mod run_registry;
 pub mod runtime;
 pub mod screenshot;
 pub mod shared_library;
+pub mod speech;
 pub mod store;
 pub mod text;
 pub mod toolchain;

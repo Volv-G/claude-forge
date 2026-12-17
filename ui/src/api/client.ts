@@ -69,6 +69,10 @@ import type {
   CreatedApiToken,
   VscodeExtensionInfo,
   HoldView,
+  SpeechSettings,
+  SpeechSettingsPatch,
+  SpeechStatus,
+  Transcript,
   GrantList,
   Grant,
   GrantRecord,
@@ -119,7 +123,7 @@ export function setUnauthorizedHandler(fn: (() => void) | null) {
  * API paths are relative (`api/...`) so the UI works under any URL prefix,
  * e.g. when IIS hosts it at https://host/forge/.
  */
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   if (MOCK) return (await mock()).mockRequest<T>(method, path, body);
   const headers: Record<string, string> = { "X-Forge-Request": "1" };
   // Files (a session transcript, a pasted image) are sent as they are, with their own
@@ -131,6 +135,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     headers,
     credentials: "same-origin",
     body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
+    signal,
   });
   const text = await res.text();
   let data: unknown = undefined;
@@ -193,6 +198,15 @@ export const api = {
   resumeUsage: () => request<HoldView>("POST", "api/usage-hold/resume", {}),
   /** "Pause agents until" (prime role): a manual hold. */
   pauseAgents: (until: string, note?: string) => request<HoldView>("PUT", "api/usage-hold", note ? { until, note } : { until }),
+  /** Local speech-to-text (docs/design/page-speech-local.md): the engine's status (no paths). */
+  speechStatus: () => request<SpeechStatus>("GET", "api/speech"),
+  /** One clip (16 kHz mono 16-bit WAV) to text on this machine. The audio is never stored. */
+  transcribe: (wav: Blob, lang: string | undefined, signal?: AbortSignal) => request<Transcript>("POST", `api/speech/transcribe${query({ lang })}`, wav, signal),
+  /** Admin: the speech settings. */
+  speechSettings: () => request<SpeechSettings>("GET", "api/speech/settings"),
+  updateSpeechSettings: (patch: SpeechSettingsPatch) => request<SpeechSettings>("PUT", "api/speech/settings", patch),
+  downloadSpeechModel: (name: string) => request<{ ok: boolean }>("POST", `api/speech/models/${enc(name)}/download`, {}),
+  deleteSpeechModel: (name: string) => request<{ ok: boolean }>("DELETE", `api/speech/models/${enc(name)}`),
   /** Access grants (docs/design/access-grants.md). There is no approve call: the decision happens in the helper's dialog. */
   grants: (q: { status?: string; project?: string } = {}) => request<GrantList>("GET", `api/grants${query(q)}`),
   grantAudit: (q: { project?: string; since?: string } = {}) => request<{ records: GrantRecord[] }>("GET", `api/grants/audit${query(q)}`),
