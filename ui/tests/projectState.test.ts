@@ -7,7 +7,8 @@ const turn = (status: string, extra: object = {}) => ({ status, ...extra }) as n
 test("the reported case: last turn done + 3 runs running shows working", () => {
   const s = projectState({ lastTurn: turn("done"), activeRuns: 3 });
   assert.equal(s?.kind, "working");
-  assert.equal(s?.label, "running 3");
+  // The count is shown by the separate "N running" chip, so the badge doesn't repeat it.
+  assert.equal(s?.label, "working");
 });
 
 test("waiting for you beats everything", () => {

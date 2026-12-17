@@ -64,7 +64,7 @@ export function projectState(a: ProjectActivity): ProjectState | null {
   const workers = a.busyWorkers ?? 0;
   if (runs > 0 || workers > 0 || a.primeBusy || t?.status === "running") {
     const parts = [runs > 0 ? `${runs} run${runs === 1 ? "" : "s"}` : "", workers > 0 ? `${workers} worker${workers === 1 ? "" : "s"}` : "", a.primeBusy ? "Prime" : ""].filter(Boolean);
-    return { kind: "working", label: runs > 0 ? `running ${runs}` : "working", tone: "run", title: parts.length ? `Active: ${parts.join(", ")}` : "A turn is in progress" };
+    return { kind: "working", label: "working", tone: "run", title: parts.length ? `Active: ${parts.join(", ")}` : "A turn is in progress" };
   }
   if (t?.status === "blocked") {
     const c = turnChip(t)!;
