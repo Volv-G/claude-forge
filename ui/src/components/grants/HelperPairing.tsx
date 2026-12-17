@@ -20,7 +20,7 @@ export function HelperPairing({ helper, canManage, activeCount, onChanged }: { h
   const paired = !!helper?.paired;
   const pair = () =>
     run(async () => setKey((await api.pairGrantHelper()).key), {
-      confirmText: paired ? "Create a new pairing key? (The helper's tray item \"Pair again…\" pairs with a code instead.) The helper stops working until it is given the new key; its access stays as it is." : undefined,
+      confirmText: "Create a new pairing key?\n\nThis replaces the current key and disconnects a running helper until it is given the new key; its access stays as it is. The normal way is the helper's tray item \"Pair again…\", which pairs with a code and doesn't need this.",
       after: onChanged,
     });
   const unpair = () =>
@@ -41,9 +41,6 @@ export function HelperPairing({ helper, canManage, activeCount, onChanged }: { h
         <div className="spacer" />
         {canManage && (
           <>
-            <button className="btn small" disabled={working} onClick={() => void pair()} title="The helper normally pairs itself with a code; this creates a key to paste instead">
-              {paired ? "Pair again with a key…" : "Use a pairing key instead"}
-            </button>
             {(paired || helper?.retiring) && (
               <button className="btn small danger" disabled={working} onClick={() => void unpair()}>
                 Unpair
@@ -56,6 +53,15 @@ export function HelperPairing({ helper, canManage, activeCount, onChanged }: { h
         <details className="grant-install-details" open>
           <summary>Connect the grant helper</summary>
           <HelperInstall />
+        </details>
+      )}
+      {canManage && (
+        <details className="grant-install-details">
+          <summary>Advanced: pair with a key</summary>
+          <p className="muted small">The helper pairs itself with a code. Use a key only if the code flow doesn't work. A new key disconnects a running helper.</p>
+          <button className="btn small" disabled={working} onClick={() => void pair()}>
+            Create pairing key…
+          </button>
         </details>
       )}
       {!canManage && <div className="muted small">Only admins can pair or unpair the helper.</div>}

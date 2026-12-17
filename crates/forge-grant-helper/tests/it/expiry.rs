@@ -363,6 +363,32 @@ fn a_bad_mac_is_a_pairing_problem_only_when_it_persists() {
 }
 
 #[test]
+fn repeated_bad_macs_start_the_pairing_flow_once() {
+    let r = rig();
+    let started = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = started.clone();
+    r.helper
+        .set_repair_hook(std::sync::Arc::new(move |m| sink.lock().unwrap().push(m)));
+    assert!(r.helper.poll_once());
+    *r.forge.bad_mac.lock().unwrap() = true;
+    for _ in 0..3 {
+        r.clock.advance_s(10);
+        assert!(!r.helper.poll_once());
+    }
+    assert!(
+        started.lock().unwrap().is_empty(),
+        "quiet in the first minute"
+    );
+    r.clock.advance_s(40);
+    assert!(!r.helper.poll_once());
+    assert_eq!(started.lock().unwrap().len(), 1);
+    assert_eq!(r.audit.count("auto_repair"), 1);
+    r.clock.advance_s(40);
+    assert!(!r.helper.poll_once());
+    assert_eq!(started.lock().unwrap().len(), 1, "at most once per run");
+}
+
+#[test]
 fn helper_start_logs_the_version_and_the_session_kind() {
     let r = rig();
     r.helper.start();

@@ -536,6 +536,20 @@ fn run(paths: &Paths) -> Result<(), String> {
             }
         });
     }
+    // A key that decrypts but that Forge keeps rejecting: the same code flow, started by the engine (once per run).
+    {
+        let (pair_with, ui, audit) = (pair_with.clone(), ui.clone(), audit.clone());
+        helper.set_repair_hook(Arc::new(move |reason| {
+            let (pair_with, ui, audit) = (pair_with.clone(), ui.clone(), audit.clone());
+            std::thread::spawn(move || match pair_with(String::new(), Some(reason)) {
+                Ok(()) => ui.set_pair_state(PairState::Paired),
+                Err(e) => {
+                    audit.record("pair_failed", json!({"reason": e}));
+                    ui.set_pair_state(PairState::NotPaired(e));
+                }
+            });
+        }));
+    }
     let pair: Box<dyn Fn(String) -> Result<(), String> + Send + Sync> = {
         let pair_with = pair_with.clone();
         Box::new(move |text| pair_with(text, None))

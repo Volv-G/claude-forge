@@ -64,6 +64,9 @@ export interface HelperStatus {
   /** Unpaired while grants are still being revoked. */
   retiring: boolean;
   last_poll_at?: string | null;
+  /** The last helper poll Forge refused (cleared by a verified poll or a new pairing) and why: stale_key, bad_signature, clock_skew, replayed. */
+  last_rejected_at?: string | null;
+  last_rejected_reason?: string | null;
 }
 
 export interface DenyEntry {

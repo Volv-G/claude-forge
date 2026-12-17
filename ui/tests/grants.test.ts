@@ -116,6 +116,12 @@ test("helper state: unpaired, retiring, connected, silent", () => {
   assert.equal(helperView(h({ paired: false, connected: false, retiring: true }), now).kind, "retiring");
   assert.equal(helperView(h({}), now).kind, "connected");
   assert.equal(helperView(h({ connected: false }), now).kind, "silent");
+  const stale = helperView(h({ connected: false, last_poll_at: null, last_rejected_at: "2026-12-08T10:09:30Z", last_rejected_reason: "stale_key" }), now);
+  assert.equal(stale.kind, "rejected");
+  assert.match(stale.text, /^Helper seen but rejected 30s ago: pairing key changed\. In the helper's tray menu choose "Pair again…"/);
+  assert.match(helperView(null, now).text, /^Not paired: start the helper and pair with the code/);
+  // An old rejection is no longer news.
+  assert.equal(helperView(h({ connected: false, last_rejected_at: "2026-12-08T09:00:00Z", last_rejected_reason: "stale_key" }), now).kind, "silent");
   // The server says connected but its last poll is long ago in this browser's view: silent.
   assert.equal(helperView(h({ last_poll_at: "2026-12-08T10:05:00Z" }), now).kind, "silent");
 });

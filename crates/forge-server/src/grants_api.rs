@@ -44,11 +44,36 @@ pub(crate) struct GrantHelper {
     /// new requests are possible (tools hidden).
     retiring: RwLock<bool>,
     last_poll: Mutex<Option<(Instant, chrono::DateTime<chrono::Utc>)>>,
+    /// The last helper poll that failed verification: when, why, and when it was last logged. Cleared by a verified
+    /// poll and by a new pairing.
+    rejected: Mutex<Option<Rejection>>,
     nonces: Mutex<NonceCache>,
     /// New on every start: the helper sees a Forge restart.
     boot_id: String,
     /// Pairing codes in flight (docs/access-grants.md, "Install").
     pairings: crate::helper_pairing::Pairings,
+}
+
+/// A rejected helper poll (no secrets: only the reason code).
+struct Rejection {
+    at: chrono::DateTime<chrono::Utc>,
+    reason: &'static str,
+    logged: Instant,
+}
+
+/// Rejected polls are logged at most this often (the helper polls every 5 s).
+const REJECTION_LOG_EVERY: Duration = Duration::from_secs(60);
+
+/// The reason code of a failed verification. A MAC that doesn't match with a key in place means the helper holds
+/// another key (the pairing key was replaced).
+fn rejection_reason(e: &channel::ChannelError) -> &'static str {
+    use channel::ChannelError::*;
+    match e {
+        BadMac => "stale_key",
+        Stale => "clock_skew",
+        Replayed => "replayed",
+        BadKey | BadNonce => "bad_signature",
+    }
 }
 
 fn random_hex(n: usize) -> String {
@@ -80,6 +105,7 @@ impl GrantHelper {
             key: RwLock::new(key),
             retiring: RwLock::new(retiring),
             last_poll: Mutex::new(None),
+            rejected: Mutex::new(None),
             nonces: Mutex::new(NonceCache::default()),
             boot_id: random_hex(8),
             pairings: Default::default(),
@@ -107,7 +133,32 @@ impl GrantHelper {
 
     fn status(&self) -> Value {
         let last = self.last_poll.lock().unwrap().map(|(_, at)| at);
-        json!({"paired": self.paired(), "connected": self.connected(), "retiring": *self.retiring.read().unwrap(), "last_poll_at": last})
+        let rejected = self.rejected.lock().unwrap();
+        let (rejected_at, rejected_reason) = match rejected.as_ref() {
+            Some(r) => (json!(r.at), json!(r.reason)),
+            None => (Value::Null, Value::Null),
+        };
+        json!({"paired": self.paired(), "connected": self.connected(), "retiring": *self.retiring.read().unwrap(), "last_poll_at": last, "last_rejected_at": rejected_at, "last_rejected_reason": rejected_reason})
+    }
+
+    /// Remember a rejected poll; the log line is rate-limited and carries only the reason code.
+    fn reject(&self, reason: &'static str) {
+        let mut g = self.rejected.lock().unwrap();
+        let log = g
+            .as_ref()
+            .is_none_or(|r| r.reason != reason || r.logged.elapsed() >= REJECTION_LOG_EVERY);
+        let logged = match (log, g.as_ref()) {
+            (false, Some(r)) => r.logged,
+            _ => Instant::now(),
+        };
+        if log {
+            tracing::warn!(reason, "grant helper poll rejected");
+        }
+        *g = Some(Rejection {
+            at: chrono::Utc::now(),
+            reason,
+            logged,
+        });
     }
 
     /// A new key (replacing any old one); returned once.
@@ -134,6 +185,7 @@ impl GrantHelper {
         *self.key.write().unwrap() = Some(key);
         *self.retiring.write().unwrap() = false;
         *self.last_poll.lock().unwrap() = None;
+        *self.rejected.lock().unwrap() = None;
         Ok(channel::key_hex(&key))
     }
 
@@ -185,9 +237,11 @@ impl GrantHelper {
         };
         let (Some(nonce), Some(time), Some(mac)) = (h(NONCE_HEADER), h(TIME_HEADER), h(MAC_HEADER))
         else {
+            self.reject("bad_signature");
             return Err(unauthorized("missing grant helper MAC headers"));
         };
         let Ok(time) = time.trim().parse::<i64>() else {
+            self.reject("bad_signature");
             return Err(unauthorized("invalid time"));
         };
         let now = chrono::Utc::now().timestamp();
@@ -202,11 +256,15 @@ impl GrantHelper {
             now,
             &mut self.nonces.lock().unwrap(),
         )
-        .map_err(|e| unauthorized(&e.to_string()))?;
+        .map_err(|e| {
+            self.reject(rejection_reason(&e));
+            unauthorized(&e.to_string())
+        })?;
         Ok((key, nonce))
     }
 
     fn polled(&self) {
+        *self.rejected.lock().unwrap() = None;
         *self.last_poll.lock().unwrap() = Some((Instant::now(), chrono::Utc::now()));
     }
 

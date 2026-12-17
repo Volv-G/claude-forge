@@ -26,6 +26,8 @@ use std::sync::{Arc, Condvar, Mutex};
 pub const UNREACHABLE_S: i64 = 300;
 /// A failing MAC check is reported as a pairing problem only when it has lasted this long (not during a restart).
 pub const BAD_MAC_GRACE_S: i64 = 60;
+/// ... and the helper starts the pairing-code flow itself after at least this many bad answers in a row.
+pub const BAD_MAC_REPAIR_COUNT: u32 = 3;
 /// How often the lockout watch scans a write target (6.4).
 pub const LOCKOUT_SCAN_S: i64 = 60;
 /// Targets above this many entries are scanned only at revoke (6.4).
@@ -51,6 +53,10 @@ struct Runtime {
     bad_mac_noted: bool,
     /// Since when every verified answer failed the MAC check (a restart answers without one for a while).
     bad_mac_since: Option<DateTime<Utc>>,
+    /// Consecutive answers that failed the MAC check.
+    bad_mac_count: u32,
+    /// The pairing-code flow was started for a stale key (at most once per run).
+    repair_started: bool,
     paused: bool,
     queue: VecDeque<GrantRequest>,
     /// Shown and deferred, or held back by the hourly cap: opened from the tray.
@@ -78,6 +84,8 @@ pub struct Helper {
     /// One dialog at a time.
     dialog: Mutex<()>,
     wake: (Mutex<bool>, Condvar),
+    /// Starts the pairing-code flow, given the reason for its dialog; must not block.
+    repair: Mutex<Option<Arc<dyn Fn(String) + Send + Sync>>>,
 }
 
 /// What happened to a request.
@@ -107,7 +115,13 @@ impl Helper {
             acl: Mutex::new(()),
             dialog: Mutex::new(()),
             wake: (Mutex::new(false), Condvar::new()),
+            repair: Mutex::new(None),
         }
+    }
+
+    /// The action for a key that still decrypts but that Forge keeps rejecting (persistent bad MACs).
+    pub fn set_repair_hook(&self, f: Arc<dyn Fn(String) + Send + Sync>) {
+        *self.repair.lock().unwrap() = Some(f);
     }
 
     pub fn config(&self) -> &Config {
@@ -222,21 +236,38 @@ impl Helper {
         match result {
             Err(e) => {
                 let bad_mac = matches!(e, LinkError::BadMac(_));
-                let first = self.rt(|r| {
+                let (first, repair) = self.rt(|r| {
                     r.connected = false;
                     if !bad_mac {
                         // Unreachable says nothing about the pairing and doesn't break a streak of bad MACs
                         // (a restart alternates refused connections and unsigned error pages).
-                        return false;
+                        return (false, false);
                     }
                     let since = *r.bad_mac_since.get_or_insert(now);
+                    r.bad_mac_count += 1;
                     let persistent = (now - since).num_seconds() >= BAD_MAC_GRACE_S;
                     let first = persistent && !r.bad_mac_noted;
                     if first {
                         r.bad_mac_noted = true;
                     }
-                    first
+                    let repair =
+                        persistent && r.bad_mac_count >= BAD_MAC_REPAIR_COUNT && !r.repair_started;
+                    if repair {
+                        r.repair_started = true;
+                    }
+                    (first, repair)
                 });
+                if repair {
+                    let hook = self.repair.lock().unwrap().clone();
+                    self.audit.record(
+                        "auto_repair",
+                        json!({"reason": "stale_key", "started": hook.is_some()}),
+                    );
+                    if let Some(h) = hook {
+                        h("Forge no longer accepts this helper's pairing key (it was replaced in Forge)."
+                            .into());
+                    }
+                }
                 if first {
                     self.audit
                         .record("channel_unverified", json!({"error": e.to_string()}));
@@ -256,6 +287,7 @@ impl Helper {
                     r.outage_handled = false;
                     r.bad_mac_noted = false;
                     r.bad_mac_since = None;
+                    r.bad_mac_count = 0;
                     r.connected = true;
                 });
                 self.flush_outbox();

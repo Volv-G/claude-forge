@@ -141,7 +141,15 @@ export function statusText(g: Pick<Grant, "status" | "revoke_requested">): strin
 /** The helper stops being "connected" after this long without a verified poll (the server's rule). */
 export const HELPER_STALE_MS = 30_000;
 
-export type HelperKind = "unpaired" | "retiring" | "connected" | "silent";
+export type HelperKind = "unpaired" | "retiring" | "connected" | "silent" | "rejected";
+
+/** Why Forge refused the helper's polls, in words (what to do is in `helperView`). */
+const REJECTION_TEXT: Record<string, string> = {
+  stale_key: "pairing key changed. In the helper's tray menu choose \"Pair again…\"",
+  bad_signature: "its request was malformed or unsigned. Update or re-pair the helper (tray menu \"Pair again…\")",
+  clock_skew: "the clocks of this computer and the helper differ too much. Check the time settings",
+  replayed: "a request was repeated. If this persists, restart the helper",
+};
 
 export interface HelperView {
   kind: HelperKind;
@@ -153,13 +161,17 @@ export function helperView(h: HelperStatus | null | undefined, now: number = Dat
   if (!h || !h.paired) {
     return h?.retiring
       ? { kind: "retiring", text: "Unpaired; the helper is still removing the access that was granted." }
-      : { kind: "unpaired", text: "No grant helper is paired. Agents can't ask for file access until it is." };
+      : { kind: "unpaired", text: "Not paired: start the helper and pair with the code. Agents can't ask for file access until it is." };
   }
   const last = h.last_poll_at ? Date.parse(h.last_poll_at) : NaN;
   const fresh = h.connected && (!isFinite(last) || now - last < HELPER_STALE_MS * 2);
-  return fresh
-    ? { kind: "connected", text: "The grant helper is connected." }
-    : { kind: "silent", text: "The grant helper has not polled for 30 s; is it running on the desktop?" };
+  if (fresh) return { kind: "connected", text: "The grant helper is connected." };
+  const rej = h.last_rejected_at ? Date.parse(h.last_rejected_at) : NaN;
+  if (isFinite(rej) && now - rej < HELPER_STALE_MS * 2) {
+    const why = REJECTION_TEXT[h.last_rejected_reason ?? ""] ?? "Forge could not verify it. In the helper's tray menu choose \"Pair again…\"";
+    return { kind: "rejected", text: `Helper seen but rejected ${agoText(rej, now)}: ${why}.` };
+  }
+  return { kind: "silent", text: "The grant helper has not polled for 30 s; is it running on the desktop?" };
 }
 
 /** What the request card says about approving: only the helper's desktop dialog approves (choice 1). */
@@ -377,4 +389,10 @@ export function pairingCode(raw: string): { canonical: string; display: string }
 /** The pairing secret from the link the helper opened: 64 hex digits, else `null`. */
 export function pairingSecret(raw: string): string | null {
   return /^[0-9a-f]{64}$/i.test(raw.trim()) ? raw.trim().toLowerCase() : null;
+}
+
+/** "30s ago" / "5m ago" (kept here: `format.ts` pulls in React, which the pure util tests avoid). */
+function agoText(at: number, now: number): string {
+  const s = Math.max(0, Math.floor((now - at) / 1000));
+  return s < 60 ? `${s}s ago` : `${Math.floor(s / 60)}m ago`;
 }
