@@ -5,7 +5,7 @@
 // released the moment recording ends, before the request is made.
 import { api, ApiError } from "../api/client";
 import { transcribeFailure, type RecogniserCallbacks, type RecogniserHandle } from "../util/pageSpeech";
-import { isLoud, prepareClip } from "../util/speechAudio";
+import { isLoud, LevelMeter, prepareClip } from "../util/speechAudio";
 
 /** A tiny audio worklet: hands every block of microphone samples to the main thread. */
 const WORKLET = `class ForgeCapture extends AudioWorkletProcessor {
@@ -27,6 +27,7 @@ export function startLocalRecogniser(opts: { lang: string; interim: boolean } & 
   const chunks: Float32Array[] = [];
   const cancel = new AbortController();
   let rate = 48_000;
+  let meter = new LevelMeter(rate);
   let stream: MediaStream | null = null;
   let ctx: AudioContext | null = null;
   let moduleUrl: string | null = null;
@@ -59,6 +60,7 @@ export function startLocalRecogniser(opts: { lang: string; interim: boolean } & 
     release();
     const clip = prepareClip(chunks, rate);
     chunks.length = 0;
+    opts.onDiagnostics?.({ ...meter.stats(), sent: !!clip });
     if (!clip) {
       // Only silence: nothing is sent.
       opts.onEnd();
@@ -91,6 +93,7 @@ export function startLocalRecogniser(opts: { lang: string; interim: boolean } & 
     const c = new AudioContext();
     ctx = c;
     rate = c.sampleRate;
+    meter = new LevelMeter(rate);
     await c.resume().catch(() => {});
     const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
     moduleUrl = url;
@@ -103,6 +106,8 @@ export function startLocalRecogniser(opts: { lang: string; interim: boolean } & 
       const chunk = e.data as Float32Array;
       chunks.push(chunk);
       if (isLoud(chunk)) opts.onActivity?.();
+      const level = meter.push(chunk);
+      if (level !== null) opts.onLevel?.(level);
     };
     c.createMediaStreamSource(stream!).connect(node);
   };

@@ -72,7 +72,19 @@ const reply = <T extends object>(type: string, fields: T) => ({ forge: HOST_TAG,
 
 export const speechStateReply = (req: string, state: "waiting" | "listening" | "transcribing") => reply("speech.state", { req, state });
 export const speechTextReply = (req: string, seq: number, final: boolean, text: string) => reply("speech.text", { req, seq, final, text: text.slice(0, MAX_TEXT_LEN) });
-export const speechEndReply = (req: string, reason: EndReason, error?: string) => reply("speech.end", { req, reason, ...(error ? { error: error.slice(0, 300) } : {}) });
+export const speechEndReply = (req: string, reason: EndReason, error?: string, detail?: string) =>
+  reply("speech.end", { req, reason, ...(error ? { error: error.slice(0, 300) } : {}), ...(detail ? { detail: detail.slice(0, 200) } : {}) });
+
+/** What the local recorder measured of a clip (no audio): loudest sample, RMS, length, and whether it was sent. */
+export interface ClipDiagnostics {
+  peak: number;
+  rms: number;
+  ms: number;
+  sent: boolean;
+}
+
+/** The diagnostics as one short line for the `speech.end` message and the console. */
+export const formatDiagnostics = (d: ClipDiagnostics) => `peak ${d.peak.toFixed(3)}, rms ${d.rms.toFixed(4)}, clip ${(d.ms / 1000).toFixed(1)} s, ${d.sent ? "sent" : "not sent (no sound)"}`;
 
 // ---- text -----------------------------------------------------------------------------
 
@@ -220,6 +232,10 @@ export interface RecogniserCallbacks {
   onEnd(error?: string, message?: string): void;
   /** Local engine: sound was heard (keeps the silence timer from ending the session). */
   onActivity?(): void;
+  /** Local engine: the input level 0..1 (about 20 times a second) for the meter in the recording bar. */
+  onLevel?(level: number): void;
+  /** Local engine: what was measured of the clip, reported when recording stops. */
+  onDiagnostics?(d: ClipDiagnostics): void;
   /** Local engine: recording stopped, the microphone is off and the clip is being transcribed. */
   onTranscribing?(): void;
 }
@@ -237,6 +253,10 @@ export interface SessionEnv {
   unsupported: string | null;
   /** The engine `recogniser` is (default: the browser's). */
   engine?: EngineKind;
+  /** The input level changed (only the meter needs to redraw). */
+  levelChanged?(): void;
+  /** Diagnostics of a finished session (host console). */
+  log?(line: string): void;
   /** How long a stopping session waits for the last result (default `FINISH_MS`). */
   finishMs?: number;
   now(): number;
@@ -263,6 +283,8 @@ export interface SpeechView {
   armed: boolean;
   /** Waiting for the user to enable dictation and the consent is still missing. */
   needsConsent: boolean;
+  /** The input level 0..1 while listening (local engine). */
+  level: number;
 }
 
 interface Current {
@@ -280,6 +302,7 @@ interface Current {
   startedAt: number;
   timers: { max?: unknown; silence?: unknown; finish?: unknown };
   error?: string;
+  diag?: ClipDiagnostics;
 }
 
 /** Reasons that stop at once and drop the recogniser's pending results. */
@@ -292,6 +315,7 @@ export class SpeechSession {
   private armTimer: unknown;
   private starts: number[] = [];
   private listened = 0;
+  private level = 0;
 
   private env: SessionEnv;
 
@@ -305,7 +329,7 @@ export class SpeechSession {
   }
 
   view(): SpeechView {
-    return { phase: this.cur?.status ?? "idle", armed: this.armed, needsConsent: this.cur?.status === "waiting" && !this.env.hasConsent() };
+    return { phase: this.cur?.status ?? "idle", armed: this.armed, needsConsent: this.cur?.status === "waiting" && !this.env.hasConsent(), level: this.cur?.status === "listening" ? this.level : 0 };
   }
 
   /** A `speech.start` from the page. */
@@ -436,6 +460,7 @@ export class SpeechSession {
     const c = this.cur!;
     const { env } = this;
     c.status = "listening";
+    this.level = 0;
     c.startedAt = env.now();
     this.starts.push(c.startedAt);
     c.timers.max = env.setTimeout(() => this.finish("max"), c.maxMs);
@@ -455,6 +480,14 @@ export class SpeechSession {
         if (this.cur?.req !== req || !text.trim()) return;
         this.armSilence();
         this.env.send(speechTextReply(req, ++this.cur!.seq, final, text));
+      },
+      onLevel: (level) => {
+        if (this.cur?.req !== req || this.cur.status !== "listening") return;
+        this.level = Math.max(0, Math.min(1, level));
+        this.env.levelChanged?.();
+      },
+      onDiagnostics: (d) => {
+        if (this.cur?.req === req) this.cur.diag = d;
       },
       onActivity: () => {
         if (this.cur?.req === req && this.cur.status === "listening") this.armSilence();
@@ -544,7 +577,9 @@ export class SpeechSession {
         /* already ended */
       }
     }
-    this.env.send(speechEndReply(c.req, reason, c.error));
+    const detail = c.diag ? formatDiagnostics(c.diag) : undefined;
+    if (detail) this.env.log?.(`dictation ended (${reason}): ${detail}`);
+    this.env.send(speechEndReply(c.req, reason, c.error, detail));
     this.env.changed();
   }
 }

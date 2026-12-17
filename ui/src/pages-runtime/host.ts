@@ -34,7 +34,7 @@ export type HostReply =
   | { type: "caps"; upload: UploadCaps; speech: SpeechCaps }
   | { type: "speech.state"; req: string; state: SpeechState }
   | { type: "speech.text"; req: string; seq: number; final: boolean; text: string }
-  | { type: "speech.end"; req: string; reason: EndReason; error?: string }
+  | { type: "speech.end"; req: string; reason: EndReason; error?: string; detail?: string }
   | { type: "attached"; req: string; results: AttachResult[] }
   | { type: "removed"; req: string; ok: boolean; error?: string };
 
@@ -91,7 +91,7 @@ export function acceptHostMessage(ev: { source: unknown; origin: string; data: u
   }
   if (d.type === "speech.end") {
     if (typeof d.reason !== "string" || !END_REASONS.includes(d.reason as EndReason)) return null;
-    return { type: "speech.end", req: d.req, reason: d.reason as EndReason, ...(typeof d.error === "string" ? { error: d.error.slice(0, 300) } : {}) };
+    return { type: "speech.end", req: d.req, reason: d.reason as EndReason, ...(typeof d.error === "string" ? { error: d.error.slice(0, 300) } : {}), ...(typeof d.detail === "string" ? { detail: d.detail.slice(0, 200) } : {}) };
   }
   if (d.type === "removed") return typeof d.ok === "boolean" ? { type: "removed", req: d.req, ok: d.ok, ...(typeof d.error === "string" ? { error: d.error.slice(0, 500) } : {}) } : null;
   if (d.type === "attached" && Array.isArray(d.results)) {

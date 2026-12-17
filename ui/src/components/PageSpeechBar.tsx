@@ -41,6 +41,11 @@ export function PageSpeechBar({ speech, title }: { speech: PageSpeech; title: st
           <span>
             Listening · dictating into <span className="strong">{title}</span>
           </span>
+          {speech.engine === "local" && (
+            <span className="pv-meter" role="meter" aria-label="Microphone level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(speech.view.level * 100)}>
+              <span className="pv-meter-fill" style={{ width: `${Math.round(speech.view.level * 100)}%` }} />
+            </span>
+          )}
           <div className="spacer" />
           <button className="btn small danger" onClick={speech.stop}>
             Stop (Esc)

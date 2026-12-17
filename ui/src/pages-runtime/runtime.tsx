@@ -471,7 +471,6 @@ export function Dictate(props: { value: string; onChange: (value: string) => voi
           },
           onPointerUp: sp.stop,
           onPointerCancel: sp.stop,
-          onPointerLeave: sp.stop,
           onKeyDown: (e: React.KeyboardEvent) => {
             if (e.key === "Escape") sp.stop();
             if ((e.key === " " || e.key === "Enter") && !e.repeat) {

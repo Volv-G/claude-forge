@@ -10,6 +10,7 @@ import {
   FINISH_MS,
   forgetConsent,
   LOCAL_FINISH_MS,
+  formatDiagnostics,
   pickEngine,
   readEngineChoice,
   transcribeFailure,
@@ -101,6 +102,8 @@ function setup(opts: { consent?: boolean; active?: boolean | undefined; unsuppor
   const sent: any[] = [];
   const recs: { cb: RecogniserCallbacks; stopped: number; aborted: number; lang: string }[] = [];
   const localOpts = opts.local ? { engine: "local" as const, finishMs: LOCAL_FINISH_MS } : {};
+  const logs: string[] = [];
+  let levels = 0;
   const st = { consent: opts.consent ?? true, focus: true, active: "active" in opts ? opts.active : true, changed: 0 };
   const env: SessionEnv = {
     ...localOpts,
@@ -121,6 +124,8 @@ function setup(opts: { consent?: boolean; active?: boolean | undefined; unsuppor
     saveConsent: () => void (st.consent = true),
     browserLang: () => "de-DE",
     send: (m) => void sent.push(m),
+    levelChanged: () => void levels++,
+    log: (l) => void logs.push(l),
     changed: () => void st.changed++,
   };
   const s = new SpeechSession(env);
@@ -137,14 +142,14 @@ function setup(opts: { consent?: boolean; active?: boolean | undefined; unsuppor
   };
   const start = (over: Record<string, unknown> = {}) => s.start({ type: "speech.start", req: "r1", mode: "toggle", interim: true, max_ms: 60_000, ...over } as any);
   const types = () => sent.map((m) => m.type + (m.state ? `:${m.state}` : "") + (m.reason ? `:${m.reason}` : ""));
-  return { s, st, sent, recs, advance, start, types };
+  return { s, st, sent, recs, advance, start, types, logs, levels: () => levels };
 }
 
 test("no start without consent: the page waits, the prompt shows, Allow then enable starts a toggle session", () => {
   const t = setup({ consent: false });
   t.start();
   assert.deepEqual(t.types(), ["speech.state:waiting"]);
-  assert.deepEqual(t.s.view(), { phase: "waiting", armed: false, needsConsent: true });
+  assert.deepEqual(t.s.view(), { phase: "waiting", armed: false, needsConsent: true, level: 0 });
   assert.equal(t.recs.length, 0, "the microphone is not touched");
   t.s.enable(); // no consent: ignored
   assert.equal(t.recs.length, 0);
@@ -594,4 +599,92 @@ test("the local recogniser keeps audio in memory only and stops the microphone",
   assert.doesNotMatch(rec, /localStorage|sessionStorage|indexedDB|caches\.|MediaRecorder|createObjectURL\(\s*(wav|clip|blob)/i, "no storing of audio");
   assert.match(rec, /getTracks\(\)\.forEach\(\(\w+\) => \w+\.stop\(\)\)/, "the tracks are stopped");
   assert.match(rec, /AbortController/, "the request can be cancelled");
+});
+
+// ---- silence end with sound, level meter, diagnostics, second start -------------------------
+
+test("local engine: a silence end after recording still transcribes (the recorder is asked to stop, the text arrives, then one end)", () => {
+  const t = localSession();
+  t.advance(SILENCE_MS + 10);
+  assert.equal(t.recs[0].stopped, 1, "the silence timer stopped the recorder, which sends the clip when it has sound");
+  t.recs[0].cb.onTranscribing!();
+  assert.equal(t.s.view().phase, "transcribing");
+  t.recs[0].cb.onResult("spoken text", true);
+  t.recs[0].cb.onEnd();
+  assert.deepEqual(t.types().slice(-2), ["speech.text", "speech.end:silence"]);
+  // the same at the time limit
+  const m = localSession();
+  for (let i = 0; i < 12; i++) {
+    m.advance(5_000);
+    m.recs[0].cb.onActivity!();
+  }
+  m.advance(10);
+  assert.equal(m.recs[0].stopped, 1);
+  m.recs[0].cb.onTranscribing!();
+  m.recs[0].cb.onResult("long", true);
+  m.recs[0].cb.onEnd();
+  assert.deepEqual(m.types().slice(-2), ["speech.text", "speech.end:max"]);
+});
+
+test("local engine: the level meter value is in the view while listening only", () => {
+  const t = localSession();
+  assert.equal(t.s.view().level, 0);
+  t.recs[0].cb.onLevel!(0.4);
+  assert.equal(t.s.view().level, 0.4);
+  t.recs[0].cb.onLevel!(7);
+  assert.equal(t.s.view().level, 1, "clamped");
+  assert.ok(t.levels() > 0, "the bar is told to redraw");
+  t.s.stopByUser();
+  t.recs[0].cb.onTranscribing!();
+  assert.equal(t.s.view().level, 0);
+});
+
+test("local engine: the measured level and clip length are in the end message and the log", () => {
+  const t = localSession();
+  t.s.stopByUser();
+  t.recs[0].cb.onDiagnostics!({ peak: 0.0123, rms: 0.00456, ms: 3210, sent: false });
+  t.recs[0].cb.onEnd();
+  const end = t.sent.at(-1);
+  assert.equal(end.detail, "peak 0.012, rms 0.0046, clip 3.2 s, not sent (no sound)");
+  assert.equal(end.detail, formatDiagnostics({ peak: 0.0123, rms: 0.00456, ms: 3210, sent: false }));
+  assert.match(t.logs.at(-1)!, /dictation ended \(user\): peak 0\.012/);
+  assert.ok(!JSON.stringify(end).includes("samples"), "no audio");
+});
+
+test("a second start while a session is active is rejected as busy: one session, one end each", () => {
+  const t = localSession(); // toggle session r1 is listening
+  t.start({ req: "r2", mode: "hold" }); // a hold press on another button
+  assert.deepEqual(t.types(), ["speech.state:listening", "speech.end:busy"]);
+  assert.equal(t.sent.at(-1).req, "r2");
+  assert.equal(t.recs.length, 1, "no second recorder");
+  t.s.stop("r2"); // the held button is released: must not touch r1
+  assert.equal(t.s.view().phase, "listening");
+  assert.equal(t.recs[0].stopped, 0);
+  t.s.stop("r1");
+  t.recs[0].cb.onEnd();
+  const ends = t.sent.filter((m) => m.type === "speech.end");
+  assert.deepEqual(ends.map((m) => `${m.req}:${m.reason}`), ["r2:busy", "r1:user"]);
+});
+
+test("hold: a press, a release and a second press give two separate sessions", () => {
+  const t = setup({ local: true });
+  t.s.enable();
+  t.start({ mode: "hold", req: "h1" });
+  t.s.stop("h1");
+  t.recs[0].cb.onEnd();
+  t.start({ mode: "hold", req: "h2" });
+  assert.equal(t.recs.length, 2);
+  assert.equal(t.sent.filter((m) => m.type === "speech.end").length, 1);
+});
+
+test("hold mode: the page runtime ends on pointerup/cancel/blur, never on pointerleave, and keeps the pointer captured", () => {
+  const rt = readFileSync(new URL("../src/pages-runtime/runtime.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(rt, /onPointerLeave|onPointerOut/);
+  assert.match(rt, /setPointerCapture/);
+  assert.match(rt, /onPointerUp: sp\.stop/);
+  assert.match(rt, /onPointerCancel: sp\.stop/);
+  assert.match(rt, /onBlur: sp\.stop/);
+  // The recording bar overlays the page: it must not push the frame.
+  const css = readFileSync(new URL("../src/components/pages.css", import.meta.url), "utf8");
+  assert.match(css, /\.pv-speech \{[^}]*position: absolute/);
 });

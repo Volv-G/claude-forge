@@ -256,7 +256,13 @@
   min-width: 0;
 }
 
+/* Over the top of the page, not above it: the frame must not move when dictation starts (a held button would lose the pointer). */
 .pv-speech {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -272,6 +278,20 @@
 .pv-speech.transcribing {
   background: var(--bg-3);
   color: var(--muted);
+}
+.pv-meter {
+  flex: none;
+  width: 90px;
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.3);
+  overflow: hidden;
+}
+.pv-meter-fill {
+  display: block;
+  height: 100%;
+  background: #fff;
+  transition: width 60ms linear;
 }
 .pv-rec {
   animation: pv-rec-blink 1s ease-in-out infinite;

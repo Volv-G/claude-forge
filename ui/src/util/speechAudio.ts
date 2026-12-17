@@ -10,6 +10,10 @@ export const MIN_CLIP_SAMPLES = Math.round(TARGET_RATE * 0.3);
 export const MAX_CLIP_SAMPLES = TARGET_RATE * 120;
 /** A frame is louder than the gate (RMS) when someone is probably speaking. */
 export const GATE_RMS = 0.012;
+/** A clip whose loudest sample is below this has no sound at all (digital silence, a dead input): nothing is sent. */
+export const SEND_FLOOR_PEAK = 0.004;
+/** The gate never goes below this when trimming a quiet clip. */
+const MIN_GATE = 0.0015;
 /** Silence trimming works on frames of this many 16 kHz samples (20 ms). */
 const FRAME = 320;
 /** Kept around the speech when trimming (200 ms). */
@@ -21,6 +25,64 @@ export function rms(samples: Float32Array): number {
   let sum = 0;
   for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
   return Math.sqrt(sum / samples.length);
+}
+
+/** The loudest absolute sample, 0 for none. */
+export function peakOf(samples: Float32Array): number {
+  let p = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const a = Math.abs(samples[i]);
+    if (a > p) p = a;
+  }
+  return p;
+}
+
+/** A 0..1 meter value for an RMS level (a square-root curve, so quiet speech still moves the bar). */
+export const levelOf = (r: number) => Math.min(1, Math.sqrt(Math.max(0, r)) * 2.5);
+
+/** What was measured of a recording; no audio. */
+export interface ClipStats {
+  peak: number;
+  rms: number;
+  ms: number;
+}
+
+/**
+ * Running level of the microphone samples: overall peak/RMS/length for diagnostics, and a meter value
+ * (`push` returns it about every 50 ms of audio, null in between).
+ */
+export class LevelMeter {
+  private peak = 0;
+  private sumSq = 0;
+  private n = 0;
+  private wSumSq = 0;
+  private wN = 0;
+  private wPeak = 0;
+  private readonly window: number;
+  private readonly rate: number;
+  constructor(rate: number) {
+    this.rate = rate;
+    this.window = Math.max(1, Math.round(rate * 0.05));
+  }
+  push(chunk: Float32Array): number | null {
+    for (let i = 0; i < chunk.length; i++) {
+      const v = chunk[i];
+      const a = Math.abs(v);
+      if (a > this.peak) this.peak = a;
+      if (a > this.wPeak) this.wPeak = a;
+      this.sumSq += v * v;
+      this.wSumSq += v * v;
+    }
+    this.n += chunk.length;
+    this.wN += chunk.length;
+    if (this.wN < this.window) return null;
+    const level = levelOf(Math.sqrt(this.wSumSq / this.wN));
+    this.wSumSq = this.wN = this.wPeak = 0;
+    return level;
+  }
+  stats(): ClipStats {
+    return { peak: this.peak, rms: this.n ? Math.sqrt(this.sumSq / this.n) : 0, ms: this.rate > 0 ? Math.round((this.n / this.rate) * 1000) : 0 };
+  }
 }
 
 /** Whether a chunk of microphone samples is above the level gate. */
@@ -125,8 +187,18 @@ export function prepareClip(chunks: Float32Array[], rate: number): ArrayBuffer |
     all.set(c, at);
     at += c.length;
   }
-  const trimmed = trimSilence(resampleTo16k(all, rate));
-  if (!trimmed) return null;
+  const pcm = resampleTo16k(all, rate);
+  const peak = peakOf(pcm);
+  // Whisper decides what is speech: only a clip without any sound is dropped, a quiet one is trimmed with a lower gate and brought up.
+  if (peak < SEND_FLOOR_PEAK) return null;
+  let loudest = 0;
+  for (let f = 0; f * FRAME < pcm.length; f++) loudest = Math.max(loudest, rms(pcm.subarray(f * FRAME, (f + 1) * FRAME)));
+  const gate = Math.min(GATE_RMS, Math.max(MIN_GATE, loudest * 0.2));
+  const trimmed = trimSilence(pcm, gate) ?? pcm;
+  if (peak < 0.5) {
+    const gain = Math.min(20, 0.7 / peak);
+    for (let i = 0; i < trimmed.length; i++) trimmed[i] *= gain;
+  }
   const len = Math.min(MAX_CLIP_SAMPLES, Math.max(MIN_CLIP_SAMPLES, trimmed.length));
   const clip = new Float32Array(len);
   clip.set(trimmed.subarray(0, len));

@@ -186,6 +186,14 @@ gives Opus/WebM, which would need decoding.
   "Transcribing…" under the button. The runtime ships in the same binary as the host. A page left open across a
   deploy keeps its old runtime and just sees dictation as disabled.
 
+### Behaviour details (bugfixes)
+
+- **Silence or time limit after recording:** the clip is still sent when it has any sound at all (loudest sample above 0.004, about -48 dB; a quiet clip is trimmed with a lower gate and brought up). Only digital silence or a dead input is dropped; whisper decides what is speech.
+- **Level meter:** the recording bar shows the live microphone level (local engine), so a wrong microphone is obvious.
+- **Diagnostics:** `speech.end` carries an optional `detail` string ("peak 0.083, rms 0.0112, clip 3.2 s, sent") and the host logs it to the console; no audio.
+- **Hold mode:** the page button captures the pointer and ends on pointerup, pointercancel, blur or Esc, never on pointerleave. The host bar overlays the top of the page instead of pushing the frame down, so the button does not move when dictation starts.
+- **Second start while a session is active:** it is rejected with `speech.end` reason `busy` for the new request only (for example a hold press during a toggle session). The running session is untouched, a `speech.stop` for the rejected request is ignored, and every session gets exactly one `speech.end`.
+
 ### Engine selection per user
 
 - Availability: **browser** = phase 1's check. **Local** = `GET /api/speech` says `ready`, the context is secure,

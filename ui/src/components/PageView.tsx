@@ -344,8 +344,8 @@ export function PageView({ projectId, pageId }: { projectId: string; pageId: str
           }}
         />
       )}
-      {url && <PageSpeechBar speech={speech} title={page.title} />}
       <div className={`pv-body${drawer ? " drawer-open" : ""}`}>
+        {url && <PageSpeechBar speech={speech} title={page.title} />}
         {url ? (
         <iframe
           key={page.share_path}

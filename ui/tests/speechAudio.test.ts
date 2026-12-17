@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { encodeWav, GATE_RMS, isAllSilence, isLoud, MAX_CLIP_SAMPLES, MIN_CLIP_SAMPLES, prepareClip, resampleTo16k, rms, toPcm16, trimSilence } from "../src/util/speechAudio.ts";
+import { encodeWav, GATE_RMS, isAllSilence, isLoud, LevelMeter, levelOf, SEND_FLOOR_PEAK, MAX_CLIP_SAMPLES, MIN_CLIP_SAMPLES, prepareClip, resampleTo16k, rms, toPcm16, trimSilence } from "../src/util/speechAudio.ts";
 
 const sine = (hz: number, rate: number, seconds: number, amp = 0.5) => Float32Array.from({ length: Math.round(rate * seconds) }, (_, i) => amp * Math.sin((2 * Math.PI * hz * i) / rate));
 
@@ -106,4 +106,29 @@ test("a very short clip is padded to the server's minimum and a long one is cut"
   assert.equal(view(short).getUint32(40, true) / 2, MIN_CLIP_SAMPLES + 0);
   const long = prepareClip([sine(300, 16_000, 130)], 16_000)!;
   assert.equal(view(long).getUint32(40, true) / 2, MAX_CLIP_SAMPLES);
+});
+
+test("a quiet clip with some sound is still sent, a clip without sound is dropped", () => {
+  const quiet = sine(300, 16_000, 2, 0.014); // peak 0.014, rms 0.01: under the 0.012 gate, well above the floor
+  assert.equal(trimSilence(quiet), null, "the old gate would have dropped it");
+  const wav = prepareClip([quiet], 16_000);
+  assert.ok(wav, "whisper decides");
+  assert.equal(prepareClip([new Float32Array(32_000)], 16_000), null, "digital silence");
+  assert.equal(prepareClip([sine(300, 16_000, 2, SEND_FLOOR_PEAK / 2)], 16_000), null, "below the floor");
+});
+
+test("LevelMeter: meter values and overall stats", () => {
+  const m = new LevelMeter(16_000);
+  assert.equal(m.push(new Float32Array(128)), null, "less than 50 ms: no value yet");
+  const silent = m.push(new Float32Array(800));
+  assert.equal(silent, 0);
+  const loud = m.push(sine(300, 16_000, 0.1, 0.5))!;
+  assert.ok(loud > 0.5 && loud <= 1, `${loud}`);
+  assert.equal(levelOf(0), 0);
+  assert.ok(levelOf(0.01) > 0.2 && levelOf(0.01) < levelOf(0.1));
+  assert.equal(levelOf(5), 1);
+  const s = m.stats();
+  assert.ok(Math.abs(s.peak - 0.5) < 0.01);
+  assert.equal(s.ms, Math.round(((128 + 800 + 1600) / 16_000) * 1000));
+  assert.ok(s.rms > 0 && s.rms < 0.35);
 });

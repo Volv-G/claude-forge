@@ -106,6 +106,8 @@ export function usePageSpeech(frame: RefObject<HTMLIFrameElement | null>, announ
       saveConsent: () => writeConsent(localStorage, userRef.current, env.engine ?? "browser"),
       browserLang: () => navigator.language || "en-US",
       send: (msg) => frame.current?.contentWindow?.postMessage(msg, "*"),
+      levelChanged: () => bump(),
+      log: (line) => console.info(line),
       changed: () => {
         bump();
         announceRef.current();
