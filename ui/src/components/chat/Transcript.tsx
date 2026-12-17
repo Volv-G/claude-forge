@@ -1,5 +1,5 @@
 import { Icon } from "../Icon";
-import { memo, useContext, useEffect, useMemo, useState } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TurnChip } from "../TurnChip";
 import type { ExecStatus, JsonValue, LogEntry, NoticeLevel, RunSummary } from "../../api/types";
 import { elapsed, fmtCost, fmtShortTime, fmtTime, useNow } from "../../util/format";
@@ -9,6 +9,8 @@ import { useIsMobile } from "../../util/mobile";
 import { groupNotices, worstLevel } from "../../util/notices";
 import type { ChatItem, NoticeEntry } from "../../util/notices";
 import type { ChatTarget } from "../../util/chatTarget";
+import { CHAT_WINDOW, CHAT_WINDOW_STEP, windowStart } from "../../util/chatWindow";
+import { countRender } from "../../util/renderCount";
 import { StatusPill } from "../common";
 import { Stamp, ToolTime } from "../Stamp";
 import { Markdown } from "../Markdown";
@@ -164,7 +166,9 @@ function Notice({ entry }: { entry: NoticeEntry }) {
 }
 
 /** Consecutive progress notices of one run as one expandable row: the latest status stays visible. */
-function NoticeGroup({ runId, notices, runs }: { runId: string; notices: NoticeEntry[]; runs: Record<string, RunSummary> }) {
+const NoticeGroup = memo(
+  function NoticeGroup({ runId, notices, run }: { runId: string; notices: NoticeEntry[]; run?: RunSummary }) {
+  countRender("NoticeGroup");
   const [open, setOpen] = useState(false);
   const { focus } = useContext(ChatPinsContext);
   // A link to one of its notices opens the group first.
@@ -174,7 +178,6 @@ function NoticeGroup({ runId, notices, runs }: { runId: string; notices: NoticeE
   const latest = notices[notices.length - 1];
   const level = worstLevel(notices);
   const problems = notices.filter((n) => n.level === "error" || n.level === "warning").length;
-  const run = runs[runId];
   const name = run?.label || run?.pipeline_name || runId;
   return (
     <div className={`chat-notice-group lvl-${level}`}>
@@ -205,19 +208,27 @@ function NoticeGroup({ runId, notices, runs }: { runId: string; notices: NoticeE
       )}
     </div>
   );
-}
+  },
+  // The groups are rebuilt on every render; the same notices (and run) are the same row.
+  (a, b) => a.runId === b.runId && a.run === b.run && a.notices.length === b.notices.length && a.notices.every((n, i) => n === b.notices[i]),
+);
 
-function Entry({
+/** One transcript row. Memoized on its own entry (and its tool result or run): another row's change does not render it. */
+const Entry = memo(function Entry({
   entry,
-  results,
-  runs,
-  target,
+  result,
+  run,
+  chatId,
+  kind,
 }: {
-  target: ChatTarget;
+  chatId: string;
+  kind: ChatTarget["kind"];
   entry: LogEntry;
-  results: Map<string, ToolResult>;
-  runs: Record<string, RunSummary>;
+  result?: ToolResult;
+  run?: RunSummary;
 }) {
+  countRender("Entry");
+  const target = { id: chatId, kind };
   switch (entry.kind) {
     case "user_message":
       return (
@@ -231,8 +242,8 @@ function Entry({
           <div className="chat-bubble" data-msg={entry.seq}>
             <PinMark seq={entry.seq} />
             {entry.context && <CodeQuote context={entry.context} />}
-            <UserText text={entry.text} images={entry.images ?? []} chatId={target.id} />
-            <SentFileChips chatId={target.id} files={entry.files ?? []} />
+            <UserText text={entry.text} images={entry.images ?? NO_IMAGES} chatId={chatId} />
+            <SentFileChips chatId={chatId} files={entry.files ?? NO_FILES} />
           </div>
         </div>
       );
@@ -250,18 +261,18 @@ function Entry({
     case "agent_thinking":
       return <Thinking text={entry.text} ts={entry.ts} />;
     case "tool_use":
-      return <ToolRow use={entry} result={results.get(entry.id)} />;
+      return <ToolRow use={entry} result={result} />;
     case "tool_result":
       // Shown with its tool_use; an orphan result (use not loaded) still renders.
       return null;
     case "notice":
       return <Notice entry={entry} />;
     case "question":
-      return <QuestionEntry entry={entry} chatId={target.id} />;
+      return <QuestionEntry entry={entry} chatId={chatId} />;
     case "screenshot":
       return <ScreenshotEntry seq={entry.seq} ts={entry.ts} shot={entry.shot} url={entry.url} />;
     case "run_started":
-      return <RunCard runId={entry.run_id} pipeline={entry.pipeline} label={entry.label} run={runs[entry.run_id]} />;
+      return <RunCard runId={entry.run_id} pipeline={entry.pipeline} label={entry.label} run={run} />;
     case "agent_result":
       return (
         <div className={`chat-turn ${entry.is_error ? "error" : ""}`}>
@@ -280,15 +291,31 @@ function Entry({
     case "agent_init":
       return null;
   }
-}
+});
+
+const NO_IMAGES: never[] = [];
+const NO_FILES: never[] = [];
 
 function hasOrphan(entry: LogEntry, uses: Set<string>): boolean {
   return entry.kind === "tool_result" && !uses.has(entry.tool_use_id);
 }
 
-/** The entries of a chat: tool calls paired with their results, notices grouped per run on phones. */
-export function Transcript({ entries, runs, target }: { entries: LogEntry[]; runs: Record<string, RunSummary>; target: ChatTarget }) {
+/** The latest entries of a chat (the older ones behind "Load earlier"): tool calls paired with their results, notices grouped per run on phones. */
+export const Transcript = memo(function Transcript({
+  entries,
+  runs,
+  target,
+  focusSeq = null,
+}: {
+  entries: LogEntry[];
+  runs: Record<string, RunSummary>;
+  target: ChatTarget;
+  /** The `?msg=` message: shown even when it is older than the window. */
+  focusSeq?: number | null;
+}) {
+  countRender("Transcript");
   const mobile = useIsMobile();
+  const [limit, setLimit] = useState(CHAT_WINDOW);
   const { results, uses } = useMemo(() => {
     const results = new Map<string, ToolResult>();
     const uses = new Set<string>();
@@ -298,7 +325,22 @@ export function Transcript({ entries, runs, target }: { entries: LogEntry[]; run
     }
     return { results, uses };
   }, [entries]);
-  const items = mobile ? groupNotices(entries) : entries.map((entry): ChatItem => ({ type: "entry", entry }));
+  const start = windowStart(entries, limit, focusSeq);
+  const shown = useMemo(() => (start > 0 ? entries.slice(start) : entries), [entries, start]);
+  const items = useMemo(() => (mobile ? groupNotices(shown) : shown.map((entry): ChatItem => ({ type: "entry", entry }))), [mobile, shown]);
+
+  // "Load earlier" keeps what the user looks at where it is (unless the browser's scroll anchoring already did).
+  const anchor = useRef<{ el: Element; height: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const a = anchor.current;
+    anchor.current = null;
+    if (a && Math.abs(a.el.scrollTop - a.top) < 1) a.el.scrollTop = a.top + (a.el.scrollHeight - a.height);
+  }, [start]);
+  const loadEarlier = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const el = e.currentTarget.closest(".chat-scroll");
+    if (el) anchor.current = { el, height: el.scrollHeight, top: el.scrollTop };
+    setLimit(entries.length - start + CHAT_WINDOW_STEP);
+  };
 
   const renderEntry = (e: LogEntry) =>
     hasOrphan(e, uses) && e.kind === "tool_result" ? (
@@ -306,14 +348,30 @@ export function Transcript({ entries, runs, target }: { entries: LogEntry[]; run
         <Stamp ts={e.ts} /> {e.content}
       </div>
     ) : (
-      <Entry key={e.seq} entry={e} results={results} runs={runs} target={target} />
+      <Entry
+        key={e.seq}
+        entry={e}
+        result={e.kind === "tool_use" ? results.get(e.id) : undefined}
+        run={e.kind === "run_started" ? runs[e.run_id] : undefined}
+        chatId={target.id}
+        kind={target.kind}
+      />
     );
 
   return (
     <>
+      {start > 0 && (
+        <button className="btn small chat-load-earlier" onClick={loadEarlier}>
+          Load earlier ({start} more)
+        </button>
+      )}
       {items.map((it) =>
-        it.type === "group" ? <NoticeGroup key={`g${it.notices[0].seq}`} runId={it.runId} notices={it.notices} runs={runs} /> : renderEntry(it.entry),
+        it.type === "group" ? (
+          <NoticeGroup key={`g${it.notices[0].seq}`} runId={it.runId} notices={it.notices} run={runs[it.runId]} />
+        ) : (
+          renderEntry(it.entry)
+        ),
       )}
     </>
   );
-}
+});

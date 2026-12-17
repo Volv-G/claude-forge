@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { ProjectRefMenu } from "../ui/ProjectRefMenu";
 import { ProjectStateBadge } from "../ProjectStateBadge";
@@ -104,7 +104,7 @@ function CardMenu({ card, onError, onChanged }: { card: ProjectCardData; onError
 }
 
 /** One project: name, project-ref control, status line, state badge, runs, questions, last activity, spend, menu. */
-export function ProjectCard({
+export const ProjectCard = memo(function ProjectCard({
   card,
   now,
   onError,
@@ -181,7 +181,7 @@ export function ProjectCard({
       </div>
     </div>
   );
-}
+});
 
 /**
  * A responsive grid of project cards: the active ones, then the archived ones behind a toggle. The caller passes

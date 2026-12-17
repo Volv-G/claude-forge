@@ -275,7 +275,7 @@ export function ChatPanel({ target, chat, switcher, focusMsg = null }: { target:
             </div>
           )}
           <ChatPinsContext.Provider value={pins}>
-            <Transcript entries={chat.entries} runs={chat.runs} target={target} />
+            <Transcript key={target.id} entries={chat.entries} runs={chat.runs} target={target} focusSeq={focusMsg} />
           </ChatPinsContext.Provider>
           {status?.busy && (
             <div className="chat-working">

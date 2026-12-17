@@ -1861,3 +1861,8 @@ a.file-chip-name,
     display: none;
   }
 }
+
+.chat-load-earlier {
+  display: block;
+  margin: 8px auto;
+}
