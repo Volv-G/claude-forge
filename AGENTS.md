@@ -73,7 +73,7 @@ Never make a lower crate depend on a higher one.
 - `worker_types.rs` + `worker_types/*.md`: built-in types and their role texts (coder, reviewer, ...).
 - `prime_prompt.md`, `overseer_prompt.md`: system prompts for Prime and the overseer.
 - `process.rs`: spawning and killing child processes.
-- `speech/`: local speech-to-text for page dictation (docs/speech.md, docs/design/page-speech-local.md): `SpeechService` (queue, limits, status), settings, the model catalogue and checksummed download, WAV validation, the `whisper-cli` argv and output cleanup, and the runner (one child process per clip, audio on stdin only, never written to disk or logged). Imports only `util` and `process`; routes in `forge-server/src/speech_api.rs`.
+- `speech/`: local speech-to-text for page dictation (docs/speech.md, docs/design/page-speech-local.md): `SpeechService` (queue, limits, status), settings, the model catalogue and checksummed download, WAV validation, the `whisper-cli` argv and output cleanup, and the runner (one child process per clip, the audio only in a short-lived private temp file deleted when the run ends, never logged). Imports only `util` and `process`; routes in `forge-server/src/speech_api.rs`.
 - `screenshot/`: headless-browser captures (browser discovery and launch, a minimal WebSocket and DevTools client, the
   origin policy, the fixed in-page functions, the shot store); `app_setting.rs` (a leaf) and `app_instances.rs`: the
   project setting `app` and throwaway app instances (docs/screenshots.md).

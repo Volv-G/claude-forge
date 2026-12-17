@@ -1,5 +1,5 @@
-//! Runs the engine program once: audio on stdin, text from stdout, stderr kept in memory (at most
-//! 4 KB) only to pick a short known reason. Nothing is written to disk, and no output is echoed
+//! Runs the engine program once: optional bytes on stdin (none for whisper-cli, which reads a temp clip file),
+//! text from stdout, stderr kept in memory (at most 4 KB) only to pick a short known reason. No output is echoed
 //! into an error (docs/design/page-speech-local.md section 3).
 
 use crate::process::{self, KillGroup, Limits};

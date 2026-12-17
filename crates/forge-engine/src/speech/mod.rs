@@ -1,10 +1,10 @@
 //! Local speech-to-text for page dictation (docs/design/page-speech-local.md, docs/speech.md).
 //!
 //! The browser posts a short 16 kHz mono WAV; the service checks it, takes a turn in a one-at-a-time
-//! queue, and runs the engine (`whisper-cli`) as a child process: the audio goes in on stdin, the text
-//! comes out on stdout, and the process is gone when the clip is done. The audio is never written to
-//! disk, stored or logged; this module logs only the user, the clip length, the model, the time and
-//! the outcome.
+//! queue, and runs the engine (`whisper-cli`) as a child process: the audio is a short-lived private temp
+//! file (`tempclip`, deleted as soon as the run ends, swept at startup), the text comes out on stdout, and
+//! the process is gone when the clip is done. The audio is never kept or logged; this module logs only the
+//! user, the clip length, the model, the time and the outcome.
 //!
 //! Imports only `util` and `process`.
 
@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod download;
 pub mod runner;
 pub mod settings;
+pub mod tempclip;
 pub mod wav;
 pub mod whisper;
 
@@ -109,8 +110,10 @@ pub struct Transcript {
 
 /// Everything the engine needs for one clip.
 pub struct TranscribeJob {
-    /// The WAV, written to the engine's stdin and then dropped.
+    /// The WAV, written to a private temp file for the run and then dropped.
     pub wav: Vec<u8>,
+    /// Where the temp file goes (`<data>/speech/tmp`).
+    pub temp_dir: PathBuf,
     pub lang: String,
     pub model: &'static ModelInfo,
     pub model_path: PathBuf,
@@ -143,7 +146,19 @@ pub struct WhisperCli;
 impl Transcriber for WhisperCli {
     fn transcribe(&self, job: TranscribeJob) -> BoxFuture<'_, Result<String, SpeechError>> {
         Box::pin(async move {
-            let args = whisper::build_args(&job.model_path, job.threads, &job.lang, job.gpu);
+            let prompt = whisper::prompt_for(&job.lang, job.duration_ms);
+            // The clip is a private temp file for the length of this call; the guard deletes it on every
+            // path (success, error, timeout, cancel, panic).
+            let clip = tempclip::TempClip::create(&job.temp_dir, &job.wav)
+                .map_err(|_| SpeechError::Internal("could not prepare the clip".into()))?;
+            let args = whisper::build_args(
+                &job.model_path,
+                clip.path(),
+                job.threads,
+                &job.lang,
+                job.gpu,
+                prompt,
+            );
             // A GPU build reserves a lot of address space: the memory cap only applies to the CPU engine.
             let limits = Limits {
                 active_processes: Some(1),
@@ -153,12 +168,20 @@ impl Transcriber for WhisperCli {
             let spec = runner::RunSpec {
                 program: job.binary,
                 args,
-                stdin: job.wav,
+                stdin: Vec::new(),
                 timeout: engine_timeout(job.model, job.duration_ms),
                 limits,
             };
-            match runner::run(spec).await {
-                Ok(out) => Ok(whisper::clean_output(&out)),
+            let result = runner::run(spec).await;
+            drop(clip);
+            match result {
+                Ok(out) => {
+                    let text = whisper::clean_output(&out);
+                    match prompt {
+                        Some(p) if whisper::is_prompt_leak(&text, p) => Ok(String::new()),
+                        _ => Ok(text),
+                    }
+                }
                 Err(runner::RunError::Timeout) => Err(SpeechError::Timeout),
                 Err(e) => Err(SpeechError::Engine(e.to_string())),
             }
@@ -378,6 +401,8 @@ impl SpeechService {
         transcriber: Arc<dyn Transcriber>,
         fetch: Arc<dyn Fetch>,
     ) -> Arc<SpeechService> {
+        // Clip files a crash left behind.
+        tempclip::sweep(&dir.join("tmp"));
         Arc::new(SpeechService {
             settings: SettingsStore::open(&dir),
             dir,
@@ -399,6 +424,11 @@ impl SpeechService {
     /// Requests waiting for their turn (not the one running).
     pub fn queued(&self) -> usize {
         self.waiting.load(Ordering::SeqCst)
+    }
+
+    /// The folder of the short-lived clip files.
+    pub fn temp_dir(&self) -> PathBuf {
+        self.dir.join("tmp")
     }
 
     pub fn models_dir(&self) -> PathBuf {
@@ -648,6 +678,7 @@ impl SpeechService {
         let started = Instant::now();
         let job = TranscribeJob {
             wav: wav_bytes,
+            temp_dir: self.temp_dir(),
             lang,
             model,
             model_path,

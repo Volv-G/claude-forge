@@ -68,8 +68,11 @@ whisper.cpp in the binary folder. It can be unstable under load; the CPU is reco
   off first, then the clip is trimmed of silence, resampled to 16 kHz mono 16-bit and posted. An all-silent recording is
   not sent. Nothing goes to `localStorage`, IndexedDB or the Cache API.
 * **Server.** `POST /api/speech/transcribe` reads the body into memory (at most 4 MB, 0.3-120 s), checks the WAV and
-  writes it to the engine's **stdin**; nothing is written to disk, there is no temp file. The engine's argv never has an
-  output-file flag (a unit test checks it). The text comes back on stdout.
+  writes it to a **short-lived temp file** in `<data-dir>speech	mp` (random name, created exclusively with a DACL
+  for the service account, SYSTEM and Administrators only), which the engine reads with `-f <path>`. The file is
+  deleted as soon as the engine ends (success, error, timeout, cancel, panic: a drop guard) and leftovers of a crash
+  are swept at startup. (The engine gives no text for `-f -`, WAV on stdin: see *Measurements*.) The engine's argv
+  never has an output-file flag (a unit test checks it). The text comes back on stdout.
 * **Logs.** One line per clip: the user, the clip length, the model, the time and the outcome. Never the audio, never the
   text. Errors never echo the request body, and the engine's stderr is kept in memory (4 KB) only to pick a short
   known reason ("model file invalid", "engine crashed (exit 3)").
@@ -105,6 +108,34 @@ whisper.cpp in the binary folder. It can be unstable under load; the CPU is reco
 | "This browser can't record audio for local dictation." | no `getUserMedia` or AudioWorklet, or Forge isn't on HTTPS or localhost |
 | 504 "the speech engine timed out" | too few CPU cycles for the model: use `base-q5_1` or more threads |
 
+## Measurements (this host, 2026-12)
+
+`scripts/speech-bench.ps1` speaks three clips with Windows SAPI and runs the installed `whisper-cli` v1.9.2 with
+`large-v3-turbo-q5_0`, 4 threads, CPU (`-ng`), `-l en`. Wall time includes loading the model (about 8 s, which
+dominates). SAPI speech is clean, so it shows the wall time and that nothing breaks, not a real-voice accuracy gain.
+
+| Clip | stdin (old argv) | `-f file` | `-f file --prompt` |
+|---|---|---|---|
+| 1.8 s question | empty, 0.4 s | "Is it raining today?" 8.4 s | same, 8.5 s |
+| 11.5 s, 3 sentences | empty, 1.2 s | full, punctuated text, 9.0 s | identical text, 8.9 s |
+| 30 s, 7 sentences | empty, 2.9 s | full, punctuated text, 9.5 s | identical text, 9.6 s |
+
+Findings: **WAV on stdin gives no text** with v1.9.2 (it warns that `--output-file -` is used without an output
+format), which is why Forge now writes the temp file. Forge's real path (`WhisperCli`, ignored test
+`real_engine_returns_punctuated_text` in `crates/forge-engine/tests/it/speech.rs`) returns "Hello there. How are you
+doing today? I am fine, thanks, and you?" in 9.4 s and leaves the temp folder empty. The prompt costs no measurable
+time. It is sent only for English clips of 1.5 s or more (`prompt_for`); the output is dropped when it is just the
+prompt echoed back (`is_prompt_leak`). Other languages and `auto` get no prompt (an English prompt would bias them).
+
+Run the real-engine test with `cargo test -p forge-engine --test it real_engine -- --ignored --nocapture`.
+
+Interim words in a browser test ("test", "test blue", "test blue green") come from the **browser** engine
+(`SpeechRecognition` with `interimResults`, `usePageSpeech.ts`); the local engine never sends interim results, it
+returns one final text per clip.
+
+Ideas, not built: spoken commands ("comma", "new line"), a smaller model option for faster start, a long-lived
+`whisper-server` worker (removes the 8 s model load).
+
 ## Verification still open
 
 Done in tests (no model, no `whisper-cli`, no microphone): WAV validation, the argv, language mapping, output cleanup,
@@ -112,7 +143,5 @@ settings, the catalogue, the checksummed download with a fake fetcher, the runne
 stdout, failure without stderr, timeout, cancel kills the child), the queue and limits with a fake transcriber, the
 REST routes and the browser-side audio and session logic.
 
-Not done yet on the real machine: that the pinned `whisper-cli` reads the WAV from stdin (`-f -`) as assumed (the
-fallback in the design is sherpa-onnx or a small worker on whisper-rs), the measured latency for 2, 10 and 30 s clips with
-`base`, `small` and `turbo` on the CPU, and a manual run in Firefox and Chrome. Put the measured numbers into the table
-above when done.
+Checked on the real machine: the engine does not read the WAV from stdin (`-f -`), so the temp file is used; latency for
+`turbo` (see *Measurements*). Not done yet: latency for `base` and `small`, and a manual run in Firefox and Chrome.

@@ -1,7 +1,6 @@
 # Local speech-to-text for page dictation (phase 2)
 
-Status: approved and built. Not yet done on the host: the step 1 measurements (latency per model, the stdin check of the
-pinned `whisper-cli`) and a real-browser run; `docs/speech.md` says so where it matters. Builds on [page-speech.md](page-speech.md) (phase 1: the speech
+Status: approved and built. Step 1 measured on the host for `turbo` (stdin does not work: temp file; docs/speech.md); not yet: latency of the other models and a real-browser run; `docs/speech.md` says so where it matters. Builds on [page-speech.md](page-speech.md) (phase 1: the speech
 bridge with the browser engine). Nothing here changes the page API (`useSpeech()`, `<Dictate>`, `<Ask dictate>`):
 pages still get text only and don't know which engine ran.
 
@@ -61,7 +60,7 @@ and puts the measured numbers into `docs/speech.md`.
 | Isolation | separate process, no network code in the CLI | separate process, but a Python env with pip and HF downloads to pin off | separate process possible | separate process | in-process unless we add a worker binary |
 | Licence | MIT; Whisper weights MIT | MIT (CTranslate2 MIT) | Apache-2.0; model licences vary | Apache-2.0 | Unlicense (whisper-rs), MIT/Apache (candle) |
 
-**Recommendation: whisper.cpp's `whisper-cli`, one child process per clip, audio on stdin.**
+**Recommendation: whisper.cpp's `whisper-cli`, one child process per clip, the audio in a short-lived temp file (`-f <path>`).**
 
 - A single native program with no Python and no runtime to install; the same ggml model files would also work
   with whisper-rs if we ever bundle the engine into a Forge binary.
@@ -71,7 +70,7 @@ and puts the measured numbers into `docs/speech.md`.
   the fallback if whisper.cpp fails a step 1 check.
 - No Forge build change: whisper-rs would put CMake and clang into every Forge build (`AGENTS.md`: don't add
   dependencies lightly), and in-process inference could crash Forge. candle is too slow on CPU.
-- **One process per clip** instead of a long-lived worker: `whisper-cli` has no request loop on stdin, and
+- **One process per clip** instead of a long-lived worker: `whisper-cli` has no request loop, and
   `whisper-server` would listen on a loopback HTTP port that any local process could call. Per clip, the model
   loads in ~0.1-0.4 s (from the OS file cache after the first use) and is gone when the process exits. So it is
   lazily loaded and unloaded when idle by construction; there is no idle timer and no warm process to kill.
@@ -81,13 +80,13 @@ and puts the measured numbers into `docs/speech.md`.
   or Vulkan build of whisper.cpp). **Threads:** default 4, capped at 8 and at half the logical cores. The child runs
   at below-normal priority so agents and builds keep the machine.
 
-Assumption to check in step 1: the pinned `whisper-cli` reads WAV from stdin with `-f -`. If not, the fallback is
-sherpa-onnx's CLI (also stdin-capable) or a small worker binary on whisper-rs; the API below doesn't change.
+Assumption checked in step 1: the pinned `whisper-cli` does NOT give text for WAV on stdin with `-f -` (v1.9.2); it reads a file, so Forge writes a short-lived temp file. If this ever fails, the fallback is
+sherpa-onnx's CLI or a small worker binary on whisper-rs; the API below doesn't change.
 
 ## 2. Privacy and who gets dictation
 
 - **No audio leaves the machine.** It goes from the browser to the Forge server over the same connection as the
-  UI, into a child process on stdin, and the text comes back. The engine has no network code; see 4 for the
+  UI, into a temp file that a child process reads, and the text comes back. The engine has no network code; see 4 for the
   isolation.
 - **Opt-in per engine, per user, remembered.** Consent becomes `{browser?: true, local?: true}` under the same key
   (`forge.speech.consent.<user>`; the old `{browser: true}` still reads). The local text: "Dictation records your
@@ -111,8 +110,10 @@ sherpa-onnx's CLI (also stdin-capable) or a small worker binary on whisper-rs; t
 
 - **Browser:** samples live in `Float32Array` chunks in memory, are encoded to one WAV `ArrayBuffer`, posted, and
   dropped. No `MediaRecorder` blobs, no `localStorage`, IndexedDB or Cache API (a source test checks the module).
-- **Server:** the body is read into memory (`Bytes`, limit 4 MB + 1 KB), validated, written to the child's stdin
-  and dropped. No temp file, no folder (this replaces phase 1's sketch of a temp folder).
+- **Server:** the body is read into memory (`Bytes`, limit 4 MB + 1 KB), validated, written to a short-lived private
+  temp file (`<data>/speech/tmp`, random name, exclusive create, owner-only DACL) that the child reads with `-f <path>`,
+  and dropped. The file is deleted by a drop guard when the run ends (success, error, timeout, cancel, panic) and
+  leftovers are swept at startup. Reason: v1.9.2 gives no text for `-f -` (measured, see docs/speech.md).
 - **Logging:** one `tracing::info` line per clip with the user, clip length, model, elapsed time and outcome:
   never audio, never the text. Error paths don't echo the body; the child's stderr is kept in memory (at most
   4 KB) and only mapped to a short known reason ("model file invalid", "engine crashed (exit 3)"). Forge has no
@@ -124,8 +125,8 @@ sherpa-onnx's CLI (also stdin-capable) or a small worker binary on whisper-rs; t
 
 ## 4. The engine process
 
-- **Spawned per clip** through `process.rs` (never by image name): `whisper-cli -m <model> -f - -t <threads>
-  -l <lang|auto> -nt -np [-ng]`, stdin piped (the WAV), stdout piped (text), stderr piped (bounded).
+- **Spawned per clip** through `process.rs` (never by image name): `whisper-cli -m <model> -f <temp.wav> -t <threads>
+  -l <lang|auto> -nt -np [--prompt <text>] [-ng]` (the prompt only for English clips of 1.5 s or more), stdout piped (text), stderr piped (bounded).
 - **Job object limits** (new `process::spawn_limited(cmd, Limits)`, Windows; elsewhere plain `spawn`): kill on job
   close (already), `ActiveProcessLimit = 1` (the engine can't start other programs), a memory cap per model
   (1 GB for base/small, 3 GB for turbo), below-normal priority. Cancelling the request (client gone, timeout,
@@ -258,7 +259,7 @@ route gets a row in `crates/forge-server/tests/it/route_policy.rs`.
 
 | File | Change |
 |---|---|
-| `crates/forge-engine/src/speech/` (new) | `mod.rs`: `SpeechService` (settings, status, the semaphore and queue, per-user in-flight set, `RateLimiter`, `transcribe(user, wav, lang)`), with the `Transcriber` trait (`WhisperCli` and, for tests, `FakeTranscriber`). `settings.rs`: types, patch, validation, load/save. `catalog.rs`: models. `wav.rs`: pure WAV validation. `whisper.rs`: argv builder, language map, output cleanup. `runner.rs`: spawn with limits, stdin write, bounded stderr, timeout. `download.rs`: streaming download with hash behind a `Fetch` trait. |
+| `crates/forge-engine/src/speech/` (new) | `mod.rs`: `SpeechService` (settings, status, the semaphore and queue, per-user in-flight set, `RateLimiter`, `transcribe(user, wav, lang)`), with the `Transcriber` trait (`WhisperCli` and, for tests, `FakeTranscriber`). `settings.rs`: types, patch, validation, load/save. `catalog.rs`: models. `wav.rs`: pure WAV validation. `whisper.rs`: argv builder, language map, output cleanup. `tempclip.rs`: the private temp clip file with a drop guard and the startup sweep. `runner.rs`: spawn with limits, optional stdin bytes, bounded stderr, timeout. `download.rs`: streaming download with hash behind a `Fetch` trait. |
 | `crates/forge-engine/src/process.rs` | `spawn_limited(cmd, Limits {active_processes, memory_bytes, below_normal})`; `spawn` unchanged |
 | `crates/forge-engine/src/engine/mod.rs` | `Engine::speech()` (created lazily; nothing loads at start) |
 | `crates/forge-engine/tests/it/layering.rs` | `speech` imports only `types`, `util`, `process` |
@@ -291,7 +292,7 @@ No test downloads a model or needs `whisper-cli`, a microphone or the network.
     `.part` file and keeps no model.
 - **Integration** (`crates/forge-engine/tests/it/speech.rs`), with fake engine commands built from the platform
   shell (a `.cmd` script on Windows, `sh` elsewhere, in the test's own temp folder):
-  - success: stdin is read and stdout becomes the text;
+  - success: the clip file is read and stdout becomes the text; the file is gone afterwards;
   - non-zero exit → engine error without stderr in the message;
   - a hanging engine is killed at the timeout and its PID is gone;
   - a cancelled request kills the child;
@@ -333,7 +334,7 @@ No test downloads a model or needs `whisper-cli`, a microphone or the network.
 
 ## Build order (after approval, one commit each)
 
-1. Check whisper.cpp: stdin input, flags, and timings on the host. Pin the release version, its hash and the
+1. Check whisper.cpp: file input (stdin does not work), flags, and timings on the host. Pin the release version, its hash and the
    model hashes.
 2. `process::spawn_limited` with its tests.
 3. `speech/` in forge-engine (pure parts, runner, service, download) with its tests.

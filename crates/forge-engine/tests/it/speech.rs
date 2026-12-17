@@ -384,3 +384,82 @@ async fn models_download_through_the_fetcher_and_an_unknown_one_is_refused() {
     assert!(!svc.models_dir().join("ggml-base-q5_1.bin").exists());
     assert!(!svc.models_dir().join("ggml-base-q5_1.bin.part").exists());
 }
+
+// ---- the real engine (ignored: needs the installed whisper-cli and model; never downloads) ----
+
+/// Speak `text` with Windows SAPI into a 16 kHz mono 16-bit WAV in `dir`.
+#[cfg(windows)]
+fn speak(dir: &Path, name: &str, text: &str) -> Vec<u8> {
+    let out = dir.join(name);
+    let script = dir.join("speak.ps1");
+    std::fs::write(
+        &script,
+        "param($out,$text)\r\nAdd-Type -AssemblyName System.Speech\r\n$s = New-Object System.Speech.Synthesis.SpeechSynthesizer\r\n$f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)\r\n$s.SetOutputToWaveFile($out, $f)\r\n$s.Speak($text)\r\n$s.Dispose()\r\n",
+    )
+    .unwrap();
+    let st = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .arg(&out)
+        .arg(text)
+        .status()
+        .unwrap();
+    assert!(st.success(), "SAPI failed");
+    std::fs::read(&out).unwrap()
+}
+
+/// Forge's real transcriber (argv builder, temp file, runner, cleanup) on a spoken clip. Run with
+/// `cargo test -p forge-engine --test it real_engine -- --ignored --nocapture`. `FORGE_SPEECH_DIR` overrides
+/// `C:\ProgramData\ClaudeForge\data\speech` (read only: the temp clip goes to this test's own folder).
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "needs the installed whisper-cli and model"]
+async fn real_engine_returns_punctuated_text() {
+    use forge_engine::speech::{catalog, download, Transcriber, WhisperCli};
+    let speech = PathBuf::from(
+        std::env::var("FORGE_SPEECH_DIR")
+            .unwrap_or_else(|_| r"C:\ProgramData\ClaudeForge\data\speech".into()),
+    );
+    let model = catalog::find("large-v3-turbo-q5_0").unwrap();
+    let binary = speech.join("bin").join("whisper-cli.exe");
+    let model_path = download::model_path(&speech.join("models"), model);
+    assert!(
+        binary.is_file() && model_path.is_file(),
+        "engine not installed"
+    );
+    let root = Root::new();
+    let wav_bytes = speak(
+        &root.0,
+        "clip.wav",
+        "Hello there. How are you doing today? I am fine, thanks, and you?",
+    );
+    let info = wav::validate(&wav_bytes).unwrap();
+    let temp_dir = root.0.join("tmp");
+    let started = Instant::now();
+    let text = WhisperCli
+        .transcribe(forge_engine::speech::TranscribeJob {
+            wav: wav_bytes,
+            temp_dir: temp_dir.clone(),
+            lang: "en".into(),
+            model,
+            model_path,
+            binary,
+            threads: 4,
+            gpu: false,
+            duration_ms: info.duration_ms,
+        })
+        .await
+        .unwrap();
+    println!("{} ms: {text}", started.elapsed().as_millis());
+    let lower = text.to_lowercase();
+    assert!(
+        lower.contains("how are you") && lower.contains("fine"),
+        "got: {text:?}"
+    );
+    assert!(text.contains('?'), "no punctuation: {text:?}");
+    assert_eq!(
+        std::fs::read_dir(&temp_dir).unwrap().count(),
+        0,
+        "temp clip not deleted"
+    );
+}

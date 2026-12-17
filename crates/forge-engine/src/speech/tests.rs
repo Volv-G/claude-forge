@@ -131,26 +131,101 @@ fn model(name: &str) -> &'static ModelInfo {
     catalog::find(name).unwrap()
 }
 
+fn args(threads: usize, lang: &str, gpu: bool, prompt: Option<&str>) -> Vec<String> {
+    whisper::build_args(
+        std::path::Path::new("m.bin"),
+        std::path::Path::new("clip.wav"),
+        threads,
+        lang,
+        gpu,
+        prompt,
+    )
+}
+
 #[test]
-fn argv_reads_stdin_and_forces_the_cpu() {
-    let a = whisper::build_args(std::path::Path::new("m.bin"), 4, "auto", false);
+fn argv_reads_the_clip_file_and_forces_the_cpu() {
+    let a = args(4, "auto", false, None);
     let joined = a.join(" ");
-    assert!(joined.contains("-f -"), "{joined}");
+    assert!(joined.contains("-f clip.wav"), "{joined}");
+    assert!(!joined.contains("-f -"), "no stdin input: {joined}");
     assert!(a.contains(&"-ng".to_string()), "no GPU by default");
     assert!(joined.contains("-l auto"));
+    assert!(!a.contains(&"--prompt".to_string()), "no prompt given");
     assert!(
-        !whisper::build_args(std::path::Path::new("m.bin"), 4, "en", true)
-            .contains(&"-ng".to_string()),
+        !args(4, "en", true, None).contains(&"-ng".to_string()),
         "gpu on"
     );
 }
 
 #[test]
+fn argv_passes_the_prompt() {
+    let a = args(4, "en", false, Some("Hi. Yes?"));
+    let pos = a.iter().position(|x| x == "--prompt").unwrap();
+    assert_eq!(a[pos + 1], "Hi. Yes?");
+}
+
+#[test]
+fn prompt_only_for_english_clips_of_enough_length() {
+    assert!(whisper::prompt_for("en", 1_500).is_some());
+    assert!(whisper::prompt_for("en", 1_499).is_none(), "short clip");
+    assert!(
+        whisper::prompt_for("de", 10_000).is_none(),
+        "other language"
+    );
+    assert!(
+        whisper::prompt_for("auto", 10_000).is_none(),
+        "auto language"
+    );
+}
+
+#[test]
+fn prompt_leak_guard_drops_the_echoed_prompt_only() {
+    let p = whisper::PUNCTUATION_PROMPT;
+    assert!(whisper::is_prompt_leak(p, p));
+    assert!(whisper::is_prompt_leak(
+        "hello how are you i'm fine thanks",
+        p
+    ));
+    assert!(whisper::is_prompt_leak("Hello. How are you?", p));
+    assert!(
+        !whisper::is_prompt_leak("Hello.", p),
+        "a short real word stays"
+    );
+    assert!(!whisper::is_prompt_leak("", p));
+    assert!(!whisper::is_prompt_leak("Please send the report today.", p));
+}
+
+#[test]
+fn clip_file_is_deleted_on_drop_and_swept_at_startup() {
+    let tmp = Tmp::new();
+    let dir = tmp.0.join("tmp");
+    let clip = super::tempclip::TempClip::create(&dir, b"RIFFdata").unwrap();
+    let path = clip.path().to_path_buf();
+    assert_eq!(std::fs::read(&path).unwrap(), b"RIFFdata");
+    drop(clip);
+    assert!(!path.exists(), "deleted on drop");
+
+    // Two clips have different random names.
+    let a = super::tempclip::TempClip::create(&dir, b"a").unwrap();
+    let b = super::tempclip::TempClip::create(&dir, b"b").unwrap();
+    assert_ne!(a.path(), b.path());
+    // Leftovers of a crashed run: forget the guards, then sweep. Other files stay.
+    let (pa, pb) = (a.path().to_path_buf(), b.path().to_path_buf());
+    std::mem::forget(a);
+    std::mem::forget(b);
+    std::fs::write(dir.join("keep.txt"), b"x").unwrap();
+    assert_eq!(super::tempclip::sweep(&dir), 2);
+    assert!(!pa.exists() && !pb.exists());
+    assert!(dir.join("keep.txt").exists());
+    assert_eq!(super::tempclip::sweep(&tmp.0.join("missing")), 0);
+}
+
+#[test]
 fn argv_clamps_threads_and_never_has_an_output_file_flag() {
-    let a = whisper::build_args(std::path::Path::new("m.bin"), 64, "en", false);
+    let a = args(64, "en", false, None);
     let pos = a.iter().position(|x| x == "-t").unwrap();
     assert_eq!(a[pos + 1], "8");
-    let a = whisper::build_args(std::path::Path::new("m.bin"), 0, "en", false);
+    let a = args(0, "en", false, None);
     assert_eq!(a[a.iter().position(|x| x == "-t").unwrap() + 1], "1");
     for arg in &a {
         assert!(
