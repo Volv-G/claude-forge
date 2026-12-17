@@ -261,8 +261,10 @@ it, and **every folder above it** (a target that contains a forbidden path is fo
   the forge account's own profile (it has access already);
 - `%WINDIR%`, `Program Files`, `Program Files (x86)`, `ProgramData` (covers `ClaudeForge\app`, `staging`, `data` in the
   default layout), the Forge data and app folders wherever they are, `$Recycle.Bin`, `System Volume Information`;
-- the user's `AppData` (browser profiles and cookies, including Forge's own session cookie; credential stores; the
-  Startup folder; the helper's store and install folder);
+- the user's `AppData` by default (browser profiles and cookies, including Forge's own session cookie; credential stores; the
+  Startup folder; the helper's store and install folder). Only a folder below an area (`AppDataocal<x>`) can be an
+  exception, never a secret one: [appdata-exceptions.md](appdata-exceptions.md). a file target with several hard links is
+  refused for every grant;
 - `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.config\gh`, `.git-credentials`, `.claude.json` (Claude Code's MCP servers, their environment and
   tokens);
 - **`.claude`**, except that `.claude\projects\<folder>\...` may be **read** (and `.claude\projects` itself, read,

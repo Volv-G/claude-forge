@@ -53,6 +53,7 @@ fn reference() -> Reference {
         ],
         forge_dirs: vec![p(r"D:\ForgeData")],
         forge_profile: Some(p(r"C:\Users\forge")),
+        appdata_allow: vec![],
     }
 }
 
@@ -459,6 +460,53 @@ fn helper_reports_drive_the_lifecycle() {
         fx.store.report(&forbidden),
         Err(GrantError::Invalid(_))
     ));
+}
+
+#[test]
+fn appdata_exceptions_reach_the_helper_and_refused_paths_are_denied_here() {
+    let fx = Fx::new("appdata");
+    let tool = r"C:\Users\alice\AppData\Local\ExampleToolchain";
+    let g = created(ask(&fx.store, prime(), Mode::Read, tool));
+    assert_eq!(g.request.risk, Risk::Elevated);
+    let w = created(ask(&fx.store, prime(), Mode::Write, tool));
+    assert_eq!(w.request.risk, Risk::Dangerous);
+    for (mode, path) in [
+        (Mode::Read, r"C:\Users\alice\AppData"),
+        (Mode::Read, r"C:\Users\alice\AppData\Local"),
+        (Mode::Read, r"C:\Users\alice\AppData\Local\Google\Chrome"),
+        (Mode::Read, r"C:\Users\alice\AppData\Local\Microsoft"),
+        (Mode::Write, r"C:\Users\alice\AppData\Roaming\Microsoft\Word\STARTUP"),
+        (Mode::Read, r"C:\Users\alice\APPDAT~1\Local\Google\Chrome"),
+    ] {
+        auto_denied(ask(&fx.store, prime(), mode, path));
+    }
+}
+
+#[test]
+fn an_approved_report_for_a_refused_resolved_path_is_rejected() {
+    let fx = Fx::new("appdata-report");
+    let g = created(ask(
+        &fx.store,
+        prime(),
+        Mode::Read,
+        r"C:\Users\alice\AppData\Local\ExampleToolchain",
+    ));
+    let mut r = HelperReport {
+        id: g.id().into(),
+        digest: g.request.digest(),
+        outcome: ReportOutcome::Approved,
+        resolved_path: Some(r"C:\Users\alice\AppData\Local\Google\Chrome".into()),
+        duration_s: None,
+        risk: Some(Risk::Elevated),
+        detail: None,
+        trigger: None,
+    };
+    match fx.store.report(&r) {
+        Err(GrantError::Invalid(m)) => assert!(m.contains("never grantable"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    r.resolved_path = Some(r"C:\Users\alice\AppData\Local\ExampleToolchain".into());
+    fx.store.report(&r).unwrap();
 }
 
 #[test]

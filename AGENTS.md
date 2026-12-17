@@ -23,7 +23,7 @@ don't rename them, and never write "instance" in user- or agent-facing text.
 `forge-pipeline` <- `forge-engine` <- `forge-server` <- `forge-app`, plus `ui/` and `extensions/vscode/`. `forge-grants` (pure) <- `forge-engine` and <- `forge-grant-helper` (the desktop helper: depends on `forge-grants` only, never on Forge).
 
 - `crates/forge-pipeline`: the pipeline language (spec, graph, expressions, templates, validation, wire/view types). Pure: no I/O.
-- `crates/forge-grants`: access grants (docs/design/access-grants.md): request types, digest, path policy and risk levels, limits, the
+- `crates/forge-grants`: access grants (docs/design/access-grants.md): request types, digest, path policy and risk levels (the AppData exception rules in `appdata.rs`), limits, the
   helper channel MAC. Pure: no I/O, no clock reads; shared by Forge and the desktop grant helper, so it depends on nothing of Forge.
 - `crates/forge-grant-helper`: the desktop grant helper (a client that runs as the interactive user: polls Forge, shows the approval dialog,
   applies and removes ACEs, cleans up what the forge account created). Library (`src/`: platform-independent logic behind traits `Security`,

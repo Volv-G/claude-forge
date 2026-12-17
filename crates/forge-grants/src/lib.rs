@@ -4,6 +4,7 @@
 //! - [`path`]: lexical parsing of absolute Windows drive paths (stage 1 of 6.2);
 //! - [`policy`]: classification of a path for a mode (Forbidden / Dangerous / Elevated / Normal), with the reference
 //!   folders as input so it is testable on every platform;
+//! - [`appdata`]: the AppData exception rules (secret and no-write folder lists, broad roots), shared by both sides;
 //! - [`limits`]: durations, caps and clamping;
 //! - [`pairing`]: the pairing-code flow (commit, sealed key, proof);
 //! - [`channel`]: the HMAC of the helper↔Forge channel, nonce and clock checks;
@@ -11,6 +12,7 @@
 //!
 //! Pure: no I/O, no clock reads (callers pass `now`), no randomness.
 
+pub mod appdata;
 pub mod channel;
 pub mod limits;
 pub mod pairing;

@@ -4,7 +4,8 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use forge_grant_helper::audit::{Audit, MemAudit};
 use forge_grant_helper::clock::ManualClock;
 use forge_grant_helper::config::Config;
-use forge_grant_helper::dialog::{Decision, Notice, Prompt, TrayStatus, Ui};
+use forge_grant_helper::appdata_allow::MemAllowList;
+use forge_grant_helper::dialog::{AppDataChoice, Decision, Notice, Prompt, TrayStatus, Ui};
 use forge_grant_helper::engine::{Deps, Helper};
 use forge_grant_helper::fake::FakeSecurity;
 use forge_grant_helper::link::{ForgeLink, LinkError, Pending, Report, RevokeAsk};
@@ -35,6 +36,12 @@ pub struct FakeUi {
     pub quarantine_ok: Mutex<bool>,
     pub notices: Mutex<Vec<Notice>>,
     pub last_status: Mutex<Option<TrayStatus>>,
+    /// Answers of the AppData exception step, popped in order (`Cancel` when none is left).
+    pub appdata_choices: Mutex<VecDeque<AppDataChoice>>,
+    pub appdata_calls: Mutex<usize>,
+    /// The answer of the AppData write confirmation.
+    pub appdata_write_ok: Mutex<bool>,
+    pub appdata_write_calls: Mutex<usize>,
 }
 
 impl FakeUi {
@@ -71,6 +78,20 @@ impl Ui for FakeUi {
                 reason: "the user name or password is wrong".into(),
             })
         }
+    }
+
+    fn confirm_appdata(&self, _p: &Prompt) -> AppDataChoice {
+        *self.appdata_calls.lock().unwrap() += 1;
+        self.appdata_choices
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(AppDataChoice::Cancel)
+    }
+
+    fn confirm_appdata_write(&self, _p: &Prompt) -> bool {
+        *self.appdata_write_calls.lock().unwrap() += 1;
+        *self.appdata_write_ok.lock().unwrap()
     }
 
     fn confirm_delete(&self, _id: &str, items: &[String]) -> bool {
@@ -198,6 +219,7 @@ pub struct Rig {
     pub forge: Arc<FakeForge>,
     pub clock: Arc<ManualClock>,
     pub audit: Arc<MemAudit>,
+    pub allow: Arc<MemAllowList>,
 }
 
 pub fn config() -> Config {
@@ -235,6 +257,8 @@ pub fn rig_on(cfg: Config, store: Store, audit: Arc<MemAudit>, sec: Arc<FakeSecu
         audit: audit.clone() as Arc<dyn Audit>,
         store,
     }));
+    let allow = Arc::new(MemAllowList::default());
+    helper.set_allow_list(allow.clone());
     Rig {
         helper,
         sec,
@@ -242,6 +266,7 @@ pub fn rig_on(cfg: Config, store: Store, audit: Arc<MemAudit>, sec: Arc<FakeSecu
         forge,
         clock,
         audit,
+        allow,
     }
 }
 

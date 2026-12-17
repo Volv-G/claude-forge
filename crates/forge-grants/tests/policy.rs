@@ -20,6 +20,7 @@ fn base(user: Option<UserFolders>) -> Reference {
         ],
         forge_dirs: vec![p(r"D:\ForgeData\data"), p(r"D:\ForgeData\app")],
         forge_profile: Some(p(r"C:\Users\forge")),
+        appdata_allow: vec![],
     }
 }
 

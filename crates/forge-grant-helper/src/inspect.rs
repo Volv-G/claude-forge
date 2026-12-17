@@ -23,6 +23,7 @@ pub fn reference(cfg: &Config, base: &RefBase) -> Reference {
             .forge_profile
             .as_deref()
             .and_then(|p| WinPath::parse(p).ok()),
+        appdata_allow: vec![],
     }
 }
 
@@ -34,6 +35,8 @@ pub struct Inspected {
     pub canonical: WinPath,
     pub facts: TargetFacts,
     pub class: Classification,
+    /// Links (junctions, symlinks) inside the target that the scan counted and does not follow.
+    pub links: u64,
 }
 
 impl Inspected {
@@ -58,6 +61,17 @@ pub fn inspect_request(
     // Stage 1 again on the canonical path.
     let canonical = WinPath::parse(&resolved.canonical)
         .map_err(|e| format!("the resolved path {}: {e}", resolved.canonical))?;
+    // A file with several hard links is refused for every grant: the canonical name is only the name it was opened
+    // by, so a hard link to a secret file would classify by its harmless name, and the ACE lands on the shared
+    // security descriptor.
+    if !resolved.is_dir {
+        let info = sec
+            .inspect(&resolved.canonical)
+            .map_err(|e| e.to_string())?;
+        if info.hard_links > 1 {
+            return Err("this file has several hard links; ask for its folder instead".to_string());
+        }
+    }
     let mut facts = TargetFacts {
         resolved_elsewhere: !canonical.same(&requested),
         is_dir: Some(resolved.is_dir),
@@ -72,8 +86,10 @@ pub fn inspect_request(
             canonical,
             facts,
             class: first,
+            links: 0,
         });
     }
+    let mut links = 0;
     if resolved.is_dir {
         let s = tree::scan(
             sec,
@@ -84,6 +100,7 @@ pub fn inspect_request(
         facts.entries = Some(s.entries);
         facts.has_git = s.has_git;
         facts.has_scripts = s.has_scripts;
+        links = s.links;
     }
     let class = classify(&canonical, mode, refs, &facts);
     Ok(Inspected {
@@ -92,5 +109,6 @@ pub fn inspect_request(
         canonical,
         facts,
         class,
+        links,
     })
 }

@@ -515,3 +515,50 @@ fn a_decryptable_key_of_an_earlier_install_is_kept() {
     .unwrap();
     assert!(out.paired && out.warnings.is_empty());
 }
+
+#[test]
+fn reinstall_and_configured_keep_the_appdata_allow_list() {
+    let e = env("allow");
+    let reg = FakeRunEntry::default();
+    do_install(
+        &e,
+        &InstallArgs::default(),
+        &Plat::user(),
+        &reg,
+        Some(KEY),
+        &mut no_prompt,
+    )
+    .unwrap();
+    let paths = Paths::new(e.layout.helper_dir());
+    let text = r#"{"paths": ["C:\\Users\\alice\\AppData\\Local\\ExampleToolchain"]}"#;
+    std::fs::write(paths.appdata_allow(), text).unwrap();
+    do_install(
+        &e,
+        &InstallArgs::default(),
+        &Plat::user(),
+        &reg,
+        None,
+        &mut no_prompt,
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(paths.appdata_allow()).unwrap(),
+        text
+    );
+    // `init` goes through `Config::configured`, which only replaces connection fields.
+    let existing = Config::load(&paths.config()).unwrap();
+    let kept = Config::configured(
+        Some(existing.clone()),
+        "http://127.0.0.1:7391",
+        USER_SID,
+        vec![],
+        None,
+    )
+    .unwrap();
+    assert_eq!(kept.limits, existing.limits);
+    assert_eq!(kept.forge_dirs, existing.forge_dirs);
+    assert_eq!(
+        std::fs::read_to_string(paths.appdata_allow()).unwrap(),
+        text
+    );
+}

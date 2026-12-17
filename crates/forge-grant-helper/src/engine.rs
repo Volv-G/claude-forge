@@ -5,19 +5,22 @@
 //! every 30 s and on resume from sleep; the dialog worker calls [`Helper::dialog_step`] (the only caller that blocks on
 //! the user), so an open dialog never delays an expiry or a poll.
 
+use crate::appdata_allow::{AllowList, MemAllowList};
 use crate::audit::Audit;
 use crate::cleanup::{self, CleanupReport, CleanupUi};
 use crate::clock::Clock;
 use crate::config::Config;
-use crate::dialog::{build_prompt, ActiveView, Decision, Notice, TrayStatus, Ui, UiCleanup};
+use crate::dialog::{
+    build_prompt, ActiveView, AppDataChoice, Decision, Notice, TrayStatus, Ui, UiCleanup,
+};
 use crate::inspect::{inspect_request, reference};
 use crate::link::{ForgeLink, LinkError, Outcome, Pending, Report};
 use crate::reauth::Reauth;
 use crate::security::{Desired, Kind, SecError, Security};
 use crate::store::{Cleanup, State, Store, StoredGrant};
-use crate::tree::{self, PassReport};
+use crate::tree::{self, ApplyOpts, PassReport};
 use chrono::{DateTime, Duration, Utc};
-use forge_grants::{GrantRequest, GrantScope, Mode, Reference, Risk};
+use forge_grants::{GrantRequest, GrantScope, Mode, Reference, Risk, WinPath};
 use serde_json::json;
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
@@ -52,6 +55,8 @@ pub struct Deps {
 #[derive(Default)]
 struct Runtime {
     refs: Option<(Reference, DateTime<Utc>)>,
+    /// Allow-list problems already audited (once per entry and run).
+    allow_noted: HashSet<String>,
     last_ok: Option<DateTime<Utc>>,
     outage_handled: bool,
     bad_mac_noted: bool,
@@ -93,6 +98,8 @@ pub struct Helper {
     wake: (Mutex<bool>, Condvar),
     /// Starts the pairing-code flow, given the reason for its dialog; must not block.
     repair: Mutex<Option<Arc<dyn Fn(String) + Send + Sync>>>,
+    /// The AppData allow-list (read from disk for every classification).
+    allow: Mutex<Arc<dyn AllowList>>,
 }
 
 /// What happened to a request.
@@ -123,7 +130,13 @@ impl Helper {
             dialog: Mutex::new(()),
             wake: (Mutex::new(false), Condvar::new()),
             repair: Mutex::new(None),
+            allow: Mutex::new(Arc::new(MemAllowList::default())),
         }
+    }
+
+    /// Use this AppData allow-list (default: an empty one, so every AppData folder needs the exception step).
+    pub fn set_allow_list(&self, l: Arc<dyn AllowList>) {
+        *self.allow.lock().unwrap() = l;
     }
 
     /// The action for a key that Forge rejects (a `stale_key` answer, or persistent bad MACs): it marks the helper
@@ -234,6 +247,37 @@ impl Helper {
         let base = self.sec.reference_base().map_err(|e| e.to_string())?;
         let r = reference(&self.cfg, &base);
         self.rt(|rt| rt.refs = Some((r.clone(), now)));
+        Ok(r)
+    }
+
+    /// The reference with the AppData allow-list read from disk right now (never cached: an `appdata-allow remove`
+    /// counts from the next request on).
+    fn reference_fresh(&self) -> Result<Reference, String> {
+        let mut r = self.reference()?;
+        let allow = self.allow.lock().unwrap().clone();
+        let Some(user) = r.user.clone() else {
+            return Ok(r);
+        };
+        match allow.load() {
+            Ok(raw) => {
+                let (ok, bad) = forge_grants::appdata::allow_list(&raw, &user);
+                for (entry, why) in bad {
+                    if self.rt(|rt| rt.allow_noted.insert(entry.clone())) {
+                        self.audit.record(
+                            "appdata_allow_invalid",
+                            json!({"entry": entry, "reason": why}),
+                        );
+                    }
+                }
+                r.appdata_allow = ok;
+            }
+            Err(e) => {
+                if self.rt(|rt| rt.allow_noted.insert("<load>".into())) {
+                    self.audit
+                        .record("appdata_allow_error", json!({"error": e}));
+                }
+            }
+        }
         Ok(r)
     }
 
@@ -548,7 +592,7 @@ impl Helper {
         if !req.scope.allowed_for(req.requester.kind) {
             return self.deny_auto(req, "this requester may only ask for timed grants", None);
         }
-        let refs = match self.reference() {
+        let refs = match self.reference_fresh() {
             Ok(r) => r,
             Err(e) => {
                 return self.fail_request(req, &format!("can't read the user's folders: {e}"))
@@ -657,6 +701,10 @@ impl Helper {
                 } else {
                     GrantScope::Timed
                 };
+                let appdata_choice = match self.appdata_steps(req, &prompt, &digest, &resolved) {
+                    Ok(c) => c,
+                    Err(()) => return Considered::Later,
+                };
                 let mut reauth = false;
                 if prompt.needs_reauth {
                     let outcome = self.ui.reauth(&prompt);
@@ -725,6 +773,7 @@ impl Helper {
                     duration_s,
                     reauthenticated: reauth,
                     decided_at: self.now(),
+                    appdata: prompt.appdata.is_some(),
                     applied_at: None,
                     expires_at: None,
                     state: State::Decided,
@@ -739,6 +788,7 @@ impl Helper {
                         "id": req.id, "digest": digest, "decision": "approve", "path": resolved,
                         "requested_path": req.access.path(), "mode": req.access.mode(), "duration_s": duration_s,
                         "scope": scope, "risk": insp.risk(), "reauthenticated": reauth,
+                        "appdata": prompt.appdata.is_some(), "appdata_choice": appdata_choice,
                     }),
                 ) {
                     return self.fail_request(req, &format!("not applied: {e}"));
@@ -748,6 +798,84 @@ impl Helper {
                 Considered::Approved(req.id.clone())
             }
         }
+    }
+
+    /// The extra AppData steps after "Approve": the exception step (not on the allow-list), then the write
+    /// confirmation (every write). `Err` = cancelled: the request stays pending. `Ok` is the choice for the audit.
+    fn appdata_steps(
+        &self,
+        req: &GrantRequest,
+        prompt: &crate::dialog::Prompt,
+        digest: &str,
+        resolved: &str,
+    ) -> Result<Option<&'static str>, ()> {
+        let Some(a) = prompt.appdata else {
+            return Ok(None);
+        };
+        let cancel = |why: &str| {
+            self.audit.record(
+                "decision",
+                json!({"id": req.id, "digest": digest, "decision": "appdata_cancelled", "step": why}),
+            );
+            self.ui.notify(&Notice {
+                text: format!("{}: cancelled; nothing was approved.", req.id),
+                grant: None,
+            });
+            self.rt(|r| r.later.push(req.clone()));
+        };
+        let mut choice = "listed";
+        if !a.allow_listed {
+            match self.ui.confirm_appdata(prompt) {
+                AppDataChoice::Cancel => {
+                    cancel("exception");
+                    return Err(());
+                }
+                AppDataChoice::Once => choice = "once",
+                AppDataChoice::Remember => {
+                    choice = "once";
+                    if prompt.mode == Mode::Read && a.is_dir {
+                        if let Ok(p) = WinPath::parse(resolved) {
+                            let allow = self.allow.lock().unwrap().clone();
+                            match allow.add(&p) {
+                                Ok(()) => {
+                                    choice = "remember";
+                                    self.audit.record(
+                                        "appdata_allow_add",
+                                        json!({"path": resolved, "via": "dialog"}),
+                                    );
+                                }
+                                Err(e) => self
+                                    .audit
+                                    .record("appdata_allow_error", json!({"error": e})),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if prompt.mode == Mode::Write && !self.ui.confirm_appdata_write(prompt) {
+            cancel("write");
+            return Err(());
+        }
+        Ok(Some(choice))
+    }
+
+    /// Classify an AppData grant's target again (apply time, start): the same object at the same canonical path,
+    /// still not refused, with a freshly read allow-list.
+    fn recheck_appdata(&self, g: &StoredGrant) -> Result<(), String> {
+        let refs = self.reference_fresh()?;
+        let insp = inspect_request(self.sec.as_ref(), &refs, &g.request)?;
+        if insp.risk() == Risk::Forbidden {
+            return Err(insp.class.reason().to_string());
+        }
+        let was = WinPath::parse(&g.path).map_err(|e| e.to_string())?;
+        if !insp.canonical.same(&was) {
+            return Err(format!("the path now resolves to {}", insp.canonical));
+        }
+        if insp.resolved.id != g.root_id {
+            return Err("the folder was replaced".into());
+        }
+        Ok(())
     }
 
     fn fail_request(&self, req: &GrantRequest, why: &str) -> Considered {
@@ -841,6 +969,21 @@ impl Helper {
         if g.state != State::Approved {
             return;
         }
+        if g.appdata {
+            if let Err(e) = self.recheck_appdata(&g) {
+                self.end_grant(id);
+                let _ = self.reconcile_path(&g.path);
+                self.audit.record(
+                    "appdata_recheck_failed",
+                    json!({"id": id, "path": g.path, "reason": e}),
+                );
+                self.send(
+                    Report::new(id, &g.digest, Outcome::Failed)
+                        .detail(format!("the AppData folder changed after approval: {e}")),
+                );
+                return;
+            }
+        }
         match self.reconcile_path(&g.path) {
             Ok(rep) => {
                 let now = self.now();
@@ -883,24 +1026,29 @@ impl Helper {
     /// path, or nothing. Idempotent; the same call after every decision, revocation, expiry and at start (7.3).
     pub fn reconcile_path(&self, path: &str) -> Result<PassReport, SecError> {
         let _g = self.acl.lock().unwrap();
-        let (write, root_id, any) = self.read_store(|s| {
+        let (write, root_id, any, appdata) = self.read_store(|s| {
             let mut write = false;
+            let mut appdata = false;
             let mut any = false;
             let mut id = String::new();
             for g in s.active_on(path) {
                 any = true;
                 write |= g.mode == Mode::Write;
+                appdata |= g.appdata;
                 id = g.root_id.clone();
             }
-            (write, id, any)
+            (write, id, any, appdata)
         });
         if any {
-            tree::apply(
+            tree::apply_with(
                 self.sec.as_ref(),
                 path,
                 &root_id,
                 &self.cfg.grantee_sid,
                 Desired { write },
+                ApplyOpts {
+                    skip_hard_linked: appdata,
+                },
             )
         } else {
             tree::remove(self.sec.as_ref(), path, &self.cfg.grantee_sid)
@@ -931,6 +1079,24 @@ impl Helper {
         });
         for id in approved {
             self.apply_grant(&id);
+        }
+        // AppData grants are classified again before anything is re-applied.
+        let appdata_grants: Vec<StoredGrant> = self.read_store(|s| {
+            s.data
+                .grants
+                .iter()
+                .filter(|g| g.appdata && g.state == State::Applied)
+                .cloned()
+                .collect()
+        });
+        for g in appdata_grants {
+            if let Err(e) = self.recheck_appdata(&g) {
+                self.audit.record(
+                    "appdata_recheck_failed",
+                    json!({"id": g.id, "path": g.path, "reason": e}),
+                );
+                self.revoke(&g.id, "appdata_recheck_failed");
+            }
         }
         // Expired grants go first; live ones are re-applied below (repairs missing or extra ACEs).
         self.tick();

@@ -9,7 +9,7 @@
 //! finished in the time Windows gives is repaired by `Helper::start` at the next logon and by the optional boot task.
 
 use super::{consent, dialog, reauth, wide};
-use crate::dialog::{Decision, Notice, Prompt, TrayStatus, Ui};
+use crate::dialog::{AppDataChoice, Decision, Notice, Prompt, TrayStatus, Ui};
 use crate::engine::Helper;
 use crate::keyerr::PairState;
 use crate::reauth::Reauth;
@@ -185,6 +185,39 @@ impl Ui for WinUi {
         };
         *self.trace.lock().unwrap() = trace;
         result
+    }
+
+    fn confirm_appdata(&self, p: &Prompt) -> AppDataChoice {
+        let text = format!(
+            "AppData exception\n\nThis folder is inside your AppData, which is normally never shared:\n\n{}\n\nReason given: \"{}\"\n\nAllow it this time?",
+            p.path, p.reason
+        );
+        if !dialog::confirm("Claude Forge grant helper: AppData exception", &text) {
+            return AppDataChoice::Cancel;
+        }
+        let can_remember = p.mode == forge_grants::Mode::Read && p.appdata.is_some_and(|a| a.is_dir);
+        if can_remember
+            && dialog::confirm(
+                "Claude Forge grant helper: AppData exception",
+                &format!(
+                    "Also remember this folder (read access)?\n\n{}\n\nLater requests for exactly this folder then skip this step. Every grant still ends after at most 24 hours. Remove it with: forge-grant-helper appdata-allow remove <path>",
+                    p.path
+                ),
+            )
+        {
+            return AppDataChoice::Remember;
+        }
+        AppDataChoice::Once
+    }
+
+    fn confirm_appdata_write(&self, p: &Prompt) -> bool {
+        dialog::confirm(
+            "Claude Forge grant helper: AppData write",
+            &format!(
+                "Allow WRITING in {}?\n\nPrograms may load code from AppData folders. Choose No unless you expect changes there.",
+                p.path
+            ),
+        )
     }
 
     fn confirm_delete(&self, grant_id: &str, items: &[String]) -> bool {

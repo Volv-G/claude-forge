@@ -38,6 +38,28 @@ pub struct Prompt {
     pub run_only_s: u32,
     pub needs_reauth: bool,
     pub exposure: String,
+    /// Set for an AppData exception (the path is inside the user's AppData).
+    pub appdata: Option<AppDataPrompt>,
+}
+
+/// What the dialog and the extra steps need to know about an AppData exception.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppDataPrompt {
+    /// The exact folder is on the user's allow-list.
+    pub allow_listed: bool,
+    /// Links inside that the grant does not follow.
+    pub links: u64,
+    /// The target is a folder (only a folder can be remembered).
+    pub is_dir: bool,
+}
+
+/// The answer of the AppData exception step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppDataChoice {
+    Cancel,
+    Once,
+    /// Allow now and put the folder on the allow-list.
+    Remember,
 }
 
 pub const EXPOSURE: &str =
@@ -96,6 +118,14 @@ pub trait Ui: Send + Sync {
     /// The outcome of every method tried by the last `reauth` (availability checks included), for the audit.
     fn take_reauth_trace(&self) -> Vec<serde_json::Value> {
         vec![]
+    }
+    /// The extra step for an AppData folder that is not on the allow-list. Fails closed by default.
+    fn confirm_appdata(&self, _p: &Prompt) -> AppDataChoice {
+        AppDataChoice::Cancel
+    }
+    /// The extra confirmation for every AppData write. Fails closed by default.
+    fn confirm_appdata_write(&self, _p: &Prompt) -> bool {
+        false
     }
     fn confirm_delete(&self, grant_id: &str, items: &[String]) -> bool;
     fn offer_quarantine(&self, grant_id: &str, path: &str) -> bool;
@@ -157,6 +187,19 @@ pub fn build_prompt(req: &GrantRequest, insp: &Inspected, limits: &Limits) -> Pr
             "The path resolves elsewhere. Requested: {requested}"
         ));
     }
+    let appdata = insp.class.appdata.map(|m| AppDataPrompt {
+        allow_listed: m.allow_listed,
+        links: insp.links,
+        is_dir: insp.resolved.is_dir,
+    });
+    if let Some(a) = &appdata {
+        warnings.push(format!(
+            "This folder is inside your AppData, which is normally never shared. Exact path: {canonical}."
+        ));
+        if a.links > 0 {
+            warnings.push(format!("{} links inside are not followed.", a.links));
+        }
+    }
     let scope_line = (risk >= Risk::Dangerous).then(|| {
         let what = insp
             .class
@@ -181,7 +224,15 @@ pub fn build_prompt(req: &GrantRequest, insp: &Inspected, limits: &Limits) -> Pr
         id: req.id.clone(),
         risk,
         mode,
-        title: format!("Claude Forge wants {verb} access  [{}]", badge(risk)),
+        title: format!(
+            "Claude Forge wants {verb} access  [{}]{}",
+            badge(risk),
+            if appdata.is_some() {
+                "  AppData exception"
+            } else {
+                ""
+            }
+        ),
         non_ascii: non_ascii(&canonical),
         name: insp.canonical.file_name().unwrap_or("").to_string(),
         path: canonical,
@@ -206,6 +257,7 @@ pub fn build_prompt(req: &GrantRequest, insp: &Inspected, limits: &Limits) -> Pr
         run_only_s: limits.max_for(risk, GrantScope::Run),
         needs_reauth: risk == Risk::Dangerous,
         exposure: EXPOSURE.to_string(),
+        appdata,
     }
 }
 

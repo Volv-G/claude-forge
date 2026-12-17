@@ -278,4 +278,9 @@ impl Paths {
     pub fn audit(&self) -> PathBuf {
         self.dir.join("audit.jsonl")
     }
+
+    /// The AppData allow-list (its own file: the running helper rewrites `config.json`).
+    pub fn appdata_allow(&self) -> PathBuf {
+        self.dir.join("appdata-allow.json")
+    }
 }

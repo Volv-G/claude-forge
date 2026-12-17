@@ -6,6 +6,7 @@
 //!
 //! - [`config`], [`clock`], [`audit`], [`store`]: the helper's own, user-only state;
 //! - [`security`]: the trait for everything that touches ACLs and files, with [`fake`] as the in-memory backend;
+//! - [`appdata_allow`]: the user's allow-list of exact AppData folders (its own file, read for every request);
 //! - [`tree`], [`cleanup`], [`inspect`]: the subtree walker, the ownership cleanup (7.5), target classification (6.2);
 //! - [`link`]: the MAC'd channel to Forge with its size caps (9.3); [`dialog`]: what the user is shown (6.5, 7.2);
 //! - [`install`]: self-install and uninstall (files, config, Run entry) behind traits, tested with fakes;
@@ -14,6 +15,7 @@
 //! - [`selfcheck`]: helper integrity (7.6); [`engine`]: the state machine (7.1-7.4);
 //! - `win` (Windows only): the real backend, DPAPI, TaskDialog, re-authentication, tray, known folders.
 
+pub mod appdata_allow;
 pub mod audit;
 pub mod cleanup;
 pub mod clock;

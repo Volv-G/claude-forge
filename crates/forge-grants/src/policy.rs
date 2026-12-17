@@ -8,6 +8,7 @@
 //! Every list entry forbids itself, everything inside it, and **every folder above it**: a target that contains a
 //! forbidden path is forbidden in the same way.
 
+use crate::appdata::{self, AppData};
 use crate::path::{eq_ci, WinPath};
 use crate::request::{Mode, Risk};
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,12 @@ pub struct UserFolders {
     pub music: Option<WinPath>,
     #[serde(default)]
     pub onedrive_roots: Vec<WinPath>,
+    /// `FOLDERID_LocalAppData` when it is not `<profile>\AppData\Local` (a redirected folder).
+    #[serde(default)]
+    pub appdata_local: Option<WinPath>,
+    /// `FOLDERID_RoamingAppData` when it is not `<profile>\AppData\Roaming`.
+    #[serde(default)]
+    pub appdata_roaming: Option<WinPath>,
 }
 
 impl UserFolders {
@@ -41,6 +48,8 @@ impl UserFolders {
             videos: Some(profile.join("Videos")),
             music: Some(profile.join("Music")),
             onedrive_roots: vec![],
+            appdata_local: None,
+            appdata_roaming: None,
             profile,
         }
     }
@@ -77,6 +86,9 @@ pub struct Reference {
     /// The forge account's own profile (it has access already).
     #[serde(default)]
     pub forge_profile: Option<WinPath>,
+    /// The exact AppData folders on the user's allow-list (helper only; Forge leaves it empty).
+    #[serde(default)]
+    pub appdata_allow: Vec<WinPath>,
 }
 
 /// What only the helper can know about a target after opening it. Forge passes [`TargetFacts::default`].
@@ -100,6 +112,16 @@ pub struct TargetFacts {
 pub struct Classification {
     pub risk: Risk,
     pub reasons: Vec<String>,
+    /// Set for an AppData exception.
+    #[serde(default)]
+    pub appdata: Option<AppDataMark>,
+}
+
+/// A target inside AppData that passed the rules: only an exception.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppDataMark {
+    /// The exact folder is on the user's allow-list.
+    pub allow_listed: bool,
 }
 
 impl Classification {
@@ -141,7 +163,6 @@ const PROFILE_DOTFILES: &[&str] = &[
 
 /// Profile sub-paths forbidden for read and write (with everything inside and above).
 const SECRET_DIRS: &[&str] = &[
-    "AppData",
     ".ssh",
     ".gnupg",
     ".aws",
@@ -199,6 +220,7 @@ pub fn classify(path: &WinPath, mode: Mode, r: &Reference, facts: &TargetFacts) 
     let mut c = Classification {
         risk: Risk::Normal,
         reasons: vec![],
+        appdata: None,
     };
     if let Some(reason) = forbidden(path, mode, r, facts) {
         c.raise(Risk::Forbidden, reason);
@@ -206,6 +228,23 @@ pub fn classify(path: &WinPath, mode: Mode, r: &Reference, facts: &TargetFacts) 
     }
     let folders = folders_for(path, r);
 
+    if let Some(f) = &folders {
+        if let AppData::Exception { allow_listed } = appdata::check(path, mode, f, &r.appdata_allow)
+        {
+            c.appdata = Some(AppDataMark { allow_listed });
+            c.raise(
+                Risk::Elevated,
+                if allow_listed {
+                    "AppData exception (on your allow-list)"
+                } else {
+                    "AppData exception (not on your allow-list)"
+                },
+            );
+            if mode == Mode::Write {
+                c.raise(Risk::Dangerous, "writing inside AppData");
+            }
+        }
+    }
     if mode == Mode::Write {
         c.raise(Risk::Elevated, "write access");
     }
@@ -344,6 +383,9 @@ fn forbidden(path: &WinPath, mode: Mode, r: &Reference, facts: &TargetFacts) -> 
     // Rules of the user's folders (absolute, so redirected folders count wherever they are).
     let f = folders_for(path, r)?;
     let p = &f.profile;
+    if let AppData::Refused(why) = appdata::check(path, mode, &f, &r.appdata_allow) {
+        return Some(why);
+    }
     for s in SECRET_DIRS {
         if let Some(how) = hits(path, &p.join(s)) {
             return Some(format!(

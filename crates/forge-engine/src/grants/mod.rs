@@ -334,6 +334,7 @@ pub fn reference_from_env(data_dir: &Path) -> Reference {
         system_dirs,
         forge_dirs,
         forge_profile,
+        appdata_allow: vec![],
     }
 }
 
@@ -1139,6 +1140,22 @@ impl GrantStore {
                         return Err(GrantError::Invalid(
                             "a Forbidden target can't be approved".into(),
                         ));
+                    }
+                    // Defence in depth: the path the helper says it resolved goes through the same shared policy.
+                    // An AppData exception passes (only the helper knows its allow-list); a refused path doesn't.
+                    if let Some(rp) = resolved.as_deref().and_then(|p| WinPath::parse(p).ok()) {
+                        let c = classify(
+                            &rp,
+                            g.request.access.mode(),
+                            &cfg.reference,
+                            &TargetFacts::default(),
+                        );
+                        if c.risk == Risk::Forbidden {
+                            return Err(GrantError::Invalid(format!(
+                                "the resolved path is never grantable: {}",
+                                c.reason()
+                            )));
+                        }
                     }
                     let max = cfg.limits.max_for(
                         risk.max(g.request.risk.min(Risk::Dangerous)),

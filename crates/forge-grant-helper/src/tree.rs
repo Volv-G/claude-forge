@@ -10,6 +10,8 @@ pub struct PassReport {
     /// Children with protected DACLs left alone ("N sub-folders don't inherit permissions and stay closed").
     pub protected_skipped: u64,
     pub reparse_skipped: u64,
+    /// Files with several hard links left alone (AppData grants only).
+    pub linked_skipped: u64,
     /// Objects that could not be changed or listed (first few messages).
     pub errors: Vec<String>,
     pub error_count: u64,
@@ -35,11 +37,25 @@ impl PassReport {
         if self.reparse_skipped > 0 {
             s += &format!(", {} links not followed", self.reparse_skipped);
         }
+        if self.linked_skipped > 0 {
+            s += &format!(
+                ", {} files with several hard links left alone",
+                self.linked_skipped
+            );
+        }
         if self.error_count > 0 {
             s += &format!(", {} objects could not be changed", self.error_count);
         }
         s
     }
+}
+
+/// Options of [`apply_with`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ApplyOpts {
+    /// A child file with several hard links gets no ACE (the ACE would land on the security descriptor its other
+    /// names share).
+    pub skip_hard_linked: bool,
 }
 
 /// Set the grantee's ACEs on the target and everything inside it. Errors on the target itself are returned; errors
@@ -50,6 +66,18 @@ pub fn apply(
     root_id: &str,
     sid: &str,
     desired: Desired,
+) -> SecResult<PassReport> {
+    apply_with(sec, root, root_id, sid, desired, ApplyOpts::default())
+}
+
+/// [`apply`] with options.
+pub fn apply_with(
+    sec: &dyn Security,
+    root: &str,
+    root_id: &str,
+    sid: &str,
+    desired: Desired,
+    opts: ApplyOpts,
 ) -> SecResult<PassReport> {
     let mut rep = PassReport::default();
     sec.set_grantee(root, sid, Some(desired), Target::Root { id: root_id })?;
@@ -66,6 +94,13 @@ pub fn apply(
     while let Some(child) = stack.pop() {
         if child.kind == Kind::Reparse {
             rep.reparse_skipped += 1;
+            continue;
+        }
+        if opts.skip_hard_linked
+            && child.kind == Kind::File
+            && sec.inspect(&child.path).is_ok_and(|i| i.hard_links > 1)
+        {
+            rep.linked_skipped += 1;
             continue;
         }
         match sec.set_grantee(&child.path, sid, Some(desired), Target::Child) {
@@ -138,6 +173,8 @@ pub struct Scan {
     pub over_limit: bool,
     pub has_git: bool,
     pub has_scripts: bool,
+    /// Links (reparse points) seen and not followed.
+    pub links: u64,
 }
 
 /// Count the entries below `root` and look for code the user may run later (write warnings, 6.2). Stops after
@@ -157,6 +194,9 @@ pub fn scan(sec: &dyn Security, root: &str, limit: u64, warnings: bool) -> Scan 
             let (g, sc) = forge_grants::policy::write_warnings([rel]);
             s.has_git |= g;
             s.has_scripts |= sc;
+        }
+        if c.kind == Kind::Reparse {
+            s.links += 1;
         }
         if c.kind == Kind::Dir {
             if let Ok(kids) = sec.list_children(&c.path) {

@@ -1,6 +1,7 @@
 //! Integration tests of the grant helper through its public API, against the in-memory security backend. Nothing
 //! here needs an interactive desktop, administrator rights or real ACL changes: those are in `win_acl.rs` (ignored).
 
+mod appdata;
 mod cleanup;
 mod common;
 mod config_store;

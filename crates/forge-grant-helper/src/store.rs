@@ -66,6 +66,9 @@ pub struct StoredGrant {
     pub cleanup: Cleanup,
     #[serde(default)]
     pub ended_at: Option<DateTime<Utc>>,
+    /// The target is inside the user's AppData (an exception): classified again before every apply.
+    #[serde(default)]
+    pub appdata: bool,
 }
 
 impl StoredGrant {

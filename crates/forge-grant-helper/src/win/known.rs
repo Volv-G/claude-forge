@@ -9,9 +9,10 @@ use forge_grants::WinPath;
 use windows_sys::core::GUID;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
-    FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
-    FOLDERID_Videos, FOLDERID_Windows, SHGetKnownFolderPath,
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData,
+    FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramData,
+    FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_RoamingAppData, FOLDERID_Videos,
+    FOLDERID_Windows, SHGetKnownFolderPath,
 };
 
 fn known(id: &GUID) -> Option<WinPath> {
@@ -70,6 +71,8 @@ pub fn reference_base() -> SecResult<RefBase> {
         videos: known(&FOLDERID_Videos),
         music: known(&FOLDERID_Music),
         onedrive_roots: onedrive_roots(),
+        appdata_local: known(&FOLDERID_LocalAppData),
+        appdata_roaming: known(&FOLDERID_RoamingAppData),
         profile,
     };
     let mut system_dirs: Vec<WinPath> = [

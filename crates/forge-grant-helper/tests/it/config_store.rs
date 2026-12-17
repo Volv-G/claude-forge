@@ -122,6 +122,7 @@ fn grant(id: &str) -> StoredGrant {
         revoke_trigger: None,
         cleanup: Cleanup::None,
         ended_at: None,
+        appdata: false,
     }
 }
 

@@ -124,6 +124,7 @@ pub fn main() -> i32 {
         "pair" => pair(&paths, &a.rest),
         "selfcheck" => self_check(&paths),
         "legacy-scan" => legacy_scan(&paths, &a.rest),
+        "appdata-allow" => appdata_allow_cmd(&paths, &a.rest),
         "install" => install_cmd(&paths, &a.rest),
         "uninstall" => uninstall(&paths),
         "admin-setup" => admin_setup(&paths, &a.rest),
@@ -410,6 +411,9 @@ fn run(paths: &Paths) -> Result<(), String> {
         clock: clock.clone(),
         audit: audit.clone(),
         store,
+    }));
+    helper.set_allow_list(Arc::new(forge_grant_helper::appdata_allow::FileAllowList {
+        path: paths.appdata_allow(),
     }));
     if let Err(e) = &paired {
         audit.record("not_paired", json!({"reason": e.to_string()}));
@@ -871,6 +875,54 @@ fn launcher(paths: &Paths) -> Result<(), String> {
 }
 
 /// Old permanent ACEs of the forge account (T24): list them, remove them after confirmation where the user may.
+/// `appdata-allow list | add <path> | remove <path>`: the user's AppData allow-list (docs/access-grants.md).
+fn appdata_allow_cmd(paths: &Paths, rest: &[String]) -> Result<(), String> {
+    use forge_grant_helper::appdata_allow::{self as aa, AllowList};
+    let cfg = Config::load(&paths.config()).map_err(|e| e.to_string())?;
+    let sec = WinSecurity::new(&cfg.grantee_sid).map_err(|e| e.to_string())?;
+    let base = sec.reference_base().map_err(|e| e.to_string())?;
+    let list = aa::FileAllowList {
+        path: paths.appdata_allow(),
+    };
+    let audit = file_audit(paths);
+    let args: Vec<&String> = rest.iter().filter(|a| !a.starts_with("--")).collect();
+    match (args.first().map(|s| s.as_str()), args.get(1)) {
+        (Some("list"), None) => {
+            let (ok, bad) = aa::effective(&list, &base.user)?;
+            for p in &ok {
+                println!("{p}");
+            }
+            for (e, why) in &bad {
+                println!("ignored {e}: {why}");
+            }
+            if ok.is_empty() && bad.is_empty() {
+                println!("(empty)");
+            }
+            Ok(())
+        }
+        (Some("add"), Some(p)) => {
+            let canonical = aa::add_entry(&sec, &list, &base.user, p)?;
+            audit.record(
+                "appdata_allow_add",
+                json!({"path": canonical.to_string(), "via": "cli"}),
+            );
+            println!("added {canonical}");
+            Ok(())
+        }
+        (Some("remove"), Some(p)) => {
+            let removed = aa::remove_entry(&sec, &list, p)?;
+            audit.record(
+                "appdata_allow_remove",
+                json!({"path": p, "removed": removed, "via": "cli"}),
+            );
+            println!("{}", if removed { "removed" } else { "not on the list" });
+            let _ = list.load();
+            Ok(())
+        }
+        _ => Err("usage: forge-grant-helper appdata-allow list | add <path> | remove <path>".into()),
+    }
+}
+
 fn legacy_scan(paths: &Paths, rest: &[String]) -> Result<(), String> {
     let cfg = Config::load(&paths.config()).map_err(|e| e.to_string())?;
     let sec = WinSecurity::new(&cfg.grantee_sid).map_err(|e| e.to_string())?;

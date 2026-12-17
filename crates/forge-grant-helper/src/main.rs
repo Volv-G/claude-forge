@@ -7,6 +7,7 @@
 //! forge-grant-helper pair [--key <64 hex digits>]   store the pairing key (DPAPI); reads stdin without --key
 //! forge-grant-helper selfcheck             print what the integrity self-check finds
 //! forge-grant-helper legacy-scan [<path>...]  list (and offer to remove) old permanent ACEs of the forge account
+//! forge-grant-helper appdata-allow list | add <path> | remove <path>   the exact AppData folders that skip the exception step
 //! forge-grant-helper install [--forge-url URL] [--service-account NAME] [--forge-data-dir D] [--forge-app-dir D]
 //!                         [--forge-profile P] [--pairing-key-stdin]   self-install: copy this binary to
 //!                         %LOCALAPPDATA%\Programs\ClaudeForgeGrantHelper, write the config, pair, register the Run

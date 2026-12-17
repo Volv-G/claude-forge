@@ -208,6 +208,41 @@ At the end of the install you are offered (it is never required) one elevated st
 
 `admin-setup --remove` (elevated) removes both. `deploy\uninstall.ps1` removes the task as well.
 
+## AppData folders (exceptions)
+
+Everything under your `AppData` is refused by default. Two narrow ways in, both decided by the helper (details:
+[design/appdata-exceptions.md](design/appdata-exceptions.md)):
+
+- **An exception you confirm.** A folder such as `C:\Users\<you>\AppData\Local\ExampleToolchain` (a JDK and an SDK, say)
+  opens the normal approval dialog, marked "AppData exception", with the exact resolved path and the agent's reason. After
+  "Approve" the helper asks once more: "Allow this time" or "Allow this time and remember this folder (read)".
+- **Your allow-list.** An exact folder on the list needs no extra step. The list is the file
+  `%LOCALAPPDATA%\ClaudeForge\GrantHelper\appdata-allow.json`, kept by `forge-grant-helper appdata-allow list`,
+  `add <path>` and `remove <path>` (the helper resolves links and stores the real folder; changes count from the next
+  request, no restart). "Remember" in the dialog does the same as `add`. Entries are exact: a sub-folder of a listed
+  folder is an exception again. The list lives only with the helper; a Forge setting could not be trusted to widen it.
+
+Rules, the same in Forge and the helper (`crates/forge-grants/src/appdata.rs`):
+
+- **Never granted:** `AppData`, `Local`, `Roaming`, `LocalLow`, anything directly in `AppData`, and any folder that
+  contains one of them. Only a folder at least one level below an area (`AppData\Local\<x>`) can be an exception.
+- **Never granted, read or write:** browser profiles, mail, `Microsoft\Credentials`, `Protect`, `Vault`, `Crypto`, cookie
+  and web caches, `Packages`, `Temp`, Claude, Forge and the helper's own data, GitHub CLI, git credential manager, ssh,
+  gnupg, cloud CLIs, password managers, messaging and sync clients, editors' token stores (the full list is `SECRET` in
+  `appdata.rs`). A folder that **contains** a listed folder is refused too (`Local\Google`, `Local\Microsoft`,
+  `Local\Programs`), even on the allow-list.
+- **Read only by default.** Writing asks for a separate confirmation every time (even on the allow-list), counts as
+  Dangerous (re-authentication, at most 1 hour), and is never allowed under `Microsoft` (Startup, Office start-up folders,
+  templates), `npm` or `Python` (`NO_WRITE`).
+- **Time-limited.** "Remember" makes the *folder* permanent on the list; every grant still ends after at most 24 hours.
+- **Links.** The helper classifies the real path (junctions, symlinks, 8.3 names resolved) and again before it applies the
+  grant and at start; a folder swapped for a link into a secret one ends the grant. Links inside the folder are not
+  followed (the dialog counts them) and files with several hard links inside get no access. A **file** with several hard
+  links is refused for every grant: ask for its folder.
+- **Large toolchains.** A JDK plus an Android SDK with an NDK often has more than 50 000 entries, which makes even a read
+  grant Dangerous (re-authentication, at most 1 hour). That is intended; grant the sub-folder the agent needs (for example
+  the JDK alone) to stay below the threshold.
+
 ## Old permanent grants and session folders
 
 - `forge-grant-helper legacy-scan [<path>...]` lists permanent ACEs of the forge account on the known folders (Documents,
