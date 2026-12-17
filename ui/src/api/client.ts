@@ -88,7 +88,7 @@ import type {
   WorkerType,
   WorktreeInfo,
 } from "./types";
-import { plainErrorMessage } from "../util/httpError";
+import { plainErrorMessage } from "../util/httpError.ts";
 
 export class ApiError extends Error {
   status: number;
@@ -104,7 +104,7 @@ export class ApiError extends Error {
 }
 
 /** Dev-only fixture mode: open the UI with `?mock=1` to render a canned run. */
-export const MOCK = import.meta.env.DEV && new URLSearchParams(window.location.search).has("mock");
+export const MOCK = import.meta.env?.DEV && typeof window !== "undefined" && new URLSearchParams(window.location.search).has("mock");
 
 async function mock() {
   return import("../mock/fixture");

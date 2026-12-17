@@ -3,9 +3,9 @@
 // them into one 16 kHz mono WAV, posts it to Forge (`POST api/speech/transcribe`, which runs the engine on
 // the server's own machine) and reports the text. The audio is never stored anywhere, and the microphone is
 // released the moment recording ends, before the request is made.
-import { api, ApiError } from "../api/client";
-import { transcribeFailure, type RecogniserCallbacks, type RecogniserHandle } from "../util/pageSpeech";
-import { isLoud, LevelMeter, prepareClip } from "../util/speechAudio";
+import { api, ApiError } from "../api/client.ts";
+import { transcribeFailure, type RecogniserCallbacks, type RecogniserHandle } from "../util/pageSpeech.ts";
+import { ACTIVITY_RMS, LevelMeter, prepareClip } from "../util/speechAudio.ts";
 
 /** A tiny audio worklet: hands every block of microphone samples to the main thread. */
 const WORKLET = `class ForgeCapture extends AudioWorkletProcessor {
@@ -105,9 +105,12 @@ export function startLocalRecogniser(opts: { lang: string; interim: boolean } & 
       if (stopping || aborted || finished) return;
       const chunk = e.data as Float32Array;
       chunks.push(chunk);
-      if (isLoud(chunk)) opts.onActivity?.();
+      // Sound is judged on 50 ms windows (a 128-sample chunk has a very noisy RMS), with a gate lower than the clip trimming's.
       const level = meter.push(chunk);
-      if (level !== null) opts.onLevel?.(level);
+      if (level !== null) {
+        opts.onLevel?.(level);
+        if (meter.windowRms > ACTIVITY_RMS) opts.onActivity?.();
+      }
     };
     c.createMediaStreamSource(stream!).connect(node);
   };

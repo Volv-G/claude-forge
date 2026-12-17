@@ -12,6 +12,8 @@ export const MAX_CLIP_SAMPLES = TARGET_RATE * 120;
 export const GATE_RMS = 0.012;
 /** A clip whose loudest sample is below this has no sound at all (digital silence, a dead input): nothing is sent. */
 export const SEND_FLOOR_PEAK = 0.004;
+/** A 50 ms window of microphone samples above this RMS counts as sound for the silence timer (a 128-sample worklet chunk is too short to judge). */
+export const ACTIVITY_RMS = 0.004;
 /** The gate never goes below this when trimming a quiet clip. */
 const MIN_GATE = 0.0015;
 /** Silence trimming works on frames of this many 16 kHz samples (20 ms). */
@@ -64,6 +66,8 @@ export class LevelMeter {
     this.rate = rate;
     this.window = Math.max(1, Math.round(rate * 0.05));
   }
+  /** RMS of the last completed 50 ms window. */
+  windowRms = 0;
   push(chunk: Float32Array): number | null {
     for (let i = 0; i < chunk.length; i++) {
       const v = chunk[i];
@@ -76,7 +80,8 @@ export class LevelMeter {
     this.n += chunk.length;
     this.wN += chunk.length;
     if (this.wN < this.window) return null;
-    const level = levelOf(Math.sqrt(this.wSumSq / this.wN));
+    this.windowRms = Math.sqrt(this.wSumSq / this.wN);
+    const level = levelOf(this.windowRms);
     this.wSumSq = this.wN = this.wPeak = 0;
     return level;
   }
