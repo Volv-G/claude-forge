@@ -374,4 +374,4 @@ export const Transcript = memo(function Transcript({
       )}
     </>
   );
-});
+}, (a, b) => a.entries === b.entries && a.runs === b.runs && a.focusSeq === b.focusSeq && a.target.id === b.target.id && a.target.kind === b.target.kind);

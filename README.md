@@ -123,6 +123,8 @@ forked, the original stays untouched). Every turn ends with an `end_turn` status
 that stop in the middle ([docs/turns.md](docs/turns.md)). REST and MCP reference:
 [docs/projects-api.md](docs/projects-api.md).
 
+Long chats stay fast: the chat (Prime and overseer) shows the latest 200 entries and a **Load earlier (N more)** button adds 200 more without moving what you are reading; a `?msg=` link to an older message loads back to it. Bursts of stream events (routine run notices) are applied together every 250 ms. In a dev build, `window.__renders()` in the browser console lists how often each chat row component rendered.
+
 ### Pipelines as graphs
 
 A pipeline is YAML: `task` (shell), `agent`, `if`, `any` and reusable
