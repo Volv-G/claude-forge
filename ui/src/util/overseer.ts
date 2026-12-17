@@ -32,12 +32,22 @@ export function upsertCard(cards: OverseerCard[], id: string, card: OverseerCard
 }
 
 /** What the Prime status dot needs of a card (an overseer card or a project list entry as a card). */
-export type PrimeDotInput = Pick<OverseerCard, "paused" | "archived"> & { prime: Pick<OverseerCard["prime"], "state" | "queued" | "last_error"> };
+export type PrimeDotInput = Pick<OverseerCard, "paused" | "archived"> & {
+  prime: Pick<OverseerCard["prime"], "state" | "queued" | "last_error">;
+  active_runs?: number;
+  busy_workers?: number;
+};
+
+/** Runs or workers active while Prime itself is idle: the project is still working, not done. */
+function backgroundWork(c: PrimeDotInput): number {
+  return (c.active_runs ?? 0) + (c.busy_workers ?? 0);
+}
 
 /** CSS class of the Prime status dot. */
 export function primeDot(c: PrimeDotInput): string {
   if (c.archived) return "off";
   if (c.paused) return "paused";
+  if (c.prime.state === "idle" && backgroundWork(c) > 0) return "working";
   if (c.prime.last_error && c.prime.state === "idle") return "error";
   return c.prime.state;
 }
@@ -47,6 +57,10 @@ export function primeLabel(c: PrimeDotInput): string {
   if (c.archived) return "archived";
   if (c.paused) return c.prime.queued > 0 ? `paused, ${c.prime.queued} message(s) queued` : "paused";
   if (c.prime.state === "queued") return `${c.prime.queued} message(s) queued`;
+  if (c.prime.state === "idle" && backgroundWork(c) > 0) {
+    const parts = [c.active_runs ? `${c.active_runs} run(s)` : "", c.busy_workers ? `${c.busy_workers} worker(s)` : ""].filter(Boolean);
+    return `Prime idle, working: ${parts.join(", ")}`;
+  }
   if (c.prime.last_error && c.prime.state === "idle") return `idle (last turn failed: ${c.prime.last_error})`;
   return `Prime ${c.prime.state}`;
 }

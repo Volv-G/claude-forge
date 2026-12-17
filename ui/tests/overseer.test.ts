@@ -50,6 +50,11 @@ test("prime dot and label: archived, paused, queued, failed", () => {
   assert.equal(primeDot(card("a")), "idle");
   assert.equal(primeDot(card("a", { prime: { state: "working", busy: true, queued: 0, can_edit: true } })), "working");
   assert.equal(primeDot(card("a", { paused: true })), "paused");
+  // Prime idle but runs or workers active: working, not green.
+  assert.equal(primeDot(card("a", { active_runs: 2 })), "working");
+  assert.equal(primeDot(card("a", { busy_workers: 1 })), "working");
+  assert.equal(primeLabel(card("a", { active_runs: 2 })), "Prime idle, working: 2 run(s)");
+  assert.equal(primeDot(card("a", { paused: true, active_runs: 2 })), "paused");
   assert.equal(primeDot(card("a", { archived: true, paused: true })), "off");
   assert.equal(primeDot(card("a", { prime: { state: "idle", busy: false, queued: 0, can_edit: true, last_error: "boom" } })), "error");
   assert.equal(primeLabel(card("a", { paused: true, prime: { state: "queued", busy: false, queued: 2, can_edit: true } })), "paused, 2 message(s) queued");
