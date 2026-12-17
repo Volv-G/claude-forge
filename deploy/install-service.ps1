@@ -40,7 +40,9 @@ param(
     # Default: %USERPROFILE%\forge-target-deploy of the service account.
     [string]$DeployTargetDir,
     # Optional: path to nssm.exe. Default: nssm.exe on PATH, then tools\nssm.exe, then a download from nssm.cc.
-    [string]$NssmPath
+    [string]$NssmPath,
+    # Skip installing the local dictation engine (whisper.cpp) into the data dir (speech folder, bin subfolder).
+    [switch]$NoSpeechEngine
 )
 
 . "$PSScriptRoot\_common.ps1"
@@ -118,6 +120,17 @@ if (-not (Test-Path $usersFile) -and $legacyDataDir -and ($legacyDataDir -ne $Da
 $null = & icacls "$DataDir" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)M" /C /Q
 if (Get-ChildItem $DataDir -Force) { $null = & icacls "$DataDir\*" /reset /T /C /Q }
 New-Item -ItemType Directory -Force -Path (Join-Path $DataDir "logs") | Out-Null
+# ---- Local dictation engine (optional; deploy\speech-engine.json, docs/speech.md) ----
+if (-not $NoSpeechEngine) {
+    try {
+        & (Join-Path $PSScriptRoot "install-speech-engine.ps1") -DataDir $DataDir
+        $speechBin = Join-Path $DataDir "speech\bin"
+        if (Test-Path $speechBin) {
+            # The service account may run the engine but not change it.
+            $null = & icacls "$speechBin" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${ServiceAccount}:(OI)(CI)RX" /C /Q
+        }
+    } catch { Write-Warning "Speech engine not installed: $_ (dictation stays off; rerun deploy\install-speech-engine.ps1)" }
+}
 
 $usersOut = & $forge user list --data-dir $DataDir
 if ($usersOut -match "no users") {

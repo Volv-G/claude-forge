@@ -725,7 +725,7 @@ for nginx/Caddy proxy the prefix to `127.0.0.1:7300`, forward `X-Forwarded-For` 
 
 ```powershell
 .\deploy\setup-iis.ps1         # optional: IIS application reverse-proxying to 127.0.0.1:7300
-.\deploy\install-service.ps1   # build, stage, create the first admin, install the service (NSSM)
+.\deploy\install-service.ps1   # build, stage, create the first admin, install the service (NSSM), fetch the dictation engine (-NoSpeechEngine skips it)
 .\deploy\build.ps1             # later: rebuild (forge, UI, VS Code extension) + restage + restart
 .\deploy\uninstall.ps1 [-Iis]
 ```

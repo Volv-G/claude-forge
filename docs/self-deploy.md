@@ -27,6 +27,9 @@ update the privileged script. `forge` needs its own Rust toolchain
 (`%USERPROFILE%\.cargo\bin`) and node/npm; the service account also needs to
 read the project repo (it has Modify on the workspace).
 
+The local dictation engine (`<data-dir>\speech\bin`) is installed only by `install-service.ps1` (or
+`deploy\install-speech-engine.ps1`, see [speech.md](speech.md)); a self-deploy never downloads or touches it.
+
 `deploy\build.ps1` (manual elevated deploy) keeps working and embeds the commit too.
 
 ## How a deploy goes

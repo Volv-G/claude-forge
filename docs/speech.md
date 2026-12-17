@@ -10,20 +10,22 @@ The engine is off until an admin sets it up (below). A page can't tell which eng
 
 ## Setup (admin)
 
-1. **The engine program.** Download `whisper-bin-x64.zip` from the whisper.cpp release **v1.9.2**
-   (`https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip`, 8 194 445 bytes) and check
-   its SHA-256 before unzipping:
-
-   ```powershell
-   (Get-FileHash .\whisper-bin-x64.zip -Algorithm SHA256).Hash   # 49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a
-   ```
-
-   Unzip it and copy the folder with `whisper-cli.exe` and its DLLs into `<data-dir>\speech\bin\`. Forge never downloads
-   or updates this program itself, because it is code that runs as the Forge service account. (Another folder works
-   too: give its path in the settings.) Forge checks that the file exists and starts (`whisper-cli --help`, 5 s).
-   This is the CPU build; CUDA and Vulkan builds exist but are not recommended (see *GPU*).
+1. **The engine program.** The standard setup installs it: `deploy\install-service.ps1` runs
+   `deploy\install-speech-engine.ps1` (skip it with `-NoSpeechEngine`; run it alone to install or repair later). It
+   downloads `whisper-bin-x64.zip` from the whisper.cpp release **v1.9.2**
+   (`https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip`, 8194445 bytes), checks the
+   size and the SHA-256 `49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a` **before** unzipping (on a
+   mismatch it deletes the download and stops with a clear message), copies only `whisper-cli.exe` and the DLLs it
+   needs (`whisper.dll`, `ggml*.dll`, `SDL2.dll`) into `<data-dir>\speech\bin\`, checks that `whisper-cli --help`
+   starts and writes `engine-version.txt`; with that version already there it does nothing. The pinned version, URL,
+   size and hash live in one place, `deploy\speech-engine.json` (a test keeps this page in step with it). The service
+   account gets read and execute only on that folder. Forge never downloads or updates this program itself, because it
+   is code that runs as the Forge service account. (Another folder works too: give its path in the settings. To
+   install by hand, do the same steps yourself.) Forge checks that the file exists and starts (`whisper-cli --help`,
+   5 s). This is the CPU build; CUDA and Vulkan builds exist but are not recommended (see *GPU*).
 2. **Optional defence in depth: no network for the engine.** `whisper-cli` has no network code; as a belt and braces
-   you can block it in the Windows Firewall (once, in an elevated shell; Forge can't check the rule):
+   the same script adds an outbound-block Windows Firewall rule for it ("Forge speech engine: no network", idempotent)
+   when it runs elevated, and says so when it skips it. By hand (elevated; Forge can't check the rule):
 
    ```powershell
    New-NetFirewallRule -DisplayName "Forge speech engine: no network" -Direction Outbound -Action Block `

@@ -1,0 +1,7 @@
+{
+  "version": "v1.9.2",
+  "url": "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip",
+  "size": 8194445,
+  "sha256": "49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a",
+  "files": ["whisper-cli.exe", "whisper.dll", "ggml*.dll", "SDL2.dll"]
+}
