@@ -401,3 +401,110 @@ fn helper_start_logs_the_version_and_the_session_kind() {
     assert_eq!(rec["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(rec["session"], "console");
 }
+
+fn hook_log(r: &Rig) -> Arc<std::sync::Mutex<Vec<String>>> {
+    let log = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = log.clone();
+    r.helper
+        .set_repair_hook(Arc::new(move |m| sink.lock().unwrap().push(m)));
+    log
+}
+
+#[test]
+fn a_stale_key_answer_starts_the_pairing_flow_at_once() {
+    let r = rig();
+    let log = hook_log(&r);
+    assert!(r.helper.poll_once());
+    *r.forge.stale_key.lock().unwrap() = true;
+    r.clock.advance_s(5);
+    assert!(!r.helper.poll_once());
+    assert_eq!(log.lock().unwrap().len(), 1, "no 60 s wait");
+    assert_eq!(r.audit.count("auto_repair"), 1);
+    // The flow is open: further stale answers don't open a second one.
+    r.clock.advance_s(5);
+    assert!(!r.helper.poll_once());
+    assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_cancelled_flow_comes_back_later_not_at_once() {
+    let r = rig();
+    let log = hook_log(&r);
+    *r.forge.stale_key.lock().unwrap() = true;
+    assert!(!r.helper.poll_once());
+    r.helper.repair_finished(false);
+    r.clock.advance_s(60);
+    assert!(!r.helper.poll_once());
+    assert_eq!(log.lock().unwrap().len(), 1, "cooling down");
+    r.clock
+        .advance_s(forge_grant_helper::engine::REPAIR_RETRY_S);
+    assert!(!r.helper.poll_once());
+    assert_eq!(log.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn after_pairing_the_running_engine_polls_with_the_new_key() {
+    use forge_grant_helper::engine::{Deps, Helper};
+    use forge_grant_helper::link::{ForgeLink, SwitchLink};
+    // Old Forge answer: stale. New key: a link that works.
+    let old = Arc::new(FakeForge::default());
+    *old.stale_key.lock().unwrap() = true;
+    let new = Arc::new(FakeForge::default());
+    let link = Arc::new(SwitchLink::new(old.clone()));
+    let clock = Arc::new(forge_grant_helper::clock::ManualClock::new(t0()));
+    let audit = Arc::new(MemAudit::default());
+    let helper = Arc::new(Helper::new(Deps {
+        cfg: config(),
+        sec: Arc::new(FakeSecurity::new(USER)),
+        ui: Arc::new(FakeUi::default()),
+        link: link.clone() as Arc<dyn ForgeLink>,
+        clock: clock.clone(),
+        audit: audit.clone(),
+        store: Store::in_memory(),
+    }));
+    // The hook plays the app: the code flow ends with a new key, handed to the link; the engine is told.
+    let (l, h, n) = (link.clone(), helper.clone(), new.clone());
+    helper.set_repair_hook(Arc::new(move |_| {
+        l.set(n.clone());
+        h.repair_finished(true);
+    }));
+    assert!(!helper.poll_once(), "stale");
+    clock.advance_s(5);
+    assert!(helper.poll_once(), "the very next poll uses the new key");
+    clock.advance_s(5);
+    assert!(helper.poll_once());
+    assert_eq!(audit.count("auto_repair"), 1);
+}
+
+#[test]
+fn a_stale_answer_from_before_the_key_switch_is_ignored_but_a_later_one_is_not() {
+    let r = rig();
+    let log = hook_log(&r);
+    *r.forge.stale_key.lock().unwrap() = true;
+    assert!(!r.helper.poll_once());
+    r.helper.repair_finished(true);
+    // A poll that was in flight with the old key answers stale right after the pairing.
+    r.clock.advance_s(1);
+    assert!(!r.helper.poll_once());
+    assert_eq!(log.lock().unwrap().len(), 1, "no second dialog");
+    // Once the settle window has passed, a stale key (replaced again) reaches the flow.
+    r.clock
+        .advance_s(forge_grant_helper::engine::REPAIR_SETTLE_S);
+    assert!(!r.helper.poll_once());
+    assert_eq!(log.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_stale_answer_before_the_hook_is_set_is_not_lost() {
+    let r = rig();
+    *r.forge.stale_key.lock().unwrap() = true;
+    assert!(!r.helper.poll_once());
+    assert_eq!(
+        r.audit.count("auto_repair"),
+        0,
+        "nothing recorded without a hook"
+    );
+    let log = hook_log(&r);
+    assert!(!r.helper.poll_once());
+    assert_eq!(log.lock().unwrap().len(), 1);
+}

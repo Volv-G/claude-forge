@@ -28,6 +28,10 @@ pub const UNREACHABLE_S: i64 = 300;
 pub const BAD_MAC_GRACE_S: i64 = 60;
 /// ... and the helper starts the pairing-code flow itself after at least this many bad answers in a row.
 pub const BAD_MAC_REPAIR_COUNT: u32 = 3;
+/// After a pairing flow that ended without a key, the next one starts no sooner than this.
+pub const REPAIR_RETRY_S: i64 = 600;
+/// After a new key was stored, stale answers (from polls made with the old key) are ignored this long.
+pub const REPAIR_SETTLE_S: i64 = 30;
 /// How often the lockout watch scans a write target (6.4).
 pub const LOCKOUT_SCAN_S: i64 = 60;
 /// Targets above this many entries are scanned only at revoke (6.4).
@@ -55,8 +59,11 @@ struct Runtime {
     bad_mac_since: Option<DateTime<Utc>>,
     /// Consecutive answers that failed the MAC check.
     bad_mac_count: u32,
-    /// The pairing-code flow was started for a stale key (at most once per run).
-    repair_started: bool,
+    /// The pairing-code flow for a stale key is open (one at a time).
+    repair_running: bool,
+    /// After a flow that ended without a key (cancelled, expired): no new one before this.
+    repair_next: Option<DateTime<Utc>>,
+    stale_noted: bool,
     paused: bool,
     queue: VecDeque<GrantRequest>,
     /// Shown and deferred, or held back by the hourly cap: opened from the tray.
@@ -119,9 +126,51 @@ impl Helper {
         }
     }
 
-    /// The action for a key that still decrypts but that Forge keeps rejecting (persistent bad MACs).
+    /// The action for a key that Forge rejects (a `stale_key` answer, or persistent bad MACs): it marks the helper
+    /// not paired and starts the code flow on its own thread, and must call [`Helper::repair_finished`] when done.
     pub fn set_repair_hook(&self, f: Arc<dyn Fn(String) + Send + Sync>) {
         *self.repair.lock().unwrap() = Some(f);
+    }
+
+    /// The code flow ended. With a new key the streak of rejections is over (the next poll uses the new key);
+    /// without one, the next automatic flow waits [`REPAIR_RETRY_S`].
+    pub fn repair_finished(&self, paired: bool) {
+        let now = self.now();
+        self.rt(|r| {
+            r.repair_running = false;
+            if paired {
+                // A poll already in flight with the old key may still answer stale: ignore those for a while.
+                r.repair_next = Some(now + Duration::seconds(REPAIR_SETTLE_S));
+                r.bad_mac_since = None;
+                r.bad_mac_count = 0;
+                r.bad_mac_noted = false;
+                r.stale_noted = false;
+            } else {
+                r.repair_next = Some(now + Duration::seconds(REPAIR_RETRY_S));
+            }
+        });
+        self.publish_status();
+    }
+
+    /// Start the code flow now (once at a time).
+    fn start_repair(&self, reason: &str, text: &str) {
+        let Some(hook) = self.repair.lock().unwrap().clone() else {
+            return;
+        };
+        let now = self.now();
+        let go = self.rt(|r| {
+            let go = !r.repair_running && r.repair_next.is_none_or(|t| now >= t);
+            if go {
+                r.repair_running = true;
+            }
+            go
+        });
+        if !go {
+            return;
+        }
+        self.audit
+            .record("auto_repair", json!({"reason": reason, "started": true}));
+        hook(text.into());
     }
 
     pub fn config(&self) -> &Config {
@@ -236,6 +285,24 @@ impl Helper {
         match result {
             Err(e) => {
                 let bad_mac = matches!(e, LinkError::BadMac(_));
+                if matches!(e, LinkError::StaleKey(_)) {
+                    // Forge says the key is not the one it holds: no grace period, the code flow starts now.
+                    let first = self.rt(|r| {
+                        r.connected = false;
+                        !std::mem::replace(&mut r.stale_noted, true)
+                    });
+                    if first {
+                        self.audit
+                            .record("channel_unverified", json!({"error": e.to_string()}));
+                    }
+                    self.start_repair(
+                        "stale_key",
+                        "Forge no longer accepts this helper's pairing key (it was replaced in Forge).",
+                    );
+                    self.check_unreachable();
+                    self.publish_status();
+                    return false;
+                }
                 let (first, repair) = self.rt(|r| {
                     r.connected = false;
                     if !bad_mac {
@@ -250,23 +317,14 @@ impl Helper {
                     if first {
                         r.bad_mac_noted = true;
                     }
-                    let repair =
-                        persistent && r.bad_mac_count >= BAD_MAC_REPAIR_COUNT && !r.repair_started;
-                    if repair {
-                        r.repair_started = true;
-                    }
+                    let repair = persistent && r.bad_mac_count >= BAD_MAC_REPAIR_COUNT;
                     (first, repair)
                 });
                 if repair {
-                    let hook = self.repair.lock().unwrap().clone();
-                    self.audit.record(
-                        "auto_repair",
-                        json!({"reason": "stale_key", "started": hook.is_some()}),
+                    self.start_repair(
+                        "bad_mac",
+                        "Forge no longer accepts this helper's pairing key (it was replaced in Forge).",
                     );
-                    if let Some(h) = hook {
-                        h("Forge no longer accepts this helper's pairing key (it was replaced in Forge)."
-                            .into());
-                    }
                 }
                 if first {
                     self.audit
@@ -288,6 +346,7 @@ impl Helper {
                     r.bad_mac_noted = false;
                     r.bad_mac_since = None;
                     r.bad_mac_count = 0;
+                    r.stale_noted = false;
                     r.connected = true;
                 });
                 self.flush_outbox();

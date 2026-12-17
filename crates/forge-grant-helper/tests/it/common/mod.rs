@@ -99,6 +99,8 @@ pub struct FakeForge {
     pub down: Mutex<bool>,
     /// While set, `pending` fails the MAC check (an unsigned or wrongly signed answer).
     pub bad_mac: Mutex<bool>,
+    /// While set, `pending` answers 401 `stale_key` (Forge holds another key).
+    pub stale_key: Mutex<bool>,
     pub reports: Mutex<Vec<Report>>,
     /// Outcomes whose reports Forge refuses (409).
     pub reject: Mutex<Vec<forge_grant_helper::link::Outcome>>,
@@ -114,6 +116,7 @@ impl Default for FakeForge {
             revoke: Mutex::default(),
             down: Mutex::default(),
             bad_mac: Mutex::default(),
+            stale_key: Mutex::default(),
             reports: Mutex::default(),
             reject: Mutex::default(),
             report_down: Mutex::default(),
@@ -154,6 +157,9 @@ impl FakeForge {
 
 impl ForgeLink for FakeForge {
     fn pending(&self) -> Result<Pending, LinkError> {
+        if *self.stale_key.lock().unwrap() {
+            return Err(LinkError::StaleKey("stale".into()));
+        }
         if *self.bad_mac.lock().unwrap() {
             return Err(LinkError::BadMac("no MAC on the response".into()));
         }

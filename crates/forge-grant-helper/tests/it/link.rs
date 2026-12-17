@@ -371,3 +371,20 @@ fn a_response_without_a_mac_during_a_restart_is_unreachable_not_a_pairing_proble
         assert!(matches!(unmaced(s), LinkError::BadMac(_)), "{s}");
     }
 }
+
+#[test]
+fn an_unsigned_401_with_the_stale_key_code_is_recognised() {
+    use forge_grant_helper::link::unsigned_answer;
+    let body = br#"{"error":"bad mac","code":"stale_key"}"#;
+    assert!(matches!(unsigned_answer(401, body), LinkError::StaleKey(_)));
+    // Any other unsigned answer stays as before.
+    assert!(matches!(
+        unsigned_answer(401, b"bad mac"),
+        LinkError::BadMac(_)
+    ));
+    assert!(matches!(unsigned_answer(403, body), LinkError::BadMac(_)));
+    assert!(matches!(
+        unsigned_answer(503, body),
+        LinkError::Unreachable(_)
+    ));
+}

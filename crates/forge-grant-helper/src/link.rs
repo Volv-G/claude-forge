@@ -103,6 +103,9 @@ pub enum LinkError {
     Unreachable(String),
     /// The response's MAC did not verify (wrong key after a re-pairing, or an impostor).
     BadMac(String),
+    /// Forge answered 401 with the code `stale_key`: it holds another pairing key (replaced there). The answer is
+    /// unsigned, so the only consequence is the pairing-code flow, which the user confirms in Forge.
+    StaleKey(String),
     TooLarge,
     /// A valid answer that is out of bounds or the wrong shape: counts as no response.
     Malformed(String),
@@ -118,6 +121,9 @@ impl std::fmt::Display for LinkError {
         match self {
             LinkError::Unreachable(m) => write!(f, "Forge is unreachable: {m}"),
             LinkError::BadMac(m) => write!(f, "can't verify Forge (pairing changed?): {m}"),
+            LinkError::StaleKey(m) => {
+                write!(f, "Forge no longer accepts this helper's pairing key: {m}")
+            }
             LinkError::TooLarge => write!(f, "response over {MAX_RESPONSE} bytes"),
             LinkError::Malformed(m) => write!(f, "out-of-bounds response: {m}"),
             LinkError::Rejected { status, message } => {
@@ -246,6 +252,19 @@ pub fn unmaced(status: u16) -> LinkError {
     }
 }
 
+/// An unsigned answer with its body: a 401 whose JSON carries `"code": "stale_key"` is a stale pairing key; anything
+/// else is as [`unmaced`].
+pub fn unsigned_answer(status: u16, body: &[u8]) -> LinkError {
+    if status == 401 {
+        let v: Option<Value> = serde_json::from_slice(body).ok();
+        if let Some(v) = v.filter(|v| v["code"] == "stale_key") {
+            let m = v["error"].as_str().unwrap_or("stale key");
+            return LinkError::StaleKey(forge_grants::text::one_line(m, 200));
+        }
+    }
+    unmaced(status)
+}
+
 /// The real channel over loopback HTTP.
 pub struct HttpLink {
     base: String,
@@ -318,7 +337,7 @@ impl HttpLink {
             Err(e) => return Err(unreachable(e)),
         };
         let Some(their_mac) = their_mac else {
-            return Err(unmaced(status));
+            return Err(unsigned_answer(status, &bytes));
         };
         verify_response(&self.key, &nonce, status, &bytes, &their_mac)
             .map_err(|e| LinkError::BadMac(e.to_string()))?;

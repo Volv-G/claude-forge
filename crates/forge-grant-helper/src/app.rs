@@ -432,21 +432,6 @@ fn run(paths: &Paths) -> Result<(), String> {
             std::process::exit(0);
         });
     }
-    // The poller: every 5 s (design 7.4).
-    {
-        let (h, stop) = (helper.clone(), stop.clone());
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::SeqCst) {
-                h.poll_once();
-                for _ in 0..20 {
-                    if stop.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(250));
-                }
-            }
-        });
-    }
     // The dialog worker: the only thread that waits for the user.
     {
         let (h, stop) = (helper.clone(), stop.clone());
@@ -499,25 +484,48 @@ fn run(paths: &Paths) -> Result<(), String> {
     let pair_cfg = cfg.clone();
     let pair_dpapi = dpapi.clone();
     let pair_paths = paths.clone();
+    let pair_helper = helper.clone();
+    let audit_pair = audit.clone();
+    // One pairing at a time (the tray item and the automatic flow share the dialog and the key).
+    let pairing_busy = Arc::new(AtomicBool::new(false));
     type PairFn = dyn Fn(String, Option<String>) -> Result<(), String> + Send + Sync;
     let pair_with: Arc<PairFn> = Arc::new(move |text, reason| {
-        // An empty key asks for the pairing code (the browser confirms it); a pasted key is the fallback.
-        let key = if text.trim().is_empty() {
-            pair_by_code(&pair_paths, reason)?
-        } else {
-            let key = forge_grants::channel::parse_key(&text).map_err(|e| e.to_string())?;
-            let mut c = Config::load(&pair_paths.config()).map_err(|e| e.to_string())?;
-            c.set_pairing_key(&key, pair_dpapi.as_ref())
-                .map_err(|e| e.to_string())?;
-            c.save(&pair_paths.config()).map_err(|e| e.to_string())?;
-            key
-        };
-        pair_link.set(Arc::new(HttpLink::new(
-            &pair_cfg.forge_url,
-            &key,
-            pair_clock.clone(),
-        )));
-        Ok(())
+        if pairing_busy.swap(true, Ordering::SeqCst) {
+            return Err("a pairing is already in progress; finish it in its window".into());
+        }
+        let r = (|| -> Result<(), String> {
+            // An empty key asks for the pairing code (the browser confirms it); a pasted key is the fallback.
+            let key = if text.trim().is_empty() {
+                pair_by_code(&pair_paths, reason)?
+            } else {
+                let key = forge_grants::channel::parse_key(&text).map_err(|e| e.to_string())?;
+                let mut c = Config::load(&pair_paths.config()).map_err(|e| e.to_string())?;
+                c.set_pairing_key(&key, pair_dpapi.as_ref())
+                    .map_err(|e| e.to_string())?;
+                c.save(&pair_paths.config()).map_err(|e| e.to_string())?;
+                key
+            };
+            // The new key is in the config; the engine's next poll uses it, and the rejection streak is over.
+            pair_link.set(Arc::new(HttpLink::new(
+                &pair_cfg.forge_url,
+                &key,
+                pair_clock.clone(),
+            )));
+            pair_helper.repair_finished(true);
+            audit_pair.record("key_switched", json!({"engine": "new key in use"}));
+            // Verify the new key at once (the status shows the result without waiting for the next 5 s poll).
+            let h = pair_helper.clone();
+            std::thread::spawn(move || {
+                h.poll_once();
+            });
+            Ok(())
+        })();
+        if r.is_err() {
+            // Cancelled or failed: no new automatic dialog right away.
+            pair_helper.repair_finished(false);
+        }
+        pairing_busy.store(false, Ordering::SeqCst);
+        r
     });
     if let forge_grant_helper::pairflow::StartAction::PairNow(reason) =
         forge_grant_helper::pairflow::start_action(&paired)
@@ -530,6 +538,9 @@ fn run(paths: &Paths) -> Result<(), String> {
             match pair_with(String::new(), Some(reason)) {
                 Ok(()) => ui.set_pair_state(PairState::Paired),
                 Err(e) => {
+                    if e.starts_with("a pairing is already") {
+                        return;
+                    }
                     audit.record("pair_failed", json!({"reason": e}));
                     ui.set_pair_state(PairState::NotPaired(e));
                 }
@@ -540,10 +551,15 @@ fn run(paths: &Paths) -> Result<(), String> {
     {
         let (pair_with, ui, audit) = (pair_with.clone(), ui.clone(), audit.clone());
         helper.set_repair_hook(Arc::new(move |reason| {
+            // Not paired at once (tooltip, menu, status line), then the code dialog on its own thread.
+            ui.set_pair_state(PairState::NotPaired(reason.clone()));
             let (pair_with, ui, audit) = (pair_with.clone(), ui.clone(), audit.clone());
             std::thread::spawn(move || match pair_with(String::new(), Some(reason)) {
                 Ok(()) => ui.set_pair_state(PairState::Paired),
                 Err(e) => {
+                    if e.starts_with("a pairing is already") {
+                        return;
+                    }
                     audit.record("pair_failed", json!({"reason": e}));
                     ui.set_pair_state(PairState::NotPaired(e));
                 }
@@ -554,6 +570,22 @@ fn run(paths: &Paths) -> Result<(), String> {
         let pair_with = pair_with.clone();
         Box::new(move |text| pair_with(text, None))
     };
+    // The poller starts last: the repair hook must be set before the first answer can ask for it.
+    // The poller: every 5 s (design 7.4).
+    {
+        let (h, stop) = (helper.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                h.poll_once();
+                for _ in 0..20 {
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        });
+    }
     let r = tray::run(helper.clone(), ui, stop.clone(), paths.audit(), pair);
     // Leaving the loop for any reason: nothing the helper manages may outlive it.
     stop.store(true, Ordering::SeqCst);

@@ -257,7 +257,17 @@ impl GrantHelper {
             &mut self.nonces.lock().unwrap(),
         )
         .map_err(|e| {
-            self.reject(rejection_reason(&e));
+            let reason = rejection_reason(&e);
+            self.reject(reason);
+            if reason == "stale_key" {
+                // Unsigned (the helper holds another key), but the helper recognises the code and starts the
+                // pairing-code flow at once.
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({"error": e.to_string(), "code": "stale_key"})),
+                )
+                    .into_response();
+            }
             unauthorized(&e.to_string())
         })?;
         Ok((key, nonce))

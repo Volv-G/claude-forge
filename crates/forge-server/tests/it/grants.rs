@@ -4,9 +4,9 @@
 
 // (shared helpers: `crate::common`)
 
+use crate::common::*;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use crate::common::*;
 use forge_engine::{ExecKind, StartRunRequest};
 use forge_grants::channel;
 use forge_server::auth::Role;
@@ -271,7 +271,7 @@ async fn open_mode_pairing_tools_and_the_helper_channel() {
     // The helper channel: no MAC, a wrong key, a replayed nonce are refused.
     let r = call(&c.app, "GET", "/api/grant-helper/pending", &[], None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    let (st, _, _) = helper(
+    let (st, body, _) = helper(
         &c,
         &[9u8; 32],
         "GET",
@@ -281,8 +281,15 @@ async fn open_mode_pairing_tools_and_the_helper_channel() {
     )
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
-    let status = call(&c.app, "GET", "/api/grant-helper", &[], None).await.body;
-    assert_eq!(status["last_rejected_reason"], json!("stale_key"), "{status}");
+    assert_eq!(body["code"], json!("stale_key"), "{body}");
+    let status = call(&c.app, "GET", "/api/grant-helper", &[], None)
+        .await
+        .body;
+    assert_eq!(
+        status["last_rejected_reason"],
+        json!("stale_key"),
+        "{status}"
+    );
     assert!(status["last_rejected_at"].is_string(), "{status}");
     let n = nonce();
     let (st, _, _) = helper(&c, &key, "GET", "/api/grant-helper/pending", None, Some(&n)).await;
@@ -291,8 +298,14 @@ async fn open_mode_pairing_tools_and_the_helper_channel() {
     assert_eq!(st, StatusCode::UNAUTHORIZED, "replay");
     let first = poll(&c, &key).await;
     assert!(first["boot_id"].is_string() && first["pending"].as_array().unwrap().is_empty());
-    let status = call(&c.app, "GET", "/api/grant-helper", &[], None).await.body;
-    assert_eq!(status["last_rejected_reason"], Value::Null, "a verified poll clears it");
+    let status = call(&c.app, "GET", "/api/grant-helper", &[], None)
+        .await
+        .body;
+    assert_eq!(
+        status["last_rejected_reason"],
+        Value::Null,
+        "a verified poll clears it"
+    );
     assert_eq!(
         call(&c.app, "GET", "/api/grant-helper", &[], None)
             .await
