@@ -51,8 +51,8 @@ test("an id clash between two different new elements renames theirs and keeps it
 
 test("normalization drops dangling edges, missing members, empty groups and a node in two groups", () => {
   // The user deletes b; the agent adds an edge to b and a group around it.
-  const mine = mk([node("a")], []);
-  const theirs = mk([node("a"), node("b")], [...base().edges, { id: "e2", from: "b", to: "a" }], [{ id: "g1", label: "G", members: ["b"] }]);
+  const mine = mk([node("a", "A", 0)], []);
+  const theirs = mk([node("a", "A", 0), node("b", "B", 100)], [...base().edges, { id: "e2", from: "b", to: "a" }], [{ id: "g1", label: "G", members: ["b"] }]);
   const r = mergeDiagrams(base(), mine, theirs);
   assert.deepEqual(r.doc.nodes.map((n) => n.id), ["a"]);
   assert.deepEqual([r.doc.edges, r.doc.groups], [[], []]);

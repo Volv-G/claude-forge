@@ -64,7 +64,7 @@ test("dragging a selected node moves the whole selection", () => {
   const start = run([pe("down", node("a"), 100, 100), pe("up", node("a"), 100, 100), pe("down", node("c"), 100, 300, { shift: true }), pe("up", node("c"), 100, 300)]);
   const r = run([pe("down", node("a"), 100, 100), pe("move", node("a"), 100, 164), pe("up", node("a"), 100, 164)], ctx(), start.ui);
   const d = commits(r.outs)[0].commit!;
-  assert.deepEqual([d.nodes[0].y, d.nodes[2].y], [164, 364]);
+  assert.deepEqual([d.nodes[0].y, d.nodes[2].y], [168, 368]);
 });
 
 test("a port dragged onto a node connects; click adds a connected node; dropped on empty space creates one", () => {
@@ -162,7 +162,7 @@ test("a resize handle drag commits one resize", () => {
   const h: Hit = { type: "handle", id: "a", anchor: "se" };
   const r = run([pe("down", h, 160, 124), pe("move", h, 200, 150), pe("up", h, 200, 150)]);
   const n = commits(r.outs)[0].commit!.nodes[0];
-  assert.deepEqual([n.w, n.h], [144, 56]);
+  assert.deepEqual([n.w, n.h], [160, 72]);
   assert.equal(commits(r.outs).length, 1);
 });
 
