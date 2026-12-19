@@ -43,8 +43,22 @@ export interface PageFile {
 
 export type AttachResult = { ok: true; file: PageFile } | { ok: false; name: string; error: string };
 
+/** The `state` field of the `caps` message: whether the page may patch its own state through the host. */
+export interface StateCaps {
+  enabled: boolean;
+  reason?: string;
+}
+
+/** Most ops one `state.patch` may carry, and the longest path of an op. */
+export const MAX_STATE_OPS = 20;
+export const MAX_STATE_PATH = 256;
+/** A `state.patch` message is at most this many bytes serialized. */
+export const MAX_STATE_PATCH_BYTES = 512 * 1024;
+const STATE_OPS = ["set", "merge", "append", "remove", "test"];
+
 export type PageRequest =
   | { type: "hello" }
+  | { type: "state.patch"; req: string; ops: { op: string; path?: string; value?: unknown }[]; flush: boolean }
   | { type: "attach"; req: string; files: { blob: Blob; name: string; error?: string }[] }
   | { type: "remove"; req: string; id: string };
 
@@ -76,6 +90,7 @@ export function parsePageMessage(ev: MessageLike, frame: unknown, limits: PageLi
   if (!isRecord(d) || d.forge !== HOST_TAG || d.v !== HOST_VERSION || typeof d.type !== "string") return null;
   if (d.type === "hello") return { type: "hello" };
   if (typeof d.req !== "string" || d.req.length === 0 || d.req.length > MAX_REQ_LEN) return null;
+  if (d.type === "state.patch") return parseStatePatch(d);
   if (d.type === "remove") return validAttachmentId(d.id) ? { type: "remove", req: d.req, id: d.id } : null;
   if (d.type !== "attach") return null;
   const raw = d.files;
@@ -101,6 +116,44 @@ export function parsePageMessage(ev: MessageLike, frame: unknown, limits: PageLi
   return { type: "attach", req: d.req, files };
 }
 
+/** The exact shape of a `state.patch` message, or null. */
+function parseStatePatch(d: Record<string, unknown>): PageRequest | null {
+  const allowed = new Set(["forge", "v", "type", "req", "ops", "flush"]);
+  if (Object.keys(d).some((k) => !allowed.has(k))) return null;
+  if (d.flush !== undefined && typeof d.flush !== "boolean") return null;
+  const raw = d.ops;
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_STATE_OPS) return null;
+  const ops: { op: string; path?: string; value?: unknown }[] = [];
+  for (const o of raw) {
+    if (!isRecord(o) || typeof o.op !== "string" || !STATE_OPS.includes(o.op)) return null;
+    if (Object.keys(o).some((k) => k !== "op" && k !== "path" && k !== "value")) return null;
+    if (o.path !== undefined && (typeof o.path !== "string" || o.path.length > MAX_STATE_PATH)) return null;
+    ops.push({ op: o.op, ...(o.path !== undefined ? { path: o.path } : {}), ...("value" in o ? { value: o.value } : {}) });
+  }
+  let size = 0;
+  try {
+    size = JSON.stringify(ops)?.length ?? 0;
+  } catch {
+    return null;
+  }
+  if (size > MAX_STATE_PATCH_BYTES) return null;
+  return { type: "state.patch", req: d.req as string, ops, flush: d.flush === true };
+}
+
+/** Keepalive fetches are limited to 64 KB of body by the browsers. */
+export const KEEPALIVE_MAX_BYTES = 64 * 1024;
+
+/** Rate limit: patches per minute per page load. */
+export const STATE_PATCH_PER_MINUTE = 120;
+
+/** Sliding-window limiter; `now` in ms. Returns true when the call is allowed. */
+export function rateAllow(times: number[], now: number, max = STATE_PATCH_PER_MINUTE, windowMs = 60_000): boolean {
+  while (times.length && now - times[0] >= windowMs) times.shift();
+  if (times.length >= max) return false;
+  times.push(now);
+  return true;
+}
+
 /** A page may remove only what it uploaded during the frame's current load. */
 export function canPageRemove(id: string, loadSet: ReadonlySet<string>): boolean {
   return loadSet.has(id);
@@ -117,7 +170,8 @@ export function capsFromLimits(limits: PageLimits | null | undefined, enabled: b
 }
 
 /** `caps` always carries both fields, so a change of one never drops the other. */
-export const capsReply = (upload: UploadCaps, speech: SpeechCaps) => reply("caps", { upload, speech });
+export const capsReply = (upload: UploadCaps, speech: SpeechCaps, state?: StateCaps) => reply("caps", { upload, speech, ...(state ? { state } : {}) });
+export const statePatchedReply = (req: string, ok: boolean, error?: string) => reply("state.patched", { req, ok, ...(error ? { error } : {}) });
 export const attachedReply = (req: string, results: AttachResult[]) => reply("attached", { req, results });
 export const removedReply = (req: string, ok: boolean, error?: string) => reply("removed", { req, ok, ...(error ? { error } : {}) });
 

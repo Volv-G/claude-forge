@@ -6,8 +6,11 @@ import {
   capsFromLimits,
   capsReply,
   isImageFile,
+  KEEPALIVE_MAX_BYTES,
   parsePageMessage,
+  rateAllow,
   removedReply,
+  statePatchedReply,
   sniffImage,
   thumbSize,
   validAttachmentId,
@@ -169,4 +172,33 @@ test("an upload change and a speech change each resend caps with both fields", (
   assert.equal(b.speech.armed, false);
   assert.equal(c.speech.armed, true);
   assert.equal(c.upload.remaining_files, LIMITS.remaining_files);
+});
+
+const sp = (over: object = {}) => ({ forge: "page-host", v: 1, type: "state.patch", req: "r9", ops: [{ op: "test", path: "d", value: 1 }, { op: "set", path: "d", value: 2 }], ...over });
+
+test("state.patch: exact shape, op count, size, path length and flush", () => {
+  const r = parsePageMessage(msg(sp({ flush: true })), FRAME, LIMITS);
+  assert.deepEqual(r, { type: "state.patch", req: "r9", ops: [{ op: "test", path: "d", value: 1 }, { op: "set", path: "d", value: 2 }], flush: true });
+  assert.equal((parsePageMessage(msg(sp()), FRAME, LIMITS) as any).flush, false);
+  assert.equal(parsePageMessage(msg(sp({ extra: 1 })), FRAME, LIMITS), null, "unknown field");
+  assert.equal(parsePageMessage(msg(sp({ flush: "yes" })), FRAME, LIMITS), null);
+  assert.equal(parsePageMessage(msg(sp({ ops: [] })), FRAME, LIMITS), null, "no ops");
+  assert.equal(parsePageMessage(msg(sp({ ops: Array.from({ length: 21 }, () => ({ op: "set", path: "a", value: 1 })) })), FRAME, LIMITS), null, "more than 20 ops");
+  assert.equal(parsePageMessage(msg(sp({ ops: [{ op: "drop", path: "a" }] })), FRAME, LIMITS), null, "unknown op");
+  assert.equal(parsePageMessage(msg(sp({ ops: [{ op: "set", path: "a".repeat(257), value: 1 }] })), FRAME, LIMITS), null, "long path");
+  assert.equal(parsePageMessage(msg(sp({ ops: [{ op: "set", path: "a", value: "x".repeat(520 * 1024) }] })), FRAME, LIMITS), null, "too large");
+  assert.equal(parsePageMessage(msg(sp({ ops: [{ op: "set", path: "a", value: 1, more: 1 }] })), FRAME, LIMITS), null, "unknown op field");
+  assert.equal(parsePageMessage(msg(sp({ req: "" })), FRAME, LIMITS), null);
+  assert.equal(parsePageMessage(msg(sp(), { origin: "https://x" }), FRAME, LIMITS), null);
+});
+
+test("caps carry state, the reply is shaped, the rate limit is a sliding window", () => {
+  const speech = { enabled: false, engine: "browser", armed: false } as const;
+  assert.deepEqual((capsReply(capsFromLimits(LIMITS, true), speech, { enabled: true }) as any).state, { enabled: true });
+  assert.equal("state" in (capsReply(capsFromLimits(LIMITS, true), speech) as object), false);
+  assert.deepEqual(statePatchedReply("r", false, "rate"), { forge: "page-host", v: 1, type: "state.patched", req: "r", ok: false, error: "rate" });
+  const times: number[] = [];
+  assert.deepEqual([0, 1, 2].map((i) => rateAllow(times, i, 2)), [true, true, false]);
+  assert.equal(rateAllow(times, 60_001, 2), true, "the window moved on");
+  assert.equal(KEEPALIVE_MAX_BYTES, 65536);
 });

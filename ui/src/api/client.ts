@@ -123,7 +123,7 @@ export function setUnauthorizedHandler(fn: (() => void) | null) {
  * API paths are relative (`api/...`) so the UI works under any URL prefix,
  * e.g. when IIS hosts it at https://host/forge/.
  */
-async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, keepalive = false): Promise<T> {
   if (MOCK) return (await mock()).mockRequest<T>(method, path, body);
   const headers: Record<string, string> = { "X-Forge-Request": "1" };
   // Files (a session transcript, a pasted image) are sent as they are, with their own
@@ -136,6 +136,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
     credentials: "same-origin",
     body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
     signal,
+    ...(keepalive ? { keepalive: true } : {}),
   });
   const text = await res.text();
   let data: unknown = undefined;
@@ -323,6 +324,9 @@ export const api = {
   /** Delete a file of a page. A file an agent already received needs `force`. */
   deletePageAttachment: (id: string, page: string, att: string, force = false) =>
     request<{ ok: boolean; limits: PageLimits }>("DELETE", `api/projects/${enc(id)}/pages/${enc(page)}/attachments/${enc(att)}${force ? "?force=1" : ""}`),
+  /** Patch a page's shared state (operator role): the ops of `patch_page_state`, atomic. `keepalive`: a best-effort save while the tab closes (body under 64 KB). */
+  patchPageState: (id: string, page: string, ops: { op: string; path?: string; value?: unknown }[], keepalive = false) =>
+    request<unknown>("PATCH", `api/projects/${enc(id)}/pages/${enc(page)}/state`, { ops }, undefined, keepalive),
   pageEvents: (id: string, page: string) => request<{ events: ForgeEvent[] }>("GET", `api/projects/${enc(id)}/pages/${enc(page)}/events`),
   projectPipeline: (id: string, name: string) =>
     request<PipelineDetail>("GET", `api/projects/${enc(id)}/pipelines/${enc(name)}`),

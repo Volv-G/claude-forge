@@ -3,18 +3,19 @@
 // the Forge UI that framed it, and gets back an opaque id plus name, type, size and a thumbnail.
 // The pure parts (message checks, the link state machine) are unit-tested.
 import { pastedFiles, droppedFiles, type ClipboardLike } from "../util/attachments.ts";
-import { validAttachmentId, type AttachResult, type PageFile, type UploadCaps } from "../util/pageHost.ts";
+import { validAttachmentId, type AttachResult, type PageFile, type StateCaps, type UploadCaps } from "../util/pageHost.ts";
 import { END_REASONS, MAX_TEXT_LEN, type EndReason, type SpeechCaps, type SpeechMode } from "../util/pageSpeech.ts";
 
 /** What a dictation is doing, as the host reports it. `transcribing`: the local engine has stopped recording and is making the text. */
 export type SpeechState = "waiting" | "listening" | "transcribing";
 
-export type { AttachResult, PageFile, UploadCaps, SpeechCaps, SpeechMode, EndReason };
+export type { AttachResult, PageFile, UploadCaps, SpeechCaps, SpeechMode, EndReason, StateCaps };
 
-/** Both capability sets the host announces. */
+/** The capability sets the host announces. */
 export interface PageCaps {
   upload: UploadCaps;
   speech: SpeechCaps;
+  state: StateCaps;
 }
 
 const HOST_TAG = "page-host";
@@ -25,13 +26,19 @@ export const REQUEST_TIMEOUT_MS = 120_000;
 export const CAPS_TIMEOUT_MS = 3_000;
 export const NO_FORGE_REASON = "Attaching files needs Forge: open this page in Forge while signed in.";
 export const NO_FORGE_SPEECH_REASON = "Dictation needs Forge: open this page in Forge while signed in.";
+export const NO_FORGE_STATE_REASON = "Saving needs Forge: open this page in Forge while signed in.";
+/** What an older Forge UI (caps without `state`) gets. */
+export const OLD_FORGE_STATE_REASON = "Saving needs a newer Forge: reload Forge.";
+/** A `state.patch` the host doesn't answer in this time fails. */
+export const STATE_PATCH_TIMEOUT_MS = 30_000;
 /** A `speech.start` the host doesn't answer with a `speech.state` in this time fails. */
 export const SPEECH_ANSWER_TIMEOUT_MS = 3_000;
 /** Most files one event may carry (the server's limit per message can be lower). */
 export const MAX_EVENT_FILES = 10;
 
 export type HostReply =
-  | { type: "caps"; upload: UploadCaps; speech: SpeechCaps }
+  | { type: "caps"; upload: UploadCaps; speech: SpeechCaps; state: StateCaps }
+  | { type: "state.patched"; req: string; ok: boolean; error?: string }
   | { type: "speech.state"; req: string; state: SpeechState }
   | { type: "speech.text"; req: string; seq: number; final: boolean; text: string }
   | { type: "speech.end"; req: string; reason: EndReason; error?: string; detail?: string }
@@ -64,6 +71,12 @@ function parseSpeechCaps(u: unknown): SpeechCaps {
   return { enabled: u.enabled, ...(typeof u.reason === "string" ? { reason: u.reason.slice(0, 300) } : {}), engine: u.engine as "browser" | "local", armed: u.armed };
 }
 
+/** The `state` field of `caps`; a missing or malformed one disables saving only. */
+export function parseStateCaps(u: unknown): StateCaps {
+  if (!isRecord(u) || typeof u.enabled !== "boolean") return { enabled: false, reason: OLD_FORGE_STATE_REASON };
+  return { enabled: u.enabled, ...(typeof u.reason === "string" ? { reason: u.reason.slice(0, 300) } : {}) };
+}
+
 function parseFile(f: unknown): PageFile | null {
   if (!isRecord(f) || !validAttachmentId(f.id) || typeof f.name !== "string" || !num(f.size) || typeof f.media_type !== "string" || typeof f.kind !== "string") return null;
   const file: PageFile = { id: f.id, name: f.name, size: f.size as number, media_type: f.media_type, kind: f.kind };
@@ -81,7 +94,7 @@ export function acceptHostMessage(ev: { source: unknown; origin: string; data: u
   if (!isRecord(d) || d.forge !== HOST_TAG || d.v !== HOST_VERSION) return null;
   if (d.type === "caps") {
     const upload = parseCaps(d.upload);
-    return upload ? { type: "caps", upload, speech: parseSpeechCaps(d.speech) } : null;
+    return upload ? { type: "caps", upload, speech: parseSpeechCaps(d.speech), state: parseStateCaps(d.state) } : null;
   }
   if (typeof d.req !== "string") return null;
   if (d.type === "speech.state") return d.state === "waiting" || d.state === "listening" || d.state === "transcribing" ? { type: "speech.state", req: d.req, state: d.state } : null;
@@ -93,6 +106,7 @@ export function acceptHostMessage(ev: { source: unknown; origin: string; data: u
     if (typeof d.reason !== "string" || !END_REASONS.includes(d.reason as EndReason)) return null;
     return { type: "speech.end", req: d.req, reason: d.reason as EndReason, ...(typeof d.error === "string" ? { error: d.error.slice(0, 300) } : {}), ...(typeof d.detail === "string" ? { detail: d.detail.slice(0, 200) } : {}) };
   }
+  if (d.type === "state.patched") return typeof d.ok === "boolean" ? { type: "state.patched", req: d.req, ok: d.ok, ...(typeof d.error === "string" ? { error: d.error.slice(0, 500) } : {}) } : null;
   if (d.type === "removed") return typeof d.ok === "boolean" ? { type: "removed", req: d.req, ok: d.ok, ...(typeof d.error === "string" ? { error: d.error.slice(0, 500) } : {}) } : null;
   if (d.type === "attached" && Array.isArray(d.results)) {
     const results: AttachResult[] = [];
@@ -150,7 +164,7 @@ export interface LinkEnv {
 const disabled = (reason: string): UploadCaps => ({ enabled: false, reason, max_file_bytes: 0, max_files_per_message: 0, max_message_bytes: 0, remaining_files: 0, remaining_bytes: 0 });
 
 const disabledSpeech = (reason: string): SpeechCaps => ({ enabled: false, reason, engine: "browser", armed: false });
-const disabledCaps = (reason: string, speechReason: string): PageCaps => ({ upload: disabled(reason), speech: disabledSpeech(speechReason) });
+const disabledCaps = (reason: string, speechReason: string, stateReason = reason ? NO_FORGE_STATE_REASON : ""): PageCaps => ({ upload: disabled(reason), speech: disabledSpeech(speechReason), state: { enabled: false, reason: stateReason } });
 
 /** What a dictation session reports to the page. */
 export interface SpeechListener {
@@ -211,7 +225,7 @@ export class HostLink {
         this.env.clearTimeout(this.capsTimer);
         this.capsTimer = undefined;
       }
-      this.setCaps({ upload: m.upload, speech: m.speech });
+      this.setCaps({ upload: m.upload, speech: m.speech, state: m.state });
       return;
     }
     if (m.type === "speech.state" || m.type === "speech.text" || m.type === "speech.end") return this.onSpeech(m);
@@ -222,14 +236,14 @@ export class HostLink {
     p.resolve(m);
   }
 
-  private request(msg: Record<string, unknown>): Promise<HostReply> {
-    if (!this.caps.upload.enabled) return Promise.reject(new Error(this.caps.upload.reason || NO_FORGE_REASON));
+  private request(msg: Record<string, unknown>, gate: { enabled: boolean; reason?: string } = this.caps.upload, fallback = NO_FORGE_REASON, timeoutMs = REQUEST_TIMEOUT_MS): Promise<HostReply> {
+    if (!gate.enabled) return Promise.reject(new Error(gate.reason || fallback));
     const req = this.env.newReq();
     return new Promise((resolve, reject) => {
       const timer = this.env.setTimeout(() => {
         this.pending.delete(req);
         reject(new Error("Forge did not answer in time"));
-      }, REQUEST_TIMEOUT_MS);
+      }, timeoutMs);
       this.pending.set(req, { resolve, reject, timer });
       this.send({ ...msg, req });
     });
@@ -282,6 +296,16 @@ export class HostLink {
     const r = await this.request({ type: "attach", files });
     if (r.type !== "attached") throw new Error("unexpected answer from Forge");
     return r.results;
+  }
+
+  /**
+   * Patch this page's own shared state through the host (same ops as `patch_page_state`, including `test`).
+   * Rejects with the host's or the server's error. `flush` marks the best-effort save when the page is leaving.
+   */
+  async patchState(ops: { op: string; path?: string; value?: unknown }[], flush = false): Promise<void> {
+    const r = await this.request({ type: "state.patch", ops, flush }, this.caps.state, NO_FORGE_STATE_REASON, STATE_PATCH_TIMEOUT_MS);
+    if (r.type !== "state.patched") throw new Error("unexpected answer from Forge");
+    if (!r.ok) throw new Error(r.error || "the state could not be saved");
   }
 
   /** Remove a file this load uploaded and no agent has received yet. */

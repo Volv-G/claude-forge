@@ -579,9 +579,24 @@ fn apply_one(root: &mut Value, op: &StateOp) -> Result<()> {
                 _ => {}
             }
         }
-        other => bail!("unknown op `{other}` (use set, merge, append or remove)"),
+        "test" => {
+            let v = need_value()?;
+            let cur = get_path(root, &op.path).unwrap_or(&Value::Null);
+            ensure!(json_eq(cur, &v), "value at `{}` changed", op.path);
+        }
+        other => bail!("unknown op `{other}` (use set, merge, append, remove or test)"),
     }
     Ok(())
+}
+
+/// Deep equality where numbers compare by value (`1` equals `1.0`).
+fn json_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x == y || x.as_f64() == y.as_f64(),
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| json_eq(p, q)),
+        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| json_eq(v, w))),
+        _ => a == b,
+    }
 }
 
 /// Value at a dotted path (None when missing).
@@ -624,6 +639,20 @@ mod tests {
         assert_eq!(s["items"], json!(["z", "c"]));
         apply_ops(&mut s, &[op("set", "", Some(json!({"fresh": true})))]).unwrap();
         assert_eq!(s, json!({"fresh": true}));
+    }
+
+    #[test]
+    fn op_test_compares_and_is_atomic() {
+        let mut s = json!({"d": {"n": [1, 2], "x": "a"}});
+        apply_ops(&mut s, &[op("test", "d", Some(json!({"x": "a", "n": [1.0, 2]}))), op("set", "d.x", Some(json!("b")))]).unwrap();
+        assert_eq!(s["d"]["x"], json!("b"));
+        // A missing path equals null.
+        apply_ops(&mut s, &[op("test", "nope", Some(json!(null))), op("set", "k", Some(json!(1)))]).unwrap();
+        let before = s.clone();
+        let err = apply_ops(&mut s, &[op("set", "k", Some(json!(2))), op("test", "d.x", Some(json!("zzz")))]).unwrap_err();
+        assert!(format!("{err:#}").contains("value at `d.x` changed"), "{err:#}");
+        assert_eq!(s, before);
+        assert!(apply_ops(&mut s, &[op("test", "d.x", None)]).is_err());
     }
 
     #[test]

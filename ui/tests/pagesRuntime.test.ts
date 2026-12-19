@@ -2,8 +2,56 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { applyOps, getPath } from "../src/pages-runtime/patch.ts";
 import { buildEmit, pageEventType, validEventType } from "../src/pages-runtime/validate.ts";
-import { acceptHostMessage, blobName, CAPS_TIMEOUT_MS, filesOfDrop, filesOfPaste, fileIds, HostLink, NO_FORGE_REASON, NO_FORGE_SPEECH_REASON, SPEECH_ANSWER_TIMEOUT_MS, REQUEST_TIMEOUT_MS, type LinkEnv } from "../src/pages-runtime/host.ts";
+import { acceptHostMessage, blobName, CAPS_TIMEOUT_MS, filesOfDrop, filesOfPaste, fileIds, HostLink, NO_FORGE_REASON, NO_FORGE_SPEECH_REASON, NO_FORGE_STATE_REASON, OLD_FORGE_STATE_REASON, STATE_PATCH_TIMEOUT_MS, SPEECH_ANSWER_TIMEOUT_MS, REQUEST_TIMEOUT_MS, type LinkEnv } from "../src/pages-runtime/host.ts";
 import { compilePage, loadPage } from "../src/pages-runtime/compile.ts";
+
+const OLD_STATE = { enabled: false, reason: OLD_FORGE_STATE_REASON };
+
+test("the test op compares by value, treats a missing path as null and keeps the patch atomic (same cases as Rust)", () => {
+  let s: any = { d: { n: [1, 2], x: "a" } };
+  s = applyOps(s, [{ op: "test", path: "d", value: { x: "a", n: [1.0, 2] } }, { op: "set", path: "d.x", value: "b" }]);
+  assert.equal(s.d.x, "b");
+  s = applyOps(s, [{ op: "test", path: "nope", value: null }, { op: "set", path: "k", value: 1 }]);
+  const before = structuredClone(s);
+  assert.throws(() => applyOps(s, [{ op: "set", path: "k", value: 2 }, { op: "test", path: "d.x", value: "zzz" }]), /value at `d.x` changed/);
+  assert.deepEqual(s, before);
+  assert.throws(() => applyOps(s, [{ op: "test", path: "d.x" }]), /needs a `value`/);
+});
+
+test("caps from an older host (no state, or a malformed one) disable saving only", async () => {
+  const { env } = fakeEnv(true);
+  const link = new HostLink(env);
+  const caps = { ...tag, type: "caps", upload: CAPS, speech: { enabled: true, engine: "browser", armed: true } };
+  link.onMessage(host(caps));
+  assert.deepEqual(link.caps.state, OLD_STATE);
+  assert.equal(link.caps.upload.enabled, true, "uploads stay as sent");
+  assert.equal(link.caps.speech.enabled, true, "speech stays as sent");
+  await assert.rejects(() => link.patchState([{ op: "set", path: "a", value: 1 }]), /newer Forge/);
+  link.onMessage(host({ ...caps, state: { enabled: "yes" } }));
+  assert.deepEqual(link.caps.state, OLD_STATE);
+  assert.equal(link.caps.upload.enabled, true);
+});
+
+test("HostLink.patchState sends ops with the flush flag, resolves or rejects by request id and times out", async () => {
+  const { env, sent, fire } = fakeEnv(true);
+  const link = new HostLink(env);
+  link.onMessage(host({ ...tag, type: "caps", upload: CAPS, state: { enabled: true } }));
+  const ops = [{ op: "test", path: "d", value: null }, { op: "set", path: "d", value: { a: 1 } }];
+  const ok = link.patchState(ops, true);
+  const m = sent.at(-1).m;
+  assert.deepEqual([m.type, m.flush, m.ops, sent.at(-1).origin], ["state.patch", true, ops, FORGE]);
+  link.onMessage(host({ ...tag, type: "state.patched", req: m.req, ok: true }));
+  await ok;
+  const bad = link.patchState(ops);
+  link.onMessage(host({ ...tag, type: "state.patched", req: sent.at(-1).m.req, ok: false, error: "op 0 (test at d): value at d changed" }));
+  await assert.rejects(() => bad, /changed/);
+  link.onMessage(host({ ...tag, type: "state.patched", req: "unknown", ok: true })); // ignored
+  const late = link.patchState(ops);
+  fire(STATE_PATCH_TIMEOUT_MS);
+  await assert.rejects(() => late, /did not answer/);
+  link.onMessage(host({ ...tag, type: "caps", upload: CAPS, state: { enabled: false, reason: NO_FORGE_STATE_REASON } }));
+  await assert.rejects(() => link.patchState(ops), /Saving needs Forge/);
+});
 
 test("set / append / merge / remove (same cases as the Rust tests)", () => {
   let s: any = applyOps({}, [
@@ -97,9 +145,9 @@ test("emit carries file ids (objects become ids) and validates them", () => {
 
 test("the page accepts host messages only from its parent and the Forge origin", () => {
   const caps = { ...tag, type: "caps", upload: CAPS };
-  assert.deepEqual(acceptHostMessage(host(caps), PARENT, FORGE), { type: "caps", upload: CAPS, speech: { enabled: false, reason: NO_FORGE_SPEECH_REASON, engine: "browser", armed: false } }, "a missing speech field disables speech only");
+  assert.deepEqual(acceptHostMessage(host(caps), PARENT, FORGE), { type: "caps", upload: CAPS, speech: { enabled: false, reason: NO_FORGE_SPEECH_REASON, engine: "browser", armed: false }, state: OLD_STATE }, "a missing speech field disables speech only");
   const speech = { enabled: true, engine: "browser", armed: true };
-  assert.deepEqual(acceptHostMessage(host({ ...caps, speech }), PARENT, FORGE), { type: "caps", upload: CAPS, speech });
+  assert.deepEqual(acceptHostMessage(host({ ...caps, speech }), PARENT, FORGE), { type: "caps", upload: CAPS, speech, state: OLD_STATE });
   assert.equal((acceptHostMessage(host({ ...caps, speech: { enabled: true } }), PARENT, FORGE) as any).speech.enabled, false, "a malformed speech field too");
   assert.equal(acceptHostMessage(host(caps, { source: {} }), PARENT, FORGE), null, "not the parent");
   assert.equal(acceptHostMessage(host(caps, { origin: "https://evil.example" }), PARENT, FORGE), null, "another origin");
@@ -279,7 +327,7 @@ test("no speech.state within 3 s ends the session with an error", () => {
 test("engine local and the transcribing state are accepted, unknown values are not", () => {
   const caps = { ...tag, type: "caps", upload: CAPS };
   const local = { enabled: true, engine: "local", armed: true };
-  assert.deepEqual(acceptHostMessage(host({ ...caps, speech: local }), PARENT, FORGE), { type: "caps", upload: CAPS, speech: local });
+  assert.deepEqual(acceptHostMessage(host({ ...caps, speech: local }), PARENT, FORGE), { type: "caps", upload: CAPS, speech: local, state: OLD_STATE });
   assert.equal((acceptHostMessage(host({ ...caps, speech: { ...local, engine: "cloud" } }), PARENT, FORGE) as any).speech.enabled, false, "an unknown engine disables speech only");
   assert.deepEqual(acceptHostMessage(host({ ...tag, type: "speech.state", req: "r1", state: "transcribing" }), PARENT, FORGE), { type: "speech.state", req: "r1", state: "transcribing" });
   assert.equal(acceptHostMessage(host({ ...tag, type: "speech.state", req: "r1", state: "thinking" }), PARENT, FORGE), null);

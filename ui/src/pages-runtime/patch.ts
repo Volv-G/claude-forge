@@ -111,9 +111,27 @@ function applyOne(root: { v: Json }, op: StateOp) {
       } else if (isObj(cur)) delete cur[last];
       return;
     }
+    case "test": {
+      const v = need();
+      const cur = getPath(root.v, op.path) ?? null;
+      if (!jsonEq(cur, v)) throw new Error(`value at \`${op.path ?? ""}\` changed`);
+      return;
+    }
     default:
-      throw new Error(`unknown op \`${op.op}\` (use set, merge, append or remove)`);
+      throw new Error(`unknown op \`${op.op}\` (use set, merge, append, remove or test)`);
   }
+}
+
+/** Deep equality of JSON values (numbers compare by value). */
+export function jsonEq(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((x, i) => jsonEq(x, b[i]));
+  if (isObj(a)) {
+    if (!isObj(b)) return false;
+    const ka = Object.keys(a);
+    return ka.length === Object.keys(b).length && ka.every((k) => Object.hasOwn(b, k) && jsonEq(a[k], b[k]));
+  }
+  return false;
 }
 
 /** Apply ops atomically; returns the new state (the input is not modified). Throws on error. */

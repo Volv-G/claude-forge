@@ -11,8 +11,11 @@ import {
   capsFromLimits,
   capsReply,
   isImageFile,
+  KEEPALIVE_MAX_BYTES,
   parsePageMessage,
+  rateAllow,
   removedReply,
+  statePatchedReply,
   thumbSize,
   type AttachResult,
   type PageLimits,
@@ -57,7 +60,7 @@ export function usePageHost(project: string, page: string, frame: RefObject<HTML
   const speechRef = useRef(speech);
   speechRef.current = speech;
   // Always both fields: a change of upload limits or of dictation never drops the other.
-  const announce = () => post(capsReply(capsFromLimits(limitsRef.current, true), speechRef.current.caps()));
+  const announce = () => post(capsReply(capsFromLimits(limitsRef.current, true), speechRef.current.caps(), { enabled: true }));
   const announceRef = useRef(announce);
   announceRef.current = announce;
 
@@ -110,6 +113,21 @@ export function usePageHost(project: string, page: string, frame: RefObject<HTML
         post(removedReply(req, false, (e as Error).message));
       }
     };
+    const patchTimes: number[] = [];
+    const patchState = async (req: string, ops: { op: string; path?: string; value?: unknown }[], flush: boolean) => {
+      if (!rateAllow(patchTimes, Date.now())) {
+        post(statePatchedReply(req, false, "rate"));
+        return;
+      }
+      try {
+        // Only the route's own rules apply: the signed-in user's session, never anything else.
+        const keepalive = flush && JSON.stringify({ ops }).length < KEEPALIVE_MAX_BYTES;
+        await api.patchPageState(project, page, ops, keepalive);
+        post(statePatchedReply(req, true));
+      } catch (e) {
+        post(statePatchedReply(req, false, (e as Error).message));
+      }
+    };
     const onMessage = (ev: MessageEvent) => {
       const win = frame.current?.contentWindow;
       if (!win || ev.source !== win) return;
@@ -128,6 +146,7 @@ export function usePageHost(project: string, page: string, frame: RefObject<HTML
         return;
       }
       if (req.type === "hello") announceRef.current();
+      else if (req.type === "state.patch") void patchState(req.req, req.ops, req.flush);
       else if (req.type === "attach") chain.current = chain.current.then(() => attach(req.req, req.files)).catch(() => {});
       else void remove(req.req, req.id);
     };

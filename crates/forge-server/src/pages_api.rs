@@ -669,7 +669,7 @@ pub(crate) fn tool_defs() -> Vec<Value> {
         t(
             "patch_page_state",
             "Change a page's shared state live (applied atomically, broadcast to every viewer at once). ops: set (value at path), merge (deep-merge an object), append (push onto an array), remove (delete key/index). Paths are dotted (`answers.q1`, `items.0.done`); empty path = root. E.g. answer a `page.question` {id:\"q1\"} with {op:\"set\", path:\"answers.q1\", value:\"…\"}.",
-            json!({"id": id, "ops": {"type": "array", "items": {"type": "object", "properties": {"op": {"type": "string", "enum": ["set", "merge", "append", "remove"]}, "path": {"type": "string"}, "value": {}}, "required": ["op"]}}}),
+            json!({"id": id, "ops": {"type": "array", "items": {"type": "object", "properties": {"op": {"type": "string", "enum": ["set", "merge", "append", "remove", "test"]}, "path": {"type": "string"}, "value": {}}, "required": ["op"]}}}),
             &["id", "ops"],
         ),
         t("get_page", "Get a page: source, version, shared state, targets and share path.", json!({"id": id}), &["id"]),
