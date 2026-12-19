@@ -84,7 +84,7 @@ export function fromLegacy(input: unknown): { doc: Obj; warnings: Issue[] } {
 
   function legacyId(raw: unknown, p: string): string {
     if (typeof raw !== "string" || !raw) return "";
-    if (validId(raw)) return raw;
+    if (typeof raw === "string" && validId(raw)) return raw;
     const f = fixId(raw);
     if (!validId(f)) return "";
     warn(`${p}.id`, `renamed ${raw} → ${f} (ids can't start or end with "-" or contain "--")`);

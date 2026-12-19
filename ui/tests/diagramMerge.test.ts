@@ -54,7 +54,8 @@ test("normalization drops dangling edges, missing members, empty groups and a no
   const mine = mk([node("a")], []);
   const theirs = mk([node("a"), node("b")], [...base().edges, { id: "e2", from: "b", to: "a" }], [{ id: "g1", label: "G", members: ["b"] }]);
   const r = mergeDiagrams(base(), mine, theirs);
-  assert.deepEqual(r.doc.nodes.map((n) => n.id), ["a", "b"].filter((i) => i !== "b" || r.doc.nodes.some((n) => n.id === "b")));
+  assert.deepEqual(r.doc.nodes.map((n) => n.id), ["a"]);
+  assert.deepEqual([r.doc.edges, r.doc.groups], [[], []]);
   assert.deepEqual(validateDiagram(r.doc).errors, []);
   // Two groups claim a node: the user's group keeps it.
   const m2 = mk([node("a"), node("b")], [], [{ id: "mine", label: "M", members: ["a"] }]);

@@ -92,7 +92,7 @@ export function addConnectedNode(doc: DiagramDoc, from: string, port: string, ct
 }
 
 /** The padded box of a group computed from its members, optionally leaving some out. */
-function groupBox(doc: DiagramDoc, g: DiagramGroup, boxes: Map<string, Box>, skip?: string): { x0: number; y0: number; x1: number; y1: number } | null {
+function groupBox(g: DiagramGroup, boxes: Map<string, Box>, skip?: string): { x0: number; y0: number; x1: number; y1: number } | null {
   const bs = g.members.filter((m) => m !== skip).map((m) => boxes.get(m)).filter((b): b is Box => !!b);
   if (!bs.length) return null;
   return {
@@ -123,7 +123,7 @@ export function moveNodes(doc: DiagramDoc, ids: string[], dx: number, dy: number
     let target: DiagramGroup | undefined;
     for (const g of d.groups) {
       if (g === own) continue;
-      const b = groupBox(d, g, boxes);
+      const b = groupBox(g, boxes);
       if (b && me.x >= b.x0 && me.x <= b.x1 && me.y >= b.y0 && me.y <= b.y1) target = g;
     }
     if (target) {
@@ -131,7 +131,7 @@ export function moveNodes(doc: DiagramDoc, ids: string[], dx: number, dy: number
       target.members.push(id);
       d.groups = d.groups.filter((g) => g.members.length);
     } else if (own && own.members.length > 1) {
-      const b = groupBox(d, own, boxes, id)!;
+      const b = groupBox(own, boxes, id)!;
       const out = me.x + me.w / 2 < b.x0 || me.x - me.w / 2 > b.x1 || me.y + me.h / 2 < b.y0 || me.y - me.h / 2 > b.y1;
       if (out) own.members = own.members.filter((m) => m !== id);
     }

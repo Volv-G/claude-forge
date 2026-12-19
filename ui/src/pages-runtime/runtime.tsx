@@ -6,11 +6,12 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { compilePage, loadPage } from "./compile";
-import { getPath, type Json } from "./patch";
+import { getPath, type Json, type StateOp } from "./patch";
 import { buildEmit, sendEvent } from "./validate";
 import { HostLink, NO_FORGE_REASON, NO_FORGE_SPEECH_REASON, blobName, filesOfDrop, filesOfPaste, type EndReason, type PageFile, type SpeechMode, type UploadCaps } from "./host";
 import { appendDictation } from "../util/pageSpeech";
 import { ICON_BADGE, fileIcon, formatSize, type FileKind } from "../util/attachments";
+import { makeDiagram, parseDiagram, validateDiagram, diagramFromText, diagramToText, layoutDiagram, diagramToSvg, diagramToPng, type DiagramStore } from "./diagram/index.ts";
 import { agentName, agentText, ago, anyWorking, applyActivity, emptyActivity, eventRows, isActive, noteSent, phase, type Activity } from "./activity";
 
 // ---- store -------------------------------------------------------------------
@@ -599,19 +600,63 @@ export function AttachBox(props: {
   );
 }
 
-const forgeModule = { useForgeState, emit, Button, Ask, AttachBox, useAttachments, attach, attachData, removeAttachment, useSpeech, Dictate };
+/** Patch this page's own shared state through the Forge UI (the same ops as `patch_page_state`, including `test`). Rejects with the error. */
+export function patchForgeState(ops: StateOp[]): Promise<void> {
+  return link.patchState(ops);
+}
+
+// The diagram tool (docs/design/page-diagrams.md): the store it needs from this runtime.
+const diagramStore: DiagramStore = {
+  useValue: (path) => useForgeState(path),
+  useCaps: () =>
+    React.useSyncExternalStore(
+      link.subscribe,
+      () => link.getCaps().state,
+      () => link.getCaps().state,
+    ),
+  patch: (ops, flush) => link.patchState(ops, flush),
+  fetchValue: async (path) => getPath((await getJson("/state")) as Json, path),
+  emit: (type, data) => emit(type, data),
+  report: (kind, path, message) => report(kind, new Error(message), path),
+};
+const { Diagram, useDiagram } = makeDiagram(diagramStore);
+
+const forgeModule = {
+  useForgeState,
+  emit,
+  Button,
+  Ask,
+  AttachBox,
+  useAttachments,
+  attach,
+  attachData,
+  removeAttachment,
+  useSpeech,
+  Dictate,
+  patchForgeState,
+  Diagram,
+  useDiagram,
+  parseDiagram,
+  validateDiagram,
+  diagramFromText,
+  diagramToText,
+  layoutDiagram,
+  diagramToSvg,
+  diagramToPng,
+};
 
 // ---- error reporting -----------------------------------------------------------
 
 const reported = new Set<string>();
-function report(kind: "compile" | "runtime", err: unknown) {
+function report(kind: "compile" | "runtime" | "diagram", err: unknown, path?: string) {
   const e = err as Error;
   const message = String(e?.message ?? err).slice(0, 2000);
-  const key = `${kind}:${version}:${message}`;
-  notify("error", `${kind === "compile" ? "Compile error" : "Error"}: ${message}`, 0);
+  // A diagram problem is shown by the diagram itself; two diagrams on one page each report (the key has the path).
+  const key = kind === "diagram" ? `diagram:${version}:${path}:${message}` : `${kind}:${version}:${message}`;
+  if (kind !== "diagram") notify("error", `${kind === "compile" ? "Compile error" : "Error"}: ${message}`, 0);
   if (reported.has(key) || reported.size > 20) return;
   reported.add(key);
-  void post({ type: "page.error", data: { kind, message, version, stack: String(e?.stack ?? "").slice(0, 2000) } });
+  void post({ type: "page.error", data: { kind, message, version, ...(path ? { path } : {}), stack: String(e?.stack ?? "").slice(0, 2000) } });
 }
 
 class Boundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {

@@ -64,6 +64,23 @@ button { font: inherit; cursor: pointer; }
 .forge-pop-row { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; border-bottom: 1px solid #8883; }
 .forge-pop-type { font-family: ui-monospace, Consolas, monospace; font-weight: 600; }
 .forge-pop-row .forge-bar-dim { margin-left: auto; white-space: nowrap; }
+.forge-diagram { margin: 12px 0; border: 1px solid #8884; border-radius: 8px; overflow: hidden; font-size: 13px; }
+.forge-diagram-bar, .forge-diagram-selbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px 8px; border-bottom: 1px solid #8883; }
+.forge-diagram-selbar { background: #8881; font-size: 12px; gap: 8px; }
+.forge-diagram-selbar select { font: inherit; padding: 2px 4px; border-radius: 4px; border: 1px solid #8886; background: Field; color: FieldText; }
+.forge-diagram-btn { padding: 2px 8px; font-size: 12px; }
+.forge-diagram-stage { overflow: hidden; }
+.forge-diagram-editor { position: absolute; z-index: 3; font: 13px/16px system-ui, -apple-system, "Segoe UI", sans-serif; text-align: center; padding: 4px 6px; border-radius: 6px; border: 2px solid #d97757; background: Field; color: FieldText; resize: none; box-sizing: border-box; }
+.forge-diagram-status { display: flex; gap: 10px; align-items: center; padding: 4px 8px; border-top: 1px solid #8883; font-size: 12px; opacity: .85; }
+.forge-diagram-state.error, .forge-diagram-error { color: #c0392b; }
+.forge-diagram-state.local { color: #b9770e; }
+.forge-diagram-notice { margin-left: auto; opacity: .9; }
+.forge-diagram-issues { padding: 4px 8px; font-size: 12px; border-top: 1px solid #8883; color: #b9770e; }
+.forge-diagram-export { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-top: 1px solid #8883; }
+.forge-diagram-export-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-start; }
+.forge-diagram-export-img { max-width: 100%; max-height: 220px; border: 1px solid #8883; border-radius: 4px; }
+.forge-diagram-svg { font: 11px ui-monospace, Consolas, monospace; width: 100%; box-sizing: border-box; background: Field; color: FieldText; border: 1px solid #8886; border-radius: 4px; }
+.forge-diagram-hint { font-size: 12px; opacity: .7; }
 </style>
 </head>
 <body>

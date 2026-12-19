@@ -80,7 +80,7 @@ export const DEFAULT_KIND = "service";
 
 const ID_RE = /^[A-Za-z0-9_]+(-[A-Za-z0-9_]+)*$/;
 const PORT_RE = /^[A-Za-z0-9_-]{1,20}$/;
-export const validId = (id: unknown): id is string => typeof id === "string" && id.length <= LIMITS.idLen && ID_RE.test(id);
+export const validId = (id: unknown): boolean => typeof id === "string" && id.length <= LIMITS.idLen && ID_RE.test(id);
 
 export const emptyDiagram = (): DiagramDoc => ({ format: FORMAT, version: 1, nodes: [], edges: [], groups: [] });
 

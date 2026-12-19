@@ -112,7 +112,7 @@ test("setLabel trims and cuts; setKind, setEdgeKind and reverseEdge", () => {
   assert.equal(ok(E.setKind(d, ["a", "b"], "database")).nodes.every((n) => n.kind === "database"), true);
   assert.equal(ok(E.setEdgeKind(d, "e1", "async")).edges[0].kind, "async");
   assert.equal("kind" in ok(E.setEdgeKind(ok(E.setEdgeKind(d, "e1", "async")), "e1", "flow")).edges[0], false);
-  const rev = ok(E.reverseEdge(ok(E.connect(d, "a", "b", "r", "l")).edges.length ? d : d, "e1"));
+  const rev = ok(E.reverseEdge(d, "e1"));
   assert.deepEqual([rev.edges[0].from, rev.edges[0].to], ["b", "a"]);
   // Reversing into an existing edge is refused.
   const two = ok(E.connect(d, "b", "a"));
