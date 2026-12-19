@@ -114,9 +114,10 @@ test("sizes: kind default grown to fit the label; explicit size wins; unknown ki
 
 test("outline geometry: clipping lands on the outline, ports are side midpoints", () => {
   const box = { x: 100, y: 50, w: 120, h: 48 };
-  assert.deepEqual(clipToOutline(box, "round", { x: 300, y: 50 }), { x: 160, y: 50 });
-  assert.deepEqual(clipToOutline(box, "round", { x: 100, y: -100 }), { x: 100, y: 26 });
-  assert.deepEqual(clipToOutline(box, "ellipse", { x: 300, y: 50 }), { x: 160, y: 50 });
+  const near = (p: { x: number; y: number }, x: number, y: number) => assert.ok(Math.abs(p.x - x) < 1e-6 && Math.abs(p.y - y) < 1e-6, JSON.stringify(p));
+  near(clipToOutline(box, "round", { x: 300, y: 50 }), 160, 50);
+  near(clipToOutline(box, "round", { x: 100, y: -100 }), 100, 26);
+  near(clipToOutline(box, "ellipse", { x: 300, y: 50 }), 160, 50);
   const dia = clipToOutline({ x: 0, y: 0, w: 100, h: 60 }, "diamond", { x: 100, y: 0 });
   assert.ok(Math.abs(dia.x - 50) < 1e-6 && Math.abs(dia.y) < 1e-6);
   const hex = clipToOutline({ x: 0, y: 0, w: 100, h: 60 }, "hexagon", { x: 100, y: 0 });
