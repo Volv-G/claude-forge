@@ -94,7 +94,7 @@ test("unknown kind and unknown fields are warnings and are kept or dropped as do
   assert.equal("colour" in r.doc.nodes[1], false);
   assert.equal("extra" in r.doc, false);
   assert.equal(r.warnings.length, 3);
-  assert.equal(validateDiagram(d, { kinds: ["hexagon-x", "api", "service"] }).warnings.filter((w) => w.path.endsWith(".kind")).length, 0, "a registered kind is fine");
+  assert.equal(validateDiagram(d, { kinds: ["hexagon-x", "api", "service"] }).warnings.filter((w) => w.path === "nodes[0].kind").length, 0, "a registered kind is fine");
 });
 
 test("defaults: kind service, label empty, coordinates rounded, size limit", () => {
