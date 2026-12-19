@@ -357,6 +357,7 @@ with a secret share link that works without a Forge account. Page events (a
 button, an answer) go back to an agent; agents update the shared state, and the
 page changes live. Pages are versioned and can be rolled back.
 Pages can take voice input too (`<Dictate>`; the page only gets the text, after the user opts in). The private option is a local engine (whisper.cpp) that turns speech into text on the Forge machine, so no audio leaves it and dictation works in Firefox too; an admin sets it up under *Dictation settings* ([docs/speech.md](docs/speech.md)). Chrome and Edge can use their own recognition instead.
+Pages can hold editable diagrams too: `<Diagram path="diagram">` is a small SVG editor (boxes, arrows, groups, undo, SVG/PNG export) whose document is plain JSON in the page state, so an agent can draw one, read the user's edits back or turn it into text for a prompt ([docs/pages.md](docs/pages.md#diagrams)).
 Pages can take files and images too: `<AttachBox>` (paste, drop, attach) hands them to
 Forge, which uploads them for the signed-in user into the same attachments store
 and gives the agent their local paths in the page event (the share-link view has

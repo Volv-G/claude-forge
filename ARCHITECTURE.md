@@ -355,6 +355,7 @@ posts the picked, pasted or dropped files to the Forge UI that frames it; `util/
 the project's `attachments/` store owned by the page (`PageOwner`: id + creation time; quotas, orphan sweeps, deleted
 with the page); page events carry them as `ForgeEvent.files`, and `Engine::event_text` renders the `<attached-files>`
 block for Prime, workers and triggers. Images are decoded (`image` crate) before they are stored.
+Page diagrams (docs/design/page-diagrams.md): `pages-runtime/diagram/` is pure `.ts` (format and validation, the legacy converter, the Mermaid-like text form, kinds, layout, render model, SVG/PNG, edit operations, three-way merge, the pointer/keyboard state machine, the save controller and the React view written with `createElement`), exported to pages as `Diagram`, `useDiagram` and helpers in `forge`. Saving uses a new page → host message `state.patch` (answered by `state.patched`; `util/pageHost.ts`, `state/usePageHost.ts`), which the Forge UI sends through the existing operator route `PATCH …/state` with the signed-in session, and a new state op `test` (compare-and-set) in `pages::apply_ops` and `patch.ts`.
 Dictation (docs/design/page-speech.md): same host channel; only the Forge UI touches the microphone. `util/pageSpeech.ts`
 (pure: message parsing, the `SpeechSession` state machine with its limits, consent storage) is wired to the browser's
 SpeechRecognition by `state/usePageSpeech.ts`; `components/PageSpeechBar.tsx` is the host-owned enable prompt and

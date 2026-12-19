@@ -1,6 +1,6 @@
 # Editable diagrams in interactive pages
 
-Status: design, round 2 (review points 1–7 and nits addressed). Nothing is built yet.
+Status: built (see Implementation notes at the end for what differs from this design).
 
 ## Problem
 
@@ -681,3 +681,29 @@ Still open:
 
 4. **Layout quality.** Decided in step 4 from the 40–60 node measurement: keep our layered layout, or switch to
    `@dagrejs/dagre` (+17 KB gzipped).
+
+## Implementation notes
+
+What was built and where it departs from the text above.
+
+- **Done as designed:** the `test` op (Rust and `patch.ts`), the `state.patch` / `state.patched` host messages and the `caps.state` field, the `forge.diagram`
+  v1 format and validation, the legacy converter, the text form, kinds, layout, render model, SVG/PNG export, edit operations,
+  history, merge, the gesture machine, the controller, the view, `<Diagram>`, `useDiagram`, `patchForgeState`.
+- **Controller in its own file.** The save and merge logic is `diagram/controller.ts` (a class with injected timers), not part of
+  `component.ts`, which only binds it to React. `component.ts` takes a `DiagramStore`, so a test passes a fake.
+- **Arrowheads are paths, not SVG markers.** Both the view and the export draw each head as a small filled path, so there are no
+  marker ids to make unique and nothing depends on `React.useId`.
+- **A remote change supersedes a save in flight.** When the stored value changes to something that is not the doc being saved, the
+  in-flight save is forgotten (its reply is ignored) and the next save tests against the new value. The design's "it will be refused by
+  `test`" still holds on the server; the page just doesn't wait for the reply.
+- **Tests run with `node --test`**, as the Testing section says. The `page.error` report of a bad stored value lives in the runtime and
+  isn't covered by a test (the runtime needs a DOM); the issues it reports come from `validateDiagram`, which is.
+- **Bundle size missed the budget.** Measured with `vite build -c vite.pages.config.ts`: `pages-runtime.js` goes from 448.5 KB / 122.6 KB
+  gzipped to 519.0 KB / 146.2 KB (+70.5 KB / +23.6 KB), against an estimate of +36 KB / +12 KB and a budget of 45 KB / 15 KB. Most of it is
+  the view, the edit operations and the text parser. Dagre (+17 KB gzipped) would make it worse, so this is the open point to
+  decide: trim, or accept.
+- **Layout (Open question 4).** The layered layout keeps 50 synthetic nodes (4 groups, cycles, 100 edges) free of overlaps; the edge
+  crossings it leaves are printed by `ui/tests/diagramLayout.test.ts`. No screenshot was taken, so the choice against dagre rests on
+  that count; edges are straight lines, with no routing around nodes.
+- **Not verified in a browser:** pointer interaction, the label editor, the export panel, `canvas.toBlob` for PNG in Chrome, Edge and Firefox,
+  the Forge-side `state.patch` handling against the real route, and step 0's sandbox facts (`localStorage`, `<a download>`, "Save image as").
