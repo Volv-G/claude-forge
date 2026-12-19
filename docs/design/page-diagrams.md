@@ -1,6 +1,6 @@
 # Editable diagrams in interactive pages
 
-Status: design, round 1. Nothing is built yet.
+Status: design, round 2 (review points 1–7 and nits addressed). Nothing is built yet.
 
 ## Problem
 
@@ -105,9 +105,12 @@ group behaviour, the layered auto-layout for coordinate-less diagrams, and lenie
 
 **B. Saving edits** (a page can't write state today).
 1. *Through the Forge host* (chosen): a new page → host message `state.patch {req, ops}`. The Forge UI applies it through
-   the existing operator route `PATCH /api/projects/{id}/pages/{page}/state` with the signed-in user's session. This adds
-   no new server route and no new trust: an operator can already patch this state from the details drawer, and the page
-   can only touch its own state. On the share link saving is disabled with a reason, as uploads and dictation are.
+   the existing operator route `PATCH /api/projects/{id}/pages/{page}/state` (`patch_state_api`) with the signed-in
+   user's session. This adds no new server route. The route already lets any operator change this state through the API
+   (and agents through `patch_page_state`); no Forge UI screen calls it today (the details drawer shows the state
+   read-only, `PageView.tsx:305`). **What is new:** the page now changes its own state with the operator's session
+   without the operator acting on that write. It can only touch its own page's state. On the share link, saving is
+   disabled with a reason, as uploads and dictation are.
 2. *A public `PATCH …/{secret}/state`*. Rejected: anyone with the link (guests) could rewrite state that agents rely on,
    such as `answers`. Making it safe needs per-path write permissions, which is a bigger design.
 3. *Events only* (the page emits each edit and an agent patches state). Rejected: one agent turn per edit.
@@ -158,10 +161,10 @@ Firefox honour the flag).
 
 | field | rule |
 |---|---|
-| `format`, `version` | `"forge.diagram"`, `1`. A missing `format` is accepted when `nodes` is an array; `version` greater than 1 is an error ("made by a newer Forge"), rendered read-only from what is understood |
+| `format`, `version` | `"forge.diagram"`, `1`. A missing `format` is accepted when `nodes` is an array; `version` greater than 1 is an error ("made by a newer Forge"): the component renders what it understands **read-only and never autosaves or overwrites it** (no save is scheduled, `setDoc` is refused, and the toolbar's edit buttons are hidden) |
 | `title` | optional string ≤ 120 |
 | `direction` | optional `"LR"` or `"TB"`: the auto-layout hint (default `LR`) |
-| `nodes[].id` | `^[A-Za-z0-9_]+(-[A-Za-z0-9_]+)*$`, ≤ 40 chars, unique across nodes, edges and groups. No leading or trailing `-` and no `--`, so the text form's arrows stay unambiguous; legacy ids (`[A-Za-z0-9_-]{1,12}`) that break this are rewritten by the converter |
+| `nodes[].id` | `^[A-Za-z0-9_]+(-[A-Za-z0-9_]+)*$`, ≤ 40 chars, unique **across** nodes, edges and groups (one namespace, so a selection or a merge entry is never ambiguous). No leading or trailing `-` and no `--`, so the text form's arrows stay unambiguous. Legacy ids (`[A-Za-z0-9_-]{1,12}`, with nodes and edges in separate namespaces) that break either rule are rewritten by the converter (section 8). Every generated id (`n1…`, `e1…`, `g1…`, duplicates, merge renames) is the first one free across all three collections |
 | `nodes[].kind` | a registered kind (built-ins below, or the page's own). Default `service`. An unknown kind is a **warning**: it is kept and drawn as `service`, so a newer page version's kinds survive an older one |
 | `nodes[].label` | string ≤ 200, may contain `\n`; may be empty |
 | `nodes[].x`, `y` | optional, the node's **centre**, finite, \|v\| ≤ 100 000, rounded to integers on save. Missing on any node → auto-layout places it (see 5) |
@@ -276,14 +279,23 @@ patchForgeState(ops: StateOp[]) → Promise<void>   // general: the same ops as 
   edge clipping, hit testing and the exports (which can't run React; documented).
 - Several `<Diagram>`s on one page are independent; SVG ids (arrow markers) are made unique with `React.useId`.
 - **Share**: `toolbar.share` adds a button that `emit`s `share.event` with
-  `{...share.data, path, text: diagramToText(doc, {maxChars: 12000}), nodes: n, edges: n}`, keeping the event within the
-  16 KB data limit. The agent reads the full JSON with `get_page`. Pages that don't want this omit it.
+  `{...share.data, path, text, nodes: n, edges: n, truncated: bool}`. The size cap is in **bytes**, not characters:
+  `shareData(doc, extra, maxBytes)` (pure, in `text.ts`) builds the whole `data` object and measures
+  `new TextEncoder().encode(JSON.stringify(data)).length`, which counts JSON escaping (`\n`, quotes) and multi-byte
+  UTF-8. Budget: `MAX_EVENT_DATA_BYTES` (16 KB, `validate.ts`) minus a 512-byte margin. When the data is too large it
+  drops whole lines from the end of `text` (binary search on the line count), and the last line says how much was left
+  out (`%% … 12 more nodes, 30 more edges`), with `truncated: true`. If `share.data` alone leaves no room for a header
+  line, the button shows the error "Share data is too large" and sends nothing. The agent reads the full JSON with
+  `get_page`. Pages that don't want Share omit it.
 - **Status line** under the canvas: "Saved", "Saving…", "Unsaved changes" (with a retry button on error), or for `local`
   "Not saved: open this page in Forge while signed in to save" (the share link). Validation errors in agent-written
   input show as a collapsible notice ("2 problems in the diagram: edges[1].to: unknown node `cache` …").
 - **Agent-visible errors**: when the loaded value has errors, the component reports them once per distinct set as
-  `page.error {kind: "diagram", path, message}` through the runtime's existing `report` dedup (runtime.tsx:607). Agents
-  are already taught to check `page_events` after changing a page.
+  `page.error {kind: "diagram", path, message}` through the runtime's existing `report` (runtime.tsx:607). `report`'s
+  `kind` type widens to `"compile" | "runtime" | "diagram"`, and for `diagram` the dedup key is
+  `diagram:<version>:<path>:<message>`, so two diagrams on one page each report. Agents are already taught to check
+  `page_events` after changing a page. (This does not cover an agent's own failed `patch_page_state`: that error comes
+  back from the tool call itself; see the agent recipes in section 7.)
 
 ### 4. Text form (Mermaid-like subset) and `diagramToText`
 
@@ -307,10 +319,23 @@ end
 ```
 
 - A `%%` comment may also end a line, as in the example. Ids follow the format's id rule; arrows must not be glued to an id that ends in `-`, so `a-->b` parses as `a --> b`.
+- **Kind vs. label.** A kind is a `:` **glued** to the end of a node reference (directly after the id or after the
+  closing `]`, `)]` or `}`), followed by a bare kind name (`[a-z][a-z0-9_-]*`). An edge label suffix is ` : ` with
+  **whitespace before the colon**, after the last endpoint, and the rest of the line (to a `%%`) is the label. So:
+  - `a --> b:api : HTTPS` → node `b` of kind `api`, edge label "HTTPS";
+  - `a --> b : x` → label "x";
+  - `a --> b: x` (the Mermaid habit: glued colon, space, word) is not valid kind syntax, because a kind must follow the
+    colon directly. If `x` is a registered kind, the parser reads it as the kind and warns
+    (`line 3: "b: x" read as kind x; write "b:x" for a kind or "b : x" for a label`). Otherwise it reads it as the label
+    with the warning `line 3: read "x" as the edge label; write "b : x"`.
+  - `a --> b:xyz` with an unregistered `xyz` → kind `xyz` kept with the unknown-kind warning, as in the JSON format.
+  - Labels containing ` : ` use the `-->|label|` form or quotes: `a --> b : "ratio 1 : 2"`.
 - Errors carry line numbers: `line 4: unknown arrow "->"; use -->, -.->, <--> or ---`, `line 9: nested subgraph is not
   supported`, `line 12: "end" without "subgraph"`. A node referenced before its declaration is fine; a label given twice
   for the same id is a warning (the last one wins).
-- `diagramFromText` produces a doc without positions (laid out on load) and edge ids `e1`, `e2`, … in order.
+- `diagramFromText` produces a doc without positions (laid out on load), with edge ids `e1`, `e2`, … in order, and
+  group ids taken from `subgraph`. Each generated edge id is the first `eN` free across all collections, so a node
+  named `e1` makes the first edge `e2`.
 - `diagramToText(doc, {maxChars?, data?: boolean})` writes the canonical form: header, title, nodes in document order
   (`id[label]:kind`, `:kind` omitted for `service`, quoted when needed, `\n` written as `\n`), edges as
   `from -->|label| to` (Mermaid syntax, so models already know it), then groups. With `maxChars` it cuts on a line
@@ -349,11 +374,11 @@ shown in the status line for 3 s). The view and the gesture machine call them.
 
 | operation | rule |
 |---|---|
-| `addNode(kind, at?, label?)` | new id `n1`, `n2`, … (first free), default label = the kind's label; `at` = the given point or a free spot near the view centre |
+| `addNode(kind, at?, label?)` | new id `n1`, `n2`, … (the first free across nodes, edges and groups; a group named `n1` makes the new node `n2`), default label = the kind's label; `at` = the given point or a free spot near the view centre |
 | `addConnectedNode(from, port)` | a new node of the same kind beside the port, an edge from → new, and the new node joins `from`'s group (as in the coach) |
 | `moveNodes(ids, dx, dy)` | rounded; a single node dropped inside another group's box joins it, and dragged fully out of its own group's box it leaves (`dropJoin`, as in the coach) |
 | `resizeNode(id, w, h, anchor)` | clamped to `minSize`, keeping the opposite corner fixed (the centre moves) |
-| `connect(from, to, fromPort?, toPort?)` | refuses self-loops and duplicates (same `from`, `to`, `kind`) |
+| `connect(from, to, fromPort?, toPort?)` | new edge id `eN`, first free across all collections; refuses self-loops and duplicates (same `from`, `to`, `kind`) |
 | `setLabel(target, text)` | trimmed, cut to the limit; an empty node label is allowed, an empty group label falls back to "Group" |
 | `setKind(nodeIds, kind)`, `setEdgeKind(id, kind)`, `reverseEdge(id)` | |
 | `deleteItems(sel)` | nodes take their edges and their group memberships with them, and a group left empty is removed. Deleting a group keeps its members unless `withMembers` |
@@ -388,22 +413,36 @@ its changes. Exports use the palette that is on screen, with the canvas colour a
 ### 7. Persistence, saving and conflicts
 
 **Host channel, additive to `page-host` v1:**
-- Page → host: `state.patch {req, ops}`, where `ops` has the same shape as `patch_page_state` (1–20 ops; the message
-  is ≤ 512 KB serialized; paths ≤ 256 chars).
+- Page → host: `state.patch {req, ops, flush?}`, where `ops` has the same shape as `patch_page_state` (1–20 ops; the
+  message is ≤ 512 KB serialized; paths ≤ 256 chars). `flush: true` marks the best-effort save when the page is leaving
+  (see below).
 - Host → page: `state.patched {req, ok, error?}`.
 - `caps` gains `state: {enabled, reason?}`, disabled on the share link or without a handshake, with the reason
   "Saving needs Forge: open this page in Forge while signed in."
-- `util/pageHost.ts` `parsePageMessage` checks the exact shape (unknown fields mean the message is dropped).
-  `state/usePageHost.ts` sends it through a new `api.patchPageState(project, page, ops)` to the **existing**
-  `PATCH /api/projects/{id}/pages/{page}/state` (operator role). It answers with the server's error text (for example
+- **Compatibility with an older or cached Forge UI.** Such a host sends `caps` without `state`. In
+  `pages-runtime/host.ts`, a new `parseStateCaps(d.state)` works like `parseSpeechCaps` (host.ts:62): a missing or
+  malformed `state` becomes `{enabled: false, reason: "Saving needs a newer Forge: reload Forge."}`, and the rest of
+  `caps` (uploads, speech) is still accepted. A bad `state` field never drops the whole message. The same holds for
+  `state.patched`: an unknown reply to a pending `req` is ignored, and the request times out.
+- `util/pageHost.ts` `parsePageMessage` checks the exact shape of `state.patch` (unknown fields, more than 20 ops or a
+  too-large message: dropped). `state/usePageHost.ts` sends it through a new `api.patchPageState(project, page, ops)`
+  to the **existing** `PATCH /api/projects/{id}/pages/{page}/state` (operator role) with the session of the user who
+  is viewing the page. **The host never does more than that route allows.** If the route refuses the session (401
+  signed out, 403 below operator, 404 page gone), the host answers `ok: false` with that error, and nothing is retried
+  with other credentials. The host also refuses up front when it already knows the user can't (no operator role; in
+  practice the iframe only renders for operators). Server errors come back as text (for example
   `op 0 (test at diagram): …`). Rate limit: 120 patches per minute per page load (the component's debounce makes 1–2
   per second the worst case); beyond that it answers `ok: false, error: "rate"`.
 - `pages-runtime/host.ts` `HostLink` gains `patchState(ops) → Promise<void>` (it rejects with the error; times out
   after 30 s), and `runtime.tsx` exports it as `patchForgeState`.
 
-Why no new route and no new risk: the route and role already exist (the details drawer edits state with them). A page
-can only patch its own page's state, and the state is read by agents as page-written data. Agents already treat page
-events that way, and the docs will say the same of state a page writes.
+**Trust.** There is no new route and no new role: the route already lets any operator change this page's state through
+the API, and agents change it with `patch_page_state`. No Forge UI screen calls the route today; the details drawer
+shows the state read-only. **The new capability:** the page's own code changes its page's state with the operator's
+session, **without the operator acting on each write** (the user edits the diagram; the page decides what to write).
+The limits: only its own page's state, only the four ops plus `test`, and only while a signed-in operator has the page
+open in Forge. Agents read state written this way as page-written user data, the same as page events, and the docs say
+so. This is the decision behind Open question 2 (answered: keep it general).
 
 **New state op `test`** (Rust `forge_engine::pages::apply_one` and `pages-runtime/patch.ts`, tested with the same cases
 in both): `{op: "test", path, value}` fails the whole patch with `value at \`diagram\` changed` unless the current value
@@ -411,27 +450,46 @@ deep-equals `value`. A missing path equals `null`. Numbers compare by value (`1`
 integer and float apart). It changes nothing itself. Added to the `patch_page_state` tool's op enum, `docs/pages.md`'s
 op table, and `mcp_surfaces.rs` if it pins the enum.
 
-**The component's model** (`component.ts`, with `path`):
+**The component's model** (`component.ts`, with `path`; a plain reducer, so it is tested without React):
 
-- `server`: the raw value last seen at `path` (from `useForgeState`), and `serverDoc = parseDiagram(server)`.
-- `base`: the doc that local edits started from (`serverDoc` at the time).
-- `local`: what is shown and edited, with its history. `dirty` = `local` differs from `base`.
+- `server`: the raw value last known to be stored at `path`, with `serverDoc = parseDiagram(server)`.
+- `base`: the doc that `local` is based on, as stored on the server (the last stored value).
+- `local`: what is shown and edited, with its history. `dirty` = `local` is not deep-equal to `base`.
+- `sent`: the doc of the save in flight, or none. **At most one save is in flight.**
+- `readOnly` (the prop, or a doc with `version > 1`): no save is ever scheduled, and `setDoc` is refused with "This
+  diagram is read-only".
 - Loading: `local = base = layout(serverDoc, mode "missing")`. Layout and migration on load are **not** saved: the value
   at `path` stays what the agent or the coach wrote until the user edits.
-- Save: debounced (`changeDelay`, default 600 ms; at most 3 s while edits keep coming), or at once on pointer up after
-  a drag, on blur, and on `pagehide` (the host finishes the request even if the frame goes away). It sends
-  `[test(path, server), set(path, local)]`. On `ok`: `base = local`, and the SSE echo, deep-equal to `local`, changes nothing.
-  `local` is not canonicalized after the fact.
-- **Remote change** (an SSE `state` with a different value at `path`, and not our own echo):
-  - clean: `local = base = newServerDoc`;
-  - dirty: `local = mergeDiagrams(base, local, newServerDoc)`, `base = newServerDoc`, then a save is scheduled;
+- **Save.** It is scheduled when `dirty` and no save is in flight: debounced (`changeDelay`, default 600 ms; at most
+  3 s while edits keep coming), or at once on pointer up after a drag, and on blur. It sends
+  `[test(path, server), set(path, local)]` and sets `sent = local`.
+- **Save confirmed**: by the `ok` reply, **or** by an SSE state whose value at `path` deep-equals `sent` (the echo may
+  arrive before the reply). The first of the two counts and the other is ignored. Then `server = sent`,
+  `base = sent`, `sent = none`; `dirty` is recomputed as `local ≠ base`. If the user edited while the save was in flight,
+  `local` still differs, so the next save is scheduled at once, with `test(path, sent)`. `local` is never replaced
+  by `sent`, so in-flight edits are kept.
+- **Not an echo**: an SSE value at `path` that deep-equals neither `server` nor `sent` is a remote change (below).
+  One that equals `server` is ignored, since nothing changed at `path` (another part of the state changed).
+- **Remote change**:
+  - clean: `local = base = newServerDoc`, `server = new value`;
+  - dirty: `local = mergeDiagrams(base, local, newServerDoc)`, `base = newServerDoc`, `server = new value`, then a save
+    is scheduled. If a save was in flight, it will be refused by `test` (or it already succeeded before the remote change,
+    in which case the merge base is still correct because `base` was set from the confirmation); a refused save goes to the
+    rule below;
   - during a drag, resize or label edit: the newest remote value is held and applied when the gesture ends;
   - the undo/redo snapshots are rebased with the same merge (`rebaseHistory`), so undo reverts only the user's own edits
     and keeps the agent's;
   - when the merge had conflicts: "The agent changed 2 items you were editing; your version was kept." (4 s).
-- **Save refused by `test`** (the agent's patch is in flight): wait for the next SSE state (up to 2 s, otherwise re-fetch
-  `/state`), merge as above, retry. After 3 failures in a row the status becomes "error" with a Retry button, and the local
-  doc is kept.
+- **Save refused by `test`** (an agent changed the value first): `sent = none`. Wait for the SSE state that carries the
+  agent's value (up to 2 s, otherwise re-fetch `/state`), merge as above, retry. After 3 refusals in a row the status
+  becomes "error" with a Retry button, and the local doc is kept.
+- **Leaving the page** (`pagehide`, `visibilitychange` to hidden): a **best-effort** flush. When the page moves inside
+  the Forge app (the iframe goes away, the Forge UI stays), the host still finishes the request. When the tab or
+  browser closes, the host's own `fetch` may be cancelled. So the host sends a flush request with `keepalive: true`
+  when its body is under 64 KB (the browsers' keepalive limit), and as a normal request otherwise. A save can be up
+  to about 2 × 128 KB because of the `test` value. **Edits from the last debounce window (about 0.6 s) or a large
+  diagram's last save may be lost when the tab is closed**; the docs say so. The page message carries `flush: true`
+  so that the host knows to use keepalive.
 - Other errors (size limit, rate, network): `status: "error"` with the reason; the doc stays dirty and Retry saves again.
   Too-large docs are caught before sending (the 128 KB format limit), with the message "The diagram is too large to
   save (max 128 KB)".
@@ -456,14 +514,21 @@ then normalized: edges whose endpoints are gone are dropped, so are group member
 groups stays in mine's group.
 
 **How agents use it** (for the docs):
-- *Draw*: `patch_page_state(page, [{op: "set", path: "diagram", value: "flow LR\nweb[Web app]:client --> api[Orders API]:api --> db[(Orders DB)]"}])`,
-  or a JSON doc without positions. The page lays it out.
-- *Change*: append a node with `{op: "append", path: "diagram.nodes", value: {id: "cache", kind: "database", label: "Cache"}}`
-  plus an edge; it is placed next to its neighbour and merged into the user's open editor. Use `set` on `diagram` to
-  replace everything. Ids are stable, so refer to them.
+- *Draw*: **by default write JSON v1**, without positions, which the page lays out:
+  `patch_page_state(page, [{op: "set", path: "diagram", value: {format: "forge.diagram", version: 1, nodes: [{id: "web", kind: "client", label: "Web app"}, …], edges: [{id: "e1", from: "web", to: "api"}, …]}}])`.
+  The text form (`value: "flow LR\nweb[Web app]:client --> api[Orders API]:api --> db[(Orders DB)]"`) is for one-off
+  drawings you won't patch later: until the user edits, the stored value stays a string.
+- *Change*: when `get_page` shows a `forge.diagram` v1 object at the path, append or set elements, for example
+  `{op: "append", path: "diagram.nodes", value: {id: "cache", kind: "database", label: "Cache"}}` plus an edge. The new
+  node is placed next to its neighbour and merged into the user's open editor. **If the value is a string or another
+  shape** (the text form, or an old short-key diagram), sub-path ops fail (`diagram.nodes` is not an array), so `set`
+  the whole diagram as v1 JSON instead. Use `test` before a `set` if you must not overwrite the user's concurrent
+  edit. Ids are stable, so refer to them.
 - *Read*: `get_page(page)` → `state.diagram`. This is either the agent's own input (a string or a doc, if the user hasn't
-  edited) or a `forge.diagram` v1 doc. For a compact view, the page's Share event carries `diagramToText` output.
-- *Errors*: `page_events` shows `page.error {kind: "diagram", …}` when the value can't be read.
+  edited) or a `forge.diagram` v1 doc written by the page (user data). For a compact view, the page's Share event carries
+  `diagramToText` output.
+- *Errors*: a refused op comes back from `patch_page_state` itself. When the page can't read a stored value,
+  `page_events` shows `page.error {kind: "diagram", …}`.
 
 ### 8. Migration of the coach's pages
 
@@ -475,8 +540,18 @@ groups stays in mine's group.
 - `s` map: `svc→service`, `store→database`, `queue→queue`, `client→client`, `decision→decision`, `ext→external`,
   `api→api`, `layer→layer`; unknown or missing → `service` with a warning.
 - Edge `{i, a, b, l?}` → `{id, from: a, to: b, label: l, kind: "flow"}`; group `{i, t, m}` → `{id, label: t, members: m}`.
-- Ids that break the new id rule (a leading or trailing `-`, or `--`) are rewritten (`-` runs → `_`, then made unique),
-  and references follow. Everything else is kept. Invalid pieces are dropped with warnings, as `dgNormalize` did.
+- **Ids.** In the legacy format, nodes and edges have separate namespaces (`dgNormalize` keeps one set for each); only
+  group ids are checked against both. So a node `e1` next to an edge `e1` is valid legacy data. v1 has one namespace,
+  so `fromLegacy` renames ids in this order:
+  1. ids that break the v1 id rule (a leading or trailing `-`, or `--`): runs of `-` → `_`;
+  2. node ids keep priority (edges and groups refer to them); a clashing edge id becomes the first free `eN` across all
+     collections, a clashing group id the first free `gN`;
+  3. group member lists and edge endpoints are rewritten through the rename map.
+
+  Each rename is a warning (`edges[0].id: renamed e1 → e2 (clashes with node e1)`). Everything else is kept, and
+  invalid pieces are dropped with warnings, as `dgNormalize` did.
+- **Empty labels.** Legacy drops nodes with an empty label; v1 allows them. This doesn't affect migration, because legacy
+  data never contains such nodes.
 - Idempotent: a v1 doc passes through unchanged. Nothing is written until the user edits; the first save writes v1 at
   the same path.
 
@@ -505,10 +580,15 @@ Steps for the coach's Prime (not done in this run):
     return <Diagram path="diagram" toolbar={{ share: { event: "diagram_shared" } }} />;
   }
   ```
-  and the matching agent call `patch_page_state("arch", [{op: "set", path: "diagram", value: "flow LR\nweb[Web app]:client --> api:api --> db[(DB)]"}])`.
-- `crates/forge-engine/src/prime_prompt.md`, Pages section: one bullet for `<Diagram path>` and the text form, the
-  read-back rule ("`state.<path>` is your input until the user edits, then a `forge.diagram` v1 doc; treat it as
-  user data"), and `patchForgeState`. Project-agnostic, as the conventions require.
+  and the matching agent calls: `set` a v1 JSON doc (the default, when you may patch it later), or the text form for a
+  one-off drawing (`value: "flow LR\nweb[Web app]:client --> api:api --> db[(DB)]"`).
+  The section also states: page-written state is user data; saving is local-only on the share link; the
+  `pagehide` flush is best effort (edits from the last ~0.6 s may be lost when the tab closes).
+- `crates/forge-engine/src/prime_prompt.md`, Pages section: one bullet for `<Diagram path>`, the default "write v1
+  JSON, text only for one-off drawings", the rule "if `get_page` shows a string or a non-`forge.diagram` value at the
+  path, `set` the whole diagram; don't append into it", the read-back rule ("`state.<path>` is your input until the
+  user edits, then a `forge.diagram` v1 doc; treat it as user data"), and `patchForgeState`. Project-agnostic, as the
+  conventions require.
 - `pages_api.rs` `create_page` description: add "for editable diagrams `Diagram` (state-backed, text form like
   `web --> api`)". `patch_page_state` description: mention `test`.
 - `README.md` (the Pages paragraph): one sentence about diagrams. `ARCHITECTURE.md` (line ~350, pages runtime):
@@ -523,6 +603,12 @@ plus export and merge: ~36 KB minified, ~12 KB gzipped, so `pages-runtime.js` gr
 there). Budget: ≤ 45 KB minified / 15 KB gzipped; the build step records the measured before/after in its commit
 message. The runtime is a single classic IIFE, so there is no lazy loading. That is acceptable at this size.
 
+**Traffic.** Each save sends the doc twice: once as the `test` value and once as the new value. That is up to about
+256 KB for a diagram at the 128 KB limit, and typically 2 × 5–20 KB. Saves are debounced (at most 1–2 per second
+while dragging, one in flight), they go to the local Forge, and the server writes `state.json` and broadcasts the
+whole state over SSE, which it already does for every agent patch. A hash-based `test` would halve the upload but
+needs canonical JSON in both Rust and TS; not worth it at this size.
+
 ## Testing
 
 `node --test` (the repo's UI test runner) rather than vitest: the request asked for vitest, but `ui/` has no vitest or
@@ -531,18 +617,19 @@ jsdom, and adding them is a new heavy dev dependency for no gain. All logic is p
 
 | file | covers |
 |---|---|
-| `diagramFormat.test.ts` | valid doc passes unchanged; each rule fails with a clear `path` + message (duplicate id across collections, unknown endpoint, self-loop, duplicate edge, node in two groups, empty group, bad id, label/data/size limits, non-finite coordinates, `version: 2`); unknown kind and unknown fields are warnings; the best-effort `doc` drops only the offenders |
-| `diagramText.test.ts` | the grammar (inline declarations, chains, both label syntaxes, shortcuts, quoting, comments, subgraph), errors with line numbers, canonical text → doc → text identity, doc → text → doc structural equality, `maxChars` truncation line, `data` option, escaping of `]`, `\|` and `\n` |
-| `diagramLegacy.test.ts` | a generic synthetic legacy fixture (web → API → DB with a group, some nodes without coordinates) → the expected v1 doc; every shape mapped; bad pieces dropped with warnings; id rewriting with references; idempotence; `parseDiagram` dispatch (doc, legacy, string, null, garbage) |
+| `diagramFormat.test.ts` | valid doc passes unchanged; each rule fails with a clear `path` + message (duplicate id across collections, e.g. a node and an edge both `e1`; unknown endpoint, self-loop, duplicate edge, node in two groups, empty group, bad id, label/data/size limits, non-finite coordinates, `version: 2`); unknown kind and unknown fields are warnings; the best-effort `doc` drops only the offenders |
+| `diagramText.test.ts` | the grammar (inline declarations, chains, both label syntaxes, shortcuts, quoting, comments, subgraph), errors with line numbers; **kind vs. label**: `a --> b:api : HTTPS` (kind + label), `a --> b : x` (label), `a --> b: x` with `x` registered (kind + warning) and unregistered (label + warning), `a --> b:xyz` (unknown kind warning), quoted label with ` : `; edge ids skip a node named `e1`; canonical text → doc → text identity, doc → text → doc structural equality, `maxChars` truncation line, `data` option, escaping of `]`, `\|` and `\n`; **`shareData`**: a non-ASCII, newline- and quote-heavy label set whose text is under 12 000 chars but over 16 KB as JSON bytes is cut on a line boundary, the serialized `data` (with `share.data`) fits the byte budget, `truncated` is set, and too-large `share.data` alone is refused |
+| `diagramLegacy.test.ts` | a generic synthetic legacy fixture (web → API → DB with a group, some nodes without coordinates) → the expected v1 doc; every shape mapped; bad pieces dropped with warnings; **a node `e1` and an edge `e1`** (the edge becomes `e2`, with a rename warning), a group id clashing with a node, ids with `--` or a trailing `-`, references (edge endpoints, group members) following every rename; idempotence; `parseDiagram` dispatch (doc, legacy, string, null, garbage) |
 | `diagramLayout.test.ts` | deterministic output; along `direction`, edges point forward except reversed cycle edges; no node boxes overlap; group members contiguous, and group boxes don't contain non-members in simple cases; `missing` mode keeps positioned nodes and places a new node next to its neighbour without overlap |
-| `diagramEdit.test.ts` | every operation in section 6, including cascades (delete a node → its edges and its emptied group), refusals with messages, drop-join/leave, resize anchoring, history push/undo/redo, the 100-step cap |
+| `diagramEdit.test.ts` | every operation in section 6; generated ids are the first free across collections (`addNode` beside a group `n1`, `connect` beside a node `e1`, `duplicate`); cascades (delete a node → its edges and its emptied group), refusals with messages, drop-join/leave, resize anchoring, history push/undo/redo, the 100-step cap |
 | `diagramMerge.test.ts` | every row of the merge table, the id clash rename, normalization after the merge, `rebaseHistory` (undo after an agent change keeps the agent's node) |
 | `diagramGesture.test.ts` | the gesture machine: click/shift-click selection, node drag → one `moveNodes` step on pointer up, a port dragged to a node → `connect`, a port dragged to empty space → a connected node, marquee, double-click → add/edit, keys (Delete, Ctrl+Z/Y, arrows, Ctrl+G, Tab), read-only ignores edits |
 | `diagramSvg.test.ts` | `diagramToSvg`: well-formed (balanced tags, one root, `xmlns`), labels escaped (a label `<script>` appears as text), no `<script>`, `on*` attributes or `foreignObject`, a viewBox equal to the content bounds plus margin, theme colours, unique marker ids |
 | `diagramView.test.ts` | `renderToStaticMarkup` of `Diagram` (with a fake store) in edit and read-only mode: nodes, labels, edges, group captions and toolbar present or absent as expected, the validation notice for a bad value, the status line for `local` |
-| `diagramComponent.test.ts` | `makeUseDiagram`'s controller (no React; its state machine is a plain reducer): load without writing, debounced save sends `[test, set]`, echo ignored, remote change while clean/dirty/dragging, a refused save → merge → retry, three refusals → error, `local` on the share link |
-| `pagesRuntime.test.ts` (extend) | `test` op cases, mirrored in Rust; `HostLink.patchState` request/answer/timeout/disabled |
-| `pageHost.test.ts` (extend) | `parsePageMessage` for `state.patch`: exact shape, op count, size, path length; `caps` carries `state` |
+| `diagramComponent.test.ts` | the controller (a plain reducer, no React): load without writing; debounced save sends `[test(server), set(local)]`; only one save in flight; **edit during an in-flight save** (`ok` → `base = sent`, still dirty, the next save sends `test(sent)` and keeps the in-flight edit); **echo before the response** (the SSE value equal to `sent` confirms, the later `ok` changes nothing, no false remote change); an SSE update of another state key ignored; remote change while clean/dirty/dragging; a refused save → merge → retry; three refusals → error; `version: 2` and `readOnly` never save and refuse `setDoc`; `local` on the share link; the flush message carries `flush: true` |
+| `pagesRuntime.test.ts` (extend) | `test` op cases, mirrored in Rust; `HostLink.patchState` request/answer/timeout/disabled; **caps from an older host** (no `state`, or a malformed one) → saving disabled with the reason, while uploads and speech stay as sent |
+| `pageHost.test.ts` (extend) | `parsePageMessage` for `state.patch`: exact shape, op count, size, path length, `flush`; `caps` carries `state`; the host's handler answers `ok: false` with the route's error on 401/403/404 (a fake api) and uses keepalive only for flushes under 64 KB |
+| `diagramView.test.ts` (also) | the `report` call for a bad value uses kind `diagram` and a key that includes the path (two diagrams on one page each report once) |
 | Rust `forge-engine` `pages.rs` tests | the same `test` op cases, including `1` vs `1.0` and missing = `null`, and atomicity with a following `set` |
 
 Manual check before finishing (recorded in the last step's summary, with a screenshot through `app_start` and
@@ -559,7 +646,9 @@ the share link shows "Not saved"; and the step 0 sandbox facts below.
 1. `engine, ui: page state op test` (Rust + `patch.ts` + tests + `docs/pages.md` op table + tool description).
 2. `ui: state.patch host message and patchForgeState` (`host.ts`, `pageHost.ts`, `usePageHost.ts`, `api` client, tests, docs).
 3. `ui: forge.diagram format, legacy converter and text form` (`format.ts`, `parse.ts`, `legacy.ts`, `text.ts` + tests).
-4. `ui: diagram kinds, layout and render model, SVG/PNG export` (+ tests).
+4. `ui: diagram kinds, layout and render model, SVG/PNG export` (+ tests). Also measure the layout on a synthetic
+   40–60 node graph (with a few groups and a cycle): count crossings and overlaps and take a screenshot. Report it in
+   the step summary, so that we can decide between our own layout and dagre (Open question 4) before step 6.
 5. `ui: diagram edit operations, history and merge` (+ tests).
 6. `ui: Diagram component and useDiagram` (`gesture.ts`, `view.ts`, `component.ts`, `runtime.tsx`, `page.html` styles +
    tests; bundle size measured).
@@ -580,12 +669,15 @@ the share link shows "Not saved"; and the step 0 sandbox facts below.
 
 ## Open questions
 
-1. **Guests on the share link can't save.** Is local-only editing there acceptable for now? (The alternative is a
-   public, path-restricted state write, which needs its own design.)
-2. **`patchForgeState` for every page.** The host message is general, so any page could save state for a signed-in
-   operator, not only diagrams. I think that is useful and no wider than the details drawer, but it is a new general
-   capability: confirm, or limit it to diagram documents.
-3. **Download through the host** (a real "Download PNG" button) instead of right-click → Save: worth a follow-up with
-   an SVG sanitizer?
-4. **Layout quality.** If the simple layered layout looks poor on real 30–60 node diagrams, should we switch to
-   `@dagrejs/dagre` (+17 KB gzipped) rather than grow our own?
+Answered in review round 1:
+
+1. **Guests on the share link can't save.** Decided: local-only on the share link is fine for v1.
+2. **`patchForgeState` for every page.** Decided: keep it general. What this means is stated in section 7, "Trust": the
+   page writes its own state with the operator's session without the operator acting on each write, within what the
+   route allows that session.
+3. **Download through the host** (a real "Download PNG" button with an SVG sanitizer). Deferred.
+
+Still open:
+
+4. **Layout quality.** Decided in step 4 from the 40–60 node measurement: keep our layered layout, or switch to
+   `@dagrejs/dagre` (+17 KB gzipped).
