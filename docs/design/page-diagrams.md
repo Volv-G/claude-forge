@@ -396,7 +396,9 @@ on pointer up), and so is a label edit (pushed on commit).
   when the pointer is over a port, otherwise none). Dropping it on empty space creates a connected node there.
   Clicking a port runs `addConnectedNode`.
 - Double-click: on empty space adds a node of the last used kind; on a node, edge or group caption edits the label
-  (Enter commits, Shift+Enter adds a line, Esc cancels). Dragging a group caption moves the group.
+  (Enter commits, Shift+Enter adds a line, Esc cancels; an empty text keeps the old label, except on an edge, where it
+  removes the label; the editor is limited to the label's maximum, 120 characters for a group; one undo step; not in
+  read-only). Enter/F2 on a selected node, edge or group opens the same editor. There are no layers or lanes. Dragging a group caption moves the group.
 - Keys: Delete/Backspace deletes; Ctrl+Z undoes; Ctrl+Shift+Z and Ctrl+Y redo; Enter/F2 edits the label; Esc
   cancels or clears the selection; the arrows move 8 px (Shift: 1 px); Ctrl+A selects all; Ctrl+D duplicates; Ctrl+G groups;
   Ctrl+Shift+G ungroups; Tab / Shift+Tab move the selection through the nodes in document order (keyboard access).

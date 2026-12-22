@@ -3,7 +3,7 @@
 import * as React from "react";
 import * as E from "./edit.ts";
 import type { DiagramController, Snapshot } from "./controller.ts";
-import { formatIssue } from "./format.ts";
+import { formatIssue, LIMITS } from "./format.ts";
 import { fitView, initialUi, pruneSelection, step, zoomAt, selectionEmpty, type Ev, type Hit, type Ui, type View } from "./gesture.ts";
 import { layoutDiagram } from "./layout.ts";
 import { browserMeasure, GROUP_CAPTION, renderModel, textStartY, themeFor, type DiagramTheme } from "./model.ts";
@@ -294,7 +294,9 @@ export function DiagramView(v: ViewProps): React.ReactElement {
     setUi({ ...uiRef.current, editing: null });
     if (t && text !== null) {
       const r = E.setLabel(ctl.doc, t, text);
-      if ("doc" in r) ctl.commit(r.doc, true);
+      if ("doc" in r) {
+        if (JSON.stringify(r.doc) !== JSON.stringify(ctl.doc)) ctl.commit(r.doc, true);
+      }
       else setLocal((l) => ({ ...l, error: r.error }));
     }
     ctl.endHold();
@@ -328,6 +330,8 @@ export function DiagramView(v: ViewProps): React.ReactElement {
       autoFocus: true,
       defaultValue: text,
       rows: editing.type === "node" ? 2 : 1,
+      maxLength: editing.type === "group" ? LIMITS.groupLabel : editing.type === "edge" ? LIMITS.edgeLabel : LIMITS.nodeLabel,
+      "aria-label": `Rename ${editing.type}`,
       style: { left: box.x, top: box.y, width: box.w },
       onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
         if (e.key === "Enter" && !e.shiftKey) {

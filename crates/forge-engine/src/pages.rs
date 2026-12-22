@@ -74,8 +74,14 @@ pub struct StateOp {
     pub op: String,
     #[serde(default)]
     pub path: String,
-    #[serde(default)]
+    /// `None` only when the key is absent: an explicit JSON `null` is `Some(Value::Null)`
+    /// (so `{"op":"test","path":"x","value":null}` means "x is absent or null").
+    #[serde(default, deserialize_with = "present_value", skip_serializing_if = "Option::is_none")]
     pub value: Option<Value>,
+}
+
+fn present_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
 }
 
 pub struct Pages {
@@ -653,6 +659,21 @@ mod tests {
         assert!(format!("{err:#}").contains("value at `d.x` changed"), "{err:#}");
         assert_eq!(s, before);
         assert!(apply_ops(&mut s, &[op("test", "d.x", None)]).is_err());
+    }
+
+    #[test]
+    fn op_value_null_is_a_value_but_absent_is_not() {
+        let with_null: StateOp = serde_json::from_value(json!({"op": "test", "path": "diagram", "value": null})).unwrap();
+        assert_eq!(with_null.value, Some(Value::Null));
+        let without: StateOp = serde_json::from_value(json!({"op": "test", "path": "diagram"})).unwrap();
+        assert_eq!(without.value, None);
+        let mut s = json!({});
+        apply_ops(&mut s, &[with_null, op("set", "diagram", Some(json!({"v": 1})))]).unwrap();
+        assert_eq!(s["diagram"], json!({"v": 1}));
+        let err = apply_ops(&mut s, &[without]).unwrap_err();
+        assert!(format!("{err:#}").contains("needs a `value`"), "{err:#}");
+        // A null `set` is allowed too.
+        apply_ops(&mut s, &[op("set", "diagram", Some(json!(null)))]).unwrap();
     }
 
     #[test]

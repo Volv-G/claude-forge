@@ -54,7 +54,7 @@ export interface UseDiagram {
 const MAX_WAIT = 3000;
 
 /** The controller of one diagram, kept for the life of the component. */
-function useController(store: DiagramStore, p: { path?: string; value?: DiagramInput; defaultValue?: DiagramInput; readOnly?: boolean; kinds?: Record<string, NodeKindDef>; changeDelay?: number }): { ctl: DiagramController; snap: Snapshot } {
+function useController(store: DiagramStore, source: string, p: { path?: string; value?: DiagramInput; defaultValue?: DiagramInput; readOnly?: boolean; kinds?: Record<string, NodeKindDef>; changeDelay?: number }): { ctl: DiagramController; snap: Snapshot } {
   const raw = p.path ? store.useValue(p.path) : p.value;
   const caps = store.useCaps();
   const kinds = React.useMemo(() => resolveKinds(p.kinds), [p.kinds]);
@@ -72,6 +72,8 @@ function useController(store: DiagramStore, p: { path?: string; value?: DiagramI
       kinds,
       changeDelay: p.changeDelay ?? 600,
       maxWait: MAX_WAIT,
+      source,
+      ...(path ? { report: (m: string) => storeRef.current.report?.("diagram", path, m) } : {}),
       send: (ops, flush) => storeRef.current.patch(ops, flush),
       caps: () => capsRef.current,
       ...(path ? { refetch: () => storeRef.current.fetchValue?.(path) ?? Promise.resolve(undefined) } : {}),
@@ -118,7 +120,7 @@ function useController(store: DiagramStore, p: { path?: string; value?: DiagramI
 /** The `<Diagram>` and `useDiagram` of the `forge` module, bound to a store. */
 export function makeDiagram(store: DiagramStore): { Diagram: (props: DiagramProps) => React.ReactElement; useDiagram: (path: string, opts?: { changeDelay?: number }) => UseDiagram } {
   function Diagram(props: DiagramProps): React.ReactElement {
-    const { ctl, snap } = useController(store, props);
+    const { ctl, snap } = useController(store, `<Diagram path="${props.path ?? ""}">`, props);
     const kinds = React.useMemo(() => resolveKinds(props.kinds), [props.kinds]);
     // onChange, debounced (changeDelay after the last edit, at most 3 s).
     const onChange = React.useRef(props.onChange);
@@ -157,7 +159,7 @@ export function makeDiagram(store: DiagramStore): { Diagram: (props: DiagramProp
   }
 
   function useDiagram(path: string, opts: { changeDelay?: number } = {}): UseDiagram {
-    const { ctl, snap } = useController(store, { path, ...opts });
+    const { ctl, snap } = useController(store, `useDiagram("${path}")`, { path, ...opts });
     return {
       doc: snap.doc,
       setDoc: (next) => void ctl.setDoc(typeof next === "function" ? next(ctl.doc) : next),

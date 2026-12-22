@@ -187,7 +187,7 @@ export function setLabel(doc: DiagramDoc, target: Target, text: string): Edit {
   if (target.type === "node") {
     const n = nodeOf(d, target.id);
     if (!n) return fail("That node is gone");
-    n.label = t.slice(0, LIMITS.nodeLabel);
+    if (t) n.label = t.slice(0, LIMITS.nodeLabel); // empty keeps the old label
   } else if (target.type === "edge") {
     const e = d.edges.find((x) => x.id === target.id);
     if (!e) return fail("That edge is gone");
@@ -196,7 +196,7 @@ export function setLabel(doc: DiagramDoc, target: Target, text: string): Edit {
   } else {
     const g = d.groups.find((x) => x.id === target.id);
     if (!g) return fail("That group is gone");
-    g.label = t.slice(0, LIMITS.groupLabel) || "Group";
+    if (t) g.label = t.slice(0, LIMITS.groupLabel); // empty keeps the old label
   }
   return { doc: d };
 }

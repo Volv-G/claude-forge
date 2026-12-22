@@ -67,6 +67,81 @@ test("loading never writes, and a document without positions is laid out only in
   assert.equal(r.ctl.getSnapshot().status, "saved");
 });
 
+test("renaming a group commits one undoable step; read-only refuses", async () => {
+  const r = rig(raw({ groups: [{ id: "g1", label: "G", members: ["a"] }] }));
+  const rename = (text: string) => ctlRename(r.ctl, text);
+  assert.equal(rename("Core"), true);
+  assert.equal(r.ctl.doc.groups[0].label, "Core");
+  assert.equal(r.ctl.undo(), true);
+  assert.equal(r.ctl.doc.groups[0].label, "G");
+  assert.equal(r.ctl.redo(), true);
+  assert.equal(r.ctl.doc.groups[0].label, "Core");
+  const ro = rig(raw({ groups: [{ id: "g1", label: "G", members: ["a"] }] }), { readOnly: true });
+  assert.equal(ctlRename(ro.ctl, "X"), false);
+  assert.equal(ro.ctl.doc.groups[0].label, "G");
+});
+function ctlRename(ctl: DiagramController, text: string): boolean {
+  return ctl.commit((E.setLabel(ctl.doc, { type: "group", id: "g1" }, text) as { doc: DiagramDoc }).doc);
+}
+
+test("edge and node renames are one undoable step each", () => {
+  const r = rig();
+  r.ctl.commit((E.setLabel(r.ctl.doc, { type: "edge", id: "e1" }, "HTTPS") as { doc: DiagramDoc }).doc);
+  assert.equal(r.ctl.doc.edges[0].label, "HTTPS");
+  r.ctl.undo();
+  assert.equal(r.ctl.doc.edges[0].label, undefined);
+  edit(r.ctl, "Z");
+  r.ctl.undo();
+  assert.equal(label(r.ctl.doc, "a"), "A");
+});
+
+test("first save with no stored value sends test with an explicit null value", async () => {
+  for (const initial of [null, undefined]) {
+    const r = rig(initial === undefined ? { ...raw(), x: 0 } : initial);
+    if (initial === undefined) r.ctl.setServer(undefined);
+    r.ctl.commit((E.addNode(r.ctl.doc, "service") as { doc: DiagramDoc }).doc);
+    await r.advance(600);
+    assert.equal(r.sent.length, 1);
+    const t = r.sent[0].ops[0];
+    assert.deepEqual([t.op, t.path, "value" in t, t.value], ["test", "diagram", true, null]);
+    // It survives JSON, as in the host message.
+    assert.equal(JSON.parse(JSON.stringify(r.sent[0].ops))[0].value, null);
+  }
+});
+
+test("a save after the state was cleared externally tests against null", async () => {
+  const r = rig();
+  edit(r.ctl, "A1");
+  r.ctl.setServer(undefined);
+  await r.advance(5000);
+  assert.ok(r.sent.length >= 1);
+  const ops = r.sent.at(-1)!.ops;
+  assert.ok("value" in ops[0] && ops[0].value === null, JSON.stringify(ops[0]));
+});
+
+test("a rejected save names its source and is reported", async () => {
+  const reports: string[] = [];
+  const sent: Promise<void>[] = [];
+  const ctl = new DiagramController({
+    initial: raw(),
+    path: "diagram",
+    source: '<Diagram path="diagram">',
+    report: (m) => reports.push(m),
+    send: () => {
+      const p = Promise.reject(new Error("op 0 (`test` at `diagram`): `test` needs a `value`"));
+      sent.push(p);
+      return p;
+    },
+    timers: { set: (fn) => (setImmediate(fn), 0), clear: () => {}, now: () => 0 },
+  });
+  edit(ctl, "A1", "a", true);
+  await new Promise((res) => setTimeout(res, 20));
+  const reason = ctl.getSnapshot().reason ?? "";
+  assert.match(reason, /^diagram save from <Diagram path="diagram">: op 0/);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0], reason);
+});
+
 test("a legacy short-key value is converted on load and not written back", async () => {
   const r = rig({ v: 1, n: [{ i: "a", t: "A", s: "svc" }], e: [] });
   assert.equal(label(r.ctl.doc, "a"), "A");
@@ -210,7 +285,7 @@ test("other errors give an error status and keep the doc dirty", async () => {
   await r.advance(0);
   r.waiting[0].fail("rate");
   await tick();
-  assert.deepEqual([r.ctl.getSnapshot().status, r.ctl.getSnapshot().reason], ["error", "rate"]);
+  assert.deepEqual([r.ctl.getSnapshot().status, r.ctl.getSnapshot().reason], ["error", 'diagram save from <Diagram path="diagram">: rate']);
   r.ctl.retry();
   await tick();
   assert.equal(r.sent.length, 2);

@@ -97,6 +97,12 @@ numeric segments index arrays; `""` is the root.
 | `remove` | delete the key / array element (missing: no-op) |
 | `test` | changes nothing; fails the whole patch (`value at \`path\` changed`) unless the value at path deep-equals `value` (a missing path equals `null`; numbers compare by value, `1` equals `1.0`). Put it before a `set` to refuse overwriting a concurrent change |
 
+`value` must be present on `set`, `merge`, `append` and `test`, but an explicit `null` is a value
+(`{op: "test", path: "diagram", value: null}` means "nothing stored yet"; a `set` of `null` stores `null`). A missing key
+(or `undefined`, which JSON drops) is the error "`test` needs a `value`". Pages that patch state themselves should
+write `value: x ?? null` in a `test`. `<Diagram>` does this for you and, if a save fails, shows
+`diagram save from <Diagram path="…">: <error>` and reports it as a `page.error` of kind `diagram`.
+
 Same implementation in Rust (`pages::apply_ops`) and the runtime
 (`ui/src/pages-runtime/patch.ts`); both are unit-tested with the same cases.
 

@@ -104,8 +104,10 @@ test("setLabel trims and cuts; setKind, setEdgeKind and reverseEdge", () => {
   const d = ok(E.group(doc("a --> b"), ["a"], "G"));
   assert.equal(ok(E.setLabel(d, { type: "node", id: "a" }, "  Hello\nWorld ")).nodes[0].label, "Hello\nWorld");
   assert.equal(ok(E.setLabel(d, { type: "node", id: "a" }, "x".repeat(500))).nodes[0].label.length, 200);
-  assert.equal(ok(E.setLabel(d, { type: "node", id: "a" }, "")).nodes[0].label, "");
-  assert.equal(ok(E.setLabel(d, { type: "group", id: "g1" }, " ")).groups[0].label, "Group");
+  assert.equal(ok(E.setLabel(d, { type: "node", id: "a" }, "")).nodes[0].label, d.nodes[0].label, "empty keeps the old label");
+  assert.equal(ok(E.setLabel(d, { type: "group", id: "g1" }, " ")).groups[0].label, d.groups[0].label);
+  assert.equal(ok(E.setLabel(d, { type: "group", id: "g1" }, "y".repeat(300))).groups[0].label.length, 120);
+  assert.equal(ok(E.setLabel(d, { type: "group", id: "g1" }, " Core ")).groups[0].label, "Core");
   assert.equal(ok(E.setLabel(d, { type: "edge", id: "e1" }, "HTTPS")).edges[0].label, "HTTPS");
   assert.equal("label" in ok(E.setLabel(ok(E.setLabel(d, { type: "edge", id: "e1" }, "x")), { type: "edge", id: "e1" }, "")).edges[0], false);
   assert.match(err(E.setLabel(d, { type: "node", id: "zz" }, "x")), /gone/);

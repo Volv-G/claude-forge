@@ -123,6 +123,17 @@ test("double-click: on the background adds a node and opens its label; on a node
   assert.equal(run([key("Delete")], ctx(), editing).outs[0].commit, undefined);
 });
 
+test("rename: Enter and F2 open the editor for a selected node, edge or group; read-only opens nothing", () => {
+  const d: DiagramDoc = { ...doc(), groups: [{ id: "g1", label: "G", members: ["a"] }] };
+  const grp = run([pe("down", { type: "group", id: "g1" }, 0, 0), pe("up", { type: "group", id: "g1" }, 0, 0)], ctx(d)).ui;
+  assert.deepEqual(grp.sel.groups, ["g1"]);
+  for (const k of ["Enter", "F2"]) assert.deepEqual(run([key(k)], ctx(d), grp).ui.editing, { type: "group", id: "g1" });
+  const ed = run([pe("down", { type: "edge", id: "e1" }, 250, 100), pe("up", BG, 250, 100), key("F2")], ctx(d)).ui;
+  assert.deepEqual(ed.editing, { type: "edge", id: "e1" });
+  assert.equal(run([key("F2")], ctx(d, true), grp).ui.editing, null);
+  assert.equal(run([pe("dblclick", { type: "group", id: "g1" }, 0, 0)], ctx(d, true)).ui.editing, null);
+});
+
 test("keys: Delete, undo/redo, arrows, select all, duplicate, group, tab, escape, enter", () => {
   const sel = run([pe("down", node("a"), 100, 100), pe("up", node("a"), 100, 100)]).ui;
   const del = run([key("Delete")], ctx(), sel);

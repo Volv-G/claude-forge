@@ -41,6 +41,10 @@ export interface ControllerOptions {
   caps?: () => { enabled: boolean; reason?: string };
   /** Read the stored value again (used after a refused save when no update arrives). */
   refetch?: () => Promise<unknown>;
+  /** Names the caller in save errors, e.g. `<Diagram id="x">` or `useDiagram("x")`. */
+  source?: string;
+  /** Report a failed save to the agents (a `page.error` of kind diagram). */
+  report?: (message: string) => void;
   changeDelay?: number;
   maxWait?: number;
   timers?: { set(fn: () => void, ms: number): unknown; clear(h: unknown): void; now(): number };
@@ -303,8 +307,9 @@ export class DiagramController {
       const msg = (e as Error).message || "Could not save";
       if (/changed/.test(msg) && /^op \d+ \(`test`/.test(msg)) this.refused();
       else {
-        this.errorReason = msg;
+        this.errorReason = `diagram save from ${this.o.source ?? `<Diagram path="${path}">`}: ${msg}`;
         this.refresh();
+        this.o.report?.(this.errorReason);
       }
     }
   }
