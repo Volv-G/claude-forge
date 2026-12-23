@@ -197,3 +197,20 @@ test("pruneSelection drops ids that are gone", () => {
   const ok = { nodes: ["a"], edges: [], groups: [] };
   assert.equal(pruneSelection(ok, doc()), ok);
 });
+
+test("dblclick on a group's caption renames it (no node added); on empty space in its body adds a member node; on the canvas adds a node", () => {
+  const d = { ...doc(), groups: [{ id: "g1", label: "G", members: ["a"] }] };
+  const c = ctx(d);
+  const r = run([pe("dblclick", { type: "group", id: "g1" }, 90, 60)], c);
+  assert.deepEqual(r.ui.editing, { type: "group", id: "g1" });
+  assert.equal(commits(r.outs).length, 0);
+  const body = run([pe("dblclick", { type: "gbody", id: "g1" }, 120, 160)], c);
+  const out = body.outs[0].commit!;
+  assert.equal(out.nodes.length, d.nodes.length + 1);
+  const added = out.nodes.at(-1)!;
+  assert.deepEqual(out.groups[0].members, ["a", added.id]);
+  assert.deepEqual(body.ui.editing, { type: "node", id: added.id });
+  const bg = run([pe("dblclick", BG, 600, 400)], c);
+  assert.equal(bg.outs[0].commit!.nodes.length, d.nodes.length + 1);
+  assert.deepEqual(bg.outs[0].commit!.groups[0].members, ["a"]);
+});

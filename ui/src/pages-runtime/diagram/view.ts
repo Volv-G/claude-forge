@@ -54,11 +54,11 @@ export function usePrefersDark(): boolean {
   );
 }
 
-function parseHit(el: Element | null): Hit {
+export function parseHit(el: Element | null): Hit {
   const raw = el?.closest("[data-hit]")?.getAttribute("data-hit");
   if (!raw) return { type: "bg" };
   const [type, id, extra] = raw.split("|");
-  if (type === "node" || type === "edge" || type === "group") return { type, id };
+  if (type === "node" || type === "edge" || type === "group" || type === "gbody") return { type, id };
   if (type === "port") return { type, id, port: extra };
   if (type === "handle") return { type, id, anchor: extra as "nw" };
   return { type: "bg" };
@@ -355,9 +355,9 @@ export function DiagramView(v: ViewProps): React.ReactElement {
     const on = sel.groups.includes(g.id);
     kids.push(
       h("g", { key: `g-${g.id}` },
-        h("rect", { x: g.x, y: g.y, width: g.w, height: g.h, rx: 8, fill: theme.groupFill, stroke: on ? theme.accent : theme.groupStroke, strokeDasharray: "6 4", strokeWidth: on ? 2 : 1 }),
+        h("rect", { x: g.x, y: g.y, width: g.w, height: g.h, rx: 8, fill: theme.groupFill, stroke: on ? theme.accent : theme.groupStroke, strokeDasharray: "6 4", strokeWidth: on ? 2 : 1, pointerEvents: "all", "data-hit": `gbody|${g.id}` }),
         h("rect", { x: g.x, y: g.y, width: g.w, height: GROUP_CAPTION, fill: "transparent", "data-hit": `group|${g.id}`, style: { cursor: ro ? "default" : "move" } }),
-        h("text", { x: g.x + 10, y: g.y + GROUP_CAPTION / 2 + 1, dominantBaseline: "central", fontSize: 12, fill: theme.muted, pointerEvents: "none" }, g.label),
+        h("text", { x: g.x + 10, y: g.y + GROUP_CAPTION / 2 + 1, dominantBaseline: "central", fontSize: 12, fill: theme.muted, "data-hit": `group|${g.id}`, style: { cursor: ro ? "default" : "move", userSelect: "none" } }, g.label),
       ),
     );
   }

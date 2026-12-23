@@ -16,6 +16,8 @@ export type Hit =
   | { type: "node"; id: string }
   | { type: "edge"; id: string }
   | { type: "group"; id: string }
+  /** Empty space inside a group's body (below the caption row): a double-click adds a node to that group. */
+  | { type: "gbody"; id: string }
   | { type: "port"; id: string; port: string }
   | { type: "handle"; id: string; anchor: Anchor };
 
@@ -212,10 +214,12 @@ export function step(ui: Ui, ev: Ev, ctx: Ctx): Out {
   if (h.type === "node") return { ui: { ...ui, editing: { type: "node", id: h.id } } };
   if (h.type === "edge") return { ui: { ...ui, editing: { type: "edge", id: h.id } } };
   if (h.type === "group") return { ui: { ...ui, editing: { type: "group", id: h.id } } };
-  if (h.type === "bg") {
+  if (h.type === "bg" || h.type === "gbody") {
     const r = E.addNode(doc, ui.lastKind, ev.world, undefined, ectx);
     if ("error" in r) return { ui, error: r.error };
     const id = r.ids![0];
+    // Empty space inside a group: the new node joins that group (the caption row renames it instead).
+    if (h.type === "gbody") r.doc.groups.find((g) => g.id === h.id)?.members.push(id);
     return { ui: { ...ui, sel: sel([id]), editing: { type: "node", id } }, commit: r.doc, now: true };
   }
   return { ui };

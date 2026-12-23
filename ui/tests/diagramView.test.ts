@@ -104,3 +104,24 @@ test("useDiagram returns the doc, status and issues", () => {
   assert.deepEqual(seen!.issues.errors, []);
   assert.equal(typeof seen!.setDoc, "function");
 });
+
+test("group caption text, header row and body carry hit data and receive pointer events; the hit parse feeds the gesture", async () => {
+  const html = render(fake(doc()));
+  const text = html.match(/<text[^>]*data-hit="group\|backend"[^>]*>/)?.[0] ?? "";
+  assert.ok(text, "caption text is a group hit");
+  assert.ok(!text.includes('pointer-events="none"'));
+  const header = html.match(/<rect[^>]*data-hit="group\|backend"[^>]*>/)?.[0] ?? "";
+  assert.ok(header && !header.includes('pointer-events="none"'));
+  assert.ok(/<rect[^>]*data-hit="gbody\|backend"[^>]*pointer-events="all"/.test(html) || /<rect[^>]*pointer-events="all"[^>]*data-hit="gbody\|backend"/.test(html));
+  const { parseHit } = await import("../src/pages-runtime/diagram/view.ts");
+  const { step, initialUi } = await import("../src/pages-runtime/diagram/gesture.ts");
+  const { estimateMeasure, resolveKinds } = await import("../src/pages-runtime/diagram/kinds.ts");
+  const el = (raw: string) => ({ closest: () => ({ getAttribute: () => raw }) }) as unknown as Element;
+  assert.deepEqual(parseHit(el("group|backend")), { type: "group", id: "backend" });
+  assert.deepEqual(parseHit(el("gbody|backend")), { type: "gbody", id: "backend" });
+  assert.deepEqual(parseHit(null), { type: "bg" });
+  const ev = { type: "dblclick" as const, hit: parseHit(el("group|backend")), world: { x: 0, y: 0 }, screen: { x: 0, y: 0 }, shift: false, ctrl: false, alt: false };
+  const o = step(initialUi(), ev, { doc: doc() as never, kinds: resolveKinds(), measure: estimateMeasure, readOnly: false });
+  assert.deepEqual(o.ui.editing, { type: "group", id: "backend" });
+  assert.equal(o.commit, undefined);
+});

@@ -395,7 +395,8 @@ on pointer up), and so is a label edit (pushed on commit).
   four corner resize handles and its ports. Dragging a port onto a node connects (the target port is the nearest one
   when the pointer is over a port, otherwise none). Dropping it on empty space creates a connected node there.
   Clicking a port runs `addConnectedNode`.
-- Double-click: on empty space adds a node of the last used kind; on a node, edge or group caption edits the label
+- Double-click: on empty canvas adds a node of the last used kind; on empty space inside a group's body (`gbody` hit) adds
+  the node as a member of that group; on a node, edge or group header row (the 20 px caption row, caption text included, `group` hit) edits the label
   (Enter commits, Shift+Enter adds a line, Esc cancels; an empty text keeps the old label, except on an edge, where it
   removes the label; the editor is limited to the label's maximum, 120 characters for a group; one undo step; not in
   read-only). Enter/F2 on a selected node, edge or group opens the same editor. There are no layers or lanes. Dragging a group caption moves the group.
