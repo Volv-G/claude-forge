@@ -6,7 +6,7 @@ Status: built (see Implementation notes at the end for what differs from this de
 
 Agents build pages where the user draws a system diagram (boxes, arrows, groups) and an agent reads it, comments on
 it or draws one back. One project already has a capable editor of this kind: about 2,000 lines of minified TSX pasted into
-each page that needs it (the coach's `interview` page, a `diagram-test` page and read-only copies on debrief pages).
+each page that needs it (the original `practice` page, a `diagram-test` page and read-only copies on review pages).
 Every other agent would have to rewrite or copy that editor, at up to 78 KB of page source each time (the limit is 256 KB),
 with its own ad-hoc format. There is also no way to persist an edit: a page can't write its shared state (details below).
 
@@ -39,7 +39,7 @@ stable, versioned JSON format that agents can write, read and patch, and a way t
 - Bundle: the deployed `pages-runtime.js` is 448 KB minified, 122 KB gzipped (React, ReactDOM and sucrase make up most of
   it).
 
-### The coach's editor (studied read-only; no content copied)
+### The original editor (studied read-only; no content copied)
 
 This describes the structure only, with generic examples.
 
@@ -78,12 +78,12 @@ Nodes can't be resized. There is no export: no SVG or PNG code.
 aspect ratio, routes edges as polylines and places edge labels so they avoid nodes. It runs when any node lacks coordinates,
 so agent-written diagrams without positions still render.
 
-**Persistence and the agent**: the editor holds the diagram in React state. The `interview` page seeds it from
+**Persistence and the agent**: the editor holds the diagram in React state. The `practice` page seeds it from
 `state.diagram` (written by the agent) and tries to keep a copy in `localStorage`. In the sandbox (opaque origin) `localStorage`
 throws, and the code swallows the error, so that copy never persists. The agent receives the diagram only when the user
 presses send: the page `emit`s `page.answer` with `diagram` (the short-key JSON) and drops it if the event would exceed
-~15.5 KB. The agent keeps its own copies in state (`diagram`, and on debrief pages `candidate_diagram` and
-`model_solution.diagrams[].diagram`, often without coordinates), and those pages render them read-only with
+~15.5 KB. The agent keeps its own copies in state (`diagram`, and on review pages `user_diagram` and
+`reference.diagrams[].diagram`, often without coordinates), and those pages render them read-only with
 `DiagramView`.
 
 What carries over: the shape set, centre coordinates with computed sizes, side ports, "drag a port to connect or create",
@@ -93,7 +93,7 @@ group behaviour, the layered auto-layout for coordinate-less diagrams, and lenie
 ## Options considered
 
 **A. Component library.**
-1. *Plain SVG + pointer events, our own code* (chosen). Diagrams here are small (tens of nodes). The coach proved the
+1. *Plain SVG + pointer events, our own code* (chosen). Diagrams here are small (tens of nodes). The original editor proved the
    interactions fit in a few thousand unminified lines, and every piece can be a pure function tested with `node --test`.
    Estimated +36 KB minified, +12 KB gzipped (see Bundle size).
 2. *`@xyflow/react`* (already used by the Forge UI's pipeline graph). Rejected: it adds ~150 KB minified plus CSS, the
@@ -168,7 +168,7 @@ Firefox honour the flag).
 | `nodes[].kind` | a registered kind (built-ins below, or the page's own). Default `service`. An unknown kind is a **warning**: it is kept and drawn as `service`, so a newer page version's kinds survive an older one |
 | `nodes[].label` | string ≤ 200, may contain `\n`; may be empty |
 | `nodes[].x`, `y` | optional, the node's **centre**, finite, \|v\| ≤ 100 000, rounded to integers on save. Missing on any node → auto-layout places it (see 5) |
-| `nodes[].w`, `h` | optional, 20–2000. Missing → the kind's default size grown to fit the label (like the coach). Set by resizing |
+| `nodes[].w`, `h` | optional, 20–2000. Missing → the kind's default size grown to fit the label (like the original editor). Set by resizing |
 | `nodes[].data` | optional JSON object ≤ 2 KB serialized, for the page's own use (shown nowhere by default) |
 | `edges[]` | `id`, `from`, `to` (existing node ids, `from ≠ to`), optional `label` ≤ 120, `kind` (`flow` default: solid arrow; `async`: dashed arrow; `both`: arrows at both ends; `line`: no arrow), optional `fromPort`/`toPort` (a port id of the node's kind; missing = the edge is clipped to the outline along the centre line), `data` ≤ 2 KB. Duplicates (same `from`, `to` and `kind`) are an error |
 | `groups[]` | `id`, `label` ≤ 120, `members` (node ids, ≥ 1), `data` ≤ 2 KB. Flat: a node is in at most one group. The box is computed from the members (padding 16, caption row 20) and never stored |
@@ -178,7 +178,7 @@ Firefox honour the flag).
 Unknown top-level or element fields are dropped with a warning (forward compatibility comes from `version`, not from
 silently kept junk).
 
-**Built-in kinds** (the coach's eight plus `note`), each with a shape outline used for drawing, edge clipping and export:
+**Built-in kinds** (the original editor's eight plus `note`), each with a shape outline used for drawing, edge clipping and export:
 
 | kind | outline | default size | legacy `s` |
 |---|---|---|---|
@@ -188,7 +188,7 @@ silently kept junk).
 | `client` | ellipse | 120×48 | `client` |
 | `decision` | diamond | 120×72 | `decision` |
 | `external` | dashed rect | 120×48 | `ext` |
-| `api` | hexagon (the coach's API outline) | 140×48 | `api` |
+| `api` | hexagon (the original editor's API outline) | 140×48 | `api` |
 | `layer` | wide flat bar | 260×36 | `layer` |
 | `note` | folded-corner rect, no fill | 140×56 | — |
 
@@ -199,7 +199,7 @@ Every built-in kind has four ports `t`, `r`, `b`, `l` (side midpoints).
 | file | content |
 |---|---|
 | `format.ts` | types (`DiagramDoc`, `DiagramNode`, `DiagramEdge`, `DiagramGroup`, `Issue = {path, message}`), limits, `validateDiagram(input) → {ok, doc, errors, warnings}`; `doc` is the best-effort normalized document (offending elements dropped) so the editor can still show something |
-| `parse.ts` | `parseDiagram(input: unknown)`: dispatches by shape: a `forge.diagram` object → `validateDiagram`; the coach's legacy short-key object → `fromLegacy` → validate; a string → `diagramFromText` → validate; `null`/`undefined` → an empty doc |
+| `parse.ts` | `parseDiagram(input: unknown)`: dispatches by shape: a `forge.diagram` object → `validateDiagram`; the original editor's legacy short-key object → `fromLegacy` → validate; a string → `diagramFromText` → validate; `null`/`undefined` → an empty doc |
 | `legacy.ts` | `fromLegacy(v1)`: the converter (section 8) |
 | `text.ts` | `diagramFromText(text) → {doc, errors}` and `diagramToText(doc, opts?)` (section 4) |
 | `kinds.ts` | the built-in kind table, `resolveKinds(custom)`, outline geometry (`outlinePath`, `clipToOutline`, `portPoint`), `nodeSize(node, kind, measure)` |
@@ -350,7 +350,7 @@ kinds, edge order and groups, and loses positions, sizes, ports, `data` and edge
 A small layered layout for graphs of up to a few hundred nodes, deterministic so it can be tested:
 
 1. Sizes from `nodeSize` (the label measured with the injected `measure`; in the browser a canvas `measureText` at
-   13px system-ui, in tests the 7.2 px/char estimate, the same as the coach's fallback).
+   13px system-ui, in tests the 7.2 px/char estimate, the same as the original editor's fallback).
 2. Break cycles: a DFS in document order reverses back edges, for ranking only.
 3. Rank by longest path; isolated nodes go to rank 0.
 4. Order within ranks: start in document order, then four barycenter sweeps (down, up, down, up). Members of one
@@ -364,7 +364,7 @@ A small layered layout for graphs of up to a few hundred nodes, deterministic so
 Modes: `all` re-lays out everything (the toolbar's "Auto layout" button, one undo step). `missing` keeps positioned nodes
 where they are: if none are positioned it runs a full layout; otherwise each unpositioned node goes next to its first
 positioned neighbour, on the side given by `direction`, at the first free spot (a spiral search over the bounding
-boxes, as in the coach's `dgFreeSpot`), and with no neighbour below the content. This is what makes "the agent appends
+boxes, as in the original editor's `dgFreeSpot`), and with no neighbour below the content. This is what makes "the agent appends
 a node" look right.
 
 ### 6. Editing
@@ -375,8 +375,8 @@ shown in the status line for 3 s). The view and the gesture machine call them.
 | operation | rule |
 |---|---|
 | `addNode(kind, at?, label?)` | new id `n1`, `n2`, … (the first free across nodes, edges and groups; a group named `n1` makes the new node `n2`), default label = the kind's label; `at` = the given point or a free spot near the view centre |
-| `addConnectedNode(from, port)` | a new node of the same kind beside the port, an edge from → new, and the new node joins `from`'s group (as in the coach) |
-| `moveNodes(ids, dx, dy)` | rounded; a single node dropped inside another group's box joins it, and dragged fully out of its own group's box it leaves (`dropJoin`, as in the coach) |
+| `addConnectedNode(from, port)` | a new node of the same kind beside the port, an edge from → new, and the new node joins `from`'s group (as in the original editor) |
+| `moveNodes(ids, dx, dy)` | rounded; a single node dropped inside another group's box joins it, and dragged fully out of its own group's box it leaves (`dropJoin`, as in the original editor) |
 | `resizeNode(id, w, h, anchor)` | clamped to `minSize`, keeping the opposite corner fixed (the centre moves) |
 | `connect(from, to, fromPort?, toPort?)` | new edge id `eN`, first free across all collections; refuses self-loops and duplicates (same `from`, `to`, `kind`) |
 | `setLabel(target, text)` | trimmed, cut to the limit; an empty node label is allowed, an empty group label falls back to "Group" |
@@ -403,7 +403,7 @@ on pointer up), and so is a label edit (pushed on commit).
 - Keys: Delete/Backspace deletes; Ctrl+Z undoes; Ctrl+Shift+Z and Ctrl+Y redo; Enter/F2 edits the label; Esc
   cancels or clears the selection; the arrows move 8 px (Shift: 1 px); Ctrl+A selects all; Ctrl+D duplicates; Ctrl+G groups;
   Ctrl+Shift+G ungroups; Tab / Shift+Tab move the selection through the nodes in document order (keyboard access).
-- Selection bar (above the canvas, like the coach): kind menu for nodes, edge kind and reverse for edges, Group,
+- Selection bar (above the canvas, like the original editor): kind menu for nodes, edge kind and reverse for edges, Group,
   Ungroup, Remove from group, Delete.
 - Read-only: select, pan, zoom, Fit and Export only.
 
@@ -462,7 +462,7 @@ op table, and `mcp_surfaces.rs` if it pins the enum.
 - `readOnly` (the prop, or a doc with `version > 1`): no save is ever scheduled, and `setDoc` is refused with "This
   diagram is read-only".
 - Loading: `local = base = layout(serverDoc, mode "missing")`. Layout and migration on load are **not** saved: the value
-  at `path` stays what the agent or the coach wrote until the user edits.
+  at `path` stays what the agent or the original editor wrote until the user edits.
 - **Save.** It is scheduled when `dirty` and no save is in flight: debounced (`changeDelay`, default 600 ms; at most
   3 s while edits keep coming), or at once on pointer up after a drag, and on blur. It sends
   `[test(path, server), set(path, local)]` and sets `sent = local`.
@@ -533,13 +533,13 @@ groups stays in mine's group.
 - *Errors*: a refused op comes back from `patch_page_state` itself. When the page can't read a stored value,
   `page_events` shows `page.error {kind: "diagram", …}`.
 
-### 8. Migration of the coach's pages
+### 8. Migration of the original editor's pages
 
 `fromLegacy` (in `legacy.ts`, applied automatically by `parseDiagram`, so any `<Diagram>` given the old value just works):
 
 - Detection: an object with array `n` and no `format` (`v` is 1 or missing).
 - Node `{i, t, s, x?, y?}` → `{id, label: t, kind: map(s), x, y}`. Coordinates are the centre in both formats, so they are
-  copied unchanged. `w`/`h` are omitted: sizes keep being computed from the label, as in the coach.
+  copied unchanged. `w`/`h` are omitted: sizes keep being computed from the label, as in the original editor.
 - `s` map: `svc→service`, `store→database`, `queue→queue`, `client→client`, `decision→decision`, `ext→external`,
   `api→api`, `layer→layer`; unknown or missing → `service` with a warning.
 - Edge `{i, a, b, l?}` → `{id, from: a, to: b, label: l, kind: "flow"}`; group `{i, t, m}` → `{id, label: t, members: m}`.
@@ -558,13 +558,13 @@ groups stays in mine's group.
 - Idempotent: a v1 doc passes through unchanged. Nothing is written until the user edits; the first save writes v1 at
   the same path.
 
-Steps for the coach's Prime (not done in this run):
-1. `interview` page: replace the embedded `DiagramEditor` and the `localStorage` copy with
+Steps for the original editor's Prime (not done in this run):
+1. `practice` page: replace the embedded `DiagramEditor` and the `localStorage` copy with
    `<Diagram path="diagram" toolbar={{ share: … }} />` or `useDiagram("diagram")`. The diagram is now saved in page
    state, so it survives reloads. Keep sending it to the agent the existing way: put `diagramToText(doc)` (or the doc) into
    the `answer` event. This removes the ~15.5 KB juggling.
-2. Debrief pages: replace `DiagramView` with `<Diagram value={…} readOnly />`. Their stored legacy diagrams
-   (`candidate_diagram`, `model_solution.diagrams[].diagram`) are converted on render and never written back.
+2. Review pages: replace `DiagramView` with `<Diagram value={…} readOnly />`. Their stored legacy diagrams
+   (`user_diagram`, `reference.diagrams[].diagram`) are converted on render and never written back.
 3. Update the agent role's instructions: it may read and write `forge.diagram` v1 or the text form, and must still
    accept the short-key form in old state and old events.
 4. Check with `page_events` that no `page.error {kind: "diagram"}` appears, then delete the copied editor code (−75 KB
@@ -600,7 +600,7 @@ Steps for the coach's Prime (not done in this run):
 
 ## Bundle size
 
-Estimate from the coach's editor (about 2,000 minified lines including layout) minus its label-placement router,
+Estimate from the original editor's editor (about 2,000 minified lines including layout) minus its label-placement router,
 plus export and merge: ~36 KB minified, ~12 KB gzipped, so `pages-runtime.js` grows from 448 KB / 122 KB to about
 484 KB / 134 KB (+8% / +10%). There are no new dependencies (React and `react-dom/server` for tests are already
 there). Budget: ≤ 45 KB minified / 15 KB gzipped; the build step records the measured before/after in its commit
@@ -661,7 +661,7 @@ the share link shows "Not saved"; and the step 0 sandbox facts below.
 
 ## Non-goals
 
-- Edge routing around nodes, waypoints, or orthogonal edges; edge label collision avoidance (the coach has some of this;
+- Edge routing around nodes, waypoints, or orthogonal edges; edge label collision avoidance (the original editor has some of this;
   it can come later without a format change by adding an optional `points` field in v2).
 - Nested groups (the format allows adding `parent` later), swimlanes, free shapes, images in nodes, rich text.
 - Real-time co-editing between two users (the merge handles one user plus agents; two users editing at once also merge,
@@ -669,7 +669,7 @@ the share link shows "Not saved"; and the step 0 sandbox facts below.
 - Pinch-zoom and touch-specific gestures beyond what pointer events give (the toolbar's zoom buttons work on touch).
 - Server-side validation or a Rust `diagramToText`: agents read JSON directly; the server stays format-agnostic.
 - Saving from the share link (guests); a download button (see Open questions).
-- Changing the coach's pages (its Prime does that, see section 8).
+- Changing the original editor's pages (its Prime does that, see section 8).
 
 ## Open questions
 
