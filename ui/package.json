@@ -16,7 +16,8 @@
     "build": "tsc -p . && vite build && vite build -c vite.pages.config.ts",
     "preview": "vite preview",
     "typecheck": "tsc -p .",
-    "test": "node --test tests/*.test.ts"
+    "test": "node --test tests/*.test.ts",
+    "e2e:diagram": "node e2e/diagram-dblclick.mjs"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.4",

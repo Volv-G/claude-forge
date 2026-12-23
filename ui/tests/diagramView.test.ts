@@ -125,3 +125,14 @@ test("group caption text, header row and body carry hit data and receive pointer
   assert.deepEqual(o.ui.editing, { type: "group", id: "backend" });
   assert.equal(o.commit, undefined);
 });
+
+test("group header has a keyboard-reachable rename button with an aria-label; read-only has none", () => {
+  const html = render(fake(doc()));
+  const btn = html.match(/<g[^>]*class="forge-diagram-rename"[^>]*>/)?.[0] ?? "";
+  assert.ok(btn, "rename button rendered");
+  assert.ok(/role="button"/.test(btn) && /tabindex="0"/i.test(btn));
+  assert.ok(/aria-label="Rename group /.test(btn));
+  assert.ok(/data-hit="group\|backend"/.test(btn));
+  const ro = render(fake(doc()), { readOnly: true });
+  assert.ok(!ro.includes("forge-diagram-rename"));
+});

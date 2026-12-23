@@ -263,7 +263,15 @@ export function DiagramView(v: ViewProps): React.ReactElement {
     dispatch({ type: "up", ...pointer(e, parseHit(under)) });
     (e.currentTarget as Element).releasePointerCapture?.(e.pointerId);
   };
-  const onDoubleClick = (e: React.MouseEvent) => dispatch({ type: "dblclick", ...pointer(e) });
+  // The pointer is captured by the canvas on pointer down, and browsers then retarget the click and double-click to
+  // the captured element (the <svg>): `e.target` would always be the background. Resolve the hit from the point.
+  const onDoubleClick = (e: React.MouseEvent) => {
+    const under = typeof document !== "undefined" ? document.elementFromPoint(e.clientX, e.clientY) : null;
+    const inside = under && svgRef.current?.contains(under) ? under : (e.target as Element);
+    dispatch({ type: "dblclick", ...pointer(e, parseHit(inside)) });
+  };
+  // The rename button of a group header: opens the same editor as a double-click on the caption.
+  const renameGroup = (id: string) => dispatch({ type: "dblclick", world: { x: 0, y: 0 }, screen: { x: 0, y: 0 }, hit: { type: "group", id }, shift: false, ctrl: false, alt: false });
   const onKeyDown = (e: React.KeyboardEvent) => {
     const k = e.key;
     const handled = ["Delete", "Backspace", "Escape", "Tab", "Enter", "F2", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(k) || ((e.ctrlKey || e.metaKey) && ["a", "z", "y", "d", "g", "Z", "G"].includes(k));
@@ -358,6 +366,30 @@ export function DiagramView(v: ViewProps): React.ReactElement {
         h("rect", { x: g.x, y: g.y, width: g.w, height: g.h, rx: 8, fill: theme.groupFill, stroke: on ? theme.accent : theme.groupStroke, strokeDasharray: "6 4", strokeWidth: on ? 2 : 1, pointerEvents: "all", "data-hit": `gbody|${g.id}` }),
         h("rect", { x: g.x, y: g.y, width: g.w, height: GROUP_CAPTION, fill: "transparent", "data-hit": `group|${g.id}`, style: { cursor: ro ? "default" : "move" } }),
         h("text", { x: g.x + 10, y: g.y + GROUP_CAPTION / 2 + 1, dominantBaseline: "central", fontSize: 12, fill: theme.muted, "data-hit": `group|${g.id}`, style: { cursor: ro ? "default" : "move", userSelect: "none" } }, g.label),
+        ro
+          ? null
+          : h("g", {
+              className: "forge-diagram-rename",
+              role: "button",
+              tabIndex: 0,
+              "aria-label": `Rename group ${g.label}`.trim(),
+              "data-hit": `group|${g.id}`,
+              transform: `translate(${g.x + g.w - 24} ${g.y + 2})`,
+              style: { cursor: "pointer" },
+              onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
+              onClick: () => renameGroup(g.id),
+              onKeyDown: (e: React.KeyboardEvent) => {
+                if (e.key === "Enter" || e.key === " " || e.key === "F2") {
+                  e.preventDefault();
+                  renameGroup(g.id);
+                }
+                e.stopPropagation();
+              },
+            },
+              h("title", null, "Rename group"),
+              h("rect", { width: 20, height: 16, rx: 3, fill: "transparent" }),
+              h("text", { x: 10, y: 8, textAnchor: "middle", dominantBaseline: "central", fontSize: 12, fill: theme.muted, pointerEvents: "none", style: { userSelect: "none" } }, "✎"),
+            ),
       ),
     );
   }
