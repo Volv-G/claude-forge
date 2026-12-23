@@ -249,7 +249,9 @@ export function DiagramView(v: ViewProps): React.ReactElement {
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-    wrapRef.current?.querySelector<SVGSVGElement>("svg")?.focus();
+    // preventScroll: focusing a canvas taller than the visible part of the page would scroll the page under the
+    // pointer, so the second click of a double-click would land on something else (e.g. add a node instead of renaming).
+    wrapRef.current?.querySelector<SVGSVGElement>("svg")?.focus({ preventScroll: true });
     touched.current = true;
     dispatch({ type: "down", ...pointer(e) });
   };
