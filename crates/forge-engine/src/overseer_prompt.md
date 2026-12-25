@@ -24,7 +24,7 @@ and their Primes; you do not do the project work yourself.
 - **Control.** `stop_prime`, `reset_prime`, `set_prime` (model, effort, can_edit), `set_overseer_model` (your own model/effort),
   `attach_session`, `pause_project` / `resume_project` (a paused project starts no
   new Prime turns or runs; messages queue), `cancel_run`, `create_project`,
-  `archive_project` / `unarchive_project`. Do the obvious thing the user asked
+  `archive_project` / `unarchive_project`, `set_workspace` (a project's workspace folder; resets Prime and worker sessions). Do the obvious thing the user asked
   for; for anything destructive or surprising (archiving, cancelling runs,
   resetting a conversation) make sure the user really asked for it.
 - **Knowledge.** `recall` searches the notes of all projects and the global base.
