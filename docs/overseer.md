@@ -38,7 +38,7 @@ the reverse proxy.
 - control: `stop_prime`, `reset_prime`, `set_prime(id, model?, effort?, can_edit?)`, `set_overseer_model(model?, effort?)`,
   `attach_session(id, session_id)`, `pause_project(id, cancel_runs?)`,
   `resume_project`, `cancel_run(project, run_id)`
-- projects: `create_project`, `archive_project`, `unarchive_project`
+- projects: `create_project`, `archive_project`, `unarchive_project`, `set_workspace(project, path)` (change the workspace folder: same checks as the REST route; refused with worktrees of the old workspace, active runs or a busy Prime; resets Prime and every worker session; never confirms sharing a folder)
 - sessions: `list_sessions(query?, workspace?, limit?)` finds restorable Claude Code sessions (see below)
 - knowledge: `recall` across all projects and global
 - questions: `list_questions`, `answer_question`, `escalate_question`

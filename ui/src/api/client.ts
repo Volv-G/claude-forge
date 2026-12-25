@@ -47,6 +47,7 @@ import type {
   QuestionAnswer,
   Project,
   ProjectDetail,
+  WorkspaceChangeResult,
   ProjectSummary,
   DecisionReply,
   ResolvedPolicy,
@@ -267,6 +268,9 @@ export const api = {
     },
   ) =>
     request<Project>("PATCH", `api/projects/${enc(id)}`, patch),
+  /** Change the workspace folder: `dry_run` only checks; the confirmations are sent on the second call. */
+  setWorkspace: (id: string, body: { workspace: string; dry_run?: boolean; abandon_worktrees?: boolean; allow_shared?: boolean }) =>
+    request<WorkspaceChangeResult>("PUT", `api/projects/${enc(id)}/workspace`, body),
   /** Upload a Claude Code transcript (.jsonl) for Prime to continue. */
   importPrimeSession: (id: string, file: Blob) =>
     request<{ ok: boolean; session_id: string }>("POST", `api/projects/${enc(id)}/prime/session`, file),

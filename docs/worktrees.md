@@ -124,6 +124,16 @@ REST: see `docs/projects-api.md`. `GET /api/workspaces/resolve` maps a client's 
 or git remote + branch) to a project's workspace or worktree, for the VS Code extension
 (`worktrees/resolve.rs`).
 
+## Changing the workspace folder
+
+A project's workspace can be changed later (project panel → workspace → change; `PUT /api/projects/{id}/workspace`;
+the overseer's `set_workspace`; Prime cannot). Typical use: the workspace was a plain parent folder and becomes the
+git repository inside it, so the coder can get worktrees. The checks, the confirmations and what is reset are in
+docs/projects-api.md. In short: refused while runs, workers or Prime are busy; worktrees of the old workspace must be
+merged or removed first (or explicitly abandoned by the human); every saved session (Prime, and each worker in the
+main place and every worktree) is forgotten, because Claude Code sessions belong to a directory; role tool rules that
+name the old folder are dropped. New worktrees take their base from the branch checked out in the new folder.
+
 ## Merging and cleanup
 
 * **merge**: refuses while runs are active in the worktree, if it has uncommitted

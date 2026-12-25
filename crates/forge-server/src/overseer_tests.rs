@@ -358,3 +358,105 @@ async fn project_list_counts_the_open_questions_for_the_user() {
     assert_eq!(count(&e.http("GET", "/api/projects", admin, &[], None).await.1), Some(0));
     e.finish();
 }
+
+#[tokio::test]
+async fn set_workspace_resets_every_session_and_refuses_what_the_rest_of_the_api_refuses() {
+    let e = env();
+    let (old, new) = (e.dir.join("old-ws"), e.dir.join("new-ws"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    e.call(
+        "create_project",
+        json!({"name": "Second", "workspace": old.display().to_string()}),
+    )
+    .await
+    .unwrap();
+    e.s.engine
+        .projects()
+        .define_worker(
+            "second",
+            forge_engine::projects::WorkerDefaults {
+                role: "r".into(),
+                ..Default::default()
+            },
+            "coder",
+        )
+        .unwrap();
+    let old_s = old.display().to_string();
+    e.s.engine
+        .projects()
+        .update("second", |p| {
+            let w = p.workers.get_mut("coder").unwrap();
+            w.allowed_tools = vec![
+                format!("Edit({}/**)", old_s.replace(std::path::MAIN_SEPARATOR, "/")),
+                "Bash(git:*)".into(),
+            ];
+            for place in ["", "coder/feat"] {
+                w.instances.insert(
+                    place.into(),
+                    forge_engine::projects::WorkerInstance {
+                        session_id: Some(format!("s-{place}")),
+                        cwd: Some(old_s.clone()),
+                        ..Default::default()
+                    },
+                );
+            }
+            p.prime.session_id = Some("prime-1".into());
+        })
+        .unwrap();
+    // The same checks as the REST route.
+    assert!(e
+        .call(
+            "set_workspace",
+            json!({"project": "second", "path": "relative"})
+        )
+        .await
+        .is_err());
+    assert!(e
+        .call(
+            "set_workspace",
+            json!({"project": "second", "path": e.dir.join("nope").display().to_string()})
+        )
+        .await
+        .is_err());
+    assert!(e
+        .call(
+            "set_workspace",
+            json!({"project": "second", "path": e.dir.join("data").display().to_string()})
+        )
+        .await
+        .is_err());
+    assert!(e
+        .call(
+            "set_workspace",
+            json!({"project": "nope", "path": new.display().to_string()})
+        )
+        .await
+        .is_err());
+    let r = e
+        .call(
+            "set_workspace",
+            json!({"project": "second", "path": new.display().to_string()}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        r["workspace"],
+        json!(e.s.engine.projects().get("second").unwrap().workspace)
+    );
+    let p = e.s.engine.projects().get("second").unwrap();
+    assert!(
+        p.workers["coder"]
+            .instances
+            .values()
+            .all(|i| i.session_id.is_none() && i.cwd.is_none()),
+        "{:?}",
+        p.workers["coder"].instances
+    );
+    assert_eq!(
+        p.workers["coder"].allowed_tools,
+        vec!["Bash(git:*)".to_string()]
+    );
+    assert!(p.prime.session_id.is_none());
+    e.finish();
+}

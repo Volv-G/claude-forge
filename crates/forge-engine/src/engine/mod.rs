@@ -59,6 +59,8 @@ mod toolchain;
 mod screenshots;
 mod apps;
 mod grants;
+mod workspace;
+pub use workspace::{validate_workspace_folder, WorkspaceConfirm, WorkspacePlan, WorkspaceWorktree};
 pub use grants::{delivers as grant_delivers, grant_message, GrantAsker};
 pub use toolchain::ToolchainInfo;
 pub use shared::SharedDeleted;

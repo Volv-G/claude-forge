@@ -331,6 +331,114 @@ pub(crate) async fn update_project(
     Ok(Json(forge_engine::worker_types::project_json(&project)))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct WorkspaceBody {
+    #[serde(default)]
+    workspace: Option<String>,
+    /// Only check: report the plan (warnings, worktrees, shared folder) and change nothing.
+    #[serde(default)]
+    dry_run: bool,
+    /// Remove the project's worktrees (folders and branches) instead of refusing.
+    #[serde(default)]
+    abandon_worktrees: bool,
+    /// Allow a folder another project already uses.
+    #[serde(default)]
+    allow_shared: bool,
+}
+
+/// Apply a planned workspace change for `actor` (a user name or `overseer`): the engine's atomic update (workspace,
+/// every worker session of every place, Prime's session, role rules naming the old folder), then the audit line,
+/// the chat notice and Prime's chat reset. Shared by the REST route and the overseer's `set_workspace`.
+pub(crate) async fn apply_workspace(
+    s: &AppState,
+    actor: &str,
+    id: &str,
+    plan: &forge_engine::engine::WorkspacePlan,
+    confirm: forge_engine::engine::WorkspaceConfirm,
+    prime_busy: bool,
+) -> Result<forge_engine::projects::Project, forge_engine::ProjectError> {
+    let (engine, pid, plan2) = (s.engine.clone(), id.to_string(), plan.clone());
+    let project = tokio::task::spawn_blocking(move || {
+        engine.apply_workspace_change(&pid, &plan2, confirm, prime_busy)
+    })
+    .await
+    .map_err(|e| forge_engine::ProjectError::Internal(e.to_string()))??;
+    tracing::info!(
+        "workspace changed from {} to {} by {actor} (project {id})",
+        plan.previous,
+        plan.workspace
+    );
+    s.chat.notice(
+        id,
+        format!("{actor} changed the workspace from {} to {}. Prime starts a fresh session; every worker's session was reset.", plan.previous, plan.workspace),
+        "info",
+        None,
+    );
+    if let Err(e) = s.chat.reset(id, actor) {
+        tracing::warn!("resetting Prime's chat of project {id} after a workspace change: {e}");
+    }
+    Ok(project)
+}
+
+/// `PUT /projects/{id}/workspace`: change the project's workspace folder (docs/projects.md). Prime has no tool
+/// for it: only a signed-in human with the prime role reaches this route.
+pub(crate) async fn set_workspace(
+    State(s): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<String>,
+    Json(b): Json<WorkspaceBody>,
+) -> ApiResult<Json<Value>> {
+    require(&s, &p, Need::Prime, "projects and Prime require")?;
+    if s.engine.projects().get(&id).is_none() {
+        return Err(not_found(&id));
+    }
+    let entry = b
+        .workspace
+        .as_deref()
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "`workspace` is required"))?;
+    crate::runs_api::check_workspace(&s.opts, &p, Some(entry))?;
+    let prime_busy = s.chat.status(&id).busy;
+    let (engine, e) = (s.engine.clone(), entry.to_string());
+    let pid = id.clone();
+    let plan = s
+        .blocking(move || engine.plan_workspace_change(&pid, &e, prime_busy))
+        .await?
+        .map_err(crate::ApiError::from)?;
+    // The canonical folder must also be allowed for a non-admin (a link inside a root may lead out of it).
+    crate::runs_api::check_workspace(&s.opts, &p, Some(&plan.workspace))?;
+    if b.dry_run {
+        return Ok(Json(json!({"applied": false, "plan": plan})));
+    }
+    if !plan.worktrees.is_empty() && !b.abandon_worktrees {
+        return Err(crate::ApiError::Body(
+            StatusCode::CONFLICT,
+            json!({
+                "error": format!("the project has worktrees of the old workspace ({}): merge or remove them first, or confirm abandoning them", plan.worktrees.iter().map(|w| w.id.as_str()).collect::<Vec<_>>().join(", ")),
+                "code": "worktrees",
+                "plan": plan,
+            }),
+        ));
+    }
+    if !plan.shared_with.is_empty() && !b.allow_shared {
+        return Err(crate::ApiError::Body(
+            StatusCode::CONFLICT,
+            json!({"error": format!("the folder is already the workspace of: {}", plan.shared_with.join(", ")), "code": "shared", "plan": plan}),
+        ));
+    }
+    let confirm = forge_engine::engine::WorkspaceConfirm {
+        abandon_worktrees: b.abandon_worktrees,
+        allow_shared: b.allow_shared,
+    };
+    let project = apply_workspace(&s, &p.username, &id, &plan, confirm, prime_busy)
+        .await
+        .map_err(crate::ApiError::from)?;
+    Ok(Json(
+        json!({"applied": true, "plan": plan, "project": forge_engine::worker_types::project_json(&project)}),
+    ))
+}
+
 pub(crate) async fn delete_project(
     State(s): State<AppState>,
     Extension(p): Extension<Principal>,
@@ -1023,6 +1131,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/activity", get(activity))
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{id}", get(get_project).patch(update_project).delete(delete_project))
+        .route("/projects/{id}/workspace", axum::routing::put(set_workspace))
         .route("/projects/{id}/toolchain", get(get_toolchain))
         .route("/projects/{id}/pipelines/{name}", get(get_project_pipeline).put(crate::library_api::save_project_pipeline).delete(crate::library_api::delete_project_pipeline))
         .route("/worker-types", get(worker_types))

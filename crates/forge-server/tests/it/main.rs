@@ -27,5 +27,6 @@ mod sub_runs;
 mod triggers;
 mod usage_hold;
 mod vscode_download;
+mod workspace_change;
 mod workspaces;
 mod worktrees;

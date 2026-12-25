@@ -281,6 +281,7 @@ const OVERSEER_TOOLS: &[&str] = &[
     "send_to_project",
     "set_overseer_model",
     "set_prime",
+    "set_workspace",
     "stop_prime",
     "unarchive_project",
 ];

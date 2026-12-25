@@ -117,3 +117,18 @@ export interface SessionList {
   searched: string[];
   note?: string;
 }
+
+/** What `PUT /projects/{id}/workspace` found (docs/projects-api.md). */
+export interface WorkspacePlan {
+  workspace: string;
+  previous: string;
+  warnings: string[];
+  worktrees: { id: string; detail: string }[];
+  shared_with: string[];
+}
+
+export interface WorkspaceChangeResult {
+  applied: boolean;
+  plan: WorkspacePlan;
+  project?: Project;
+}

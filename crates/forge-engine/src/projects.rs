@@ -923,7 +923,9 @@ impl ProjectStore {
                 *p = before;
                 return Err(e);
             }
-            reason = Some(if p.workers != before.workers {
+            reason = Some(if p.workspace != before.workspace {
+                "workspace"
+            } else if p.workers != before.workers {
                 "workers"
             } else if p.worktrees != before.worktrees {
                 "worktrees"

@@ -14,6 +14,7 @@ import { RunsSection } from "./RunsSection";
 import { ProjectActions } from "./ProjectActions";
 import { PrimeEditMode } from "./PrimeEditMode";
 import { PrimeModel } from "./PrimeModel";
+import { WorkspaceFolder } from "./WorkspaceFolder";
 import { ProjectReviewPolicy } from "./ProjectReviewPolicy";
 import { ModelsSection } from "./ModelsSection";
 import { ToolchainSection } from "./ToolchainSection";
@@ -115,7 +116,7 @@ export function ProjectDetails({
         {p.description && <p className="pdetail-desc">{p.description}</p>}
         <div className="kv-mini">
           <span className="muted">workspace</span>
-          <Copyable text={p.workspace} />
+          <WorkspaceFolder p={p} canManage={canManage} onChanged={onChanged} />
           <a className="worker-link prime-link" href={agentHref(p.id, PRIME_AGENT)} title="Open: what Prime is doing and has done">
             <Icon name="prime" size={20} /> Prime<span className="link-chev" aria-hidden="true"> ›</span>
           </a>

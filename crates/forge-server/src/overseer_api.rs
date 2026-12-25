@@ -306,6 +306,12 @@ fn own_tool_defs() -> Vec<Value> {
             json!({"name": st("project name"), "description": st("optional description"), "workspace": st("absolute path of an existing directory on the server; default: the default workspace"), "resume_session": st("optional Claude Code session id for its Prime to continue")}),
             &["name"],
         ),
+        tool(
+            "set_workspace",
+            "Change a project's workspace folder (an absolute, existing folder: not a drive root, user profile folder, Forge data or system folder; resolved to its real path). Refused while the project has active runs, Prime is working, or it has worktrees of the old workspace. Resets Prime's session and every worker's session in every place; history stays. Returns warnings (e.g. the folder is not a git repository, or a different one).",
+            json!({"project": st("project id"), "path": st("the new absolute workspace folder")}),
+            &["project", "path"],
+        ),
         tool("archive_project", "Archive a project (read-only: no chat, no new runs). Refused while Prime or runs are active.", json!({"id": st("project id")}), &["id"]),
         tool("unarchive_project", "Restore an archived project.", json!({"id": st("project id")}), &["id"]),
         tool(
@@ -547,6 +553,39 @@ pub(crate) async fn call(s: &AppState, name: &str, a: &Value) -> ToolOut {
                 s.chat.resume_from(&p.id, &sid, "overseer").map_err(|e| format!("{e:#}"))?;
             }
             Ok(json!({"id": p.id, "name": p.name, "workspace": p.workspace}))
+        }
+        "set_workspace" => {
+            let id = project_of(a, "project")?;
+            exists(s, &id)?;
+            let path = req_str(a, "path")?.to_string();
+            let prime_busy = s.chat.status(&id).busy;
+            let (engine, pid) = (s.engine.clone(), id.clone());
+            let plan = tokio::task::spawn_blocking(move || {
+                engine.plan_workspace_change(&pid, &path, prime_busy)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.message().to_string())?;
+            // The overseer is not the human who may abandon worktrees or share a folder: those are refused.
+            let confirm = forge_engine::engine::WorkspaceConfirm::default();
+            if !plan.worktrees.is_empty() || !plan.shared_with.is_empty() {
+                let mut why = Vec::new();
+                if !plan.worktrees.is_empty() {
+                    why.push(format!("the project has worktrees of the old workspace ({}): merge or remove them first", plan.worktrees.iter().map(|w| w.id.as_str()).collect::<Vec<_>>().join(", ")));
+                }
+                if !plan.shared_with.is_empty() {
+                    why.push(format!("the folder is already the workspace of {}: a human must confirm sharing it", plan.shared_with.join(", ")));
+                }
+                return Err(why.join("; "));
+            }
+            let project = crate::projects_api::apply_workspace(
+                s, "overseer", &id, &plan, confirm, prime_busy,
+            )
+            .await
+            .map_err(|e| e.message().to_string())?;
+            Ok(
+                json!({"workspace": project.workspace, "previous": plan.previous, "warnings": plan.warnings, "reset": "Prime and all worker sessions"}),
+            )
         }
         "archive_project" | "unarchive_project" => {
             let id = project_of(a, "id")?;

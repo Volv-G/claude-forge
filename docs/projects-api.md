@@ -235,6 +235,23 @@ PATCH  /api/projects/{id} {name?, description?, prime_model?, prime_effort?, mod
           prime_can_edit: true lets Prime edit the workspace and run commands (Edit/Write/NotebookEdit/Bash,
           run with bypassPermissions), false makes it read-only; a change posts a chat notice
           archived: true archives (409 while runs are active or Prime is busy), false restores
+PUT    /api/projects/{id}/workspace {workspace, dry_run?, abandon_worktrees?, allow_shared?}
+          -> {applied, plan: {workspace, previous, warnings[], worktrees[{id, detail}], shared_with[]}, project?}  (prime_role)
+          Changes the project's workspace folder. The folder must be absolute, an existing readable folder, not a drive
+          root, a user profile folder (or a parent of one), nor Forge's data/program folder or a system folder; it is
+          stored canonical (`..` and links resolved). Non-admins are also held to --workspace-root. 400 for a bad
+          folder or the current one; 409 while the project has active runs, a busy worker or a busy Prime, or is archived.
+          `dry_run: true` only returns the plan. 409 `code: "worktrees"` (with `plan`) while the project has worktrees
+          of the old workspace: merge or remove them, or send `abandon_worktrees: true` (their folders and branches are
+          deleted). 409 `code: "shared"` when another project already uses the folder, unless `allow_shared: true`.
+          `warnings`: the folder is not a git repository, or is a different one than before. On success, in one
+          update: the workspace changes, every worker session of every place (main and worktrees) and Prime's session
+          are forgotten (labels, runs and chat history stay), and tool rules of roles that name a path in the old
+          folder are dropped. The next turns use the new folder as working directory; new worktrees branch from the
+          new repository's checked-out branch. Logged as `workspace changed from X to Y by <user>`, announced in
+          Prime's chat, and emitted as a project change (`reason: "workspace"`). Prime has no tool for this
+          (`update_project` doesn't take a workspace); the overseer's `set_workspace` does the same without
+          `abandon_worktrees`/`allow_shared`.
 DELETE /api/projects/{id}                    -> {ok}  (admin; 409 while runs are active or Prime is busy)
           the project folder is kept on the server, renamed to projects/.deleted-<id>-<time>
 POST   /api/projects/{id}/prime/session      body: a session transcript (.jsonl, up to 256 MB),

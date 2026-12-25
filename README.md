@@ -88,7 +88,7 @@ type coder  ->  role coder (project "shop", extra: "Your area: ui/")
 
 ### Prime: chat and delegation
 
-Every project is a workspace folder run by one Prime agent: a Claude Code
+Every project is a workspace folder (changeable later: docs/worktrees.md, "Changing the workspace folder") run by one Prime agent: a Claude Code
 session behind a chat, with an MCP toolset for pipelines, runs, roles,
 worktrees, backlogs, triggers, pages and pins. Prime makes focused edits itself
 but hands multi-step work to others: `start_run` runs a pipeline (saved in the

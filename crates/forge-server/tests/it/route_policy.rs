@@ -63,6 +63,7 @@ const ROUTES: &[Row] = &[
     ("GET", "/projects/{id}", [401, 404, 404, 404]),
     ("PATCH", "/projects/{id}", [401, 403, 403, 404]),
     ("DELETE", "/projects/{id}", [401, 403, 403, 404]),
+    ("PUT", "/projects/{id}/workspace", [401, 403, 403, 404]),
     ("GET", "/projects/{id}/toolchain", [401, 404, 404, 404]),
     ("GET", "/projects/{id}/pipelines/{name}", [401, 404, 404, 404]),
     ("PUT", "/projects/{id}/pipelines/{name}", [401, 403, 403, 422]),
