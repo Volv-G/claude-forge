@@ -1866,3 +1866,49 @@ a.file-chip-name,
   display: block;
   margin: 8px auto;
 }
+
+/* ---- inline code copy button (Markdown.tsx / InlineCode.ts) ---- */
+.inline-code {
+  position: relative;
+}
+.inline-code-copy {
+  position: absolute;
+  right: -2px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border-2, var(--border));
+  border-radius: 4px;
+  background: var(--bg-3);
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  z-index: 1;
+}
+.inline-code:hover .inline-code-copy,
+.inline-code-copy:focus-visible,
+.inline-code-copy.done,
+.inline-code-copy.error {
+  opacity: 1;
+  pointer-events: auto;
+}
+.inline-code-copy.done {
+  color: var(--accent);
+}
+.inline-code-copy.error {
+  color: #e5534b;
+}
+@media (hover: none) {
+  .inline-code-copy {
+    opacity: 0.6;
+    pointer-events: auto;
+  }
+}

@@ -1,27 +1,12 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { inAppPageRoute } from "../util/pageLinks";
 import { isAllowedImageSrc } from "../util/images";
 import { isEditorLink } from "../util/editorLinks";
-import { blockSource, copyToClipboard, isMultiLine, lineCopyText, nodeText, splitLines } from "../util/codeCopy";
-
-type CopyState = "idle" | "done" | "error";
-
-/** Copy `text` on demand; `state` is "done"/"error" for a moment afterwards. */
-function useCopy(): [CopyState, (text: string) => void] {
-  const [state, setState] = useState<CopyState>("idle");
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const copy = (text: string) => {
-    void copyToClipboard(text).then((ok) => {
-      setState(ok ? "done" : "error");
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => setState("idle"), ok ? 1400 : 2500);
-    });
-  };
-  return [state, copy];
-}
+import { InlineCode, NoInlineCopy } from "./InlineCode";
+import { useCopy } from "./useCopy";
+import { blockSource, isMultiLine, lineCopyText, nodeText, splitLines } from "../util/codeCopy";
 
 function LineButton({ line, index }: { line: string; index: number }) {
   const [state, copy] = useCopy();
@@ -53,7 +38,7 @@ function CodeBlock({ children }: { children?: React.ReactNode }) {
             ))}
           </span>
         )}
-        {children}
+        <NoInlineCopy.Provider value={true}>{children}</NoInlineCopy.Provider>
       </pre>
       <button
         type="button"
@@ -88,12 +73,19 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
         remarkPlugins={[remarkGfm]}
         urlTransform={chatUrlTransform}
         components={{
-          a: ({ node: _node, ...props }) => {
+          // Inline code only: inside a link or a fenced block the context turns the button off.
+          code: ({ node: _node, className, children }) => <InlineCode className={className}>{children}</InlineCode>,
+          a: ({ node: _node, children, ...props }) => {
             // An editor deep link is handed to the OS (no new tab).
-            if (isEditorLink(props.href)) return <a {...props} />;
             // A page's share link opens inside Forge (same tab, with the top bar).
-            const route = inAppPageRoute(props.href, window.location.origin, window.location.href.split("#")[0]);
-            return route ? <a {...props} href={route} /> : <a {...props} target="_blank" rel="noreferrer noopener" />;
+            const route = isEditorLink(props.href) ? null : inAppPageRoute(props.href, window.location.origin, window.location.href.split("#")[0]);
+            const attrs = isEditorLink(props.href) ? props : route ? { ...props, href: route } : { ...props, target: "_blank", rel: "noreferrer noopener" };
+            // Inline code inside a link gets no copy button (the link stays clickable).
+            return (
+              <a {...attrs}>
+                <NoInlineCopy.Provider value={true}>{children}</NoInlineCopy.Provider>
+              </a>
+            );
           },
           pre: ({ node: _node, children }) => <CodeBlock>{children}</CodeBlock>,
           img: ({ node: _node, src, alt }) =>
